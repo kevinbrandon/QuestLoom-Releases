@@ -1,0 +1,246 @@
+local _, addon = ...
+local Overlay = {}
+addon.MinimapOverlay = Overlay
+
+local pins = {}
+local MAX_QUEST_INTERESTS = 6
+local styles = {
+    turnIn = { 0.47, 1, 0.59, "?", 1 },
+    pickup = { 1, 0.83, 0.39, "+", 2 },
+    possiblePickup = { 0.85, 0.72, 1, "+", 3 },
+}
+
+local LEVEL_GAP = 4
+
+local function Number(value)
+    return (not issecretvalue or not issecretvalue(value)) and type(value) == "number"
+        and value > -math.huge and value < math.huge
+end
+
+function Overlay.UnitElevation(unit)
+    if not UnitPosition then return end
+    local ok, x, y, z, mapID = pcall(UnitPosition, unit)
+    if ok and Number(x) and Number(y) and Number(z) and Number(mapID) and (x ~= 0 or y ~= 0 or z ~= 0) then
+        return z, mapID
+    end
+end
+
+function Overlay.RememberGiver(samples, key, point, npcHeight, npcMap)
+    if not key or not Number(point.worldX) or not Number(point.worldY)
+        or not Number(point.elevationMap) then return end
+    local measured = npcMap == point.elevationMap and Number(npcHeight)
+    local height = measured and npcHeight or point.elevation
+    if not Number(height) then return end
+    local prior = samples[key]
+    if not measured and prior and prior.measured and prior.mapID == point.mapID
+        and prior.space == point.elevationMap
+        and (point.worldX - prior.x) ^ 2 + (point.worldY - prior.y) ^ 2 <= 24 ^ 2 then return end
+    if not samples[key] then
+        local count, oldest, oldestKey = 0
+        for id, entry in pairs(samples) do
+            count = count + 1
+            if not oldest or entry.at < oldest then oldest, oldestKey = entry.at, id end
+        end
+        if count >= 512 then samples[oldestKey] = nil end
+    end
+    samples[key] = { mapID = point.mapID, x = point.worldX, y = point.worldY, height = height,
+        space = point.elevationMap, measured = measured,
+        at = GetServerTime and GetServerTime() or time and time() or GetTime() }
+end
+
+function Overlay.ApplyGiverElevation(point, samples, key)
+    local sample = key and samples[key]
+    if not sample or sample.mapID ~= point.mapID or not Number(point.worldX) or not Number(point.worldY)
+        or not Number(sample.x) or not Number(sample.y) or not Number(sample.height) or not Number(sample.space) then
+        return
+    end
+    if (point.worldX - sample.x) ^ 2 + (point.worldY - sample.y) ^ 2 <= 24 ^ 2 then
+        point.elevation, point.elevationMap = sample.height, sample.space
+    end
+end
+
+function Overlay.DifferentFloors(a, b)
+    return a.mapID == b.mapID and (
+        (Number(a.elevation) and Number(b.elevation) and Number(a.elevationMap) and a.elevationMap == b.elevationMap
+            and math.abs(a.elevation - b.elevation) >= LEVEL_GAP)
+        or (a.floorSite and a.floorSite == b.floorSite and a.floorNumber and b.floorNumber
+            and a.floorNumber ~= b.floorNumber))
+end
+
+function Overlay.ElevationHint(point, player)
+    if point.mapID == player.mapID and Number(point.elevation) and Number(player.elevation)
+        and Number(point.elevationMap) and point.elevationMap == player.elevationMap then
+        local delta = point.elevation - player.elevation
+        if math.abs(delta) >= LEVEL_GAP then
+            return delta > 0 and "↑" or "↓",
+                string.format("About %.0f yd %s you", math.abs(delta), delta > 0 and "above" or "below")
+        end
+        return nil
+    end
+    if point.floorNumber then return point.floorNumber .. "F", point.floorHint end
+end
+
+local function CreateElevationBadge(pin)
+    local badge = CreateFrame("Frame", nil, pin)
+    badge:SetFrameStrata("HIGH")
+    badge:SetFrameLevel((pin:GetFrameLevel() or 0) + 5)
+    badge.border = badge:CreateTexture(nil, "BACKGROUND", nil, 0)
+    badge.border:SetAllPoints(badge)
+    local background = badge:CreateTexture(nil, "BACKGROUND", nil, 1)
+    background:SetPoint("TOPLEFT", badge, "TOPLEFT", 1, -1)
+    background:SetPoint("BOTTOMRIGHT", badge, "BOTTOMRIGHT", -1, 1)
+    background:SetColorTexture(0.025, 0.035, 0.05, 0.97)
+    badge.text = badge:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    local font = badge.text:GetFont()
+    if font then badge.text:SetFont(font, 15, "OUTLINE") end
+    badge.text:SetPoint("CENTER", badge, "CENTER", 0, 0)
+    return badge
+end
+
+function Overlay.PaintElevation(pin, point, player, x, y, hw, hh)
+    local symbol, hint = Overlay.ElevationHint(point, player)
+    pin.elevationHint = hint or false
+    if not symbol then
+        if pin.elevationLabel then pin.elevationLabel:Hide() end
+        return
+    end
+    if not pin.elevationLabel then pin.elevationLabel = CreateElevationBadge(pin) end
+    local badge = pin.elevationLabel
+    local arrow = symbol == "↑" or symbol == "↓"
+    local width, height = arrow and 18 or 24, 18
+    -- Prefer the side away from the player arrow, unless the rim is in the way.
+    local left = x < 0
+    if ((math.abs(x) + 11 + width) / hw) ^ 2
+        + ((math.abs(y) + height / 2) / hh) ^ 2 > 0.95 ^ 2 then left = not left end
+    if pin.elevationSymbol ~= symbol or pin.elevationLeft ~= left then
+        badge:ClearAllPoints()
+        if left then badge:SetPoint("RIGHT", pin, "LEFT", -2, 0)
+        else badge:SetPoint("LEFT", pin, "RIGHT", 2, 0) end
+        badge:SetSize(width, height)
+        badge.text:SetText(symbol)
+        if symbol == "↑" then
+            badge.text:SetTextColor(0.73, 1, 0.94)
+            badge.border:SetColorTexture(0.43, 0.76, 0.67, 1)
+        elseif symbol == "↓" then
+            badge.text:SetTextColor(1, 0.84, 0.59)
+            badge.border:SetColorTexture(0.76, 0.55, 0.31, 1)
+        else
+            badge.text:SetTextColor(0.97, 0.92, 1)
+            badge.border:SetColorTexture(0.61, 0.52, 0.74, 1)
+        end
+        pin.elevationSymbol, pin.elevationLeft = symbol, left
+    end
+    badge:Show()
+end
+
+function Overlay.Project(stop, player, radius, cosine, sine)
+    if not stop.continentID or stop.continentID ~= player.continentID or not stop.worldX or not stop.worldY then
+        return
+    end
+    -- World X runs north/south, world Y runs east/west. Minimap offsets use screen axes.
+    local x, y = player.worldY - stop.worldY, player.worldX - stop.worldX
+    return (x * cosine - y * sine) / radius, -(x * sine + y * cosine) / radius
+end
+
+function Overlay.ClipLeg(x1, y1, x2, y2, radius)
+    local dx, dy = x2 - x1, y2 - y1
+    local a = dx * dx + dy * dy
+    if a == 0 then return end
+    local b = x1 * dx + y1 * dy
+    local c = x1 * x1 + y1 * y1 - radius * radius
+    local discriminant = b * b - a * c
+    if discriminant <= 0 then return end
+    local root = math.sqrt(discriminant)
+    local first = math.max(0, (-b - root) / a)
+    local last = math.min(1, (-b + root) / a)
+    if first >= last then return end
+    return x1 + first * dx, y1 + first * dy, x1 + last * dx, y1 + last * dy
+end
+
+local function CreatePin()
+    local pin = CreateFrame("Frame", nil, Minimap)
+    pin.elevationLabel = false
+    pin:SetFrameStrata("MEDIUM")
+    pin:SetSize(12, 12)
+    if pin.EnableMouseMotion then pin:EnableMouseMotion(true) else pin:EnableMouse(true) end
+    pin.text = pin:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    pin.text:SetPoint("CENTER")
+    pin.text:SetShadowColor(0, 0, 0, 1)
+    pin.text:SetShadowOffset(1, -1)
+    pin:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:SetText(self.point.label)
+        if self.point.detail then GameTooltip:AddLine(self.point.detail, 0.84, 0.88, 0.94, true) end
+        local hint = self.elevationHint or self.point.floorHint
+        if hint and hint ~= self.point.detail then GameTooltip:AddLine(hint, 0.84, 0.88, 0.94, true) end
+        GameTooltip:Show()
+    end)
+    local function ClearTooltip(self)
+        if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+    end
+    pin:SetScript("OnLeave", ClearTooltip)
+    pin:SetScript("OnHide", ClearTooltip)
+    return pin
+end
+
+local function HasSpace(x, y, occupied)
+    for _, point in ipairs(occupied) do
+        local dx, dy = point.x - x, point.y - y
+        if dx * dx + dy * dy < 100 then return false end
+    end
+    return true
+end
+
+function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, routedQuests, gatheringPoints, routedGathering)
+    local used, questUsed, gatheringUsed = 0, 0, 0
+    if points or gatheringPoints then
+        local visible = {}
+        local function Add(point, style, priority)
+            local x, y = Overlay.Project(point, player, radius, cosine, sine)
+            local distance = x and x * x + y * y
+            if distance and distance <= 0.9 ^ 2
+                and (distance > 0.025 ^ 2 or Overlay.ElevationHint(point, player)) then
+                local pinX = distance <= 0.025 ^ 2 and (x < 0 and -12 or 12) or x * hw
+                visible[#visible + 1] = { x = pinX, y = y * hh, distance = distance,
+                    point = point, style = style, priority = priority }
+            end
+        end
+        for _, point in ipairs(points or {}) do
+            local style = styles[point.kind]
+            if style and not routedQuests[point.questID] then
+                Add(point, style, style[5])
+            end
+        end
+        for _, point in ipairs(gatheringPoints or {}) do
+            if not routedGathering[point.nodeKey] then
+                Add(point, addon.Gathering.Styles[point.profession], 5)
+            end
+        end
+        table.sort(visible, function(a, b)
+            if a.priority ~= b.priority then return a.priority < b.priority end
+            if a.distance ~= b.distance then return a.distance < b.distance end
+            return (a.point.questID or a.point.nodeKey) < (b.point.questID or b.point.nodeKey)
+        end)
+        for _, location in ipairs(visible) do
+            local isGathering = location.point.nodeKey ~= nil
+            if (isGathering and gatheringUsed < 12 or not isGathering and questUsed < MAX_QUEST_INTERESTS)
+                and HasSpace(location.x, location.y, occupied) then
+                used = used + 1
+                if isGathering then gatheringUsed = gatheringUsed + 1 else questUsed = questUsed + 1 end
+                if not pins[used] then pins[used] = CreatePin() end
+                local pin = pins[used]
+                local style = location.style
+                if pin.point ~= location.point and GameTooltip:IsOwned(pin) then GameTooltip:Hide() end
+                pin.point = location.point
+                pin.text:SetText(style[4])
+                pin.text:SetTextColor(style[1], style[2], style[3])
+                pin:ClearAllPoints()
+                pin:SetPoint("CENTER", Minimap, "CENTER", location.x, location.y)
+                Overlay.PaintElevation(pin, location.point, player, location.x, location.y, hw, hh)
+                pin:Show()
+                occupied[#occupied + 1] = location
+            end
+        end
+    end
+    for index = used + 1, #pins do pins[index]:Hide() end
+end

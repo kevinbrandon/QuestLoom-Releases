@@ -1,0 +1,30 @@
+name: Checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install Lua and Luacheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.1 lua-check
+      - name: Lint Lua
+        run: luacheck --no-color *.lua tests
+      - name: Test under Lua 5.1
+        run: ./tests/run.sh
+      - name: Test and build the release package
+        run: |
+          python3 -m unittest discover -s tests -p 'test_*.py'
+          python3 scripts/package_release.py --output-dir "$RUNNER_TEMP/questloom-dist"

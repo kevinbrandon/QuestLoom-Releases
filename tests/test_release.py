@@ -1,0 +1,59 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from zipfile import ZipFile
+
+from scripts.package_release import build, release_files
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.manifest = self.root / "QuestLoom.toc"
+        self.manifest.write_text("## Version: 1.2.3\nQuestLoom.lua\n", encoding="utf-8")
+        (self.root / "QuestLoom.lua").write_text("return true\n", encoding="utf-8")
+        (self.root / "README.md").write_text("Install instructions\n", encoding="utf-8")
+        (self.root / "LICENSE").write_text("GPLv3\n", encoding="utf-8")
+
+    def test_install_layout_and_exact_allowlist(self):
+        for name in ("SavedVariables", "WTF", ".git"):
+            private = self.root / name
+            private.mkdir()
+            (private / "QuestLoom.lua").write_text("not shipped", encoding="utf-8")
+        (self.root / ".env").write_text("not shipped", encoding="utf-8")
+        archive, digest = build(self.root, self.root / "dist")
+        self.assertEqual(archive.name, "QuestLoom-1.2.3-forever.zip")
+        with ZipFile(archive) as package:
+            self.assertEqual(set(package.namelist()), {f"QuestLoom/{name}" for name in (
+                "QuestLoom.lua", "QuestLoom.toc", "README.md", "LICENSE",
+            )})
+        self.assertEqual(build(self.root, self.root / "again")[1], digest)
+
+    def test_manifest_rejects_non_addon_paths_and_duplicates(self):
+        for entry in ("../Elsewhere.lua", "WTF/QuestLoom.lua", "QuestLoom.lua", "questloom.lua", ".env"):
+            with self.subTest(entry=entry):
+                self.manifest.write_text(f"## Version: 1.2.3\nQuestLoom.lua\n{entry}\n", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    release_files(self.root)
+
+    def test_missing_license_and_symlink_fail_closed(self):
+        license_file = self.root / "LICENSE"
+        license_file.unlink()
+        with self.assertRaisesRegex(ValueError, "LICENSE must be a regular file"):
+            release_files(self.root)
+        license_file.symlink_to(self.root / "README.md")
+        with self.assertRaisesRegex(ValueError, "LICENSE must be a regular file"):
+            release_files(self.root)
+
+    def test_secret_is_rejected_without_echoing_it(self):
+        credential = "g" + "hp_" + "X" * 36
+        (self.root / "QuestLoom.lua").write_text(f'return "{credential}"\n', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, r"QuestLoom\.lua:1: possible GitHub token") as error:
+            release_files(self.root)
+        self.assertNotIn(credential, str(error.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

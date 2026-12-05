@@ -1,0 +1,535 @@
+local _, addon = ...
+local QuestItems = {}
+addon.QuestItems = QuestItems
+
+local saved, changed
+local bags, bankOpen, bankLive = nil, false, false
+local pendingBags, pendingBank, queued
+local result = { items = {}, pickups = {}, byQuest = {}, bankQuests = {}, abandoned = {}, abandonedCount = 0 }
+local waitingNames = {}
+local abandonSelection, pendingAbandons = nil, {}
+
+local function Readable(value)
+    return not issecretvalue or not issecretvalue(value)
+end
+
+local function IsNumber(value, minimum)
+    return Readable(value) and type(value) == "number" and value >= minimum and value < math.huge
+end
+
+local function IsTable(value)
+    return Readable(value) and type(value) == "table"
+end
+
+local function Plain(value)
+    if not Readable(value) or type(value) ~= "string" then return end
+    value = value:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+        :gsub("|H.-|h%[?(.-)%]?|h", "%1"):match("^%s*(.-)%s*$")
+    if value ~= "" then return value end
+end
+
+local function ItemID(value)
+    if not Readable(value) then return end
+    if IsNumber(value, 1) then return value end
+    if type(value) == "string" then return tonumber(value:match("item:(%d+)")) end
+end
+
+local function ItemName(id)
+    local getter = C_Item and C_Item.GetItemNameByID
+    if getter then return Plain(getter(id)) end
+end
+
+local function IsQuestItemClass(id)
+    local getter = C_Item and C_Item.GetItemInfoInstant
+    if not getter then return false end
+    local class = select(6, getter(id))
+    local questClass = Enum and Enum.ItemClass and (Enum.ItemClass.Questitem or Enum.ItemClass.Quest)
+    return Readable(class) and class == (questClass or 12)
+end
+
+local function Time()
+    return GetServerTime and GetServerTime() or time()
+end
+
+local function ContainerApis()
+    return C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerItemInfo
+end
+
+local function ScanContainer(id, label, size)
+    if not IsNumber(size, 0) or size > 300 then return end
+    local container = { label = label, items = {} }
+    for slot = 1, size do
+        local info = C_Container.GetContainerItemInfo(id, slot)
+        if not Readable(info) then return end
+        if info ~= nil then
+            if not IsTable(info) or not IsNumber(info.itemID, 1) or not IsNumber(info.stackCount, 1) then return end
+            local item = {
+                id = info.itemID,
+                count = info.stackCount,
+                name = Plain(info.hyperlink) or ItemName(info.itemID),
+            }
+            local getQuest = C_Container.GetContainerItemQuestInfo
+            local quest = getQuest and getQuest(id, slot)
+            if IsTable(quest) then
+                item.questID = ItemID(quest.questID)
+                item.questItem = (Readable(quest.isQuestItem) and quest.isQuestItem == true)
+                    or item.questID ~= nil or nil
+            end
+            container.items[slot] = item
+        elseif C_Container.GetContainerItemID then
+            -- An occupied slot whose details haven't loaded is not an empty slot.
+            local itemID = C_Container.GetContainerItemID(id, slot)
+            if not Readable(itemID) or (itemID ~= nil and itemID ~= 0) then return end
+        end
+    end
+    return container
+end
+
+local function ScanBags()
+    if not ContainerApis() then return end
+    local indices = Enum and Enum.BagIndex or {}
+    local snapshot = {}
+    local function Add(id, label)
+        local size = C_Container.GetContainerNumSlots(id)
+        if not IsNumber(size, id == 0 and 1 or 0) then return false end
+        local view = ScanContainer(id, label, size)
+        if not view then return false end
+        if size > 0 then snapshot[#snapshot + 1] = view end
+        return true
+    end
+    if not Add(indices.Backpack or 0, "Backpack") then return end
+    for id = 1, NUM_BAG_SLOTS or 4 do
+        if not Add(id, id == indices.ReagentBag and "Reagent bag" or "Bag " .. id) then return end
+    end
+    if IsNumber(indices.ReagentBag, (NUM_BAG_SLOTS or 4) + 1) then
+        if not Add(indices.ReagentBag, "Reagent bag") then return end
+    end
+    if indices.Keyring then Add(indices.Keyring, "Keyring") end
+    return snapshot
+end
+
+local function ScanBank()
+    if not bankOpen or not ContainerApis() then return end
+    local bankType = Enum and Enum.BankType and Enum.BankType.Character
+    local bank = C_Bank
+    if bankType == nil or not (bank and bank.FetchPurchasedBankTabIDs and bank.FetchNumPurchasedBankTabs) then
+        return
+    end
+    if bank.CanViewBank then
+        local viewable = bank.CanViewBank(bankType)
+        if not Readable(viewable) or not viewable then return end
+    end
+    local ids, purchased = bank.FetchPurchasedBankTabIDs(bankType), bank.FetchNumPurchasedBankTabs(bankType)
+    if not IsTable(ids) or not IsNumber(purchased, 1) or #ids ~= purchased then return end
+    local snapshot, seen = {}, {}
+    for index, id in ipairs(ids) do
+        if not IsNumber(id, (NUM_BAG_SLOTS or 4) + 1) or seen[id] then return end
+        seen[id] = true
+        local size = C_Container.GetContainerNumSlots(id)
+        if IsNumber(size, 1) then
+            local label = index == 1 and "Main bank" or ("Bank bag " .. (index - 1))
+            local view = ScanContainer(id, label, size)
+            if not view then return end
+            snapshot[#snapshot + 1] = view
+        elseif Readable(size) and size == 0 and index > 1 and bank.ShouldUsePlayerBagsInBank
+            and bank.BankBagTypeAndIDToInvSlot and GetInventoryItemID then
+            -- Forever lets you purchase a slot before equipping a bank bag there.
+            local playerBags = bank.ShouldUsePlayerBagsInBank()
+            if not Readable(playerBags) or playerBags ~= true then return end
+            local slot = bank.BankBagTypeAndIDToInvSlot(bankType, index)
+            if not IsNumber(slot, 0) then return end
+            local equipped = GetInventoryItemID("player", slot + 1)
+            if not Readable(equipped) or equipped ~= nil then return end
+        else
+            return
+        end
+    end
+    return { at = Time(), containers = snapshot }
+end
+
+local function BankSnapshot()
+    local snapshot = saved and saved.bank
+    if IsTable(snapshot) and IsNumber(snapshot.at, 1) and IsTable(snapshot.containers) then
+        return snapshot
+    end
+end
+
+local function OwnedItems()
+    local items, names = {}, {}
+    local snapshot = BankSnapshot()
+    local function Add(containers, where)
+        for order, container in ipairs(containers) do
+            for slot, stored in pairs(container.items) do
+                local id = stored.id
+                local item = items[id]
+                if not item then
+                    item = { id = id, name = ItemName(id) or stored.name, bags = 0, bank = 0,
+                        bagsSlots = {}, bankSlots = {}, quests = {} }
+                    items[id] = item
+                end
+                if stored.questItem or stored.questID then item.questItem = true end
+                item.name = item.name or stored.name
+                item[where] = item[where] + stored.count
+                local locations = item[where .. "Slots"]
+                locations[#locations + 1] = { bag = container.label, slot = slot, count = stored.count, order = order }
+            end
+        end
+    end
+    Add(bags or {}, "bags")
+    if snapshot then Add(snapshot.containers, "bank") end
+    waitingNames = {}
+    local function LocationLess(a, b)
+        if a.order ~= b.order then return a.order < b.order end
+        return a.slot < b.slot
+    end
+    for id, item in pairs(items) do
+        local name = item.name and item.name:lower()
+        if name then names[name] = names[name] == nil and id or false end
+        if not name then waitingNames[id] = true end
+        item.questItem = item.questItem or IsQuestItemClass(id)
+        table.sort(item.bagsSlots, LocationLess)
+        table.sort(item.bankSlots, LocationLess)
+    end
+    return items, names
+end
+
+local function ObjectiveName(text)
+    text = Plain(text)
+    if not text then return end
+    local name = text:match("^%d+%s*/%s*%d+%s+(.+)$")
+        or text:match("^(.-)%s*:%s*%d+%s*/%s*%d+$") or text
+    return Plain(name)
+end
+
+local function ActiveQuests()
+    local active = {}
+    if not (C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo) then return active end
+    local count = C_QuestLog.GetNumQuestLogEntries()
+    if IsTable(count) then count = count.numShownEntries or count.numQuests end
+    local header
+    for index = 1, IsNumber(count, 0) and count or 0 do
+        local info = C_QuestLog.GetInfo(index)
+        if IsTable(info) and Readable(info.isHeader) and info.isHeader then
+            header = Plain(info.title)
+        elseif IsTable(info) and Readable(info.isHeader) and not info.isHeader
+            and IsNumber(info.questID, 1) then
+            active[info.questID] = { index = index, title = Plain(info.title), header = header }
+            saved.knownQuests[info.questID] = header or true
+        end
+    end
+    -- Collapsing a quest log header may hide its child rows from GetInfo.
+    -- Keep those known quests only while WoW still says the character is on them.
+    local watchCount = C_QuestLog.GetNumQuestWatches and C_QuestLog.GetNumQuestWatches()
+    if IsNumber(watchCount, 1) and C_QuestLog.GetQuestIDForQuestWatchIndex then
+        for index = 1, watchCount do
+            local id = C_QuestLog.GetQuestIDForQuestWatchIndex(index)
+            if IsNumber(id, 1) and not saved.knownQuests[id] then saved.knownQuests[id] = true end
+        end
+    end
+    if C_QuestLog.IsOnQuest then
+        for id, savedHeader in pairs(saved.knownQuests) do
+            if not active[id] and IsNumber(id, 1) then
+                local onQuest = C_QuestLog.IsOnQuest(id)
+                if Readable(onQuest) and onQuest == true then
+                    local index = C_QuestLog.GetLogIndexForQuestID and C_QuestLog.GetLogIndexForQuestID(id)
+                    local title = C_QuestLog.GetTitleForQuestID and Plain(C_QuestLog.GetTitleForQuestID(id))
+                    active[id] = { index = IsNumber(index, 1) and index or nil, title = title, header = Plain(savedHeader) }
+                elseif Readable(onQuest) and onQuest == false and IsNumber(count, 1) then
+                    saved.knownQuests[id] = nil
+                end
+            end
+        end
+    end
+    return active
+end
+
+function QuestItems.GetActiveQuests()
+    if saved then return ActiveQuests() end
+end
+
+local function MatchQuestItems(all, names)
+    local db = LibQuestieDB
+    local provider = db and db.flavor and db.flavor.name == "Forever"
+        and db.RequireContract and db.RequireContract(4) and db.Quest or nil
+    for id, entry in pairs(ActiveQuests()) do
+        local title = entry.title or ("Quest " .. id)
+        local function Link(itemID, required, collection)
+            local item = all[itemID]
+            if not item then return end
+            item.questItem = true
+            local quest = item.quests[id] or { title = title, required = 0, collect = 0 }
+            quest.required = math.max(quest.required, required or 0)
+            if collection then quest.collect = math.max(quest.collect, required or 0) end
+            item.quests[id] = quest
+        end
+        local dbNames = {}
+        local metadata = provider and provider.objectives and provider.objectives(id)
+        if IsTable(metadata) and IsTable(metadata[3]) then
+            for _, objective in ipairs(metadata[3]) do
+                local itemID = ItemID(objective[1])
+                if itemID and all[itemID] then
+                    Link(itemID)
+                    local function AddName(value)
+                        local name = Plain(value)
+                        if name then
+                            name = name:lower()
+                            if dbNames[name] == nil then dbNames[name] = itemID
+                            elseif dbNames[name] ~= itemID then dbNames[name] = false end
+                        end
+                    end
+                    AddName(all[itemID].name)
+                    if db.Item and db.Item.name then AddName(db.Item.name(itemID)) end
+                    AddName(objective[2])
+                end
+            end
+        end
+        local objectives = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
+        if IsTable(objectives) then
+            for _, objective in ipairs(objectives) do
+                if IsTable(objective) and Readable(objective.type) and objective.type == "item" then
+                    local name = ObjectiveName(objective.text)
+                    name = name and name:lower()
+                    local itemID = ItemID(objective.itemID) or (name and
+                        (dbNames[name] == nil and names[name] or dbNames[name]))
+                    if itemID and IsNumber(objective.numRequired, 1) then
+                        Link(itemID, objective.numRequired, true)
+                    elseif itemID then
+                        Link(itemID)
+                    end
+                end
+            end
+        end
+        local complete = C_QuestLog.IsComplete and C_QuestLog.IsComplete(id)
+        if Readable(complete) then
+            local required = complete and 0 or 1
+            if entry.index and GetQuestLogSpecialItemInfo then
+                Link(ItemID(GetQuestLogSpecialItemInfo(entry.index)), required)
+            end
+            local source = provider and provider.sourceItemId and ItemID(provider.sourceItemId(id))
+            -- A source item can be handed out as a souvenir. Only native Use
+            -- items and database requiredSourceItems generate pickup reminders.
+            if source then Link(source) end
+            local sources = provider and provider.requiredSourceItems and provider.requiredSourceItems(id)
+            if IsTable(sources) then
+                for _, itemID in ipairs(sources) do Link(ItemID(itemID), required) end
+            end
+        end
+    end
+end
+
+local function CollectAbandoned(all, snapshot)
+    local groups, seen, count = {}, {}, 0
+    for id, record in pairs(saved.abandoned) do
+        local onQuest = C_QuestLog.IsOnQuest and C_QuestLog.IsOnQuest(id)
+        if Readable(onQuest) and onQuest == true then
+            saved.abandoned[id] = nil
+        elseif Readable(onQuest) and onQuest == false then
+            local group = { id = id, title = record.title, items = {} }
+            for itemID in pairs(record.items) do
+                local item = all[itemID]
+                if item then
+                    item.name = item.name or ("Item " .. item.id)
+                    group.items[#group.items + 1] = { item = item, count = 0, alsoActive = next(item.quests) ~= nil }
+                    if not seen[itemID] then
+                        seen[itemID] = true
+                        count = count + 1
+                    end
+                elseif bags and snapshot and (not bankOpen or bankLive) then
+                    -- Once an item is gone, don't report a newly acquired copy later.
+                    record.items[itemID] = nil
+                end
+            end
+            if #group.items > 0 then
+                table.sort(group.items, function(a, b)
+                    if a.item.name ~= b.item.name then return a.item.name < b.item.name end
+                    return a.item.id < b.item.id
+                end)
+                groups[#groups + 1] = group
+            elseif not next(record.items) then
+                saved.abandoned[id] = nil
+            end
+        end
+    end
+    table.sort(groups, function(a, b)
+        if a.title ~= b.title then return a.title < b.title end
+        return a.id < b.id
+    end)
+    return groups, count
+end
+
+local function BuildResult()
+    local all, names = OwnedItems()
+    MatchQuestItems(all, names)
+    local snapshot = BankSnapshot()
+    local nextResult = { items = {}, pickups = {}, byQuest = {}, bankQuests = {}, at = snapshot and snapshot.at,
+        bankLive = bankLive, bagsKnown = bags ~= nil }
+    nextResult.abandoned, nextResult.abandonedCount = CollectAbandoned(all, snapshot)
+    for _, item in pairs(all) do
+        if item.questItem then
+            item.name = item.name or ("Item " .. item.id)
+            item.pickup = 0
+            if bags and item.bank > 0 then
+                local collectionCount, reusableCount = 0, 0
+                for _, quest in pairs(item.quests) do
+                    collectionCount = collectionCount + quest.collect
+                    if quest.collect == 0 then reusableCount = math.max(reusableCount, quest.required) end
+                end
+                item.pickup = math.max(0, math.min(item.bank, math.max(collectionCount, reusableCount) - item.bags))
+            end
+            for id, quest in pairs(item.quests) do
+                local group = nextResult.byQuest[id] or { title = quest.title, items = {} }
+                local take = bags and math.max(0, math.min(item.bank, quest.required - item.bags)) or 0
+                -- The same turn-in material can be shared by two active quests
+                -- even when the bags hold enough for either quest on its own.
+                local shared = take < item.pickup and quest.collect > 0
+                group.items[#group.items + 1] = { item = item, count = take, shared = shared }
+                nextResult.byQuest[id] = group
+                if take > 0 or shared then nextResult.bankQuests[id] = group end
+            end
+            nextResult.items[#nextResult.items + 1] = item
+            if item.pickup > 0 then nextResult.pickups[#nextResult.pickups + 1] = item end
+        end
+    end
+    local function ItemLess(a, b)
+        if (a.pickup > 0) ~= (b.pickup > 0) then return a.pickup > 0 end
+        if a.name ~= b.name then return a.name < b.name end
+        return a.id < b.id
+    end
+    table.sort(nextResult.items, ItemLess)
+    table.sort(nextResult.pickups, ItemLess)
+    for _, group in pairs(nextResult.byQuest) do
+        table.sort(group.items, function(a, b)
+            local needsA, needsB = a.count > 0 or a.shared, b.count > 0 or b.shared
+            if needsA ~= needsB then return needsA end
+            if a.item.name ~= b.item.name then return a.item.name < b.item.name end
+            return a.item.id < b.item.id
+        end)
+    end
+    result = nextResult
+    if changed then changed(result) end
+end
+
+local function Queue(scanBags, scanBank)
+    pendingBags, pendingBank = pendingBags or scanBags, pendingBank or scanBank
+    if queued then return end
+    queued = true
+    C_Timer.After(0, function()
+        queued = nil
+        if pendingBags then bags = ScanBags() end
+        if pendingBank and bankOpen then
+            local snapshot = ScanBank()
+            bankLive = snapshot ~= nil
+            if snapshot then saved.bank = snapshot end
+        end
+        pendingBags, pendingBank = nil, nil
+        for id, record in pairs(pendingAbandons) do
+            local onQuest = C_QuestLog.IsOnQuest(id)
+            if Readable(onQuest) and onQuest == false then
+                saved.abandoned[id] = record
+                pendingAbandons[id] = nil
+            end
+        end
+        BuildResult()
+    end)
+end
+
+local function ObserveAbandons()
+    if not (hooksecurefunc and C_QuestLog and C_QuestLog.SetAbandonQuest and C_QuestLog.AbandonQuest
+        and C_QuestLog.IsOnQuest) then return end
+
+    hooksecurefunc(C_QuestLog, "SetAbandonQuest", function()
+        -- Opening or cancelling the confirmation dialog doesn't mark anything.
+        abandonSelection = nil
+        local id = C_QuestLog.GetAbandonQuest and C_QuestLog.GetAbandonQuest()
+        if not IsNumber(id, 1) then return end
+        local onQuest = C_QuestLog.IsOnQuest(id)
+        if not Readable(onQuest) or onQuest ~= true then return end
+        bags = ScanBags() or bags
+        local all, names = OwnedItems()
+        MatchQuestItems(all, names)
+        local title = C_QuestLog.GetTitleForQuestID and Plain(C_QuestLog.GetTitleForQuestID(id))
+        local record = { title = title or ("Quest " .. id), items = {} }
+        for itemID, item in pairs(all) do
+            local quest = item.quests[id]
+            if quest then
+                record.title = quest.title
+                record.items[itemID] = true
+            end
+        end
+        local native = C_QuestLog.GetAbandonQuestItems and C_QuestLog.GetAbandonQuestItems()
+        if IsTable(native) then
+            for _, itemID in ipairs(native) do
+                if IsNumber(itemID, 1) and all[itemID] then record.items[itemID] = true end
+            end
+        end
+        if next(record.items) then abandonSelection = { id = id, record = record } end
+    end)
+
+    hooksecurefunc(C_QuestLog, "AbandonQuest", function()
+        local selection = abandonSelection
+        abandonSelection = nil
+        if not selection then return end
+        local id, record = selection.id, selection.record
+        pendingAbandons[id] = record
+        Queue(true, bankOpen)
+        -- The server may remove the quest after the hook runs. Let the removal
+        -- event finish the capture, but don't keep a blocked request forever.
+        C_Timer.After(10, function()
+            if pendingAbandons[id] == record then pendingAbandons[id] = nil end
+        end)
+    end)
+end
+
+local function ForgetAbandon(id)
+    if not IsNumber(id, 1) then return end
+    saved.abandoned[id], pendingAbandons[id] = nil, nil
+    if abandonSelection and abandonSelection.id == id then abandonSelection = nil end
+end
+
+function QuestItems.Get()
+    return result
+end
+
+function QuestItems.Init(storage, onChanged)
+    saved, changed = storage, onChanged
+    if not IsTable(saved.knownQuests) then saved.knownQuests = {} end
+    if not IsTable(saved.abandoned) then saved.abandoned = {} end
+    ObserveAbandons()
+    -- Register here so events cannot fire before the per-character data is ready.
+    local frame = CreateFrame("Frame")
+    for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED", "BANKFRAME_OPENED",
+        "BANKFRAME_CLOSED", "BANK_TABS_CHANGED", "PLAYERBANKSLOTS_CHANGED", "PLAYERBANKBAGSLOTS_CHANGED",
+        "QUEST_LOG_UPDATE", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED", "QUEST_DATA_LOAD_RESULT",
+        "GET_ITEM_INFO_RECEIVED", "ADDON_LOADED" }) do
+        pcall(frame.RegisterEvent, frame, event)
+    end
+    frame:SetScript("OnEvent", function(_, event, arg)
+        if event == "BANKFRAME_OPENED" then
+            bankOpen = true
+            Queue(true, true)
+            -- Some Forever clients supply the bank tab data after the open event.
+            C_Timer.After(0.4, function() if bankOpen then Queue(true, true) end end)
+        elseif event == "BANKFRAME_CLOSED" then
+            bankOpen, bankLive = false, false
+            Queue(true, false)
+        elseif event == "BAG_UPDATE_DELAYED" or event == "PLAYER_ENTERING_WORLD" then
+            Queue(true, bankOpen)
+        elseif event == "BANK_TABS_CHANGED" or event == "PLAYERBANKSLOTS_CHANGED"
+            or event == "PLAYERBANKBAGSLOTS_CHANGED" then
+            if bankOpen then Queue(false, true) end
+        elseif event == "QUEST_ACCEPTED" then
+            if IsNumber(arg, 1) then saved.knownQuests[arg] = true end
+            ForgetAbandon(arg)
+            Queue(false, false)
+        elseif event == "QUEST_REMOVED" or event == "QUEST_TURNED_IN" then
+            if IsNumber(arg, 1) then saved.knownQuests[arg] = nil end
+            if event == "QUEST_TURNED_IN" then ForgetAbandon(arg) end
+            Queue(false, false)
+        elseif event == "GET_ITEM_INFO_RECEIVED" then
+            if IsNumber(arg, 1) and waitingNames[arg] then Queue(false, false) end
+        elseif event ~= "ADDON_LOADED" or arg == "QuestieDB" then
+            Queue(false, false)
+        end
+    end)
+    Queue(true, false)
+end

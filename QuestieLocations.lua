@@ -1,0 +1,857 @@
+local _, addon = ...
+local QuestLoomRouter = addon.Router
+local Locations = {}
+addon.QuestieLocations = Locations
+
+local provider, areaMaps, dungeons
+local startsByMap, priorSteps, observedGivers, successors = {}, {}, {}, {}
+local watchedPickupItems = {}
+local indexing, indexed
+local EMPTY = {}
+local START_FIELDS = { "startedBy", "nextQuestInChain", "preQuestSingle", "preQuestGroup" }
+local PLAYER_REQUIREMENTS = { "requiredLevel", "requiredMaxLevel", "requiredRaces", "requiredClasses", "questLevel" }
+local SPECIAL_REQUIREMENTS = { "requiredSkill", "requiredMinRep", "requiredMaxRep",
+    "requiredSpell", "requiredSpecialization", "requiredRanks", "parentQuest" }
+local CHAIN_REQUIREMENTS = { "preQuestSingle", "preQuestGroup", "exclusiveTo", "availableStartingWith",
+    "availableUntilCompleted", "disabledByQuest", "breadcrumbForQuestId" }
+local MAX_SUGGESTED_LEVEL_GAP = 4
+-- The library milestone records omit the number of books already handed in.
+local LIVE_OFFER_ONLY = { [78150] = true, [79536] = true, [82208] = true, [84394] = true }
+
+-- QuestieDB exposes these support tables as Lua text. Compile only the table
+-- format and run it without access to WoW or other addon globals.
+local function ReadSupportTable(source)
+    if type(source) ~= "string" or not source:match("^%s*return%s*{") or not (loadstring and setfenv) then return end
+    local chunk = loadstring(source, "QuestLoom QuestieDB support table")
+    if not chunk or not pcall(setfenv, chunk, {}) then return end
+    local ok, value = pcall(chunk)
+    if ok and type(value) == "table" then return value end
+end
+
+local function LoadProvider()
+    if provider then return true end
+    local db = LibQuestieDB
+    if not (db and db.RequireContract and db.RequireContract(4) and db.flavor and db.flavor.name == "Forever") then
+        return false
+    end
+    local zones = db.Support.Get("ZoneDB")
+    local mapSource = zones and zones.private and zones.private.areaIdToUiMapId
+    local mapping = ReadSupportTable(mapSource)
+    if not mapping then return false end
+    -- The override table also maps old dungeon floors that Forever does not expose.
+    -- Use the native map mappings and skip locations that lack a real map.
+    provider, areaMaps, dungeons = db, mapping, zones.private.dungeons or EMPTY
+    return true
+end
+
+-- Keep the picker to five-player dungeons. The provider's wider dungeon
+-- table also contains raids, battlegrounds and maps from later expansions.
+Locations.DungeonGroups = {
+    { name = "Classic dungeons", entries = {
+        { "Blackfathom Deeps", {719,10020,10021} },
+        { "Blackrock Depths", {1584,1585} },
+        { "Blackrock Spire", {1583,17804,10003,10004,10005,10006,10007},
+            { "Lower Blackrock Spire", "Upper Blackrock Spire" } },
+        { "The Deadmines", {1581,10029}, { "Deadmines" } },
+        { "Dire Maul", {2557,2577,10022,10023,10024,10025,10026,10027},
+            { "Dire Maul East", "Dire Maul North", "Dire Maul West" } },
+        { "Gnomeregan", {721,133,10030,10031,10032} },
+        { "Maraudon", {2100,10000} },
+        { "Ragefire Chasm", {2437} },
+        { "Razorfen Downs", {722} },
+        { "Razorfen Kraul", {491,1717} },
+        { "Scarlet Monastery", {796,6109,6386,10008,10009,10010},
+            { "Scarlet Monastery Graveyard", "Scarlet Monastery Library",
+                "Scarlet Monastery Armory", "Scarlet Monastery Cathedral" } },
+        { "Scholomance", {2057,10011,10012,10013} },
+        { "Shadowfang Keep", {209,10014,10015,10016,10017,10018,10019} },
+        { "The Stockade", {717}, { "The Stockades", "Stockade", "Stockades", "Stormwind Stockade" } },
+        { "Stratholme", {2017,10001} },
+        { "Sunken Temple", {1477,1417}, { "The Temple of Atal'Hakkar", "Temple of Atal'Hakkar" } },
+        { "Uldaman", {1337,1517,10033} },
+        { "Wailing Caverns", {718} },
+        { "Zul'Farrak", {1176,978} },
+    } },
+    { name = "Forever dungeons", entries = {
+        { "Alcaz Prison" },
+        { "Blackmaw Hold" },
+        { "City of Dalaran", {16544,16558,16559,16560,16562} },
+        { "The Drowned City", {16550}, { "Drowned City" } },
+        { "Excavation Site: Wetlands", {16732,16877,16878,16879,16880}, { "Excavation Site" } },
+        { "Hall of Thanes", {16919}, { "The Hall of Thanes" } },
+        { "Krol'dok Stronghold", {17780} },
+        { "Ruins of Lordaeron", {16611,16612,16614,16615,16617}, { "The Ruins of Lordaeron" } },
+        { "Shaper's Terrace", {16985}, { "The Shaper's Terrace" } },
+    } },
+}
+
+local function Readable(value)
+    return not issecretvalue or not issecretvalue(value)
+end
+
+local function NameKey(name)
+    if not Readable(name) or type(name) ~= "string" then return end
+    name = name:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    return name:lower():gsub("^the%s+", ""):gsub("’", ""):gsub("[%s%p]", "")
+end
+
+local dungeonNames, dungeonLabels, dungeonAreas = {}, {}, {}
+for _, group in ipairs(Locations.DungeonGroups) do
+    for _, row in ipairs(group.entries) do
+        local key = NameKey(row[1])
+        row.key, dungeonLabels[key], dungeonNames[key] = key, row[1], key
+        for _, alias in ipairs(row[3] or EMPTY) do dungeonNames[NameKey(alias)] = key end
+        for _, area in ipairs(row[2] or EMPTY) do dungeonAreas[area] = key end
+    end
+end
+
+function Locations.DungeonLabel(key)
+    if type(key) ~= "string" then return end
+    return dungeonLabels[key] or key:match("^instance:(.+)$")
+end
+
+function Locations.CurrentDungeon()
+    if not GetInstanceInfo then return end
+    local name, kind = GetInstanceInfo()
+    if Readable(kind) and kind == "party" and Readable(name) and type(name) == "string" and name ~= "" then
+        return dungeonNames[NameKey(name)] or "instance:" .. name
+    end
+end
+
+local function NameMatchesDungeon(name, key)
+    local normalized = NameKey(name)
+    if not normalized then return false end
+    return dungeonNames[normalized] == key
+        or (key:match("^instance:") and normalized == NameKey(Locations.DungeonLabel(key)))
+end
+
+local function MapMatchesDungeon(mapID, key)
+    if not (C_Map and C_Map.GetMapInfo) then return false end
+    for _ = 1, 4 do
+        if not Readable(mapID) or type(mapID) ~= "number" or mapID <= 0 then break end
+        local ok, info = pcall(C_Map.GetMapInfo, mapID)
+        if not ok or not Readable(info) or type(info) ~= "table" then break end
+        if NameMatchesDungeon(info.name, key) then return true end
+        if not Readable(info.parentMapID) or info.parentMapID == mapID then break end
+        mapID = info.parentMapID
+    end
+    return false
+end
+
+function Locations.MatchesDungeon(key, id, header, mapHint)
+    if not key then return true end
+    if LoadProvider() then
+        local category = provider.Quest.zoneOrSort(id)
+        local known = dungeonAreas[category]
+        if known and dungeonLabels[key] then return known == key end
+    end
+    if NameMatchesDungeon(header, key) or MapMatchesDungeon(mapHint, key) then return true end
+    local questLog = C_QuestLog
+    if questLog and questLog.GetQuestUiMapID then
+        local ok, mapID = pcall(questLog.GetQuestUiMapID, id)
+        if ok and MapMatchesDungeon(mapID, key) then return true end
+    end
+    if questLog and questLog.GetNextWaypoint then
+        local ok, first = pcall(questLog.GetNextWaypoint, id)
+        if ok and Readable(first) then
+            local mapID = type(first) == "table" and (first.uiMapID or first.mapID) or first
+            if MapMatchesDungeon(mapID, key) then return true end
+        end
+    end
+    return false
+end
+
+local function EntityLocations(entities, supportCache, filterMap)
+    local points = {}
+    for kind = 1, 2 do
+        local entity = kind == 1 and provider.Npc or provider.Object
+        for _, id in ipairs(entities and entities[kind] or EMPTY) do
+            local key = kind .. ":" .. id
+            local locations = supportCache and supportCache[key]
+            if not locations then
+                locations = {}
+                local spawns = entity.spawns(id)
+                local faction = kind == 1 and entity.friendlyToFaction(id)
+                for areaID, spawnsInArea in pairs(spawns or EMPTY) do
+                    local mapID = areaMaps[areaID]
+                    if mapID and mapID > 0 and (not filterMap or mapID == filterMap) then
+                        for _, spawn in ipairs(spawnsInArea) do
+                            local x, y, phase = spawn[1], spawn[2], spawn[3]
+                            if (not phase or phase == 0) and x >= 0 and x <= 100 and y >= 0 and y <= 100
+                                and (x ~= 0 or y ~= 0) then
+                                locations[#locations + 1] = { mapID = mapID, x = x / 100, y = y / 100,
+                                    giver = key, faction = faction, npcID = kind == 1 and id or nil }
+                            end
+                        end
+                    end
+                end
+                if supportCache then supportCache[key] = locations end
+            end
+            for _, point in ipairs(locations) do points[#points + 1] = point end
+        end
+    end
+    return points
+end
+
+local function GiverMatchesFaction(point, faction)
+    return not point.faction or point.faction == "AH"
+        or (faction == "Alliance" and point.faction == "A") or (faction == "Horde" and point.faction == "H")
+end
+
+function Locations.FindTurnIn(questID, start, makePosition)
+    if not LoadProvider() then return end
+    local faction = UnitFactionGroup("player")
+    local best, bestDistance
+    for _, point in ipairs(EntityLocations(provider.Quest.finishedBy(questID))) do
+        if GiverMatchesFaction(point, faction) and C_Map.GetMapInfo(point.mapID) then
+            local position = makePosition(point.mapID, point.x, point.y)
+            local distance = QuestLoomRouter.Distance(start, position)
+            if not bestDistance or distance < bestDistance then best, bestDistance = point, distance end
+        end
+    end
+    return best
+end
+
+local function BuildPickupIndex(onReady)
+    indexing = true
+    local ids, giverCache = provider.Quest.GetAllIds(), {}
+    local cursor = 1
+    local function RecordSuccessor(from, to)
+        if from and from > 0 and to and to > 0 then
+            local entries = successors[from] or {}
+            entries[to], successors[from] = true, entries
+        end
+    end
+    local function Batch()
+        local last = math.min(cursor + 149, #ids)
+        for i = cursor, last do
+            local id = ids[i]
+            local row = provider.Quest.GetAll(id, START_FIELDS)
+            if row then
+                local givers, followUp = row[1], row[2]
+                if followUp and followUp > 0 then
+                    local previous = priorSteps[followUp] or {}
+                    previous[#previous + 1] = id
+                    priorSteps[followUp] = previous
+                    RecordSuccessor(id, followUp)
+                end
+                for _, pre in ipairs(row[3] or EMPTY) do RecordSuccessor(pre, id) end
+                for _, pre in ipairs(row[4] or EMPTY) do RecordSuccessor(pre, id) end
+                local hasObjectStarter = givers and givers[2] and #givers[2] > 0
+                local handInNPCs, handInItem
+                if hasObjectStarter and givers[1] and #givers[1] > 0 then
+                    local objectives = provider.Quest.objectives(id)
+                    local items = objectives and objectives[3]
+                    if items and #items == 1 and not (objectives[1] or objectives[2] or objectives[4]
+                        or objectives[5] or objectives[6]) then
+                        local finishers = provider.Quest.finishedBy(id)
+                        handInNPCs = {}
+                        for _, npc in ipairs(finishers and finishers[1] or EMPTY) do handInNPCs[npc] = true end
+                        for _, npc in ipairs(givers[1]) do
+                            if handInNPCs[npc] then handInItem = items[1][1] break end
+                        end
+                    end
+                end
+                for _, point in ipairs(EntityLocations(givers, giverCache)) do
+                    local map = startsByMap[point.mapID] or {}
+                    local locations = map[id] or { points = {}, handInItem = handInItem, handInNPCs = handInNPCs }
+                    locations.points[#locations.points + 1] = point
+                    map[id], startsByMap[point.mapID] = locations, map
+                end
+            end
+        end
+        cursor = last + 1
+        if cursor <= #ids then
+            C_Timer.After(0.01, Batch)
+        else
+            indexing, indexed = false, true
+            onReady()
+        end
+    end
+    C_Timer.After(0, Batch)
+end
+
+-- Check single-bit membership without truncating Forever's high race bits to 32 bits.
+local function HasBit(mask, flag)
+    return mask and flag and flag > 0 and math.floor(mask / flag) % 2 == 1
+end
+
+local function MatchesPlayer(required, flag)
+    return not required or required <= 0 or HasBit(required, flag)
+end
+
+local function TurnedIn(id)
+    return id and id ~= 0 and C_QuestLog.IsQuestFlaggedCompleted(math.abs(id))
+end
+
+-- Positive edges run from a step to the quest it unlocks. Negative IDs are
+-- sometimes used for "while active" gates. Exclusions and expiry are not edges.
+local REVIEW_FIELDS = { "name", "zoneOrSort", "requiredClasses", "requiredRaces",
+    "preQuestSingle", "preQuestGroup", "nextQuestInChain", "childQuests",
+    "parentQuest", "availableStartingWith", "breadcrumbForQuestId", "questFlags", "breadcrumbs" }
+local CLASS_SORT = {
+    [-81] = "WARRIOR", [-141] = "PALADIN", [-261] = "HUNTER", [-162] = "ROGUE",
+    [-262] = "PRIEST", [-82] = "SHAMAN", [-161] = "MAGE", [-61] = "WARLOCK",
+    [-263] = "DRUID", [-372] = "DEATH_KNIGHT", [-1004] = "MONK",
+}
+local reviewNodes, reviewEdges, reviewCallbacks
+
+local function AddUnlock(edges, from, to)
+    if type(from) ~= "number" or type(to) ~= "number" or from == 0 or to == 0 then return end
+    from, to = math.abs(from), math.abs(to)
+    if from == to then return end
+    local nextSteps = edges[from] or {}
+    nextSteps[to] = true
+    edges[from] = nextSteps
+end
+
+function Locations.PrepareQuestReview(onReady)
+    if not LoadProvider() then return "unavailable" end
+    if reviewNodes then return "ready" end
+    if reviewCallbacks then
+        reviewCallbacks[onReady] = true
+        return "loading"
+    end
+    reviewCallbacks = { [onReady] = true }
+    local nodes, edges, providerDungeonAreas = {}, {}, {}
+    for areaID, dungeon in pairs(dungeons) do
+        providerDungeonAreas[areaID] = true
+        for _, alias in ipairs(dungeon[2] or EMPTY) do providerDungeonAreas[alias] = true end
+    end
+    local ids = provider.Quest.GetAllIds()
+    local enum, cursor = provider.Enum, 1
+    local function Batch()
+        local last = math.min(cursor + 199, #ids)
+        for i = cursor, last do
+            local id = ids[i]
+            local row = provider.Quest.GetAll(id, REVIEW_FIELDS)
+            if row and row[1] then
+                local category, classMask = row[2], row[3]
+                nodes[id] = { name = row[1], classMask = classMask, raceMask = row[4],
+                    classSort = CLASS_SORT[category],
+                    classQuest = CLASS_SORT[category] ~= nil or (classMask and classMask > 0
+                        and classMask ~= enum.classKeys.ALL_CLASSES and classMask ~= 2047),
+                    dungeon = providerDungeonAreas[category] or HasBit(row[12], enum.questFlags.RAID) }
+                for _, pre in ipairs(row[5] or EMPTY) do AddUnlock(edges, pre, id) end
+                for _, pre in ipairs(row[6] or EMPTY) do AddUnlock(edges, pre, id) end
+                AddUnlock(edges, id, row[7])
+                for _, child in ipairs(row[8] or EMPTY) do AddUnlock(edges, id, child) end
+                AddUnlock(edges, row[9], id)
+                AddUnlock(edges, row[10], id)
+                AddUnlock(edges, id, row[11])
+                for _, pre in ipairs(row[13] or EMPTY) do AddUnlock(edges, pre, id) end
+            end
+        end
+        cursor = last + 1
+        if cursor <= #ids then
+            C_Timer.After(0.01, Batch)
+        else
+            local listeners = reviewCallbacks
+            reviewNodes, reviewEdges, reviewCallbacks = nodes, edges, nil
+            for callback in pairs(listeners) do callback() end
+        end
+    end
+    C_Timer.After(0, Batch)
+    return "loading"
+end
+
+-- Only a verified, standalone row is eligible. Other chains and links to
+-- unknown rows still warrant review, even when we can't name a protected goal.
+function Locations.QuestChainRisk(id)
+    local root = reviewNodes and reviewNodes[id]
+    if not root then return "unknown" end
+    local _, class = UnitClass("player")
+    local _, _, race = UnitRace("player")
+    local classFlag = provider.Enum.classKeys[class]
+    local raceFlag = provider.Enum.raceMaskById[race]
+    if not classFlag or not raceFlag then return "unknown" end
+
+    local queue, seen, hasLink = { id }, { [id] = true }, false
+    local index = 1
+    while queue[index] do
+        local at = queue[index]
+        index = index + 1
+        local node = reviewNodes[at]
+        local usable = node and MatchesPlayer(node.classMask, classFlag)
+            and MatchesPlayer(node.raceMask, raceFlag) and (not node.classSort or node.classSort == class)
+        if at == id or usable then
+            local kind = node.classQuest and "class" or node.dungeon and "dungeon"
+            local turnedIn = at ~= id and C_QuestLog.IsQuestFlaggedCompleted and TurnedIn(at)
+            if kind and (not issecretvalue or not issecretvalue(turnedIn)) and not turnedIn then
+                return kind, node.name, at
+            end
+            for nextID in pairs(reviewEdges[at] or EMPTY) do
+                if not seen[nextID] then
+                    seen[nextID] = true
+                    queue[#queue + 1] = nextID
+                    hasLink = true
+                end
+            end
+        end
+    end
+    return hasLink and "chain" or "standalone"
+end
+
+local function Started(id)
+    return id and id ~= 0 and (TurnedIn(id) or C_QuestLog.IsOnQuest(math.abs(id)))
+end
+
+local function HasCarriedItem(id)
+    local getCount = (C_Item and C_Item.GetItemCount) or GetItemCount
+    local count = getCount and getCount(id, false)
+    return (not issecretvalue or not issecretvalue(count)) and type(count) == "number" and count > 0
+end
+
+local function WatchItem(items, id)
+    local watch = items[id]
+    if not watch then
+        watch = { carried = HasCarriedItem(id), givers = {} }
+        items[id] = watch
+    end
+    return watch
+end
+
+function Locations.PickupInventoryChanged()
+    local changed = false
+    for id, watch in pairs(watchedPickupItems) do
+        local carried = HasCarriedItem(id)
+        if carried ~= watch.carried then
+            watch.carried, changed = carried, true
+            if carried then
+                for npc in pairs(watch.givers) do observedGivers["1:" .. npc] = nil end
+            end
+        end
+    end
+    return changed
+end
+
+local function CanSuggest(id, level, race, class, items, hasHandIn, afterTurnIn)
+    if LIVE_OFFER_ONLY[id] then return false end
+    local quest, enum = provider.Quest, provider.Enum
+    local profile = quest.GetAll(id, PLAYER_REQUIREMENTS)
+    if not profile or (profile[1] or 0) > level or ((profile[2] or 0) > 0 and level > profile[2])
+        or ((profile[5] or 0) > level + MAX_SUGGESTED_LEVEL_GAP and not hasHandIn)
+        or not MatchesPlayer(profile[3], race) or not MatchesPlayer(profile[4], class) then return false end
+
+    local flags = quest.questFlags(id)
+    if HasBit(quest.specialFlags(id), enum.specialFlags.REPEATABLE) or HasBit(flags, enum.questFlags.DAILY)
+        or HasBit(flags, enum.questFlags.WEEKLY) or HasBit(flags, enum.questFlags.MONTHLY) then return false end
+    -- QuestieDB describes special gates but does not evaluate their current player state.
+    local special = quest.GetAll(id, SPECIAL_REQUIREMENTS)
+    for i = 1, #SPECIAL_REQUIREMENTS do
+        local value = special[i]
+        if (type(value) == "table" and next(value)) or (type(value) == "number" and value ~= 0) then return false end
+    end
+    for _, itemID in ipairs(quest.requiredSourceItems(id) or EMPTY) do
+        if not WatchItem(items, itemID).carried then return false end
+    end
+
+    local chain = quest.GetAll(id, CHAIN_REQUIREMENTS)
+    local alternatives, group, exclusive, opensWith, endsWith, disabledBy, breadcrumb = unpack(chain, 1, 7)
+    if ((opensWith or 0) ~= 0 and not Started(opensWith)) or TurnedIn(endsWith)
+        or (afterTurnIn and endsWith == afterTurnIn)
+        or ((disabledBy or 0) ~= 0 and C_QuestLog.IsOnQuest(math.abs(disabledBy))) or Started(breadcrumb) then return false end
+    for _, other in ipairs(exclusive or EMPTY) do
+        if Started(other) then return false end
+    end
+    local function Meets(quests, all)
+        for _, required in ipairs(quests) do
+            local complete = required == afterTurnIn or TurnedIn(required)
+            if not all and complete then return true end
+            if all and not complete then return false end
+        end
+        return all
+    end
+    if alternatives and #alternatives > 0 then return Meets(alternatives, false) end
+    if group and #group > 0 then
+        return Meets(group, true)
+    elseif priorSteps[id] and not Meets(priorSteps[id], false) then
+        return false
+    end
+    return true
+end
+
+function Locations.GiverKey(guid)
+    local kind, id = guid:match("^([^-]+)%-[^-]+%-[^-]+%-[^-]+%-[^-]+%-(%d+)%-")
+    if kind == "Creature" or kind == "Vehicle" then return "1:" .. id end
+    if kind == "GameObject" then return "2:" .. id end
+end
+
+-- The ordinary zone map and Questie spawn coordinates are 2D. Only add
+-- indoor directions where the giver and building are known.
+local pickupNotes = {
+    ["1:1500"] = { name = "Coleman Farthing", site = "gallows-end", hint = "Inside Gallows' End Tavern" },
+    ["1:1521"] = { name = "Gretchen Dedmar", site = "gallows-end", floor = 2, hint = "Upstairs in Gallows' End Tavern" },
+    ["1:2129"] = { name = "Dark Cleric Beryl", site = "gallows-end", floor = 2, hint = "Upstairs in Gallows' End Tavern" },
+}
+
+function Locations.DescribeGiverFloor(stop, key)
+    local note = stop.mapID == 1420 and pickupNotes[key]
+    if note and note.floor then
+        stop.floorSite, stop.floorNumber, stop.floorHint = note.site, note.floor, note.hint
+    end
+end
+
+function Locations.KnownTurnInGiver(questID, mapID)
+    if mapID ~= 1420 then return end
+    if questID == 5650 or questID == 5651 then return "1:2129" end
+    if questID == 375 then return "1:1521" end
+end
+
+function Locations.DescribePickup(stop, key)
+    stop.pickupGiver = key
+    local note = stop.mapID == 1420 and pickupNotes[key]
+    if note then
+        stop.pickupGiverName, stop.pickupSite, stop.pickupHint = note.name, note.site, note.hint
+    end
+    Locations.DescribeGiverFloor(stop, key)
+    if not stop.pickupGiverName and key and key:sub(1, 2) == "1:" and LoadProvider() then
+        stop.pickupGiverName = provider.Npc.name(tonumber(key:sub(3)))
+    end
+end
+
+function Locations.ObserveGiver(guid, expiresAt)
+    if not LoadProvider() then return false end
+    local key = Locations.GiverKey(guid)
+    if not key then return false end
+    observedGivers[key] = expiresAt
+    return true
+end
+
+function Locations.ResetObservedGivers()
+    observedGivers = {}
+end
+
+function Locations.GetPickups(start, canInclude, onReady)
+    watchedPickupItems = {}
+    if not LoadProvider() then return EMPTY end
+    local map = C_Map.GetMapInfo(start.mapID)
+    if not map or map.mapType ~= Enum.UIMapType.Zone then return EMPTY end
+    if not indexed then
+        if not indexing then BuildPickupIndex(onReady) end
+        return EMPTY
+    end
+
+    local _, _, raceID = UnitRace("player")
+    local _, classFile = UnitClass("player")
+    local level, faction, now = UnitLevel("player"), UnitFactionGroup("player"), GetTime()
+    if (issecretvalue and issecretvalue(level)) or type(level) ~= "number" or level < 1 then return EMPTY end
+    local race = provider.Enum.raceMaskById[raceID]
+    local class = provider.Enum.classKeys[classFile]
+    local picks = {}
+    for id, location in pairs(startsByMap[start.mapID] or EMPTY) do
+        local category = provider.Quest.zoneOrSort(id)
+        if category and category > 0 and canInclude(id) then
+            local handIn = location.handInItem and WatchItem(watchedPickupItems, location.handInItem)
+            if handIn then
+                for npc in pairs(location.handInNPCs) do handIn.givers[npc] = true end
+            end
+            if CanSuggest(id, level, race, class, watchedPickupItems, handIn and handIn.carried) then
+                local nearest, bestDistance
+                for _, point in ipairs(location.points) do
+                    local hasAccess = true
+                    if handIn and point.npcID then
+                        hasAccess = handIn.carried or not location.handInNPCs[point.npcID]
+                    elseif handIn then
+                        hasAccess = not handIn.carried
+                    end
+                    if hasAccess and (observedGivers[point.giver] or 0) <= now
+                        and GiverMatchesFaction(point, faction) then
+                        local dx, dy = start.x - point.x, start.y - point.y
+                        local distance = dx * dx + dy * dy
+                        if not bestDistance or distance < bestDistance then nearest, bestDistance = point, distance end
+                    end
+                end
+                if nearest then
+                    picks[#picks + 1] = { id = id, point = nearest, title = provider.Quest.name(id),
+                        isDungeonQuest = dungeons[category] ~= nil }
+                end
+            end
+        end
+    end
+    return picks
+end
+
+-- Only price known delivery/talk quests. Unaccepted kill/drop counts aren't
+-- reliable, and a DB link isn't a confirmed live offer.
+function Locations.QuickHubPickups(ready, pickups, makePosition, canInclude, onReady)
+    if not LoadProvider() then return EMPTY end
+    if not indexed and not indexing then BuildPickupIndex(onReady) end
+    local router, quest = QuestLoomRouter, provider.Quest
+    local results, seen = {}, {}
+    local function Local(a, b, yards)
+        return a and b and a.mapID == b.mapID and a.continentID and a.continentID == b.continentID
+            and a.worldX and a.worldY and b.worldX and b.worldY and router.Distance(a, b) <= yards
+    end
+    local function Add(anchor, id, at, unlock, confirmed)
+        if seen[id] or not canInclude(id) or not Local(anchor, at, 125) then return end
+        local category, objectives = quest.zoneOrSort(id), quest.objectives(id)
+        if not category or category <= 0 or dungeons[category] or type(objectives) ~= "table"
+            or next(objectives) ~= nil then return end
+        local giver = Locations.FindTurnIn(id, at, makePosition)
+        local finish = giver and makePosition(giver.mapID, giver.x, giver.y)
+        if not Local(at, finish, 455) then return end
+        local xp = router.RewardXP(id)
+        if not xp or xp <= 0 then return end
+        seen[id] = true
+        results[#results + 1] = { anchor = anchor, start = at, finish = finish,
+            title = quest.name(id), xp = xp, unlock = unlock, confirmed = confirmed }
+    end
+    for _, pickup in ipairs(pickups) do
+        if pickup.kind == "pickup" then
+            for _, anchor in ipairs(ready) do Add(anchor, pickup.questID, pickup, false, true) end
+        end
+    end
+    if not indexed then return results end
+    local _, _, raceID = UnitRace("player")
+    local _, classFile = UnitClass("player")
+    local level, faction = UnitLevel("player"), UnitFactionGroup("player")
+    if not Readable(level) or type(level) ~= "number" or level < 1 then return results end
+    local race, class = provider.Enum.raceMaskById[raceID], provider.Enum.classKeys[classFile]
+    for _, anchor in ipairs(ready) do
+        for id in pairs(successors[anchor.questID] or EMPTY) do
+            local entries = startsByMap[anchor.mapID] and startsByMap[anchor.mapID][id]
+            if entries and not seen[id] and canInclude(id)
+                and not CanSuggest(id, level, race, class, watchedPickupItems, false)
+                and CanSuggest(id, level, race, class, watchedPickupItems, false, anchor.questID) then
+                for _, point in ipairs(entries.points) do
+                    if point.npcID and GiverMatchesFaction(point, faction) then
+                        Add(anchor, id, makePosition(point.mapID, point.x, point.y), true, false)
+                    end
+                end
+            end
+        end
+    end
+    return results
+end
+
+local objectiveTypes = { "monster", "object", "item" }
+
+local function ObjectiveStatus(native, kind, group, onlyGroup)
+    local matchingRows, matchingNames = 0, 0
+    local typePending, namePending = false, false
+    local name = group.name and group.name:lower()
+    local description = group.text and group.text ~= "" and group.text:lower()
+    local matchingIndex, namedIndex
+    for index, row in ipairs(native) do
+        local kindValue, text, finished = row.type, row.text, row.finished
+        if not issecretvalue or not (issecretvalue(kindValue) or issecretvalue(text) or issecretvalue(finished)) then
+            if kindValue == kind or (kind == "monster" and kindValue == "killcredit") then
+                matchingRows = matchingRows + 1
+                matchingIndex = index
+                typePending = typePending or finished == false
+                text = type(text) == "string" and text:lower()
+                if text and ((name and text:find(name, 1, true)) or (description and text:find(description, 1, true))) then
+                    matchingNames = matchingNames + 1
+                    namedIndex = index
+                    namePending = namePending or finished == false
+                end
+            end
+        end
+    end
+    if matchingNames > 0 then return namePending, matchingNames == 1 and namePending, namedIndex end
+    return matchingRows == 0 or typePending, onlyGroup and matchingRows == 1 and typePending, matchingIndex
+end
+
+local function ObjectiveGroups(objectives)
+    local groups = { {}, {}, {} }
+    local sharedRoots = {}
+    for _, credit in ipairs(objectives[5] or EMPTY) do
+        local mobs, root, description = credit[1], credit[2], credit[3]
+        if mobs and #mobs > 0 then
+            if root then sharedRoots[root] = true end
+            local name = root and provider.Npc.name(root) or provider.Npc.name(mobs[1])
+            groups[1][#groups[1] + 1] = { name = name, text = description, sources = { mobs }, sharedCredit = true }
+        end
+    end
+    for kind = 1, 3 do
+        local entity = kind == 1 and provider.Npc or kind == 2 and provider.Object or provider.Item
+        for _, objective in ipairs(objectives[kind] or EMPTY) do
+            local id = objective[1]
+            if kind ~= 1 or not sharedRoots[id] then
+                local sources = kind == 3 and { entity.npcDrops(id), entity.objectDrops(id) } or { [kind] = { id } }
+                local group = { id = id, name = entity.name(id), text = objective[2], sources = sources }
+                groups[kind][#groups[kind] + 1] = group
+            end
+        end
+    end
+    return groups
+end
+
+local pickupTargetCache = {}
+local function PickupTargets(id, unfinished)
+    if not unfinished and pickupTargetCache[id] then return pickupTargetCache[id] end
+    local targets = {}
+    local objectives = provider.Quest.objectives(id)
+    if objectives then
+        local native = unfinished and C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
+        if not Readable(native) or type(native) ~= "table" then native = nil end
+        for kind, groups in ipairs(ObjectiveGroups(objectives)) do
+            for _, group in ipairs(groups) do
+                if not native or ObjectiveStatus(native, objectiveTypes[kind], group, #groups == 1) then
+                    for sourceKind = 1, 2 do
+                        for _, source in ipairs(group.sources[sourceKind] or EMPTY) do
+                            targets[(sourceKind == 1 and "npc:" or "object:") .. source] = true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if not unfinished then pickupTargetCache[id] = targets end
+    return targets
+end
+
+function Locations.PickupTargetMatcher(route)
+    if #route == 0 or not LoadProvider() then return end
+    local targets = {}
+    for index = 1, math.min(3, #route) do
+        local stop = route[index]
+        if stop.kind == "objective" then
+            for _, id in ipairs(stop.questIDs) do
+                for target in pairs(PickupTargets(id, true)) do targets[target] = true end
+            end
+        end
+    end
+    if not next(targets) then return end
+    return function(stop, count)
+        for index = 1, count do
+            for target in pairs(PickupTargets(stop.questIDs[index])) do
+                if targets[target] then return true end
+            end
+        end
+    end
+end
+
+local function MobInfo(npcID, cache)
+    if not npcID then return end
+    if cache[npcID] ~= nil then return cache[npcID] end
+    local npc = provider.Npc
+    local minimum, maximum = npc.minLevel(npcID), npc.maxLevel(npcID)
+    minimum = type(minimum) == "number" and minimum > 0 and minimum or nil
+    maximum = type(maximum) == "number" and maximum > 0 and maximum or nil
+    local name = npc.name(npcID)
+    local mob
+    if name and (minimum or maximum) then
+        minimum, maximum = minimum or maximum, maximum or minimum
+        minimum, maximum = math.min(minimum, maximum), math.max(minimum, maximum)
+        local levels = minimum < maximum and minimum .. "–" .. maximum or tostring(maximum)
+        mob = { minLevel = minimum, maxLevel = maximum, label = name .. " (Lv " .. levels .. ")",
+            rank = npc.rank and npc.rank(npcID) }
+    end
+    cache[npcID] = mob or false
+    return mob
+end
+
+local dropRates
+local function DropChance(item, npc)
+    if not dropRates then
+        local source = provider.Support.Get("QuestieClassicItemDrops")
+        dropRates = ReadSupportTable(source and source.wowheadData) or EMPTY
+    end
+    local corrections = provider.Support.Get("QuestieItemDropCorrections")
+    local forever = corrections and corrections.Forever and corrections.Forever[item]
+    local era = corrections and corrections.Era and corrections.Era[item]
+    local rate = (forever and forever[npc]) or (era and era[npc])
+    local keys = provider.Enum.dropCorrectionKeys
+    if not rate or (keys and rate == keys.WOWHEAD) then
+        rate = dropRates[item] and dropRates[item][npc]
+    end
+    if type(rate) == "number" and rate >= 0 then return math.min(1, rate / 100) end
+end
+
+function Locations.GetObjectives(questID, mapID, wantSpawns)
+    if not LoadProvider() then return EMPTY end
+    local objectives = provider.Quest.objectives(questID)
+    if not objectives then return EMPTY end
+    local native = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(questID) or EMPTY
+    if (issecretvalue and issecretvalue(native)) or type(native) ~= "table" then native = EMPTY end
+
+    local points, cache, mobs = {}, {}, {}
+    local faction = wantSpawns and UnitFactionGroup("player")
+    if issecretvalue and issecretvalue(faction) then faction = nil end
+    local groups = ObjectiveGroups(objectives)
+    for kind, nativeType in ipairs(objectiveTypes) do
+        for _, group in ipairs(groups[kind]) do
+            local visible, routeEligible, row = ObjectiveStatus(native, nativeType, group, #groups[kind] == 1)
+            if group.name and visible then
+                local objects = group.sources[2]
+                routeEligible = routeEligible and (not objects or #objects == 0)
+                local amount
+                if wantSpawns and routeEligible and not group.sharedCredit and (kind == 1 or kind == 3) then
+                    local have, needed = QuestLoomRouter.ObjectiveProgress(native[row])
+                    if have and needed and needed > have then amount = needed - have end
+                end
+                local occupied = {}
+                for _, point in ipairs(EntityLocations(group.sources, cache, mapID)) do
+                    local cell = (point.npcID or 0) .. ":" .. (math.floor(point.x * 350) * 351 + math.floor(point.y * 350))
+                    if not occupied[cell] then
+                        occupied[cell] = true
+                        local mob = MobInfo(point.npcID, mobs)
+                        local spawn
+                        -- The DB also marks attackable neutral mobs (such as
+                        -- zhevras) as AH. Only exclude known single-faction allies.
+                        local allied = point.faction and point.faction ~= "AH" and GiverMatchesFaction(point, faction)
+                        if amount and mob and (mob.rank == nil or mob.rank == 0) and not allied then
+                            local chance = kind == 3 and DropChance(group.id, point.npcID) or kind == 1 and 1
+                            spawn = { npcID = point.npcID, index = row, amount = amount,
+                                label = mob.label, level = math.floor((mob.minLevel + mob.maxLevel) / 2 + 0.5),
+                                credit = chance or 0.25, item = kind == 3, assumed = not chance }
+                        end
+                        points[#points + 1] = { mapID = mapID, x = point.x, y = point.y, name = group.name,
+                            mob = mob, routeEligible = routeEligible, spawn = spawn }
+                    end
+                end
+            end
+        end
+    end
+    return points
+end
+
+function Locations.SpawnPlan(points, start, native, turnIn, makePosition, reward)
+    local level = UnitLevel and UnitLevel("player")
+    if (issecretvalue and issecretvalue(level)) or type(level) ~= "number" then return end
+    local partySize = IsInGroup and IsInGroup() and GetNumGroupMembers and GetNumGroupMembers() or 1
+    if (issecretvalue and issecretvalue(partySize)) or type(partySize) ~= "number" or partySize < 1 then partySize = 1 end
+    local atMax = IsPlayerAtEffectiveMaxLevel and IsPlayerAtEffectiveMaxLevel()
+    if issecretvalue and issecretvalue(atMax) then atMax = false end
+    local xpMax = UnitXPMax and UnitXPMax("player")
+    if (not issecretvalue or not issecretvalue(xpMax)) and xpMax == 0 then atMax = true end
+    local raw = {}
+    for _, point in ipairs(points) do
+        local spawn = point.spawn
+        if spawn then
+            spawn.at = makePosition(point.mapID, point.x, point.y)
+            raw[#raw + 1] = spawn
+        end
+    end
+    return QuestLoomRouter.PlanSpawnSweep(raw, start, native, level, partySize, atMax, turnIn, reward)
+end
+
+function Locations.PreferredMob(points, start, nativePosition, makePosition)
+    local router = QuestLoomRouter
+    if nativePosition and nativePosition.mapID ~= start.mapID then return end
+    local nearest = math.huge
+    local candidates = {}
+    for _, point in ipairs(points) do
+        if point.routeEligible and point.mob then
+            local position = point.position or makePosition(point.mapID, point.x, point.y)
+            local distance = router.Distance(start, position)
+            candidates[#candidates + 1] = { point = point, distance = distance }
+            nearest = math.min(nearest, distance)
+        end
+    end
+    local maxDistance = nearest + 140
+    if nativePosition then maxDistance = math.min(maxDistance, router.Distance(start, nativePosition) + 140) end
+    local best
+    for _, candidate in ipairs(candidates) do
+        local mob = candidate.point.mob
+        local bestMob = best and best.point.mob
+        if candidate.distance <= maxDistance and (not bestMob or mob.maxLevel < bestMob.maxLevel
+            or (mob.maxLevel == bestMob.maxLevel and mob.minLevel < bestMob.minLevel)
+            or (mob.maxLevel == bestMob.maxLevel and mob.minLevel == bestMob.minLevel and candidate.distance < best.distance)) then
+            best = candidate
+        end
+    end
+    return best and best.point
+end

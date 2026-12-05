@@ -1,0 +1,223 @@
+-- Synthetic bank data and quest events. No local SavedVariables are loaded.
+local addon = {}
+assert(loadfile("QuestItems.lua"))("QuestLoom", addon)
+local ids = {hide=6443, book=209843, use=19433, normal=12334}
+local bagSlots = {[0]=16,[1]=6,[6]=48,[7]=8,[8]=0}
+local bags = {
+    [0] = {[4]={ids.hide,4}},
+    [1] = {[2]={ids.hide,6}},
+    [6] = {[25]={ids.hide,5},[10]={ids.book,1},[9]={ids.normal,2}},
+    [7] = {[8]={ids.hide,9},[3]={ids.use,1}},
+}
+local labels = {[ids.hide]="Deviate Hide",[ids.book]="Nar'thalas Almanac",
+    [ids.use]="Scrying Orb",[ids.normal]="Unrelated item"}
+local unreadable
+Enum = {BagIndex={Backpack=0,ReagentBag=5,Keyring=-1},BankType={Character=0},ItemClass={Questitem=12}}
+C_Container = {
+    GetContainerNumSlots=function(bag) return bagSlots[bag] or 0 end,
+    GetContainerItemInfo=function(bag,slot)
+        local item = bags[bag] and bags[bag][slot]
+        if item and not (unreadable and bag == 6 and slot == 25) then
+            return {itemID=item[1],stackCount=item[2],
+                hyperlink="|cffaaffaa|Hitem:"..item[1].."|h["..labels[item[1]].."]|h|r"}
+        end
+    end,
+    GetContainerItemID=function(bag,slot)
+        local item = bags[bag] and bags[bag][slot]
+        return item and item[1]
+    end,
+    GetContainerItemQuestInfo=function(bag,slot)
+        local item = bags[bag] and bags[bag][slot]
+        if item and item[1] == ids.book then return {questID=78124,isQuestItem=true} end
+        return {isQuestItem=false}
+    end,
+}
+C_Item = {GetItemNameByID=function(id) return id~=ids.hide and labels[id] or nil end,
+    GetItemInfoInstant=function(id) return id,nil,nil,nil,nil,id==ids.use and 12 or 7 end}
+local bankViewable = false
+C_Bank = {
+    CanViewBank=function(kind) return bankViewable and kind==0 end,
+    FetchPurchasedBankTabIDs=function() return {6,7,8} end,
+    FetchNumPurchasedBankTabs=function() return 3 end,
+    BankBagTypeAndIDToInvSlot=function(_, index) return 60+index end,
+    ShouldUsePlayerBagsInBank=function() return true end,
+}
+function GetInventoryItemID(_, slot) assert(slot == 64, "bank bag inventory index"); return nil end
+local hideLog, hideComplete, hideOn, useOn = false, true, true, true
+local data = {
+    {questID=1486,title="Deviate Hides"},
+    {questID=999001,title="Use the Orb"},
+    {questID=999002,title="No fuzzy names"},
+}
+C_QuestLog = {
+    GetNumQuestLogEntries=function() return {numShownEntries=hideLog and 1 or #data} end,
+    GetInfo=function(index) return hideLog and {isHeader=true} or data[index] end,
+    IsOnQuest=function(id) return (hideOn and id==1486) or (useOn and id==999001) or id==999002 end,
+    IsComplete=function(id) return id==1486 and hideComplete end,
+    GetTitleForQuestID=function(id) for _, entry in ipairs(data) do if id==entry.questID then return entry.title end end end,
+    GetQuestObjectives=function(id)
+        if id==1486 then return {{type="item",text="10/20 Deviate Hide",numRequired=20,finished=true}} end
+        if id==999002 then return {{type="item",text="0/1 Unrelated item with a different name",numRequired=1}} end
+        return {}
+    end,
+}
+function GetQuestLogSpecialItemInfo(index)
+    if index==2 then return "|Hitem:"..ids.use.."|h[Scrying Orb]|h" end
+end
+
+local events, timers, timestamp = {}, {}, 1764520000
+C_Timer = {After=function(_,cb) timers[#timers+1]=cb end}
+function GetServerTime() return timestamp end
+function CreateFrame()
+    local frame = {RegisterEvent=function() end,
+        SetScript=function(self, _, handler) self.event = handler end}
+    events[#events+1] = frame
+    return frame
+end
+local function flush()
+    local i=1
+    while i <= #timers do local cb=timers[i]; i=i+1; cb() end
+    timers={}
+end
+local function fire(event, arg)
+    local f=events[#events]
+    f:event(event, arg)
+    flush()
+end
+local function find(state,id)
+    for _,item in ipairs(state.items) do if item.id==id then return item end end
+end
+local storage, state = {}
+addon.QuestItems.Init(storage,function(s) state=s end)
+flush()
+assert(state.bagsKnown and state.at==nil and #state.pickups==0)
+assert(find(state,ids.hide).name=="Deviate Hide", "extract a localized name from the hyperlink")
+bankViewable=true
+fire("BANKFRAME_OPENED")
+assert(state.bankLive and state.at==timestamp and #state.pickups==2)
+local hides=find(state,ids.hide)
+assert(hides.bank==14 and hides.bags==10 and hides.pickup==10)
+assert(hides.bagsSlots[1].bag=="Backpack" and hides.bagsSlots[1].slot==4 and hides.bagsSlots[2].bag=="Bag 1")
+assert(hides.bankSlots[1].bag=="Main bank" and hides.bankSlots[1].slot==25)
+assert(hides.bankSlots[2].bag=="Bank bag 1" and hides.bankSlots[2].slot==8)
+assert(state.byQuest[1486].items[1].count==10 and state.byQuest[999001].items[1].count==1)
+assert(find(state,ids.book).pickup==0, "unaccepted book quests must not cause warnings")
+assert(not find(state,ids.normal), "unrelated materials must not show")
+local last = storage.bank
+unreadable = true
+timestamp = timestamp + 1
+fire("PLAYERBANKSLOTS_CHANGED")
+assert(not state.bankLive and storage.bank==last and state.at<timestamp, "partial bank read must preserve last good scan")
+unreadable=false
+bags[0][4][2]=14
+bags[6][25]=nil
+bags[7][8][2]=4
+fire("BAG_UPDATE_DELAYED")
+assert(state.bankLive and find(state,ids.hide).bags==20 and find(state,ids.hide).bank==4)
+assert(find(state,ids.hide).pickup==0 and not state.bankQuests[1486] and state.byQuest[1486].items[1].item.bags==20)
+bags[0][4][2]=6
+fire("BAG_UPDATE_DELAYED")
+assert(find(state,ids.hide).pickup==4, "only warn for the quantity actually available")
+bankViewable=false
+fire("BANKFRAME_CLOSED")
+assert(not state.bankLive and find(state,ids.hide).pickup==4)
+hideLog=true
+fire("QUEST_LOG_UPDATE")
+assert(state.byQuest[1486].items[1].count==4, "seen active quest must survive collapsed log")
+local function newSession()
+    local fresh = {}
+    assert(loadfile("QuestItems.lua"))("QuestLoom",fresh)
+    fresh.QuestItems.Init(storage,function(s) state=s end)
+    flush()
+    return fresh
+end
+newSession()
+assert(state.at==timestamp and not state.bankLive and find(state,ids.hide).pickup==4)
+local previousProvider=LibQuestieDB
+LibQuestieDB=nil
+fire("QUEST_LOG_UPDATE")
+assert(state.byQuest[1486].items[1].count==4, "exact native objective should also work without QuestieDB")
+LibQuestieDB=previousProvider
+hideOn=false
+fire("QUEST_TURNED_IN",1486)
+assert(not state.byQuest[1486], "turned in quest must not create reminders")
+print("Verified QuestieDB and native matching, exact bag and bank slots, carried quantities, partial and stale scans, hidden quests, save/reload, and removal")
+local hooks, timeouts = {}, {}
+function hooksecurefunc(api, name, callback)
+    assert(api == C_QuestLog)
+    hooks[name] = callback
+end
+C_Timer.After = function(delay, callback)
+    local list = delay < 5 and timers or timeouts
+    list[#list + 1] = callback
+end
+local selectedID
+C_QuestLog.SetAbandonQuest = function() hooks.SetAbandonQuest() end
+C_QuestLog.GetAbandonQuest = function() return selectedID end
+C_QuestLog.GetAbandonQuestItems = function() return {ids.normal} end
+C_QuestLog.AbandonQuest = function()
+    hooks.AbandonQuest()
+    selectedID = nil -- the client may clear this before the post-hook on some builds
+end
+local previousObjective = C_QuestLog.GetQuestObjectives
+local previousOnQuest = C_QuestLog.IsOnQuest
+local alsoActive = true
+data[#data + 1] = {questID=999004,title="Other active hide quest"}
+C_QuestLog.IsOnQuest = function(id) return id==999004 and alsoActive or previousOnQuest(id) end
+C_QuestLog.GetQuestObjectives = function(id)
+    if id==999004 then return {{type="item",text="0/2 Deviate Hide",numRequired=2}} end
+    return previousObjective(id)
+end
+hideOn, hideLog, bankViewable = true, false, true
+newSession()
+fire("BANKFRAME_OPENED")
+assert(state.abandonedCount == 0)
+selectedID = 1486
+C_QuestLog.SetAbandonQuest()
+flush()
+assert(state.abandonedCount == 0 and not storage.abandoned[1486], "opening the abandon dialog is not an abandonment")
+hideOn, hideLog = false, true
+fire("QUEST_TURNED_IN",1486)
+fire("QUEST_REMOVED",1486)
+assert(state.abandonedCount == 0, "a turned-in quest must not count after a canceled abandon")
+hideOn, hideLog = true, false
+fire("QUEST_ACCEPTED",1486)
+selectedID = 1486
+C_QuestLog.SetAbandonQuest()
+C_QuestLog.AbandonQuest()
+flush()
+assert(state.abandonedCount==0, "the request does not prove the server accepted it")
+hideOn, hideLog = false, true
+bags[6][9] = nil -- removed by the game when quest is abandoned
+local f=events[#events]
+f:event("QUEST_REMOVED",1486)
+f:event("BAG_UPDATE_DELAYED")
+flush()
+assert(state.abandonedCount==1 and #state.abandoned==1)
+local group=state.abandoned[1]
+assert(group.title=="Deviate Hides" and #group.items==1)
+assert(group.items[1].item.id==ids.hide and group.items[1].item.bags==12 and group.items[1].item.bank==4)
+assert(group.items[1].alsoActive and group.items[1].count==0 and not state.bankQuests[1486])
+bankViewable=false
+fire("BANKFRAME_CLOSED")
+newSession()
+assert(state.abandonedCount==1 and state.abandoned[1].items[1].item.bank==4, "leftovers survive reload")
+hideOn, hideLog = true, false
+fire("QUEST_ACCEPTED",1486)
+assert(state.abandonedCount==0 and not storage.abandoned[1486], "re-accepting removes abandonment")
+selectedID=1486
+C_QuestLog.SetAbandonQuest()
+C_QuestLog.AbandonQuest()
+flush()
+hideOn, hideLog=false,true
+fire("QUEST_REMOVED",1486)
+assert(state.abandonedCount==1)
+bankViewable = true
+fire("BANKFRAME_OPENED")
+bags[0][4], bags[1][2], bags[7][8] = nil,nil,nil
+fire("BAG_UPDATE_DELAYED")
+assert(state.abandonedCount==0 and not storage.abandoned[1486], "gone items prune the record")
+bags[0][4]={ids.hide,1}
+fire("BAG_UPDATE_DELAYED")
+assert(state.abandonedCount==0, "newly looted copies must not reappear after the record is pruned")
+print("Verified explicit abandonment, canceled dialog and turn-in separation, retained bag and bank items, overlap, persistence, re-acceptance and pruning")

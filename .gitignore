@@ -1,0 +1,13 @@
+# Local game data and packaged builds
+WTF/
+SavedVariables/
+*.zip
+dist/
+__pycache__/
+.luacheckcache
+.env
+.env.*
+
+# Editor and OS files
+.DS_Store
+*.swp

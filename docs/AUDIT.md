@@ -1,0 +1,16 @@
+# Release audit
+
+This is a source and package audit of QuestLoom, not a review of the WoW client, WowUp, or the separate QuestieDB addon. The live checks in [Testing](TESTING.md) are distinct from the automated checks.
+
+## Security and privacy
+
+- No API tokens, private keys, password strings, user-specific file paths, fixed player names, or fixed player GUIDs were found in the reviewed release inputs. Public game IDs and coordinates are not tied to a character. Eligibility and party lookups use the currently logged-in player and current party.
+- QuestLoom contains no network client, updater, telemetry, addon-message sender, or chat-message sender. The addon manager handles downloads. Inventory snapshots, movement observations and settings remain in the player’s local per-character SavedVariables. See [Architecture](ARCHITECTURE.md#saved-data-and-privacy) for the fields and their purpose.
+- The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
+- QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
+
+## Maintainability
+
+Luacheck checks production Lua and fixtures. The router now lives on the private addon table, and lint found a dead waypoint helper and several shadowed locals that have been cleaned up. GitHub CI runs lint, the isolated Lua 5.1 suite, and package tests with a read-only checkout and no release secrets.
+
+`QuestLoom.lua` and `QuestTracker.lua` remain the largest modules. A useful next refactor would separate the map drawing adapter from the route event controller and split tracker panels by ownership. Keep such changes separate from routing behavior changes and use the existing tests to protect observable behavior. The frame fixtures exercise UI callbacks but cannot measure real client layout or taint.
