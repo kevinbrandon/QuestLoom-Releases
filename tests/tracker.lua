@@ -61,7 +61,12 @@ function widget:SetValue(value)
     self.sliderValue=value
     if self.scripts.OnValueChanged then self.scripts.OnValueChanged(self,value) end
 end
-function widget:SetText(value) self.text = value end
+function widget:SetText(value)
+    self.text = value
+    if self.kind == "EditBox" and self.scripts.OnTextChanged then self.scripts.OnTextChanged(self) end
+end
+function widget:GetText() return self.text or "" end
+function widget:ClearFocus() self.focused = false end
 function widget:SetNormalTexture(value) self.texture = value end
 function widget:SetScript(event, action) self.scripts[event] = action end
 function widget.HookScript() end
@@ -665,3 +670,59 @@ addon.Tracker.Init(saved,{})
 local restored=created[before+1]
 assert(restored.name=="QuestLoomTracker" and restored.background[1]==.25 and restored.background[4]==.65 and restored.accent.color[1]==.70)
 print("Verified theme presets, recall of custom settings, live per-role color updates, transparent default, opacity, cancellation, reset, and reload persistence")
+
+local function currentAppearance()
+    addon.Tracker.ShowAppearance()
+    for i = #created, 1, -1 do
+        if created[i].name == "QuestLoomAppearance" then return created[i] end
+    end
+end
+
+appearance = currentAppearance()
+appearance.themeName:SetText("  My Twilight  ")
+appearance.saveTheme.scripts.OnClick(appearance.saveTheme)
+assert(appearance.themeButton.text == "My Twilight  ▾" and saved.trackerSavedTheme == "my twilight")
+assert(saved.trackerSavedThemes["my twilight"].background.opacity == 65)
+assert(saved.trackerSavedThemes["my twilight"].palette.accent[1] == .70)
+assert(appearance.themeMessage.text:find("Saved for this character", 1, true))
+
+appearance.slider:SetValue(33)
+appearance.colorRows.accent.scripts.OnClick(appearance.colorRows.accent)
+rgb={.11,.22,.33}
+config.swatchFunc()
+assert(appearance.themeButton.text == "Custom  ▾")
+assert(saved.trackerSavedThemes["my twilight"].palette.accent[1] == .70)
+appearance.themeName:SetText("my TWILIGHT")
+appearance.themeName.scripts.OnEnterPressed(appearance.themeName)
+assert(saved.trackerSavedThemes["my twilight"].background.opacity == 65)
+assert(appearance.themeMessage.text:find("already saved", 1, true))
+appearance.themeName:SetText("Moonlit")
+appearance.themeName.scripts.OnEnterPressed(appearance.themeName)
+assert(saved.trackerSavedThemes.moonlit == nil)
+appearance.themeName:SetText("|cffffffffUnsafe")
+appearance.themeName.scripts.OnEnterPressed(appearance.themeName)
+assert(saved.trackerSavedTheme == "my twilight")
+appearance.themeName:SetText("Pale Dawn")
+appearance.themeName.scripts.OnEnterPressed(appearance.themeName)
+assert(saved.trackerSavedThemes["pale dawn"].background.opacity == 33)
+assert(saved.trackerSavedThemes["pale dawn"].palette.accent[1] == .11)
+themeMenu().children.Moonlit.click()
+assert(appearance.themeButton.text == "Moonlit  ▾")
+assert(themeMenu().children["My Twilight"] and context.children["Pale Dawn"])
+context.children["My Twilight"].click()
+assert(appearance.themeButton.text == "My Twilight  ▾" and restored.background[4] == .65)
+
+assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+addon.Tracker.Init(saved, {})
+appearance = currentAppearance()
+assert(appearance.themeButton.text == "My Twilight  ▾" and themeMenu().children["My Twilight"].selected())
+context.children["Remove saved theme"].children["My Twilight"].action()
+assert(not saved.trackerSavedThemes["my twilight"] and saved.trackerBackground.opacity == 65)
+assert(appearance.themeButton.text == "Custom  ▾" and themeMenu().children["Pale Dawn"])
+
+assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+local newCharacter = {}
+addon.Tracker.Init(newCharacter, {})
+appearance = currentAppearance()
+assert(not next(newCharacter.trackerSavedThemes) and not themeMenu().children["Pale Dawn"])
+print("Verified named theme save, load, edits, duplicate and reserved names, removal, reload, and character separation")

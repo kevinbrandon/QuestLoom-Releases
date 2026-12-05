@@ -45,7 +45,7 @@ flowchart LR
 
 | Per-character key | What is kept locally |
 | --- | --- |
-| `options`, `skipped` | Settings, tracker layout/theme, and skipped quest IDs. |
+| `options`, `skipped` | Settings, tracker layout, active colors and named local theme copies, and skipped quest IDs. |
 | `questGiverElevations`, `gatheringSpawns`, `terrainPaths` | Observed NPC height samples, gathering spots, and outdoor movement samples used for routing. |
 | `questInventory` | Last successful personal-bank snapshot (including item counts and slots), remembered quest IDs and observed abandonments. Current bag scan data is held in memory. |
 | `xpRun` | Last completed comparison between the route estimate and actual XP/time. |

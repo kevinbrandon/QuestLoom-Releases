@@ -22,6 +22,7 @@ For each release, record the client build, QuestieDB state, and observed results
 | Route and maps | Accept a quest, collect an objective, and turn in. Compare the numbered stop between tracker, world map and minimap. Check rotated minimap, zoom, indoor floor hint, trail length 0 and 2, and terrain toggle. |
 | Party and combat | Group with another character on the same quest. Check names, portraits and progress at close range and after moving away. Enter combat and change zones. Verify real tooltip availability and that showing or restoring the tracker works after combat. |
 | Inventory and persistence | Open a bank, move a relevant item, close the bank and reload. Confirm last-seen data, no double counts, and handling of an abandoned and reaccepted quest. |
+| Appearance persistence | Change a color and opacity, save a named theme, switch away, and reapply it after `/reload`. Check that a second character starts with no named themes. |
 | XP and gathering | Verify idle, AFK, ghost and waypoint reset behavior. Gather one node and verify its marker is local, and that it survives a reload without becoming a world-map pin. |
 | Distribution | On the Forever tab, install from the public repository URL in WowUp. Check that it detects the version and offers an update from an older installation. Verify the manual download independently. |
 

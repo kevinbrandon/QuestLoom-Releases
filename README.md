@@ -1,6 +1,6 @@
 # QuestLoom
 
-QuestLoom is a WoW Forever addon that reduces backtracking between quest objectives, ready turn-ins, and known pickups. It reads the character's live quest list, asks the game for each quest's next waypoint, and groups nearby stops. The ordered route appears as QuestLoom pins and animated dotted trails on the world map and minimap.
+QuestLoom is an independent quest-routing addon for WoW Forever. It reduces backtracking between quest objectives, ready turn-ins, and known pickups. It reads the character's live quest list, asks the game for each quest's next waypoint, and groups nearby stops. The ordered route appears as QuestLoom pins and animated dotted trails on the world map and minimap.
 
 It is class- and race-independent: it uses the quests your character actually has rather than a fixed route for one starting zone. Profession quests are included automatically whenever they are in your quest log and expose a game-provided waypoint; there is no separate profession toggle. Numbered QuestLoom pins and animated dotted route trails appear on the world map and minimap. The route panel names the next stop.
 
@@ -46,7 +46,7 @@ Open **Options → Route & map** to include dungeon quests or toggle nearby ques
 
 Click the padlock to unlock the tracker. Drag the title bar to move it, or drag either bottom corner to resize it. QuestLoom remembers the position and size per character. Lock it again to prevent accidental changes. The minus button collapses the tracker. The arrow icons recalculate the route or skip its next stop. Click a quest name to open the game's quest details. Hover over it or its **With** line for detailed party progress. The cyan bar marks the next route stop. If you switch to the game's tracker with `/ql tracker off`, the **QuestLoom** button beside the tracker area switches back. Tracker visibility changes that WoW blocks during combat apply when combat ends.
 
-Open **Options → Appearance** to pick a tracker theme. **QuestLoom** keeps the transparent background, **Hearthlight** uses warm copper and parchment tones, and **Moonlit** uses cool blues and lilac. Click any swatch to change the background, accent and next stop, quest titles, main or secondary text, completed objectives, or pickup colors. The opacity slider affects only the background. Changes preview immediately and are saved per character. If you switch from a custom palette to a preset, **Restore custom theme** brings your palette back. **Reset to default** restores the original transparent theme. Class and profession colors still identify their respective players and gathering stops.
+Open **Options → Appearance** to pick a tracker theme. **QuestLoom** keeps the transparent background, **Hearthlight** uses warm copper and parchment tones, and **Moonlit** uses cool blues and lilac. Click any swatch to change the background, accent and next stop, quest titles, main or secondary text, completed objectives, or pickup colors. The opacity slider affects only the background. Changes preview immediately and are saved per character. To keep a named copy of the current colors and opacity, enter a name and click **Save theme**. Reapply it from the **Theme** menu, or remove it with **Remove saved theme**. Later edits don't change saved copies. If you switch from a custom palette to a preset, **Restore custom theme** brings your palette back. **Reset to default** restores the original transparent theme without deleting saved themes. Class and profession colors still identify their respective players and gathering stops.
 
 The list normally shows watched quests and active quests you share with your party. Shared quests show a small portrait beside each teammate's class-colored name. WoW may only expose progress for nearby teammates. The **Sort** menu orders both the list and the route's waypoints. **Route order** uses QuestLoom's optimizer and includes eligible pickups. Quest log order, distance, quest name, and number of teammates order active quests by the chosen priority. **Nearby** shows all active quests within your chosen radius, even if unwatched. Set it under **Options → Nearby range**. The default is 1,000 yards, and it filters the list without changing the route. Local dungeon quests can still appear if their distance is unknown. Sort, range, and filter preferences are saved per character.
 
@@ -93,6 +93,10 @@ QuestLoom only reads quest and map state. It does not accept or turn in quests, 
 ## Development
 
 See [Contributing](CONTRIBUTING.md) for local checks and pull request guidelines, [Architecture](docs/ARCHITECTURE.md) for how the addon works, and [Testing](docs/TESTING.md) for the headless suites and live-client checks. These contributor files are in the source repository, not the install ZIP.
+
+## Branding
+
+If you distribute a modified fork, please use your own name and logo so players can tell your build apart from QuestLoom. This is a branding request, not a condition of the GPL.
 
 ## License
 

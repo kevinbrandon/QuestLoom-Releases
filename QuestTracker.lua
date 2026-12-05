@@ -16,6 +16,7 @@ local NEARBY_RANGES = { 250, 500, 750, 1000, 1500, 2000, 3000, 5000 }
 local DEFAULT_NEARBY_RANGE = 1000
 local PARTY_PORTRAIT_SIZE, PARTY_ROW_GAP, PARTY_MEMBER_GAP = 15, 3, 10
 local DEFAULT_BACKGROUND = { r = 0.06, g = 0.10, b = 0.10, opacity = 0 }
+local THEME_NAME_LENGTH, THEME_NAME_BYTES = 24, 96
 local COLOR_ROLES = {
     { "background", "Background" }, { "accent", "Accent and next stop" },
     { "quest", "Quest titles" }, { "text", "Main text" }, { "detail", "Secondary text" },
@@ -106,18 +107,27 @@ local function ColorCode(role)
     return string.format("|cff%02x%02x%02x", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5))
 end
 
-local function CurrentTheme()
+local function ThemeName(text)
+    if type(text) ~= "string" or text:find("[|%c]") then return end
+    return text:match("^%s*(.-)%s*$")
+end
+
+local function MatchesTheme(theme)
     local bg = options.trackerBackground
+    local base = theme.background
+    if bg.opacity ~= base.opacity or bg.r ~= base.r or bg.g ~= base.g or bg.b ~= base.b then return false end
+    for role, color in pairs(theme.palette) do
+        local r, g, b = ThemeRGB(role)
+        if r ~= color[1] or g ~= color[2] or b ~= color[3] then return false end
+    end
+    return true
+end
+
+local function CurrentTheme()
+    local named = options.trackerSavedThemes[options.trackerSavedTheme]
+    if named and MatchesTheme(named) then return named end
     for _, theme in ipairs(THEMES) do
-        local base = theme.background
-        if bg.opacity == base.opacity and bg.r == base.r and bg.g == base.g and bg.b == base.b then
-            local match = true
-            for role, color in pairs(theme.palette) do
-                local r, g, b = ThemeRGB(role)
-                if r ~= color[1] or g ~= color[2] or b ~= color[3] then match = false break end
-            end
-            if match then return theme end
-        end
+        if MatchesTheme(theme) then return theme end
     end
 end
 
@@ -144,6 +154,7 @@ local function ApplyAppearance(refreshRows)
 end
 
 local function ApplyTheme(theme)
+    options.trackerSavedTheme = theme.key
     options.trackerBackground = NormalizeBackground(theme.background)
     options.trackerPalette = NormalizePalette(theme.palette)
     ApplyAppearance(true)
@@ -155,6 +166,39 @@ local function SelectTheme(theme)
             palette = NormalizePalette(options.trackerPalette) }
     end
     ApplyTheme(theme)
+end
+
+local function SaveTheme(frame)
+    local name = ThemeName(frame.themeName:GetText())
+    if not name or name == "" or #name > THEME_NAME_BYTES then
+        frame.themeMessage:SetText("Enter a short name without | or control characters.")
+        return
+    end
+    local key = name:lower()
+    for _, theme in ipairs(THEMES) do
+        if theme.name:lower() == key then
+            frame.themeMessage:SetText("Choose a different name from the built-in themes.")
+            return
+        end
+    end
+    if options.trackerSavedThemes[key] then
+        frame.themeMessage:SetText("That theme is already saved. Choose a new name.")
+        return
+    end
+    options.trackerSavedThemes[key] = { key = key, name = name,
+        background = NormalizeBackground(options.trackerBackground), palette = NormalizePalette(options.trackerPalette) }
+    options.trackerSavedTheme = key
+    frame.themeName:SetText("")
+    frame.themeName:ClearFocus()
+    frame.themeMessage:SetText("Saved for this character. Find it in the Theme menu.")
+    ApplyAppearance()
+end
+
+local function SavedThemes()
+    local themes = {}
+    for _, theme in pairs(options.trackerSavedThemes) do themes[#themes + 1] = theme end
+    table.sort(themes, function(a, b) return a.key < b.key end)
+    return themes
 end
 
 local function YardLabel(range)
@@ -1441,7 +1485,7 @@ end
 local function CreateAppearancePanel()
     local frame = CreateFrame("Frame", "QuestLoomAppearance", UIParent, "BackdropTemplate")
     frame:Hide()
-    frame:SetSize(312, 366)
+    frame:SetSize(312, 427)
     frame:SetFrameStrata("DIALOG")
     frame:SetClampedToScreen(true)
     frame:EnableMouse(true)
@@ -1458,11 +1502,27 @@ local function CreateAppearancePanel()
     local themeLabel = NewText(frame, "GameFontNormal")
     themeLabel:SetPoint("TOPLEFT", 14, -44)
     themeLabel:SetText("Theme")
-    frame.themeButton = Button(frame, "", 130, function(owner)
+    frame.themeButton = Button(frame, "", 182, function(owner)
         MenuUtil.CreateContextMenu(owner, function(_, menu)
             menu:CreateTitle("Tracker themes")
             for _, theme in ipairs(THEMES) do
                 menu:CreateRadio(theme.name, function(value) return CurrentTheme() == value end, SelectTheme, theme)
+            end
+            local saved = SavedThemes()
+            if #saved > 0 then
+                menu:CreateTitle("Saved themes")
+                for _, theme in ipairs(saved) do
+                    menu:CreateRadio(theme.name, function(value) return CurrentTheme() == value end, SelectTheme, theme)
+                end
+                local remove = menu:CreateButton("Remove saved theme")
+                for _, theme in ipairs(saved) do
+                    remove:CreateButton(theme.name, function()
+                        options.trackerSavedThemes[theme.key] = nil
+                        if options.trackerSavedTheme == theme.key then options.trackerSavedTheme = nil end
+                        frame.themeMessage:SetText("Saved theme removed. Current colors were kept.")
+                        ApplyAppearance()
+                    end)
+                end
             end
             if options.trackerCustomTheme and CurrentTheme() then
                 menu:CreateButton("Restore custom theme", function() SelectTheme(options.trackerCustomTheme) end)
@@ -1533,6 +1593,28 @@ local function CreateAppearancePanel()
             SetControlHint(row, "This color shows when background opacity is above 0%.")
         end
     end
+
+    local nameLabel = NewText(frame, "GameFontHighlightSmall")
+    nameLabel:SetPoint("TOPLEFT", 14, -337)
+    nameLabel:SetText("Save these colors as a local theme")
+    frame.themeName = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
+    frame.themeName:SetAutoFocus(false)
+    frame.themeName:SetMaxLetters(THEME_NAME_LENGTH)
+    frame.themeName:SetSize(178, 22)
+    frame.themeName:SetPoint("TOPLEFT", 20, -352)
+    frame.themeName:SetScript("OnEnterPressed", function() SaveTheme(frame) end)
+    frame.themeName:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    frame.themeName:SetScript("OnTextChanged", function()
+        frame.themeMessage:SetText("Saved on this character only.")
+    end)
+    frame.saveTheme = Button(frame, "Save theme", 90, function() SaveTheme(frame) end)
+    frame.saveTheme:SetPoint("TOPRIGHT", -14, -352)
+    frame.themeMessage = NewText(frame, "GameFontHighlightSmall")
+    frame.themeMessage:SetPoint("TOPLEFT", 14, -379)
+    frame.themeMessage:SetPoint("TOPRIGHT", -14, -379)
+    frame.themeMessage:SetTextColor(0.70, 0.80, 0.78)
+    frame.themeMessage:SetText("Saved on this character only.")
+    frame:SetScript("OnHide", function() frame.themeName:ClearFocus() end)
 
     local reset = Button(frame, "Reset to default", 112, function() ApplyTheme(THEMES[1]) end)
     reset:SetPoint("BOTTOMLEFT", 14, 10)
@@ -1789,6 +1871,18 @@ function Tracker.Init(savedOptions, actions)
     options = savedOptions
     options.trackerBackground = NormalizeBackground(options.trackerBackground)
     options.trackerPalette = NormalizePalette(options.trackerPalette)
+    local savedThemes = {}
+    if type(options.trackerSavedThemes) == "table" then
+        for key, theme in pairs(options.trackerSavedThemes) do
+            local name = type(theme) == "table" and ThemeName(theme.name)
+            if name and name ~= "" and #name <= THEME_NAME_BYTES and key == name:lower() then
+                savedThemes[key] = { key = key, name = name, background = NormalizeBackground(theme.background),
+                    palette = NormalizePalette(theme.palette) }
+            end
+        end
+    end
+    options.trackerSavedThemes = savedThemes
+    if not savedThemes[options.trackerSavedTheme] then options.trackerSavedTheme = nil end
     local validRange
     for _, range in ipairs(NEARBY_RANGES) do
         if options.partyNearbyRange == range then validRange = true break end
