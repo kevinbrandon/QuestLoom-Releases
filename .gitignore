@@ -8,6 +8,12 @@ __pycache__/
 .env
 .env.*
 
+# Local agent instructions and configuration
+AGENTS.md
+AGENTS.override.md
+.codex/
+.agents/
+
 # Editor and OS files
 .DS_Store
 *.swp

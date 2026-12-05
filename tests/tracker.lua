@@ -53,6 +53,8 @@ function widget:CreateFontString() return CreateFrame("FontString", nil, self) e
 function widget:CreateTexture() return CreateFrame("Texture", nil, self) end
 
 function widget:SetBackdropColor(...) self.background={...} end
+function widget:SetAlpha(alpha) self.alpha = alpha end
+function widget.IsMouseOver(self) return self.mouseOver == true end
 function widget:SetColorTexture(...) self.color={...} end
 function widget:SetTextColor(...) self.textColor={...} end
 function widget:GetThumbTexture() self.thumb = self.thumb or self:CreateTexture(); return self.thumb end
@@ -488,7 +490,8 @@ assert(dungeonMenu.children["All quests"].selected())
 assert(dungeonMenu.children["Current dungeon · Wailing Caverns"])
 dungeonMenu.children["Classic dungeons"].children["Wailing Caverns"].click()
 assert(saved.dungeonFocus=="wailingcaverns" and dungeonChanges==1)
-assert(tracker.dungeonMode.visible and tracker.dungeonMode.text:find("Wailing Caverns",1,true))
+assert(tracker.dungeonMode.visible and tracker.dungeonMode.text == "Wailing Caverns")
+assert(tracker.dungeonMode.menuArrow.texture == "Interface\\ChatFrame\\UI-ChatIcon-ScrollDown-Up")
 assert(shown(914) and shown(1486) and not shown(1013) and not shown(1))
 assert(not nearby:GetChecked() and saved.partyNearbyOnly)
 tracker.dungeonMode.scripts.OnClick(tracker.dungeonMode)
@@ -578,6 +581,7 @@ local function openAppearance()
 end
 local appearance=openAppearance()
 assert(appearance.visible and appearance.opacityValue.text=="0% · Transparent")
+assert(appearance.themeButton.menuArrow.texture == "Interface\\ChatFrame\\UI-ChatIcon-ScrollDown-Up")
 local choose, reset, done = appearance.colorRows.background
 for _,f in ipairs(created) do
     if f.parent==appearance and f.text=="Reset to default" then reset=f
@@ -613,14 +617,14 @@ local function themeMenu()
     return context
 end
 local apply=themeMenu()
-assert(appearance.themeButton.text=="Custom  ▾" and apply.children.Hearthlight and apply.children.Moonlit)
+assert(appearance.themeButton.text=="Custom" and apply.children.Hearthlight and apply.children.Moonlit)
 apply.children.Hearthlight.click()
-assert(appearance.themeButton.text=="Hearthlight  ▾" and tracker.background[4]==.73)
+assert(appearance.themeButton.text=="Hearthlight" and tracker.background[4]==.73)
 assert(tracker.accent.color[2]==.71 and tracker.nextLabel.textColor[2]==.71)
 assert(saved.trackerCustomTheme.background.opacity==65)
 assert(themeMenu().children.Hearthlight.selected())
 context.children["Restore custom theme"].action()
-assert(appearance.themeButton.text=="Custom  ▾" and tracker.background[1]==.25 and tracker.background[4]==.65)
+assert(appearance.themeButton.text=="Custom" and tracker.background[1]==.25 and tracker.background[4]==.65)
 themeMenu().children.Moonlit.click()
 assert(tracker.background[4]==.76 and tracker.accent.color[3]==1)
 C_QuestLog.IsComplete=function(id) return id==2 end
@@ -644,10 +648,10 @@ config.swatchFunc()
 flush()
 assert(tracker.accent.color[1]==.30 and tracker.nextLabel.textColor[2]==.40)
 assert(active.header.label.textColor[2]==.40 and active.header.label.text:find("|cff4d6680",1,true))
-assert(appearance.themeButton.text=="Custom  ▾")
+assert(appearance.themeButton.text=="Custom")
 config.cancelFunc()
 flush()
-assert(tracker.accent.color[1]==.68 and appearance.themeButton.text=="Moonlit  ▾")
+assert(tracker.accent.color[1]==.68 and appearance.themeButton.text=="Moonlit")
 local editQuest=appearance.colorRows.quest
 editQuest.scripts.OnClick(editQuest)
 rgb={.45,.55,.65} config.swatchFunc()
@@ -658,7 +662,7 @@ local alphaBefore=tracker.background[4]
 reset.scripts.OnClick(reset)
 flush()
 assert(alphaBefore==.76 and tracker.background[4]==0 and tracker.nextLabel.textColor[1]==.60)
-assert(appearance.themeButton.text=="QuestLoom  ▾")
+assert(appearance.themeButton.text=="QuestLoom")
 themeMenu().children["Restore custom theme"].action()
 assert(tracker.background[4]==.65 and tracker.background[1]==.25)
 editAccent.scripts.OnClick(editAccent)
@@ -681,7 +685,7 @@ end
 appearance = currentAppearance()
 appearance.themeName:SetText("  My Twilight  ")
 appearance.saveTheme.scripts.OnClick(appearance.saveTheme)
-assert(appearance.themeButton.text == "My Twilight  ▾" and saved.trackerSavedTheme == "my twilight")
+assert(appearance.themeButton.text == "My Twilight" and saved.trackerSavedTheme == "my twilight")
 assert(saved.trackerSavedThemes["my twilight"].background.opacity == 65)
 assert(saved.trackerSavedThemes["my twilight"].palette.accent[1] == .70)
 assert(appearance.themeMessage.text:find("Saved for this character", 1, true))
@@ -690,7 +694,7 @@ appearance.slider:SetValue(33)
 appearance.colorRows.accent.scripts.OnClick(appearance.colorRows.accent)
 rgb={.11,.22,.33}
 config.swatchFunc()
-assert(appearance.themeButton.text == "Custom  ▾")
+assert(appearance.themeButton.text == "Custom")
 assert(saved.trackerSavedThemes["my twilight"].palette.accent[1] == .70)
 appearance.themeName:SetText("my TWILIGHT")
 appearance.themeName.scripts.OnEnterPressed(appearance.themeName)
@@ -707,18 +711,18 @@ appearance.themeName.scripts.OnEnterPressed(appearance.themeName)
 assert(saved.trackerSavedThemes["pale dawn"].background.opacity == 33)
 assert(saved.trackerSavedThemes["pale dawn"].palette.accent[1] == .11)
 themeMenu().children.Moonlit.click()
-assert(appearance.themeButton.text == "Moonlit  ▾")
+assert(appearance.themeButton.text == "Moonlit")
 assert(themeMenu().children["My Twilight"] and context.children["Pale Dawn"])
 context.children["My Twilight"].click()
-assert(appearance.themeButton.text == "My Twilight  ▾" and restored.background[4] == .65)
+assert(appearance.themeButton.text == "My Twilight" and restored.background[4] == .65)
 
 assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
 addon.Tracker.Init(saved, {})
 appearance = currentAppearance()
-assert(appearance.themeButton.text == "My Twilight  ▾" and themeMenu().children["My Twilight"].selected())
+assert(appearance.themeButton.text == "My Twilight" and themeMenu().children["My Twilight"].selected())
 context.children["Remove saved theme"].children["My Twilight"].action()
 assert(not saved.trackerSavedThemes["my twilight"] and saved.trackerBackground.opacity == 65)
-assert(appearance.themeButton.text == "Custom  ▾" and themeMenu().children["Pale Dawn"])
+assert(appearance.themeButton.text == "Custom" and themeMenu().children["Pale Dawn"])
 
 assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
 local newCharacter = {}
@@ -726,3 +730,44 @@ addon.Tracker.Init(newCharacter, {})
 appearance = currentAppearance()
 assert(not next(newCharacter.trackerSavedThemes) and not themeMenu().children["Pale Dawn"])
 print("Verified named theme save, load, edits, duplicate and reserved names, removal, reload, and character separation")
+
+local function currentTracker()
+    for i = #created, 1, -1 do
+        if created[i].name == "QuestLoomTracker" then return created[i] end
+    end
+end
+
+tracker = currentTracker()
+assert(tracker.alpha == 1 and tracker.scripts.OnUpdate == nil and not appearance.fade:GetChecked())
+appearance.fade:SetChecked(true)
+appearance.fade.scripts.OnClick(appearance.fade)
+assert(newCharacter.trackerFadeOnIdle and tracker.scripts.OnUpdate)
+local function tick(elapsed) tracker.scripts.OnUpdate(tracker, elapsed) end
+tick(5)
+assert(tracker.alpha == 1, "The appearance panel should keep the tracker visible")
+appearance:Hide()
+tick(3)
+assert(tracker.alpha == 1)
+tick(0.25)
+assert(tracker.alpha == 0.625, "The fade should be gradual")
+tick(4)
+assert(tracker.alpha == 0.25 and tracker:IsShown(), "The faded tracker must remain visible and hoverable")
+tracker.mouseOver = true
+tick(0.01)
+assert(tracker.alpha == 1)
+tracker.mouseOver = false
+tick(1)
+assert(tracker.alpha == 1, "Hovering should restart the idle delay")
+tick(4)
+appearance = currentAppearance()
+assert(tracker.alpha == 1 and appearance.fade:GetChecked())
+
+assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+addon.Tracker.Init(newCharacter, {})
+tracker = currentTracker()
+appearance = currentAppearance()
+assert(appearance.fade:GetChecked() and tracker.scripts.OnUpdate, "Idle fade should persist on reload")
+appearance.fade:SetChecked(false)
+appearance.fade.scripts.OnClick(appearance.fade)
+assert(newCharacter.trackerFadeOnIdle == false and tracker.alpha == 1 and tracker.scripts.OnUpdate == nil)
+print("Verified idle fade delay, gradual fade, hover recovery, appearance protection, toggle and reload persistence")

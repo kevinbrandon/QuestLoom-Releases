@@ -194,3 +194,66 @@ O.Update({{questID=375,kind="pickup",mapID=1420,worldX=190,worldY=196,continentI
 local pin=get(O.Update,"pins")[1]
 assert(pin and pin.visible and pin.elevationSymbol=="2F" and pin.point.questID==375)
 print("Verified Garments of Darkness in Brill shows 2F before visiting, arrows update with player height, no world-map badge, and above/below interests render directly overhead")
+
+-- Rear Guard Patrol has a game marker in Venomweb Vale and a historical
+-- elite sighting much closer to the player. The sighting isn't a live target.
+local oldX, oldY, gameX, gameY = .753, .5066, .841, .438
+position.x, position.y = .754, .499
+C_Map.GetPlayerMapPosition = function() return vector(position.x, position.y) end
+C_Map.GetWorldPosFromMapPos = function(_, p)
+    local x, y = p:GetXY()
+    return 1, vector(-2800 * y, -4200 * x)
+end
+C_QuestLog.GetInfo = function() return { questID = 99156, title = "Rear Guard Patrol" } end
+C_QuestLog.GetQuestsOnMap = function() return { { questID = 99156, x = gameX, y = gameY } } end
+C_QuestLog.GetNextWaypoint = function() return nil end
+C_QuestLog.GetQuestObjectives = function()
+    return { { type = "item", text = "0/1 Riptear's Heart", numFulfilled = 0, numRequired = 1, finished = false } }
+end
+C_QuestLog.IsComplete = function() return false end
+UnitFactionGroup = function() return "Horde" end
+UnitLevel = function() return 13 end
+LibQuestieDB = {
+    RequireContract = function(version) return version == 4 end,
+    flavor = { name = "Forever" },
+    Support = { Get = function(key)
+        if key == "ZoneDB" then return { private = { areaIdToUiMapId = "return { [85] = 1420 }" } } end
+    end },
+    Quest = { objectives = function() return { [3] = { { 1 } } } end, finishedBy = function() return {} end },
+    Item = { name = function() return "Riptear's Heart" end, npcDrops = function() return { 1 } end,
+        objectDrops = function() return {} end },
+    Npc = {
+        spawns = function() return { [85] = { { oldX * 100, oldY * 100 } } } end,
+        friendlyToFaction = function() return "AH" end,
+        name = function() return "Riptear" end,
+        minLevel = UnitLevel, maxLevel = UnitLevel, rank = function() return 1 end,
+    },
+}
+for _, sort in ipairs({ "xp", "route" }) do
+    QuestLoomDB.options.partyQuestSort = sort
+    rebuild()
+    local first = assert(TerrainRoute[1])
+    assert(first.questID == 99156 and first.x == gameX and first.y == gameY and not first.spawnPlan,
+        "An old sighting must not override the game's elite objective waypoint")
+    update(nil, .2)
+    local onWorld, onMini
+    for _, frame in ipairs(TerrainFrames) do
+        if frame.visible and frame.stop == first then
+            if frame.parent == canvas then
+                onWorld = frame.index == 1 and frame.x == 800 * gameX and frame.y == -540 * gameY
+            elseif frame.parent == Minimap then
+                onMini = frame.index == 1 and frame.x > 0 and frame.y > 0
+            end
+        end
+    end
+    assert(onWorld and onMini, "Both maps should point stop #1 toward Venomweb Vale")
+end
+C_QuestLog.GetInfo = function() return { questID = 99156, title = "Rear Guard Patrol", suggestedGroup = 2 } end
+LibQuestieDB.Npc.rank = function() return 0 end
+rebuild()
+assert(TerrainRoute[1].x == gameX and not TerrainRoute[1].spawnPlan, "Group quests also keep a valid game waypoint")
+LibQuestieDB.Npc.rank = function() return 1 end
+C_QuestLog.GetQuestsOnMap = function() return {} end
+rebuild()
+assert(math.abs(TerrainRoute[1].x - oldX) < 1e-6 and TerrainRoute[1].targetLabel:find("Riptear"))
+print("Verified Rear Guard Patrol follows the native elite objective on both maps, with a DB fallback for missing pins")

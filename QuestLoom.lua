@@ -607,7 +607,8 @@ local function GetQuestStops(start)
                     spawnPlan = addon.QuestieLocations.SpawnPlan(objectives, start, native, xpTurnIn, MapPosition,
                         xpRoute and QuestLoomRouter.RewardXP(questID) or nil)
                 end
-                local target = not spawnPlan and addon.QuestieLocations.PreferredMob(objectives, start, native, MapPosition)
+                local target = not spawnPlan and not (xpGroup and native)
+                    and addon.QuestieLocations.PreferredMob(objectives, start, native, MapPosition)
                 if spawnPlan then
                     local entry = spawnPlan.entry
                     mapID, x, y, targetLabel = entry.mapID, entry.x, entry.y, spawnPlan.label

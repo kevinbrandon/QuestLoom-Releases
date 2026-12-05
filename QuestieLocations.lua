@@ -834,7 +834,10 @@ function Locations.PreferredMob(points, start, nativePosition, makePosition)
     local nearest = math.huge
     local candidates = {}
     for _, point in ipairs(points) do
-        if point.routeEligible and point.mob then
+        -- Ranked mobs may be single roaming targets, not interchangeable
+        -- spawns. Use their historical locations only as a missing-pin fallback.
+        if point.routeEligible and point.mob
+            and (not nativePosition or not point.mob.rank or point.mob.rank == 0) then
             local position = point.position or makePosition(point.mapID, point.x, point.y)
             local distance = router.Distance(start, position)
             candidates[#candidates + 1] = { point = point, distance = distance }

@@ -63,6 +63,14 @@ end
 local spawn = assert(lib.GetObjectives(1, 101, true)[1]).spawn
 assert(spawn and spawn.level == 9 and spawn.amount == 2 and spawn.credit == 0.5 and not spawn.assumed)
 
+local native = point(101, 0.8, 0.5)
+assert(lib.PreferredMob(lib.GetObjectives(1, 101, true), start, native, point).x == 0.6)
+LibQuestieDB.Npc.rank = function() return 1 end
+local elite = lib.GetObjectives(1, 101, true)
+assert(elite[1].mob.rank == 1 and not elite[1].spawn)
+assert(not lib.PreferredMob(elite, start, native, point))
+assert(lib.PreferredMob(elite, start, nil, point).x == 0.6, "Keep a DB fallback when the game has no waypoint")
+
 -- Invalid tables degrade gracefully, and table construction cannot call WoW globals.
 local touched = false
 CreateFrame = function() touched = true end

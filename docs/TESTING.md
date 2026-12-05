@@ -23,10 +23,13 @@ For each release, record the client build, QuestieDB state, and observed results
 | Party and combat | Group with another character on the same quest. Check names, portraits and progress at close range and after moving away. Enter combat and change zones. Verify real tooltip availability and that showing or restoring the tracker works after combat. |
 | Inventory and persistence | Open a bank, move a relevant item, close the bank and reload. Confirm last-seen data, no double counts, and handling of an abandoned and reaccepted quest. |
 | Appearance persistence | Change a color and opacity, save a named theme, switch away, and reapply it after `/reload`. Check that a second character starts with no named themes. |
+| Idle fade | Enable it in Appearance, close the settings, and move the cursor off the tracker. Confirm it fades after three seconds, restores on hover, stays visible while editing or moving it, and remembers the toggle after `/reload`. |
 | XP and gathering | Verify idle, AFK, ghost and waypoint reset behavior. Gather one node and verify its marker is local, and that it survives a reload without becoming a world-map pin. |
 | Distribution | On the Forever tab, install from the public repository URL in WowUp. Check that it detects the version and offers an update from an older installation. Verify the manual download independently. |
 
 ## Release workflow
+
+During the `0.x` beta, use `0.MINOR.PATCH`. Bump the patch for fixes and small compatible improvements. Bump the minor for substantial features or changes to how players use the addon, and reset the patch to zero. Reserve `1.0.0` for the first stable release. Private development commits don't need their own version bump. Never reuse a published version for a different build.
 
 ```mermaid
 flowchart LR

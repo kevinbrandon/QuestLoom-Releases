@@ -2,6 +2,22 @@
 
 QuestLoom is an independent quest-routing addon for WoW Forever. It reduces backtracking between quest objectives, ready turn-ins, and known pickups. It reads the character's live quest list, asks the game for each quest's next waypoint, and groups nearby stops. The ordered route appears as QuestLoom pins and animated dotted trails on the world map and minimap.
 
+## Install
+
+**WowUp (recommended)**. Select **WoW Forever → Get Addons → Install from URL**, then paste this repository URL:
+
+```text
+https://github.com/kevinbrandon/QuestLoom-Releases
+```
+
+For future updates, right-click QuestLoom in **My Addons** and enable **Auto Update**.
+
+**Manual install**. Download the `-forever.zip` asset and extract the `QuestLoom` folder into `World of Warcraft/_forever_/Interface/AddOns/`. Use the named release asset, not GitHub's source archive. [Latest download](https://github.com/kevinbrandon/QuestLoom-Releases/releases/latest)
+
+Enable **QuestLoom** on the character-select AddOns screen. The tracker appears on the right and starts routing automatically. QuestieDB is optional. [Report a bug](https://github.com/kevinbrandon/QuestLoom-Releases/issues)
+
+## How routing works
+
 It is class- and race-independent: it uses the quests your character actually has rather than a fixed route for one starting zone. Profession quests are included automatically whenever they are in your quest log and expose a game-provided waypoint; there is no separate profession toggle. Numbered QuestLoom pins and animated dotted route trails appear on the world map and minimap. The route panel names the next stop.
 
 **Route order** balances straight-line travel with getting ready turn-ins done sooner. QuestLoom remembers offers shown by quest givers for 20 minutes and adds pickups that fit along the route when your quest log has room. Hover over the next stop to see the quests grouped there. Turning in or accepting a quest triggers a rebuild, and follow-ups enter the route as the game reveals them. Terrain, travel services, and XP rewards are outside the distance calculation.
@@ -12,21 +28,9 @@ Route order puts the closest ready turn-in within 30 yards first and updates as 
 
 With QuestieDB enabled, **Route order** and **XP per minute** look for nearby groups of normal mobs that count toward unfinished kill objectives or drop a required item. They compare the time to reach and sweep each pocket, accounting for combat against mobs of different levels and for repeat passes if there aren't enough recorded locations nearby. Nearby or overlapping records count as one potential encounter per pass. A route pin marks the start of a sweep and its animated trail shows a few bends, not a pin for each recorded spawn. When a sweep isn't supported, the original lower-level mob and native waypoint fallbacks still apply.
 
-The standalone [QuestieDB addon for Forever](https://github.com/Questie/QuestieDB/releases) is optional. When enabled, it supplies ready turn-in locations if the game has no usable waypoint. **Route order** and **XP per minute** can suggest pickups in the current zone using known level, faction, class, and quest-chain requirements. **Possible pickup** means the database suggests the quest and the game has yet to confirm the offer. Confirmed offers take priority. QuestLoom focuses database suggestions on ordinary zone quests and omits offers with special requirements it can't verify.
+The standalone [QuestieDB addon for Forever](https://github.com/Questie/QuestieDB/releases) is optional. When enabled, it supplies ready turn-in locations if the game has no usable waypoint. For elite targets, the game's waypoint takes precedence over historical sightings. **Route order** and **XP per minute** can suggest pickups in the current zone using known level, faction, class, and quest-chain requirements. **Possible pickup** means the database suggests the quest and the game has yet to confirm the offer. Confirmed offers take priority. QuestLoom focuses database suggestions on ordinary zone quests and omits offers with special requirements it can't verify.
 
 Database suggestions include quests up to four levels above your character. Item hand-ins can also appear when you already carry the required item. In Undercity, bringing a book to its librarian is suggested only while you carry it. Library milestone rewards appear after the game offers them. These filters update when you level or gain or lose a relevant item. Confirmed offers and accepted quests use the game’s availability.
-
-## Install
-
-To get automatic updates, select **WoW Forever** in WowUp, then use **Get Addons → Install from URL** with the public QuestLoom release repository URL. Enable **Auto Update** for QuestLoom under **My Addons**. Use the repository link, not the direct ZIP link, to keep receiving updates.
-
-To install manually, download the `-forever.zip` release asset. Extract the `QuestLoom` folder into:
-
-```text
-World of Warcraft/_forever_/Interface/AddOns/
-```
-
-Enable **QuestLoom** on the character-select AddOns screen. Its tracker appears on the right. The next route stop appears above your quest list, and a **With** line names teammates on each shared quest. Routing starts automatically and updates as your quests or zone change.
 
 ## Controls
 
@@ -47,6 +51,8 @@ Open **Options → Route & map** to include dungeon quests or toggle nearby ques
 Click the padlock to unlock the tracker. Drag the title bar to move it, or drag either bottom corner to resize it. QuestLoom remembers the position and size per character. Lock it again to prevent accidental changes. The minus button collapses the tracker. The arrow icons recalculate the route or skip its next stop. Click a quest name to open the game's quest details. Hover over it or its **With** line for detailed party progress. The cyan bar marks the next route stop. If you switch to the game's tracker with `/ql tracker off`, the **QuestLoom** button beside the tracker area switches back. Tracker visibility changes that WoW blocks during combat apply when combat ends.
 
 Open **Options → Appearance** to pick a tracker theme. **QuestLoom** keeps the transparent background, **Hearthlight** uses warm copper and parchment tones, and **Moonlit** uses cool blues and lilac. Click any swatch to change the background, accent and next stop, quest titles, main or secondary text, completed objectives, or pickup colors. The opacity slider affects only the background. Changes preview immediately and are saved per character. To keep a named copy of the current colors and opacity, enter a name and click **Save theme**. Reapply it from the **Theme** menu, or remove it with **Remove saved theme**. Later edits don't change saved copies. If you switch from a custom palette to a preset, **Restore custom theme** brings your palette back. **Reset to default** restores the original transparent theme without deleting saved themes. Class and profession colors still identify their respective players and gathering stops.
+
+Enable **Fade tracker when not hovered** to dim the entire tracker to 25% after three seconds away. Hover over it to restore full visibility. This setting is off by default and saved per character, separately from themes and background opacity.
 
 The list normally shows watched quests and active quests you share with your party. Shared quests show a small portrait beside each teammate's class-colored name. WoW may only expose progress for nearby teammates. The **Sort** menu orders both the list and the route's waypoints. **Route order** uses QuestLoom's optimizer and includes eligible pickups. Quest log order, distance, quest name, and number of teammates order active quests by the chosen priority. **Nearby** shows all active quests within your chosen radius, even if unwatched. Set it under **Options → Nearby range**. The default is 1,000 yards, and it filters the list without changing the route. Local dungeon quests can still appear if their distance is unknown. Sort, range, and filter preferences are saved per character.
 

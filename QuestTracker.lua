@@ -14,6 +14,7 @@ local FOOTER = 15
 local MIN_WIDTH, MIN_HEIGHT = 268, LIST_OFFSET + 64
 local NEARBY_RANGES = { 250, 500, 750, 1000, 1500, 2000, 3000, 5000 }
 local DEFAULT_NEARBY_RANGE = 1000
+local IDLE_FADE_DELAY, IDLE_FADE_SECONDS, IDLE_FADE_ALPHA = 3, 0.5, 0.25
 local PARTY_PORTRAIT_SIZE, PARTY_ROW_GAP, PARTY_MEMBER_GAP = 15, 3, 10
 local DEFAULT_BACKGROUND = { r = 0.06, g = 0.10, b = 0.10, opacity = 0 }
 local THEME_NAME_LENGTH, THEME_NAME_BYTES = 24, 96
@@ -102,6 +103,33 @@ local function TextureColor(texture, role, alpha)
     texture:SetColorTexture(r, g, b, alpha)
 end
 
+local function SetTrackerAlpha(self, alpha)
+    if self.trackerAlpha ~= alpha then
+        self.trackerAlpha = alpha
+        self:SetAlpha(alpha)
+    end
+end
+
+local function ResetIdleFade(self)
+    self.fadeElapsed = 0
+    SetTrackerAlpha(self, 1)
+end
+
+local function UpdateIdleFade(self, elapsed)
+    if layoutGesture or self:IsMouseOver() or (appearancePanel and appearancePanel:IsShown()) then
+        ResetIdleFade(self)
+        return
+    end
+    self.fadeElapsed = math.min(self.fadeElapsed + elapsed, IDLE_FADE_DELAY + IDLE_FADE_SECONDS)
+    local progress = math.max(0, (self.fadeElapsed - IDLE_FADE_DELAY) / IDLE_FADE_SECONDS)
+    SetTrackerAlpha(self, 1 - (1 - IDLE_FADE_ALPHA) * progress)
+end
+
+local function ConfigureIdleFade()
+    ResetIdleFade(panel)
+    panel:SetScript("OnUpdate", options.trackerFadeOnIdle == true and UpdateIdleFade or nil)
+end
+
 local function ColorCode(role)
     local r, g, b = ThemeRGB(role)
     return string.format("|cff%02x%02x%02x", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5))
@@ -147,7 +175,7 @@ local function ApplyAppearance(refreshRows)
             TextureColor(appearancePanel.colorRows[entry[1]].swatch, entry[1], 1)
         end
         local theme = CurrentTheme()
-        appearancePanel.themeButton:SetText((theme and theme.name or "Custom") .. "  ▾")
+        appearancePanel.themeButton:SetText(theme and theme.name or "Custom")
         appearancePanel.opacityValue:SetText(bg.opacity == 0 and "0% · Transparent" or (bg.opacity .. "%"))
         if appearancePanel.slider:GetValue() ~= bg.opacity then appearancePanel.slider:SetValue(bg.opacity) end
     end
@@ -225,6 +253,22 @@ local function Button(parent, label, width, callback)
     button:SetText(label)
     button:SetScript("OnClick", callback)
     return button
+end
+
+local function AddMenuArrow(button)
+    local arrow = button:CreateTexture(nil, "OVERLAY")
+    arrow:SetTexture("Interface\\ChatFrame\\UI-ChatIcon-ScrollDown-Up")
+    arrow:SetSize(13, 13)
+    arrow:SetPoint("RIGHT", button, "RIGHT", -6, 0)
+    button.menuArrow = arrow
+    local label = button.GetFontString and button:GetFontString()
+    if label then
+        label:ClearAllPoints()
+        label:SetPoint("LEFT", button, "LEFT", 10, 0)
+        label:SetPoint("RIGHT", arrow, "LEFT", -4, 0)
+        label:SetJustifyH("CENTER")
+        label:SetWordWrap(false)
+    end
 end
 
 local function HideTooltip(owner)
@@ -680,7 +724,7 @@ local function Refresh()
     if focus then
         panel.dungeonMode:ClearAllPoints()
         panel.dungeonMode:SetPoint("TOPLEFT", 2, -offset)
-        panel.dungeonMode:SetText(addon.QuestieLocations.DungeonLabel(focus) .. "  ▾")
+        panel.dungeonMode:SetText(addon.QuestieLocations.DungeonLabel(focus))
         offset = offset + 24
     end
     local top = offset
@@ -1485,7 +1529,7 @@ end
 local function CreateAppearancePanel()
     local frame = CreateFrame("Frame", "QuestLoomAppearance", UIParent, "BackdropTemplate")
     frame:Hide()
-    frame:SetSize(312, 427)
+    frame:SetSize(312, 451)
     frame:SetFrameStrata("DIALOG")
     frame:SetClampedToScreen(true)
     frame:EnableMouse(true)
@@ -1530,6 +1574,7 @@ local function CreateAppearancePanel()
         end)
     end)
     frame.themeButton:SetPoint("TOPRIGHT", -14, -39)
+    AddMenuArrow(frame.themeButton)
 
     local opacityLabel = NewText(frame, "GameFontNormal")
     opacityLabel:SetPoint("TOPLEFT", 14, -77)
@@ -1616,6 +1661,20 @@ local function CreateAppearancePanel()
     frame.themeMessage:SetText("Saved on this character only.")
     frame:SetScript("OnHide", function() frame.themeName:ClearFocus() end)
 
+    local fade = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
+    fade:SetSize(21, 21)
+    fade:SetPoint("TOPLEFT", 12, -399)
+    local fadeLabel = NewText(fade, "GameFontHighlightSmall")
+    fadeLabel:SetPoint("LEFT", fade, "RIGHT", 3, 0)
+    fadeLabel:SetText("Fade tracker when not hovered")
+    fade:SetHitRectInsets(0, -fadeLabel:GetStringWidth() - 5, 0, 0)
+    SetControlHint(fade, "Dim the whole tracker after 3 seconds outside it. Hover to restore it.")
+    fade:SetScript("OnClick", function(self)
+        options.trackerFadeOnIdle = self:GetChecked() == true
+        ConfigureIdleFade()
+    end)
+    frame.fade = fade
+
     local reset = Button(frame, "Reset to default", 112, function() ApplyTheme(THEMES[1]) end)
     reset:SetPoint("BOTTOMLEFT", 14, 10)
     local done = Button(frame, "Done", 70, function() frame:Hide() end)
@@ -1633,6 +1692,8 @@ function Tracker.ShowAppearance()
         appearancePanel:SetPoint("TOPLEFT", panel, "TOPRIGHT", 10, 0)
     end
     ApplyAppearance()
+    appearancePanel.fade:SetChecked(options.trackerFadeOnIdle == true)
+    ResetIdleFade(panel)
     appearancePanel:Show()
 end
 
@@ -1827,6 +1888,7 @@ local function CreatePanel(actions)
         end)
     end)
     panel.dungeonMode:SetNormalFontObject(GameFontNormalSmall)
+    AddMenuArrow(panel.dungeonMode)
     ThemeButtonText(panel.dungeonMode, "quest")
     SetControlHint(panel.dungeonMode, "Change or clear the dungeon filter")
     panel.dungeonMode:Hide()
@@ -1900,7 +1962,9 @@ function Tracker.Init(savedOptions, actions)
     end
     if not validSort then options.partyQuestSort = "route" end
     CreatePanel(actions)
+    ConfigureIdleFade()
     panel:SetScript("OnShow", function()
+        ResetIdleFade(panel)
         rangeTicker = C_Timer.NewTicker(3, function()
             if not options.trackerCollapsed and (IsInGroup() or options.partyNearbyOnly
                 or options.partyQuestSort == "distance") then QueueRefresh() end
@@ -1908,6 +1972,7 @@ function Tracker.Init(savedOptions, actions)
     end)
     panel:SetScript("OnHide", function()
         FinishLayoutGesture()
+        ResetIdleFade(panel)
         if appearancePanel then appearancePanel:Hide() end
         if rangeTicker then rangeTicker:Cancel() end
         rangeTicker = nil
