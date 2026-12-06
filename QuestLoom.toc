@@ -2,7 +2,7 @@
 ## Title: QuestLoom
 ## Notes: Shortens backtracking through your active quests and points to the next stop.
 ## Author: OpenAI
-## Version: 0.17.11
+## Version: 0.18.0
 ## OptionalDeps: QuestieDB
 ## SavedVariablesPerCharacter: QuestLoomDB
 
@@ -12,6 +12,7 @@ Gathering.lua
 QuestieLocations.lua
 MinimapOverlay.lua
 PartyProgress.lua
+PartyShare.lua
 QuestItems.lua
 XPMonitor.lua
 QuestTracker.lua

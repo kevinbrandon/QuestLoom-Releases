@@ -70,6 +70,7 @@ end
 function widget:GetText() return self.text or "" end
 function widget:ClearFocus() self.focused = false end
 function widget:SetNormalTexture(value) self.texture = value end
+function widget:RegisterForClicks(...) self.clicks = { ... } end
 function widget:SetScript(event, action) self.scripts[event] = action end
 function widget.HookScript() end
 function widget:SetShown(value)
@@ -113,6 +114,7 @@ function SetPortraitTexture(texture,unit)
     texture.portraitUnit=unit
 end
 function widget:SetupMenu(cb) self.menu = cb end
+function widget:GenerateMenu() self.menuGenerations = (self.menuGenerations or 0) + 1 end
 function widget:SetOwner(owner) self.owner = owner end
 function widget:IsOwned(owner) return self.owner == owner end
 function widget:AddLine(text) self.lines = self.lines or {}; self.lines[#self.lines+1] = text end
@@ -155,7 +157,10 @@ local function menu()
     end
     function container:CreateCheckbox(label, state, action, data)
         self.order[#self.order+1]=label
-        self.children[label] = {selected=function() return state(data) end, click=function() action(data) end}
+        local item = {selected=function() return state(data) end, click=function() action(data) end,
+            SetSelectionIgnored=function(description) description.selectionIgnored = true end}
+        self.children[label] = item
+        return item
     end
     container.CreateRadio = container.CreateCheckbox
     return container
@@ -525,9 +530,38 @@ assert(tracker.rows[1].header.questID==1)
 assert(tracker.rows[1].header.label.text:find("10.|r",1,true))
 assert(tracker.rows[2].header.label.text:find("1.|r",1,true))
 assert(tracker.rows[3].visible and not tracker.rows[3].header.label.text:find("|r",1,true), "must not number an unrouted quest")
+local completionMenu = menu()
+dropdown.menu(dropdown, completionMenu)
+local completionChoice = completionMenu.children.Completionist
+assert(completionChoice.selectionIgnored and not completionChoice.selected())
+sortChanged = false
+completionChoice.click()
+assert(completionChoice.selected() and sortChanged and saved.partyQuestSort == "log")
+assert(tracker.rows[1].header.questID == 2 and tracker.rows[2].header.questID == 1)
+addon.Tracker.SetRouteState(true,stops,nil,{})
+assert(tracker.routeDetail.text:find("Completionist", 1, true))
+completionChoice.click()
+assert(not completionChoice.selected() and tracker.rows[1].header.questID == 1)
 addon.Tracker.SetRouteState(true,{stop("Grouped",{1,2})},nil,{})
 flush()
 assert(tracker.rows[1].header.label.text:find("1.|r",1,true) and tracker.rows[2].header.label.text:find("1.|r",1,true))
+local groupedStop = stop("Grouped",{1,2})
+groupedStop.turnInCount = 2
+addon.Tracker.SetRouteState(true,{groupedStop},310,{}, {[1]=301^2,[2]=310^2}, {[1]=310^2,[2]=310^2})
+flush()
+assert(tracker.rows[1].header.label.text:find("310 yd",1,true))
+assert(tracker.rows[2].header.label.text:find("310 yd",1,true))
+assert(tracker.routeDetail.text == "Turn in 2 quests here  ·  310 yd")
+GameTooltip.lines = {}
+tracker.rows[1].header.scripts.OnEnter(tracker.rows[1].header)
+assert(table.concat(GameTooltip.lines," "):find("Game marker distance: 100 yd",1,true))
+saved.partyNearbyRange = 250
+nearby:SetChecked(true)
+nearby.scripts.OnClick(nearby)
+assert(shown(1) and not shown(2), "Nearby still uses game distance before the candidate fallback")
+nearby:SetChecked(false)
+nearby.scripts.OnClick(nearby)
+saved.partyNearbyRange = 1500
 addon.Tracker.SetRouteState(false,{},nil,{})
 flush()
 assert(not tracker.rows[1].header.label.text:find("1.|r",1,true), "must clear number when route pauses")
@@ -565,6 +599,87 @@ optionsButton.scripts.OnClick(optionsButton)
 assert(context.children["Dungeon filter · Wailing Caverns"].children["Classic dungeons"].children["Wailing Caverns"].selected())
 saved.dungeonFocus=nil
 print("Verified compact menu order, section headings, current-value labels, XP actions and remembered selections")
+
+grouped = true
+local priorUnitOnQuest = C_QuestLog.IsUnitOnQuest
+local priorQuestDistance = C_QuestLog.GetDistanceSqToQuest
+C_QuestLog.IsUnitOnQuest = function(unit, id)
+    return id == 2 and roster[unit] == "TestRogue" or priorUnitOnQuest(unit, id)
+end
+local partyRoute = { stop("Solo quest",{2}), stop("Shared quest",{1}), stop("Pickup",{70025}) }
+partyRoute[3].pickups = { {questID=70025,title="Pickup",kind="pickup"} }
+partyRoute[3].kind, partyRoute[3].pickupCount = "pickup", 1
+addon.Tracker.SetRouteState(true, partyRoute, 120, {}, {[70025]=160^2}, {[1]=100^2,[2]=120^2,[70025]=160^2})
+flush()
+assert(shown(1) and shown(2) and shown(70025))
+local beforeFilter = tracker.nextLabel.text
+sortChanged = false
+local function partyMenu()
+    local root = menu()
+    dropdown.menu(dropdown, root)
+    return root
+end
+local root = partyMenu()
+local memberChoices = assert(root.children["Shared with"]).children
+assert(root.children["Quest log order"].selected())
+assert(not memberChoices.TestHunter.selected() and memberChoices.TestHunter.selectionIgnored)
+memberChoices.TestHunter.click()
+assert(shown(1) and not shown(2) and not shown(70025))
+assert(tracker.partyMode.visible and tracker.partyMode.text:find("TestHunter",1,true))
+assert(tracker.rows[1].header.label.text:find("2.|r",1,true) and tracker.nextLabel.text == beforeFilter)
+assert(not sortChanged and not tracker.abandoned.visible)
+
+memberChoices.TestRogue.click()
+assert(shown(1) and shown(2) and not shown(70025) and tracker.partyMode.text:find("any of 2",1,true))
+assert(memberChoices.TestHunter.selected() and memberChoices.TestRogue.selected())
+memberChoices["Require all selected"].click()
+assert(not shown(1) and not shown(2) and tracker.partyMode.text:find("all 2",1,true))
+memberChoices.TestRogue.click()
+memberChoices.TestMage.click()
+assert(shown(1) and not shown(2))
+memberChoices.TestMage.click()
+memberChoices["Require all selected"].click()
+assert(root.children["Quest log order"].selected() and not sortChanged)
+
+-- Retain the chosen identity if party slots move, but clear on departure.
+roster.party1, roster.party3 = roster.party3, roster.party1
+local priorGenerations = dropdown.menuGenerations or 0
+events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+flush()
+assert(shown(1) and not shown(2) and tracker.partyMode.visible and dropdown.menuGenerations == priorGenerations + 1)
+saved.partyNearbyRange = 250
+nearby:SetChecked(true)
+nearby.scripts.OnClick(nearby)
+assert(shown(1))
+C_QuestLog.GetDistanceSqToQuest = function() return 500^2, true end
+events.scripts.OnEvent(events, "QUEST_LOG_UPDATE")
+flush()
+assert(not shown(1) and tracker.empty.text:find("TestHunter",1,true))
+C_QuestLog.GetDistanceSqToQuest = priorQuestDistance
+nearby:SetChecked(false)
+nearby.scripts.OnClick(nearby)
+saved.partyNearbyRange = 1500
+tracker.partyMode.scripts.OnClick(tracker.partyMode)
+assert(shown(1) and shown(2) and shown(70025) and not tracker.partyMode.visible)
+memberChoices = partyMenu().children["Shared with"].children
+memberChoices.TestRogue.click()
+memberChoices.TestHunter.click()
+assert(shown(1) and shown(2))
+roster.party1, roster.party3 = "NewMember", "TestHunter"
+events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+flush()
+assert(tracker.partyMode.visible and shown(1) and not shown(2))
+memberChoices = partyMenu().children["Shared with"].children
+assert(not memberChoices.TestRogue and memberChoices.NewMember)
+memberChoices["Clear selection"].action()
+assert(not tracker.partyMode.visible and shown(1) and shown(2))
+roster.party1, roster.party3 = "TestHunter", "TestRogue"
+C_QuestLog.IsUnitOnQuest = priorUnitOnQuest
+grouped = false
+addon.Tracker.SetRouteState(false, {}, nil, {})
+flush()
+assert(not partyMenu().children["Shared with"], "Don't show a party picker while solo")
+print("Verified dropdown member subsets, any/all matching, unchanged route and sort, Nearby, clear and roster changes")
 
 local config
 local rgb={0,0,0}
@@ -771,3 +886,57 @@ appearance.fade:SetChecked(false)
 appearance.fade.scripts.OnClick(appearance.fade)
 assert(newCharacter.trackerFadeOnIdle == false and tracker.alpha == 1 and tracker.scripts.OnUpdate == nil)
 print("Verified idle fade delay, gradual fade, hover recovery, appearance protection, toggle and reload persistence")
+
+local controlCalls, manual, prefer = 0, false, false
+addon.Tracker.Init({}, {
+    inspectQuest = function(id)
+        assert(id == 1)
+        return { target = "Sample creature", location = "Tirisfal Glades · 84.1, 43.8",
+            source = "Game quest marker", reason = "Route stop #2",
+            canPrefer = true, canMakeNext = true, prefer = prefer, manual = manual,
+            alternatives = { "Historical QuestieDB sighting" }, prerequisites = { "A prior quest" } }
+    end,
+    preferGameMarker = function(_, value) prefer = value controlCalls = controlCalls + 1 end,
+    makeNext = function(_, value) manual = value controlCalls = controlCalls + 1 end,
+})
+flush()
+tracker = currentTracker()
+local questHeader = tracker.rows[1].header
+assert(questHeader.questID == 1 and questHeader.clicks[2] == "RightButtonUp")
+questHeader.scripts.OnClick(questHeader, "RightButton")
+local inspectFrame
+for _, frame in ipairs(created) do
+    if frame.visible and frame.prefer and frame.next then inspectFrame = frame break end
+end
+assert(inspectFrame and controlCalls == 0, "Opening Inspect quest must not change routing")
+assert(inspectFrame.text.text:find("Game quest marker",1,true))
+assert(inspectFrame.text.text:find("Historical QuestieDB sighting",1,true))
+assert(inspectFrame.text.text:find("A prior quest",1,true))
+inspectFrame.prefer.scripts.OnClick(inspectFrame.prefer)
+assert(prefer and inspectFrame.prefer.text == "Clear game marker preference")
+inspectFrame.next.scripts.OnClick(inspectFrame.next)
+assert(manual and inspectFrame.next.text == "Clear next stop")
+inspectFrame.prefer.scripts.OnClick(inspectFrame.prefer)
+inspectFrame.next.scripts.OnClick(inspectFrame.next)
+assert(not manual and not prefer and controlCalls == 4)
+print("Verified right-click inspection and both reversible controls without changing routing on open")
+
+local function NoQuestieAccess() error("Tracker switching must not touch Questie settings") end
+for profile = 1, 3 do
+    LibQuestieDB = profile > 1 and {} or nil
+    rawset(_G, "Questie", profile == 3 and setmetatable({}, { __index = NoQuestieAccess, __newindex = NoQuestieAccess }) or nil)
+    ObjectiveTrackerFrame = CreateFrame("Frame", "ObjectiveTrackerFrame", UIParent)
+    ObjectiveTrackerFrame:Show()
+    assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+    addon.Tracker.Init({}, {})
+    flush()
+    tracker = currentTracker()
+    assert(tracker:IsShown() and not ObjectiveTrackerFrame:IsShown())
+    addon.Tracker.SetEnabled(false)
+    flush()
+    assert(not tracker:IsShown() and ObjectiveTrackerFrame:IsShown())
+    addon.Tracker.SetEnabled(true)
+    flush()
+    assert(tracker:IsShown() and not ObjectiveTrackerFrame:IsShown())
+end
+print("Mocked Blizzard/QuestLoom tracker switching alone, with QuestieDB, and with Questie present without touching its settings")

@@ -117,6 +117,7 @@ function QuestLoomRouter.EstimateXP(id, start, target, turnIn, complete, groupQu
     local questXP = QuestLoomRouter.RewardXP(id)
     local plan = target.spawnPlan
     local estimate = { xp = questXP, questXP = questXP }
+    if target.fieldStep then return estimate end
     local travel, approach = TravelSeconds(start, target)
     if not travel then return estimate end
     local seconds = 15 + travel
@@ -347,6 +348,36 @@ end
 
 local NEARBY_TURN_IN_YARDS = 30
 
+function QuestLoomRouter.StopReason(stop, sort, completionist)
+    if stop.manualNext then return "Chosen as next stop" end
+    if stop.fieldStep then return stop.fieldStep.collect and "Required quest item" or "Use the quest item" end
+    if stop.profession then return "Gathering detour" end
+    if stop.xpQuick then return "Quick follow-up near this turn-in" end
+    if stop.xpBatch and stop.kind == "objective" then return "Finish these before returning to town" end
+    if (stop.pickupCount or 0) > 0 and stop.pickupCount == #(stop.questIDs or {}) then
+        if stop.possiblePickupCount == stop.pickupCount then return "Possible pickup · QuestieDB" end
+        return stop.sharedPickupTargets and "Pickup shares your quest targets" or "Confirmed quest pickup"
+    end
+    if completionist and stop.completionBeforeHub then
+        return (stop.turnInCount or 0) > 0 and "Finish this before the pickup hub" or "Clear this objective before leaving"
+    end
+    if (stop.turnInCount or 0) > 1 then return "Turn in " .. stop.turnInCount .. " quests here" end
+    if completionist then
+        if (stop.turnInCount or 0) > 0 then return "Completionist · Ready to turn in" end
+        if stop.completionStarted then return "Completionist · Finish a started quest" end
+        return "Completionist · Work on an active quest"
+    end
+    if stop.nearbyTurnIn then return "Ready to turn in nearby" end
+    if sort == "xp" and stop.estimate and stop.estimate.rate then
+        return string.format("Estimated %.0f XP/min", stop.estimate.rate)
+    end
+    if sort == "route" then return "Optimized travel order" end
+    if sort == "distance" then return "Distance sort" end
+    if sort == "teammates" then return "Shared quest order" end
+    if sort == "name" then return "Quest name order" end
+    return "Quest log order"
+end
+
 function QuestLoomRouter.FindNearbyTurnIn(stops, start)
     local nearest, nearestIndex, bestDistance
     for index, stop in ipairs(stops) do
@@ -557,6 +588,7 @@ function QuestLoomRouter.Optimize(stops, start)
     local nearby, nearbyIndex = QuestLoomRouter.FindNearbyTurnIn(remaining, start)
     if nearby then
         route[1] = table.remove(remaining, nearbyIndex)
+        nearby.nearbyTurnIn = true
         current = nearby
     end
     while #remaining > 0 do
@@ -593,6 +625,87 @@ function QuestLoomRouter.Optimize(stops, start)
         end
     end
     return route
+end
+
+local MAX_HUB_APPROACH_EXTRA = 220
+local LOCAL_OBJECTIVE_REACH, MAX_HUB_DETOUR = 1100, 750
+
+local function FinishBeforePickupHubs(handIns, start)
+    local current = start
+    for index = 1, #handIns - 1 do
+        local hub = handIns[index]
+        if hub.completionHub and DirectTravelSeconds(current, hub)
+            and (Distance(current, hub) > NEARBY_TURN_IN_YARDS or (terrain and terrain.Blocks(current, hub))) then
+            local budget = QuestLoomRouter.RouteDistance(current, hub) + MAX_HUB_APPROACH_EXTRA
+            for later = index + 1, #handIns do
+                local other = handIns[later]
+                if not other.completionHub and DirectTravelSeconds(current, other)
+                    and QuestLoomRouter.RouteDistance(current, other) <= budget then
+                    table.insert(handIns, index, table.remove(handIns, later))
+                    other.completionBeforeHub = hub.completionHub
+                    break
+                end
+            end
+        end
+        current = handIns[index]
+    end
+end
+
+local function ClearLocalObjectiveBeforeHub(ordered, start)
+    local current, index = start, 1
+    while index < #ordered do
+        local hub = ordered[index]
+        -- Don't cross into a new quest hub and immediately backtrack for a
+        -- nearby solo objective. Price the detour from the preceding stop.
+        if hub.completionHub and current.mapID ~= hub.mapID and DirectTravelSeconds(current, hub)
+            and Distance(current, hub) > NEARBY_TURN_IN_YARDS then
+            local direct = QuestLoomRouter.RouteDistance(current, hub)
+            for later = index + 1, #ordered do
+                local other = ordered[later]
+                local exit = QuestLoomRouter.Exit(other)
+                if other.kind == "objective" and other.turnInCount == 0 and not other.xpGroup and not other.fieldStep
+                    and other.mapID == current.mapID and exit.mapID == current.mapID
+                    and DirectTravelSeconds(current, other) and DirectTravelSeconds(exit, hub) then
+                    local approach = QuestLoomRouter.RouteDistance(current, other)
+                    local detour = approach + QuestLoomRouter.RouteDistance(exit, hub) - direct
+                    local returnCost = QuestLoomRouter.RouteDistance(hub, other)
+                    local budget = math.min(MAX_HUB_DETOUR, direct * .45, returnCost * .6)
+                    if approach <= LOCAL_OBJECTIVE_REACH and detour <= budget then
+                        table.insert(ordered, index, table.remove(ordered, later))
+                        other.completionBeforeHub = hub.completionHub
+                        index = index + 1 -- Consider at most one local stop before each hub.
+                        break
+                    end
+                end
+            end
+        end
+        current = QuestLoomRouter.Exit(ordered[index])
+        index = index + 1
+    end
+end
+
+function QuestLoomRouter.OrderForCompletion(stops, start, sort)
+    -- Rank quest states before the selected sort. Route order optimizes each
+    -- tier from the end of the previous one so it can't cross the priority boundary.
+    local tiers, ordered = { {}, {}, {} }, {}
+    for _, stop in ipairs(stops) do
+        stop.completionBeforeHub = nil
+        local rank = stop.turnInCount > 0 and 1 or stop.completionStarted and 2 or 3
+        local tier = tiers[rank]
+        tier[#tier + 1] = stop
+    end
+    local current = start
+    for rank, tier in ipairs(tiers) do
+        if #tier > 0 then
+            if sort == "route" then tier = QuestLoomRouter.Optimize(tier, current)
+            else table.sort(tier, function(a, b) return QuestLoomRouter.QuestLess(a, b, sort) end) end
+            if rank == 1 then FinishBeforePickupHubs(tier, current) end
+            for _, stop in ipairs(tier) do ordered[#ordered + 1] = stop end
+            current = QuestLoomRouter.Exit(ordered[#ordered])
+        end
+    end
+    ClearLocalObjectiveBeforeHub(ordered, start)
+    return ordered
 end
 
 function QuestLoomRouter.AddPickups(route, pickups, start)
@@ -695,6 +808,7 @@ function QuestLoomRouter.AddXPPickup(route, pickups, start, slots, sharesTargets
         local turnIn, index = QuestLoomRouter.FindNearbyTurnIn(route, start)
         if turnIn then
             if index > 1 then table.insert(route, 1, table.remove(route, index)) end
+            turnIn.nearbyTurnIn = true
             return
         end
     end

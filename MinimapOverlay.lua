@@ -56,6 +56,7 @@ function Overlay.ApplyGiverElevation(point, samples, key)
     end
     if (point.worldX - sample.x) ^ 2 + (point.worldY - sample.y) ^ 2 <= 24 ^ 2 then
         point.elevation, point.elevationMap = sample.height, sample.space
+        point.elevationEstimated = not sample.measured
     end
 end
 
@@ -68,7 +69,10 @@ function Overlay.DifferentFloors(a, b)
 end
 
 function Overlay.ElevationHint(point, player)
-    if point.mapID == player.mapID and Number(point.elevation) and Number(player.elevation)
+    -- An interaction position records the player's height, not necessarily
+    -- the NPC's. Don't let that approximation hide a known floor badge.
+    if not (point.floorNumber and point.elevationEstimated)
+        and point.mapID == player.mapID and Number(point.elevation) and Number(player.elevation)
         and Number(point.elevationMap) and point.elevationMap == player.elevationMap then
         local delta = point.elevation - player.elevation
         if math.abs(delta) >= LEVEL_GAP then
@@ -77,7 +81,7 @@ function Overlay.ElevationHint(point, player)
         end
         return nil
     end
-    if point.floorNumber then return point.floorNumber .. "F", point.floorHint end
+    if point.floorNumber then return point.floorNumber == 0 and "B" or point.floorNumber .. "F", point.floorHint end
 end
 
 local function CreateElevationBadge(pin)
@@ -107,7 +111,7 @@ function Overlay.PaintElevation(pin, point, player, x, y, hw, hh)
     if not pin.elevationLabel then pin.elevationLabel = CreateElevationBadge(pin) end
     local badge = pin.elevationLabel
     local arrow = symbol == "↑" or symbol == "↓"
-    local width, height = arrow and 18 or 24, 18
+    local width, height = (arrow or symbol == "B") and 18 or 24, 18
     -- Prefer the side away from the player arrow, unless the rim is in the way.
     local left = x < 0
     if ((math.abs(x) + 11 + width) / hw) ^ 2
@@ -121,7 +125,7 @@ function Overlay.PaintElevation(pin, point, player, x, y, hw, hh)
         if symbol == "↑" then
             badge.text:SetTextColor(0.73, 1, 0.94)
             badge.border:SetColorTexture(0.43, 0.76, 0.67, 1)
-        elseif symbol == "↓" then
+        elseif symbol == "↓" or symbol == "B" then
             badge.text:SetTextColor(1, 0.84, 0.59)
             badge.border:SetColorTexture(0.76, 0.55, 0.31, 1)
         else
@@ -140,6 +144,29 @@ function Overlay.Project(stop, player, radius, cosine, sine)
     -- World X runs north/south, world Y runs east/west. Minimap offsets use screen axes.
     local x, y = player.worldY - stop.worldY, player.worldX - stop.worldX
     return (x * cosine - y * sine) / radius, -(x * sine + y * cosine) / radius
+end
+
+function Overlay.ItemBadgePosition(x, y, hw, hh, width, height)
+    if hw <= 0 or hh <= 0 then return x, y end
+    local halfWidth, halfHeight = width / 2, height / 2
+    local dx, dy = halfWidth + 13, halfHeight + 13
+    local sideX, sideY = x < 0 and -1 or 1, y < 0 and -1 or 1
+    local backupX, backupY
+    local function Check(cx, cy)
+        -- Leave room for the badge's corners at the rim, not just its center.
+        if ((math.abs(cx) + halfWidth) / hw) ^ 2 + ((math.abs(cy) + halfHeight) / hh) ^ 2 > 0.97 ^ 2 then
+            return
+        end
+        backupX, backupY = backupX or cx, backupY or cy
+        local fromPlayerX = math.max(0, math.abs(cx) - halfWidth)
+        local fromPlayerY = math.max(0, math.abs(cy) - halfHeight)
+        if fromPlayerX ^ 2 + fromPlayerY ^ 2 >= 11 ^ 2 then return cx, cy end
+    end
+    local cx, cy = Check(x + sideX * dx, y)
+    if not cx then cx, cy = Check(x - sideX * dx, y) end
+    if not cx then cx, cy = Check(x, y + sideY * dy) end
+    if not cx then cx, cy = Check(x, y - sideY * dy) end
+    return cx or backupX or x, cy or backupY or y
 end
 
 function Overlay.ClipLeg(x1, y1, x2, y2, radius)
@@ -186,7 +213,7 @@ end
 local function HasSpace(x, y, occupied)
     for _, point in ipairs(occupied) do
         local dx, dy = point.x - x, point.y - y
-        if dx * dx + dy * dy < 100 then return false end
+        if dx * dx + dy * dy < (point.spacing or 10) ^ 2 then return false end
     end
     return true
 end

@@ -84,3 +84,51 @@ LibQuestieDB = provider()
 spawn = assert(locations().GetObjectives(1, 101, true)[1]).spawn
 assert(not touched and spawn.assumed and spawn.credit == 0.25)
 print("Verified optional QuestieDB, flavor/contract checks, faction, drop rates, and isolated support tables")
+
+-- A destination can be a different map from the player. Preserve alternate
+-- givers for hub scoring but keep one nearest marker per quest for discovery.
+mapSource = "return { [7] = 101, [8] = 102 }"
+LibQuestieDB = provider()
+local queue = {}
+C_Timer = { After = function(_, callback) queue[#queue + 1] = callback end }
+UnitRace = function() return "Test race", "TestRace", 1 end
+UnitClass = function() return "Test class", "TEST", 1 end
+UnitLevel = function() return 14 end
+GetTime = function() return 10 end
+LibQuestieDB.Enum = { raceMaskById = { 1 }, classKeys = { TEST = 1 }, specialFlags = {}, questFlags = {} }
+local quest = LibQuestieDB.Quest
+local ids = { 81001, 81002, 81003, 81004 }
+quest.GetAllIds = function() return ids end
+quest.zoneOrSort = function() return 8 end
+quest.name = function(id) return "Quest " .. id end
+quest.questFlags = function() return 0 end
+quest.specialFlags = quest.questFlags
+quest.requiredSourceItems = function() return {} end
+quest.GetAll = function(id, fields)
+    if fields[1] == "startedBy" then return { { { id - 81000 } } } end
+    if fields[1] == "requiredLevel" then return { id == 81003 and 22 or 10 } end
+    return {}
+end
+LibQuestieDB.Npc.friendlyToFaction = function(id) return id == 4 and "H" or "AH" end
+LibQuestieDB.Npc.spawns = function(id)
+    return { [7] = { { 50, 50 } }, [8] = { { 5 * id, 50 }, { 50, 50 } } }
+end
+local visited, ready = {}, false
+lib = locations()
+lib.BeginPickupPass()
+local function include() return true end
+local function record(id, at)
+    assert(at.mapID == 102)
+    visited[id] = (visited[id] or 0) + 1
+end
+lib.VisitPickupPoints(102, include, function() ready = true end, record)
+assert(not ready and not next(visited))
+queue[1]()
+assert(ready)
+lib.VisitPickupPoints(102, include, function() end, record)
+assert(visited[81001] == 2 and visited[81002] == 2 and not visited[81003] and not visited[81004])
+local remote = lib.GetPickups(point(102, .5, .5), include, function() end)
+assert(#remote == 2 and remote[1].point.x == .5 and remote[2].point.x == .5)
+local localOffers = lib.GetPickups(start, include, function() end)
+assert(#localOffers == 2 and localOffers[1].point.mapID == 101)
+print("Verified eligible pickup sources in a remote zone without adding extra normal discovery markers")

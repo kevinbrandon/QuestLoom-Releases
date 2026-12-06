@@ -19,13 +19,26 @@ For each release, record the client build, QuestieDB state, and observed results
 | Area | Check in game |
 | --- | --- |
 | Clean install and fallback | Install or update using the Forever ZIP. Start on a fresh character with QuestieDB disabled, then test with a compatible separately installed copy. Watch for Lua and blocked-action errors on login and `/reload`. |
-| Route and maps | Accept a quest, collect an objective, and turn in. Compare the numbered stop between tracker, world map and minimap. Check rotated minimap, zoom, indoor floor hint, trail length 0 and 2, and terrain toggle. |
+| Route and maps | Accept a quest, collect an objective, and turn in. Compare the numbered stop between tracker, world map and minimap. On the world map check the yellow number next to the stock `!` or `?`. On the minimap check that the turn-in number clears the `?`, even toward the rim. Check rotated minimap, zoom, indoor floor hint, trail length 0 and 2, and terrain toggle. |
+| Completionist | With a ready turn-in, a started objective, and an untouched quest, enable **Sort → Completionist**. Check the route and list order, change Sort, and confirm that new pickups and gathering detours wait. Compare a hand-in near several eligible pickups with an isolated hand-in in another zone at a similar distance. Check the tooltip evidence and that a hand-in already within reach still leads if Sort puts it first. Turn the option off to restore the original ordering. |
 | Party and combat | Group with another character on the same quest. Check names, portraits and progress at close range and after moving away. Enter combat and change zones. Verify real tooltip availability and that showing or restoring the tracker works after combat. |
+| Shared with filter | In a party with different shared quests, check multiple players in **Sort → Shared with**. Verify any/all matching, an unchanged sort label and route, and that Nearby still narrows results. Verify the menu refreshes on roster changes and that leaving party members are removed from the selection. |
+| Party share queue | Enable auto-queue, accept a shareable quest while in a party, and check that no invitation appears until you click Blizzard's **Share**. Try **Open next to share** out of combat with keyboard/mouse and verify the selected quest, then check the manual gamepad handoff and that leaving the party clears the queue. |
 | Inventory and persistence | Open a bank, move a relevant item, close the bank and reload. Confirm last-seen data, no double counts, and handling of an abandoned and reaccepted quest. |
 | Appearance persistence | Change a color and opacity, save a named theme, switch away, and reapply it after `/reload`. Check that a second character starts with no named themes. |
 | Idle fade | Enable it in Appearance, close the settings, and move the cursor off the tracker. Confirm it fades after three seconds, restores on hover, stays visible while editing or moving it, and remembers the toggle after `/reload`. |
 | XP and gathering | Verify idle, AFK, ghost and waypoint reset behavior. Gather one node and verify its marker is local, and that it survives a reload without becoming a world-map pin. |
 | Distribution | On the Forever tab, install from the public repository URL in WowUp. Check that it detects the version and offers an update from an older installation. Verify the manual download independently. |
+
+### Questie coexistence
+
+Repeat the same smoke check on Forever with **QuestLoom alone**, **QuestLoom + QuestieDB**, and **QuestLoom + full Questie with its tracker disabled**. With the third setup, disable **Enable Tracker** in Questie's own Tracker options before testing. Do not change its settings through QuestLoom.
+
+1. Watch a quest with a nearby objective. Note stop #1 on the tracker and both maps. Accept or advance a quest and verify that the route refreshes. Compare the numbered distance with the routed destination.
+2. Switch to Blizzard's tracker with `/ql tracker off` and back with `/ql tracker on`. The route should still draw and update during the switch. With full Questie, hover one of its pins and check its tooltip before and after switching.
+3. While browsing another zone's world map, trigger a route rebuild and check that the viewed map and Questie's pins remain intact. Inspect a quest and verify that opening the window doesn't change the route or add pins.
+
+The Lua fixtures cover route changes, both overlays, and tracker ownership in the three configurations. Fixtures cannot establish live UI compatibility or taint behavior. Record actual Forever runs separately.
 
 ## Release workflow
 

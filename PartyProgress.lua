@@ -131,16 +131,20 @@ local function CurrentParty()
         for index = 1, 4 do
             local unit = "party" .. index
             local first, surname = UnitName(unit)
-            local name = PlainTooltipText(UnitFullName(unit)) or PlainTooltipText(first)
+            local fullName, realm = UnitFullName(unit)
+            local name = PlainTooltipText(fullName) or PlainTooltipText(first)
             if name and name ~= "" then
+                realm = PlainTooltipText(realm)
+                local key = realm and realm ~= "" and (name .. "-" .. realm) or name
                 local connected = UnitIsConnected(unit)
                 local _, classFile
                 if UnitClass then _, classFile = UnitClass(unit) end
                 members[#members + 1] = {
-                    unit = unit, name = name, offline = IsReadable(connected) and connected == false,
+                    unit = unit, name = name, key = key, offline = IsReadable(connected) and connected == false,
                     classFile = IsReadable(classFile) and classFile or nil,
                 }
                 AddName(name, unit)
+                AddName(key, unit)
                 AddName(first, unit)
                 if IsReadable(first) and IsReadable(surname) and first and surname and surname ~= "" then
                     AddName(first .. " " .. surname, unit)
@@ -150,6 +154,18 @@ local function CurrentParty()
         end
     end
     return members, nativeNames
+end
+
+function PartyProgress.Roster()
+    return (CurrentParty())
+end
+
+function PartyProgress.FindMember(members, key)
+    if key then
+        for _, member in ipairs(members or {}) do
+            if member.key == key then return member end
+        end
+    end
 end
 
 local function MemberProgress(questID, members, names, includeDetails)
@@ -207,8 +223,22 @@ function PartyProgress.SharedCounts(stops)
 end
 
 function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onlyQuests, waypointDistances,
-    nearbyRange, dungeonFocus)
+    nearbyRange, dungeonFocus, sharedWith, requireAll, completionist)
     local members, names = CurrentParty()
+    local selected = {}
+    if sharedWith then
+        for _, member in ipairs(members) do
+            if sharedWith[member.key] then selected[#selected + 1] = member end
+        end
+    end
+    local function Matches(shared)
+        if #selected == 0 then return true end
+        local count = 0
+        for _, member in ipairs(shared or {}) do
+            if sharedWith[member.key] then count = count + 1 end
+        end
+        return count > 0 and (not requireAll or count == #selected)
+    end
     local candidates, known, watched = ActiveQuests(), {}, {}
     for _, quest in ipairs(candidates) do known[quest.id] = true end
     local watchCount = C_QuestLog.GetNumQuestWatches()
@@ -230,7 +260,7 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
     end
     -- Both focused views can include unwatched quests in collapsed log categories.
     local extra = onlyQuests
-    if (nearbyOnly or dungeonFocus) and not extra then
+    if (nearbyOnly or dungeonFocus or #selected > 0) and not extra then
         local items = addon.QuestItems
         extra = items and items.GetActiveQuests and items.GetActiveQuests()
     end
@@ -273,7 +303,8 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
             if not nearbyOnly or quest.dungeonContext
                 or (quest.distanceSq and quest.distanceSq <= rangeSq) then
                 quest.partyLines, quest.sharedCount, quest.sharedMembers = MemberProgress(quest.id, members, names, true)
-                if onlyQuests or dungeonFocus or nearbyOnly or watched[quest.id] or quest.sharedCount > 0 then
+                if Matches(quest.sharedMembers)
+                    and (onlyQuests or dungeonFocus or nearbyOnly or watched[quest.id] or quest.sharedCount > 0) then
                     quests[#quests + 1] = quest
                 end
                 if sort == "teammates" and priority then quest.sharedCount = priority.sharedCount end
@@ -282,6 +313,10 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
     end
 
     table.sort(quests, function(a, b)
+        if completionist then
+            local aStop, bStop = routePositions[a.id] or math.huge, routePositions[b.id] or math.huge
+            if aStop ~= bStop then return aStop < bStop end
+        end
         if useDungeonContext and sort ~= "xp" then
             local aUnknown = a.distanceSq == nil and routePositions[a.id] == nil
             local bUnknown = b.distanceSq == nil and routePositions[b.id] == nil
@@ -293,5 +328,5 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
         end
         return QuestLoomRouter.QuestLess(a, b, sort)
     end)
-    return quests
+    return quests, selected
 end

@@ -31,6 +31,7 @@ flowchart LR
 | `MinimapOverlay.lua` | Projects world positions into minimap space, clips legs, keeps pin density low and renders known elevation hints. |
 | `QuestTracker.lua` | Replacement tracker, options, filters, layouts, themes and display of route and XP state. |
 | `PartyProgress.lua` | Reads native quest-party tooltip and quest-log APIs. Distinguishes confirmed shared quests from unavailable details. Does not broadcast party data. |
+| `PartyShare.lua` | Queues eligible quest IDs in memory and hands off the selected quest to Blizzard's UI. Does not push offers or accept quests. |
 | `QuestItems.lua` | Scans bags and the open personal bank, preserves a last-good bank snapshot, and tracks items for observed abandonments. It only hooks the game's abandon action to observe it. |
 | `XPMonitor.lua` | Measures earned XP and active time per waypoint, compares completed quests against estimates and forecasts the next level. |
 

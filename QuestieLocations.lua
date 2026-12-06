@@ -289,6 +289,25 @@ end
 local REVIEW_FIELDS = { "name", "zoneOrSort", "requiredClasses", "requiredRaces",
     "preQuestSingle", "preQuestGroup", "nextQuestInChain", "childQuests",
     "parentQuest", "availableStartingWith", "breadcrumbForQuestId", "questFlags", "breadcrumbs" }
+
+function Locations.KnownPrerequisites(id)
+    if not LoadProvider() or not provider.Quest.GetAll then return end
+    local quest = provider.Quest
+    local row = quest.GetAll(id, { "name", "preQuestSingle", "preQuestGroup" })
+    if not row or not row[1] then return end
+    local names, seen = {}, {}
+    for _, ids in ipairs({ row[2] or EMPTY, row[3] or EMPTY }) do
+        for _, prerequisite in ipairs(ids) do
+            if type(prerequisite) == "number" and prerequisite ~= 0 and math.abs(prerequisite) ~= id
+                and not seen[prerequisite] then
+                seen[prerequisite] = true
+                names[#names + 1] = (quest.name(math.abs(prerequisite)) or ("Quest " .. math.abs(prerequisite)))
+                    .. (prerequisite < 0 and " (active quest link)" or "")
+            end
+        end
+    end
+    return names
+end
 local CLASS_SORT = {
     [-81] = "WARRIOR", [-141] = "PALADIN", [-261] = "HUNTER", [-162] = "ROGUE",
     [-262] = "PRIEST", [-82] = "SHAMAN", [-161] = "MAGE", [-61] = "WARLOCK",
@@ -396,10 +415,56 @@ local function Started(id)
     return id and id ~= 0 and (TurnedIn(id) or C_QuestLog.IsOnQuest(math.abs(id)))
 end
 
-local function HasCarriedItem(id)
+local function CarriedCount(id)
     local getCount = (C_Item and C_Item.GetItemCount) or GetItemCount
-    local count = getCount and getCount(id, false)
-    return (not issecretvalue or not issecretvalue(count)) and type(count) == "number" and count > 0
+    if not getCount then return end
+    local ok, count = pcall(getCount, id, false)
+    if ok and Readable(count) and type(count) == "number" and count >= 0 then return count end
+end
+
+local function HasCarriedItem(id)
+    return (CarriedCount(id) or 0) > 0
+end
+
+-- The kill objective omits the preparatory interactions described in the
+-- quest itself. These are fixed quest objects, not historical mob positions.
+-- https://questing.wiki/wow-forever/quests/409/
+-- https://db.icy-veins.com/wow-forever/quests/431
+local candleQuest, candleItem, summonQuest = 409, 3080, 410
+local candleCrate = { mapID = 1420, x = .682, y = .420,
+    label = "Pick up Candle of Beckoning", target = "Crate of Candles", collect = true }
+local candleTable = { mapID = 1420, x = .666, y = .449,
+    label = "Use Candle of Beckoning", target = "Lillith's Dinner Table" }
+local watchCandle, carriedCandle, summonedUntil
+
+function Locations.BeginRequiredItemPass()
+    watchCandle = false
+end
+
+function Locations.RequiredItemStep(questID, mapID)
+    if questID ~= candleQuest or mapID ~= candleCrate.mapID then return end
+    watchCandle, carriedCandle = true, CarriedCount(candleItem)
+    if carriedCandle == nil then return end
+    if carriedCandle > 0 then return candleTable end
+    if summonedUntil and (GetTime() < summonedUntil or (InCombatLockdown and InCombatLockdown())) then return end
+    return candleCrate
+end
+
+function Locations.RequiredItemEvent(event, questID, onRetry)
+    if event == "QUEST_TURNED_IN" and questID == summonQuest then
+        -- The altar consumes the candle before the kill is recorded.
+        local deadline = GetTime() + 60
+        summonedUntil = deadline
+        C_Timer.After(60, function() if summonedUntil == deadline then onRetry() end end)
+    elseif ((event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED") and questID == candleQuest)
+        or event == "PLAYER_DEAD" then
+        local wasSummoned = summonedUntil ~= nil
+        summonedUntil = nil
+        return wasSummoned
+    elseif event == "PLAYER_REGEN_ENABLED" and summonedUntil and GetTime() >= summonedUntil then
+        summonedUntil = nil
+        return true
+    end
 end
 
 local function WatchItem(items, id)
@@ -412,7 +477,7 @@ local function WatchItem(items, id)
 end
 
 function Locations.PickupInventoryChanged()
-    local changed = false
+    local changed = watchCandle and CarriedCount(candleItem) ~= carriedCandle
     for id, watch in pairs(watchedPickupItems) do
         local carried = HasCarriedItem(id)
         if carried ~= watch.carried then
@@ -483,6 +548,8 @@ local pickupNotes = {
     ["1:1500"] = { name = "Coleman Farthing", site = "gallows-end", hint = "Inside Gallows' End Tavern" },
     ["1:1521"] = { name = "Gretchen Dedmar", site = "gallows-end", floor = 2, hint = "Upstairs in Gallows' End Tavern" },
     ["1:2129"] = { name = "Dark Cleric Beryl", site = "gallows-end", floor = 2, hint = "Upstairs in Gallows' End Tavern" },
+    ["1:2211"] = { name = "Captured Mountaineer", site = "gallows-end", floor = 0,
+        hint = "Cellar of Gallows' End Tavern" },
 }
 
 function Locations.DescribeGiverFloor(stop, key)
@@ -496,6 +563,7 @@ function Locations.KnownTurnInGiver(questID, mapID)
     if mapID ~= 1420 then return end
     if questID == 5650 or questID == 5651 then return "1:2129" end
     if questID == 375 then return "1:1521" end
+    if questID == 492 then return "1:2211" end
 end
 
 function Locations.DescribePickup(stop, key)
@@ -522,32 +590,35 @@ function Locations.ResetObservedGivers()
     observedGivers = {}
 end
 
-function Locations.GetPickups(start, canInclude, onReady)
+function Locations.BeginPickupPass()
     watchedPickupItems = {}
-    if not LoadProvider() then return EMPTY end
-    local map = C_Map.GetMapInfo(start.mapID)
-    if not map or map.mapType ~= Enum.UIMapType.Zone then return EMPTY end
+end
+
+-- Also used to check quest offers at a destination in a different zone.
+-- Yield every eligible giver location so a closer alternate can't hide a hub.
+function Locations.VisitPickupPoints(mapID, canInclude, onReady, visit)
+    if not LoadProvider() then return end
+    local map = C_Map.GetMapInfo(mapID)
+    if not map or not (Enum and Enum.UIMapType) or map.mapType ~= Enum.UIMapType.Zone then return end
     if not indexed then
         if not indexing then BuildPickupIndex(onReady) end
-        return EMPTY
+        return
     end
 
     local _, _, raceID = UnitRace("player")
     local _, classFile = UnitClass("player")
     local level, faction, now = UnitLevel("player"), UnitFactionGroup("player"), GetTime()
-    if (issecretvalue and issecretvalue(level)) or type(level) ~= "number" or level < 1 then return EMPTY end
+    if not Readable(level) or type(level) ~= "number" or level < 1 then return end
     local race = provider.Enum.raceMaskById[raceID]
     local class = provider.Enum.classKeys[classFile]
-    local picks = {}
-    for id, location in pairs(startsByMap[start.mapID] or EMPTY) do
+    for id, location in pairs(startsByMap[mapID] or EMPTY) do
         local category = provider.Quest.zoneOrSort(id)
-        if category and category > 0 and canInclude(id) then
+        if category and category > 0 and canInclude(id, dungeons[category] ~= nil) then
             local handIn = location.handInItem and WatchItem(watchedPickupItems, location.handInItem)
             if handIn then
                 for npc in pairs(location.handInNPCs) do handIn.givers[npc] = true end
             end
             if CanSuggest(id, level, race, class, watchedPickupItems, handIn and handIn.carried) then
-                local nearest, bestDistance
                 for _, point in ipairs(location.points) do
                     local hasAccess = true
                     if handIn and point.npcID then
@@ -557,17 +628,26 @@ function Locations.GetPickups(start, canInclude, onReady)
                     end
                     if hasAccess and (observedGivers[point.giver] or 0) <= now
                         and GiverMatchesFaction(point, faction) then
-                        local dx, dy = start.x - point.x, start.y - point.y
-                        local distance = dx * dx + dy * dy
-                        if not bestDistance or distance < bestDistance then nearest, bestDistance = point, distance end
+                        visit(id, point, dungeons[category] ~= nil)
                     end
-                end
-                if nearest then
-                    picks[#picks + 1] = { id = id, point = nearest, title = provider.Quest.name(id),
-                        isDungeonQuest = dungeons[category] ~= nil }
                 end
             end
         end
+    end
+end
+
+function Locations.GetPickups(start, canInclude, onReady)
+    local nearest, picks = {}, {}
+    Locations.VisitPickupPoints(start.mapID, canInclude, onReady, function(id, point, isDungeonQuest)
+        local dx, dy = start.x - point.x, start.y - point.y
+        local distance = dx * dx + dy * dy
+        if not nearest[id] or distance < nearest[id].distance then
+            nearest[id] = { id = id, point = point, distance = distance, isDungeonQuest = isDungeonQuest }
+        end
+    end)
+    for id, offer in pairs(nearest) do
+        offer.title = provider.Quest.name(id)
+        picks[#picks + 1] = offer
     end
     return picks
 end

@@ -16,6 +16,14 @@ For future updates, right-click QuestLoom in **My Addons** and enable **Auto Upd
 
 Enable **QuestLoom** on the character-select AddOns screen. The tracker appears on the right and starts routing automatically. QuestieDB is optional. [Report a bug](https://github.com/kevinbrandon/QuestLoom-Releases/issues)
 
+### Using Questie alongside QuestLoom
+
+- **QuestLoom alone** uses the game's quest markers and confirmed offers. Questie and QuestieDB are not required.
+- **QuestLoom with QuestieDB** adds database-assisted locations, possible pickups, and known quest links. Install the Forever QuestieDB addon separately.
+- **QuestLoom with full Questie** uses QuestLoom for the tracker and numbered route while Questie supplies its own map pins and tooltips. In **Questie Options → Tracker**, turn off **Enable Tracker** and let its UI reload. Leave Questie's map icons and tooltips on if you use them. QuestLoom does not change any Questie settings. If the minimap feels busy, turn off **Show quest pickup and turn-in pins** and any gathering pins you don't need in QuestLoom Options. The numbered route and trail will still draw. [Questie's Tracker settings](https://github.com/Questie/Questie/blob/master/Modules/Options/TrackerTab/QuestieOptionsTracker.lua)
+
+`/ql tracker off` restores Blizzard's tracker without stopping QuestLoom's route. Click the **QuestLoom** return button or use `/ql tracker on` to switch back.
+
 ## How routing works
 
 It is class- and race-independent: it uses the quests your character actually has rather than a fixed route for one starting zone. Profession quests are included automatically whenever they are in your quest log and expose a game-provided waypoint; there is no separate profession toggle. Numbered QuestLoom pins and animated dotted route trails appear on the world map and minimap. The route panel names the next stop.
@@ -39,6 +47,7 @@ Database suggestions include quests up to four levels above your character. Item
 - `/ql rebuild` — clear skipped stops and recalculate
 - `/ql next` — skip the current stop
 - `/ql party` — open the tracker to see shared quest progress
+- `/ql share`, `/ql share all` — open the next queued quest to share or queue your shareable active quests
 - `/ql items` — view quest items in your bags and personal bank
 - `/ql review` — review candidates to abandon and see what protects the other quests
 - `/ql xp reset` — reset the waypoint XP meter and clear its last estimate check
@@ -56,13 +65,27 @@ Enable **Fade tracker when not hovered** to dim the entire tracker to 25% after 
 
 The list normally shows watched quests and active quests you share with your party. Shared quests show a small portrait beside each teammate's class-colored name. WoW may only expose progress for nearby teammates. The **Sort** menu orders both the list and the route's waypoints. **Route order** uses QuestLoom's optimizer and includes eligible pickups. Quest log order, distance, quest name, and number of teammates order active quests by the chosen priority. **Nearby** shows all active quests within your chosen radius, even if unwatched. Set it under **Options → Nearby range**. The default is 1,000 yards, and it filters the list without changing the route. Local dungeon quests can still appear if their distance is unknown. Sort, range, and filter preferences are saved per character.
 
-The number before a quest title matches its stop on the world map and minimap, even when the list is sorted differently. Quests at a shared stop use the same number. Quests without a route stop have no number.
+Open the **Sort** dropdown, then **Shared with** to check one or more current party members. By default, a quest is shown if it's confirmed for any selected teammate. Turn on **Require all selected** to see only quests everyone you checked shares with you. The filter works with Nearby and dungeon filters without changing your sort, route, or map numbers. Click the active filter above the list or choose **Clear selection** to reset it. Members are removed from the selection when they leave, and a reload clears the entire selection.
 
-Routed quest offers also appear in the list with their waypoint number and a **Pick up quest** description. Pickup-only pins have a **+** next to the number. **Possible pickup** means the offer comes from QuestieDB and hasn't been confirmed in game. If you're standing at the pickup, its minimap number sits beside your player arrow so it stays visible.
+Turn on **Sort → Completionist** to put ready turn-ins first, then quests with recorded objective progress, then other accepted quests. Your selected sort still orders each group. If a hand-in is near two or more eligible pickups, QuestLoom can send you to an isolated hand-in first when it takes roughly the same time to reach. Before crossing into a pickup hub's zone, it can also slot in a nearby solo objective in the zone you're leaving when the detour is small. It checks recent game-confirmed offers and possible QuestieDB offers, including in other zones. Hover the route for the reason. A hub hand-in already within reach still goes first if it leads your selected sort.
+
+The tracker follows the resulting route numbers. While there are accepted quests with waypoints in the route, new pickup stops and gathering detours wait. Map interests still follow your display settings. Dungeon focus, list filters, and **Make next stop** work as before. The option is off by default and saved per character.
+
+Under **Options → Quest tools → Party sharing**, enable **Auto-queue newly accepted quests** to queue shareable quests you pick up while in a party. Use **Queue active quests** for quests you already have. **Open next to share** or `/ql share` hands off one quest at a time. Click Blizzard's **Share** button in the quest log to send the offer. On gamepad, the command names the quest so you can open it yourself. The queue clears when you leave the party or reload. QuestLoom never sends the offer or accepts incoming quests for you.
+
+The number before a quest title matches its stop on the world map and minimap, even when the list is sorted differently. Quests at a shared stop use the same number and distance. A numbered row shows straight-line distance to the routed stop, not to Blizzard's quest marker. Hover the quest for the game-marker distance when it differs. **Nearby** and the distance sort still use the game distance first, with a waypoint fallback. The next-stop header gives one short routing reason. Hover it for the quest list and any XP, terrain or route tradeoffs.
+
+Right-click a quest row to **Inspect quest**. It shows the routed target, its source, alternatives with usable coordinates, and known QuestieDB prerequisite links when available. A historical mob sighting is not a live spawn. **Prefer game marker** saves a per-character preference for that quest and uses the game's marker whenever available. **Make next stop** moves the current stop to the front without changing your sort or filter. Both buttons turn into clear actions. The next-stop override also clears if you skip it, pause the route, or the quest's current action drops out of the route. Opening the inspector does not change the route or add map pins.
+
+Routed quest offers also appear in the list with their waypoint number and a **Pick up quest** description. Pickup-only pins have a stock **!** on the world map and a **+** next to the number on the minimap. **Possible pickup** means the offer comes from QuestieDB and hasn't been confirmed in game. If you're standing at the pickup, its minimap number sits beside your player arrow so it stays visible.
+
+A numbered **+** can also mark a required item interaction for a quest you already have. On the minimap, its dark badge sits beside the target so Blizzard's marker doesn't cover it. The trail still points to the interaction itself. For **Proving Allegiance**, QuestLoom routes to the Crate of Candles before the fight, then to Lillith's table once the candle is in your bags.
 
 On the minimap, **↑** or **↓** beside a quest pin means the destination is at least four yards above or below you. **2F** means the quest giver is known to be upstairs, but QuestLoom cannot compare heights. Hover over the pin for details. QuestLoom can record heights during quest-giver interactions, but most database waypoints are 2D. Unknown heights stay unmarked. The indicator does not route you to stairs.
 
 **Options → Route & map → Trail length** controls how far the animated trail goes on both maps. The default shows the next two legs, from you to stop 1 and then to stop 2. Choose **No trail**, any count from 1 to 10, or **All legs**. Terrain bends and spawn sweeps stay with their leg. Numbered pins and route order are unchanged.
+
+On the world map, the game's **?** marks a routed turn-in with its yellow stop number alongside. World-map symbols and numbers stay compact when you zoom in. On the minimap, the yellow turn-in number is offset so it doesn't cover the game's icon. Cross-zone legs draw up to the map edge, even when the other stop is outside the zone you're viewing. Choose **All legs** to preview later stops. The trail is an approach guide and may not follow roads, stairways, or elevators.
 
 **Options → Dungeon filter** focuses the tracker, quest route and quest minimap pins on one five-player dungeon. The list includes matching unwatched quests and quests without waypoints. Dungeon focus overrides **Nearby** and the general **Include dungeon quests** setting without changing those preferences. It also leaves gathering detours out of the quest route. When inside a dungeon, **Current dungeon** selects it. Click the dungeon name above the list and choose **All quests** to clear the filter. Dungeon selection is saved per character.
 
@@ -94,7 +117,7 @@ Recognized items appear under their quests with bag and bank counts. Hover an it
 
 Enable **Add gathering detours** to add up to three gathering stops near the upcoming quest route. Herbalism is green, mining is orange, fishing is violet, and quest legs are cyan. Quest stops keep their existing order and a nearby ready turn-in stays first. Reaching a gathering waypoint advances the route. Use Skip to bypass a node or turn off detours to restore the direct route. QuestLoom estimates detours using straight-line distance.
 
-QuestLoom only reads quest and map state. It does not accept or turn in quests, move the character, or cast abilities. The addon targets WoW Forever's interface `16001`.
+QuestLoom reads quest and map state and can open the game's UI on request. It does not send quest offers, accept or turn in quests, move the character, or cast abilities. The addon targets WoW Forever's interface `16001`.
 
 ## Development
 

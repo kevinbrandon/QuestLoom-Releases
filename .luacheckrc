@@ -5,13 +5,13 @@ codes = true
 -- WoW and optional-addon APIs. Deliberate host writes are listed by file below.
 read_globals = {
     "BreakUpLargeNumbers", "C_Bank", "C_Container", "C_GossipInfo", "C_Item", "C_Map",
-    "C_Minimap", "C_QuestLog", "C_Spell", "C_Timer", "C_TooltipInfo", "ColorPickerFrame",
-    "CreateFrame", "CreateVector2D", "Enum", "GameFontHighlightSmall", "GameFontNormalSmall",
+    "C_Minimap", "C_QuestLog", "C_Spell", "C_Texture", "C_Timer", "C_TooltipInfo", "ColorPickerFrame",
+    "CreateFrame", "CreateVector2D", "Enum", "GameFontHighlightSmall", "GameFontNormal", "GameFontNormalSmall",
     "GameTooltip", "GetActiveQuestID", "GetActiveTitle", "GetAvailableQuestInfo", "GetAvailableTitle",
     "GetCVar", "GetInstanceInfo", "GetInventoryItemID", "GetItemCount", "GetLootSourceInfo",
     "GetMaxPlayerLevel", "GetNumActiveQuests", "GetNumAvailableQuests", "GetNumGroupMembers",
     "GetNumLootItems", "GetPlayerFacing", "GetQuestID", "GetQuestLogRewardXP", "GetQuestLogSpecialItemInfo",
-    "GetServerTime", "GetTime", "GetTitleText", "GetUnitSpeed", "HaveQuestData", "HaveQuestRewardData",
+    "GetServerTime", "GetTime", "GetTitleText", "GetUnitSpeed", "HaveQuestData", "HaveQuestRewardData", "InputUtil",
     "InCombatLockdown", "IsFalling", "IsFlying", "IsInGroup", "IsInInstance", "IsInRaid", "IsIndoors",
     "IsPlayerAtEffectiveMaxLevel", "IsSwimming", "LE_PARTY_CATEGORY_INSTANCE", "LibQuestieDB", "MenuUtil",
     "Minimap", "NUM_BAG_SLOTS", "ObjectiveTrackerFrame", "QuestMapFrame_OpenToQuestDetails", "RAID_CLASS_COLORS",

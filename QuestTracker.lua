@@ -7,8 +7,10 @@ local options, panel, returnButton, nativeTracker, hidNative
 local refreshQueued, rangeTicker, layoutGesture, QueueRefresh
 local routeStops, routePriorities = {}, {}
 local partyPortraitVersion, partyRosterVersion = {}, 0
-local waypointDistances
+local waypointDistances, routedDistances
 local itemsPanel, bankOnly, reviewPanel, appearancePanel
+local inspector, inspectActions
+local sharedWith, requireAll = {}, false
 local WIDTH, TITLE_HEIGHT, LIST_OFFSET = 286, 34, 115
 local FOOTER = 15
 local MIN_WIDTH, MIN_HEIGHT = 268, LIST_OFFSET + 64
@@ -418,6 +420,18 @@ local function PickupAction(pickup)
     return pickup.kind == "possiblePickup" and "Possible pickup" or "Pick up quest"
 end
 
+local function AddDistanceDetails(header)
+    if not header.gameDistanceSq then return end
+    local routed = header.routedDistanceSq
+    if routed and math.floor(math.sqrt(routed) + 0.5) == math.floor(math.sqrt(header.gameDistanceSq) + 0.5) then return end
+    GameTooltip:AddLine(string.format("Game marker distance: %.0f yd", math.sqrt(header.gameDistanceSq)),
+        0.72, 0.80, 0.80, true)
+end
+
+local function AddInspectHint()
+    if inspectActions then GameTooltip:AddLine("Right-click to inspect quest", 0.72, 0.80, 0.80, true) end
+end
+
 local function CreateQuestRow()
     local row = CreateFrame("Frame", nil, panel.content)
     row.rule = row:CreateTexture(nil, "ARTWORK")
@@ -431,8 +445,11 @@ local function CreateQuestRow()
     row.header.label:SetPoint("TOPRIGHT")
     row.header.party = NewText(row.header, "GameFontHighlightSmall")
     row.header.partyChips = {}
-    row.header:SetScript("OnClick", function(self)
-        if not self.pickup and self.questID and QuestMapFrame_OpenToQuestDetails then
+    row.header:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    row.header:SetScript("OnClick", function(self, button)
+        if button == "RightButton" then
+            if inspectActions and self.questID then Tracker.ShowQuestInspector(self.questID, self.questTitle) end
+        elseif not self.pickup and self.questID and QuestMapFrame_OpenToQuestDetails then
             QuestMapFrame_OpenToQuestDetails(self.questID)
         end
     end)
@@ -447,19 +464,26 @@ local function CreateQuestRow()
             if pickup.kind == "possiblePickup" then
                 GameTooltip:AddLine("QuestieDB location. The offer has not been confirmed in game.", 0.72, 0.80, 0.80, true)
             end
+            AddInspectHint()
             GameTooltip:Show()
             return
         end
-        if not self.questID or not IsInGroup() then return end
-        if not GameTooltip.SetQuestPartyProgress and not self.partyLines then return end
+        if not self.questID or (not IsInGroup() and not self.gameDistanceSq and not inspectActions) then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        if GameTooltip.SetQuestPartyProgress then
+        if IsInGroup() and GameTooltip.SetQuestPartyProgress then
             GameTooltip:SetQuestPartyProgress(self.questID)
-            if GameTooltip:IsShown() then return end
+            if GameTooltip:IsShown() then
+                AddDistanceDetails(self)
+                AddInspectHint()
+                GameTooltip:Show()
+                return
+            end
         end
-        if self.partyLines then
+        if self.partyLines or self.gameDistanceSq or inspectActions then
             GameTooltip:SetText(self.questTitle)
-            for _, line in ipairs(self.partyLines) do GameTooltip:AddLine(line, 1, 1, 1, true) end
+            for _, line in ipairs(self.partyLines or {}) do GameTooltip:AddLine(line, 1, 1, 1, true) end
+            AddDistanceDetails(self)
+            AddInspectHint()
             GameTooltip:Show()
         end
     end)
@@ -547,12 +571,16 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
     row.header.questID = quest.id
     row.header.pickup = pickup
     row.header.questTitle, row.header.partyLines = quest.title, quest.partyLines
+    local waypointDistance = stopNumber and routedDistances and routedDistances[quest.id]
+    local displayDistance = (not stopNumber and quest.distanceSq) or waypointDistance
+    row.header.routedDistanceSq = waypointDistance
+    row.header.gameDistanceSq = stopNumber and not pickup and addon.PartyProgress.QuestDistanceSq(quest.id) or nil
     local title = quest.title
     if quest.level and quest.level > 0 then title = string.format("[%d] %s", quest.level, title) end
     if stopNumber then title = string.format("%s%d.|r  %s", ColorCode("accent"), stopNumber, title) end
-    if quest.distanceSq then
-        title = title .. string.format("  %s%.0f yd|r", ColorCode("detail"), math.sqrt(quest.distanceSq))
-    elseif quest.dungeonContext then
+    if displayDistance then
+        title = title .. string.format("  %s%.0f yd|r", ColorCode("detail"), math.sqrt(displayDistance))
+    elseif quest.dungeonContext or stopNumber then
         title = title .. "  " .. ColorCode("detail") .. "Distance unknown|r"
     end
     row.header.label:SetText(title)
@@ -625,9 +653,9 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
     return height
 end
 
-local function LayoutAbandoned(inventory, offset, width)
+local function LayoutAbandoned(inventory, offset, width, partyFiltered)
     local section = panel.abandoned
-    if bankOnly or options.dungeonFocus or not inventory then
+    if bankOnly or options.dungeonFocus or partyFiltered or not inventory then
         section:Hide()
         return offset
     end
@@ -711,10 +739,13 @@ local function Refresh()
     local inventory = addon.QuestItems and addon.QuestItems.Get()
     local focus = options.dungeonFocus
     local nearbyOnly = not bankOnly and not focus and options.partyNearbyOnly
-    local quests = addon.PartyProgress.Collect(options.partyQuestSort, nearbyOnly,
+    local quests, members = addon.PartyProgress.Collect(options.partyQuestSort, nearbyOnly,
         routePositions, routePriorities, bankOnly and inventory and inventory.bankQuests or nil,
-        waypointDistances, options.partyNearbyRange, focus)
-    quests = WithPickupRows(quests, routePositions, nearbyOnly)
+        waypointDistances, options.partyNearbyRange, focus, sharedWith, requireAll, options.completionist and not bankOnly)
+    local partyFiltered = #members > 0
+    if not partyFiltered then
+        quests = WithPickupRows(quests, routePositions, nearbyOnly)
+    end
     local width = panel:GetWidth() - 38
     panel.content:SetWidth(width)
     local offset = 0
@@ -727,6 +758,17 @@ local function Refresh()
         panel.dungeonMode:SetText(addon.QuestieLocations.DungeonLabel(focus))
         offset = offset + 24
     end
+    local partyLabel
+    panel.partyMode:SetShown(partyFiltered)
+    if partyFiltered then
+        panel.partyMode:ClearAllPoints()
+        panel.partyMode:SetPoint("TOPLEFT", 2, -offset)
+        panel.partyMode:SetPoint("TOPRIGHT", -3, -offset)
+        partyLabel = #members == 1 and members[1].name
+            or ((requireAll and "all " or "any of ") .. #members .. " selected")
+        panel.partyMode:SetText("With " .. partyLabel .. "  ·  Clear")
+        offset = offset + 22
+    end
     local top = offset
     for index, quest in ipairs(quests) do
         local row = panel.rows[index] or CreateQuestRow()
@@ -738,7 +780,8 @@ local function Refresh()
         row:Show()
     end
     for index = #quests + 1, #panel.rows do panel.rows[index]:Hide() end
-    panel.empty:SetText(bankOnly and "No bank pickups to show." or focus and "No matching active quests for this dungeon."
+    panel.empty:SetText(partyLabel and ("No quests confirmed with " .. partyLabel .. " in this view.")
+        or bankOnly and "No bank pickups to show." or focus and "No matching active quests for this dungeon."
         or options.partyNearbyOnly
         and ("No active quests with a known location within " .. YardLabel(options.partyNearbyRange) .. ".")
         or "Track a quest in the quest log to see it here.")
@@ -747,12 +790,57 @@ local function Refresh()
     panel.empty:SetPoint("TOPLEFT", 2, -top - 2)
     panel.empty:SetPoint("TOPRIGHT", -3, -top - 2)
     if #quests == 0 then offset = top + math.max(28, panel.empty:GetStringHeight() + 8) end
-    offset = LayoutAbandoned(inventory, offset, width)
+    offset = LayoutAbandoned(inventory, offset, width, partyFiltered)
     local bodyHeight = SetBodyHeight(math.max(offset, 32))
     panel.listHeight = bodyHeight
     panel.content:SetHeight(math.max(offset, bodyHeight))
     local scroll = panel.scroll
     scroll:SetVerticalScroll(math.min(scroll:GetVerticalScroll(), math.max(0, offset - bodyHeight)))
+end
+
+local function RefreshPartyFilter()
+    panel.scroll:SetVerticalScroll(0)
+    Refresh()
+end
+
+local function ClearPartyFilter()
+    sharedWith, requireAll = {}, false
+    RefreshPartyFilter()
+end
+
+local function PartyFilterMenu(menu)
+    local members = addon.PartyProgress.Roster()
+    if #members == 0 then return end
+    menu:CreateDivider()
+    local filter = menu:CreateButton("Shared with")
+    local counts = {}
+    for _, member in ipairs(members) do counts[member.name] = (counts[member.name] or 0) + 1 end
+    local function IsSelected(key) return sharedWith[key] == true end
+    local function Toggle(key)
+        sharedWith[key] = not sharedWith[key] or nil
+        RefreshPartyFilter()
+    end
+    for _, member in ipairs(members) do
+        local label = counts[member.name] > 1 and member.key or member.name
+        -- The dropdown label continues to show the selected *sort*, not the filters.
+        filter:CreateCheckbox(label, IsSelected, Toggle, member.key):SetSelectionIgnored()
+    end
+    filter:CreateDivider()
+    filter:CreateCheckbox("Require all selected", function() return requireAll end, function()
+        requireAll = not requireAll
+        RefreshPartyFilter()
+    end):SetSelectionIgnored()
+    filter:CreateButton("Clear selection", ClearPartyFilter)
+end
+
+local function UpdatePartyRoster()
+    partyRosterVersion = partyRosterVersion + 1
+    local members = addon.PartyProgress.Roster()
+    for key in pairs(sharedWith) do
+        if not addon.PartyProgress.FindMember(members, key) then sharedWith[key] = nil end
+    end
+    if not next(sharedWith) then requireAll = false end
+    panel.sortDropdown:GenerateMenu()
 end
 
 QueueRefresh = function()
@@ -831,6 +919,70 @@ local function CreateDetailsPanel(heading, width, height)
     frame.text:SetPoint("TOPRIGHT")
     frame.text:SetSpacing(3)
     return frame
+end
+
+local function RefreshInspector()
+    if not inspector or not inspector:IsShown() then return end
+    local info = inspectActions.inspectQuest(inspector.questID) or {}
+    local lines = {
+        info.target or "No target on the current route",
+        info.location or "Location unavailable",
+        "Source: " .. (info.source or "Unavailable"),
+        "Why: " .. (info.reason or "Not on the current route"),
+    }
+    if info.selection then lines[#lines + 1] = info.selection end
+    lines[#lines + 1] = "\n|cff8ff1d7Other locations|r"
+    if info.alternatives and #info.alternatives > 0 then
+        for _, value in ipairs(info.alternatives) do lines[#lines + 1] = value end
+    else
+        lines[#lines + 1] = "No credible alternative available."
+    end
+    lines[#lines + 1] = "\n|cff8ff1d7Known prerequisite links|r"
+    if info.prerequisites and #info.prerequisites > 0 then
+        for index = 1, math.min(6, #info.prerequisites) do lines[#lines + 1] = info.prerequisites[index] end
+        if #info.prerequisites > 6 then lines[#lines + 1] = "+" .. (#info.prerequisites - 6) .. " more links" end
+    else
+        lines[#lines + 1] = info.prerequisites and "None listed by QuestieDB." or "Information unavailable."
+    end
+    inspector.text:SetText(table.concat(lines, "\n"))
+    local scroll = inspector.scroll
+    local height = math.max(scroll:GetHeight(), inspector.text:GetStringHeight() + 4)
+    inspector.content:SetHeight(height)
+    scroll:SetVerticalScroll(math.min(scroll:GetVerticalScroll(), math.max(0, height - scroll:GetHeight())))
+    inspector.prefer:SetText(info.prefer and "Clear game marker preference" or "Prefer game marker")
+    inspector.prefer:SetEnabled(info.canPrefer or info.prefer == true)
+    inspector.prefer.selected = info.prefer
+    inspector.next:SetText(info.manual and "Clear next stop" or "Make next stop")
+    inspector.next:SetEnabled(info.canMakeNext or info.manual == true)
+    inspector.next.selected = info.manual
+end
+
+function Tracker.ShowQuestInspector(questID, title)
+    if not inspectActions then return end
+    if not inspector then
+        local frame = CreateDetailsPanel("Inspect quest", 400, 342)
+        frame.scroll:ClearAllPoints()
+        frame.scroll:SetPoint("TOPLEFT", 14, -69)
+        frame.scroll:SetPoint("BOTTOMRIGHT", -28, 46)
+        frame.prefer = Button(frame, "", 190, function(self)
+            inspectActions.preferGameMarker(frame.questID, not self.selected)
+            RefreshInspector()
+        end)
+        frame.prefer:SetPoint("BOTTOMLEFT", 14, 13)
+        SetControlHint(frame.prefer, "Use the game's waypoint when available. Saved for this character.")
+        frame.next = Button(frame, "", 136, function(self)
+            inspectActions.makeNext(frame.questID, not self.selected)
+            RefreshInspector()
+        end)
+        frame.next:SetPoint("BOTTOMRIGHT", -14, 13)
+        SetControlHint(frame.next, "Move this quest's current stop to the front. Clear it here or skip the stop.")
+        inspector = frame
+    end
+    inspector.questID = questID
+    inspector.status:SetText(title or ("Quest " .. questID))
+    inspector:Show()
+    inspector.scroll:SetVerticalScroll(0)
+    RefreshInspector()
 end
 
 function Tracker.ShowQuestItems()
@@ -976,6 +1128,7 @@ end
 
 local function ShowAbandonedItems()
     if bankOnly then ToggleBankView(panel.bankAlert) end
+    sharedWith, requireAll = {}, false
     options.abandonedItemsExpanded = true
     Tracker.SetCollapsed(false)
     local maxScroll = math.max(0, panel.content:GetHeight() - (panel.listHeight or 0))
@@ -1112,6 +1265,16 @@ function Tracker.AddStopEntries(tooltip, stop)
     if stop.estimate then
         tooltip:AddLine(QuestLoomRouter.EstimateLabel(stop.estimate), 0.60, 0.80, 0.77, true)
     end
+    local hub = stop.completionBeforeHub or stop.completionHub
+    if hub then
+        local line = "Pickup hub"
+        if stop.completionBeforeHub then
+            local action = (stop.turnInCount or 0) > 0 and "Hand in here before " or "Finish this objective before "
+            line = action .. hub.title
+        end
+        tooltip:AddLine(string.format("%s · %d confirmed, %d possible pickups nearby", line, hub.confirmed, hub.possible),
+            0.72, 0.80, 0.80, true)
+    end
     local batch = stop.xpBatch
     if batch then
         tooltip:AddLine("One trip to the hand-in area · " .. batch.count .. " quests", 1, 0.83, 0.40, true)
@@ -1242,10 +1405,11 @@ local function XPDetails(self)
     GameTooltip:Show()
 end
 
-function Tracker.SetRouteState(enabled, stops, distance, priorities, distances)
-    routePriorities, waypointDistances = priorities, distances
+function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, numberedDistances)
+    routePriorities, waypointDistances, routedDistances = priorities, distances, numberedDistances
     if routeStops ~= stops then
         routeStops = stops
+        RefreshInspector()
         QueueRefresh()
     end
     local stop = stops[1]
@@ -1268,27 +1432,8 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances)
             title = title .. " +" .. (#stop.questNames - 1) .. " more"
         end
         panel.nextLabel:SetText((profession and "Gather: " or "Next: ") .. title)
-        if stop.pickupCount > 0 and stop.pickupCount == #stop.questNames then
-            local action = stop.possiblePickupCount == stop.pickupCount and "Possible pickup" or "Pick up quest"
-            panel.routeDetail:SetText(action .. (stop.pickupGiverName and ("  ·  " .. stop.pickupGiverName) or "")
-                .. (distance and string.format("  ·  %.0f yd", distance) or ""))
-        elseif stop.pickupHint then
-            panel.routeDetail:SetText(stop.pickupHint)
-        elseif stop.xpQuick then
-            panel.routeDetail:SetText("Quick follow-up  ·  " .. HubTime(stop.xpQuick.seconds))
-        elseif stop.xpBatch then
-            panel.routeDetail:SetText("Shared hand-ins  ·  Saves " .. HubTime(stop.xpBatch.saving))
-        elseif stop.estimate then
-            panel.routeDetail:SetText(QuestLoomRouter.EstimateLabel(stop.estimate))
-        elseif stop.spawnPlan then
-            local plan = stop.spawnPlan
-            panel.routeDetail:SetText(string.format("Spawn sweep  ·  ~%.0f kills  ·  %d %s",
-                plan.kills, plan.passes, plan.passes == 1 and "pass" or "passes"))
-        else
-            panel.routeDetail:SetText((stop.targetLabel or stop.mapName) .. "  ·  " .. #stops .. " stops"
-                .. (distance and string.format("  ·  %.0f yd", distance) or "")
-                .. (stop.fromQuestieDB and "  ·  QuestieDB" or ""))
-        end
+        panel.routeDetail:SetText(QuestLoomRouter.StopReason(stop, options.partyQuestSort, options.completionist)
+            .. (distance and string.format("  ·  %.0f yd", distance) or ""))
     else
         panel.nextLabel:SetText(enabled and (options.dungeonFocus and "No waypoints for this dungeon" or "No quest waypoints")
             or "Route paused")
@@ -1374,15 +1519,25 @@ local function CreateListControls(parent, actions)
     local nextStopDetails = CreateFrame("Frame", nil, parent)
     nextStopDetails:SetAllPoints(panel.nextLabel)
     nextStopDetails:EnableMouse(true)
+    nextStopDetails:SetScript("OnMouseUp", function(_, button)
+        local stop = routeStops[1]
+        if button == "RightButton" and stop and stop.manualQuestID then
+            Tracker.ShowQuestInspector(stop.manualQuestID)
+        end
+    end)
     nextStopDetails:SetScript("OnEnter", function(self)
         local stop = routeStops[1]
-        if not stop or (#stop.questNames < 2 and not stop.targetLabel and not stop.estimate
-            and not stop.terrainHint and not stop.xpBatch and not stop.xpQuick
-            and not (stop.pickupCount and stop.pickupCount > 0)) then
-            return
-        end
+        if not stop then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(stop.mapName)
+        GameTooltip:AddLine(panel.routeDetail:GetText(), 1, 0.83, 0.40, true)
+        if stop.manualNext then
+            GameTooltip:AddLine("Right-click to clear or inspect this next-stop override.", 0.72, 0.80, 0.80, true)
+        end
+        if options.completionist then
+            GameTooltip:AddLine("Completionist ranks ready turn-ins, started quests, then other active quests. Your sort still applies within each group.",
+                0.72, 0.80, 0.80, true)
+        end
         Tracker.AddStopEntries(GameTooltip, stop)
         local following = routeStops[2]
         if stop.pickupCount and stop.pickupCount > 0 and following and following.pickupCount
@@ -1442,6 +1597,7 @@ local function CreateListControls(parent, actions)
     ThemeText(sortLabel, "detail")
     sortLabel:SetText("Sort")
     local sort = CreateFrame("DropdownButton", nil, controls, "WowStyle1DropdownTemplate")
+    panel.sortDropdown = sort
     sort:SetPoint("LEFT", sortLabel, "RIGHT", 5, 0)
     sort:SetWidth(133)
     sort:SetupMenu(function(_, menu)
@@ -1454,6 +1610,13 @@ local function CreateListControls(parent, actions)
         for _, choice in ipairs(SORT_CHOICES) do
             menu:CreateRadio(choice.label, IsSelected, Select, choice.id)
         end
+        menu:CreateDivider()
+        menu:CreateCheckbox("Completionist", function() return options.completionist == true end, function()
+            options.completionist = not options.completionist
+            actions.sortChanged()
+            ApplyListOptions()
+        end):SetSelectionIgnored()
+        PartyFilterMenu(menu)
     end)
 
     local nearby = CreateFrame("CheckButton", nil, controls, "UICheckButtonTemplate")
@@ -1785,6 +1948,15 @@ local function OpenTrackerOptions(owner, actions)
             xp:CreateButton("Reset XP meter", actions.resetXP)
         end
         local quests = menu:CreateButton("Quest tools")
+        local share = addon.PartyShare
+        if share then
+            local count = share.Count()
+            local sharing = quests:CreateButton("Party sharing" .. (count > 0 and (" · " .. count .. " queued") or ""))
+            Toggle(sharing, "Auto-queue newly accepted quests", "autoQueuePartyShares")
+            sharing:CreateButton("Queue active quests", share.QueueActive)
+            sharing:CreateButton("Open next to share", function() share.OpenNext() end)
+            sharing:CreateButton("Clear queue", share.Clear)
+        end
         quests:CreateButton("Quest items in bags and bank", Tracker.ShowQuestItems)
         if addon.QuestItems then quests:CreateButton("Abandoned quest items", ShowAbandonedItems) end
         quests:CreateButton("Review quest log", Tracker.ShowQuestReview)
@@ -1892,6 +2064,13 @@ local function CreatePanel(actions)
     ThemeButtonText(panel.dungeonMode, "quest")
     SetControlHint(panel.dungeonMode, "Change or clear the dungeon filter")
     panel.dungeonMode:Hide()
+    panel.partyMode = HeaderButton(panel.content, "", WIDTH - 38, function(self)
+        HideTooltip(self)
+        ClearPartyFilter()
+    end)
+    ThemeButtonText(panel.partyMode, "accent")
+    SetControlHint(panel.partyMode, "Clear the party quest filter. The route is unchanged.")
+    panel.partyMode:Hide()
     panel.empty = NewText(panel.content, "GameFontHighlightSmall")
     panel.empty:SetPoint("TOPLEFT", 2, -2)
     panel.empty:SetPoint("TOPRIGHT", -3, -2)
@@ -1930,6 +2109,8 @@ local function CreatePanel(actions)
 end
 
 function Tracker.Init(savedOptions, actions)
+    sharedWith, requireAll = {}, false
+    inspectActions = actions.inspectQuest and actions or nil
     options = savedOptions
     options.trackerBackground = NormalizeBackground(options.trackerBackground)
     options.trackerPalette = NormalizePalette(options.trackerPalette)
@@ -1967,13 +2148,14 @@ function Tracker.Init(savedOptions, actions)
         ResetIdleFade(panel)
         rangeTicker = C_Timer.NewTicker(3, function()
             if not options.trackerCollapsed and (IsInGroup() or options.partyNearbyOnly
-                or options.partyQuestSort == "distance") then QueueRefresh() end
+                or options.partyQuestSort == "distance" or #routeStops > 0) then QueueRefresh() end
         end)
     end)
     panel:SetScript("OnHide", function()
         FinishLayoutGesture()
         ResetIdleFade(panel)
         if appearancePanel then appearancePanel:Hide() end
+        if inspector then inspector:Hide() end
         if rangeTicker then rangeTicker:Cancel() end
         rangeTicker = nil
     end)
@@ -1990,11 +2172,11 @@ function Tracker.Init(savedOptions, actions)
             WatchNativeTracker()
             ApplyVisibility()
         elseif event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" then
-            if event == "PLAYER_ENTERING_WORLD" then partyRosterVersion = partyRosterVersion + 1 end
+            if event == "PLAYER_ENTERING_WORLD" then UpdatePartyRoster() end
             WatchNativeTracker()
             ApplyVisibility()
         elseif event == "GROUP_ROSTER_UPDATE" then
-            partyRosterVersion = partyRosterVersion + 1
+            UpdatePartyRoster()
             QueueRefresh()
         elseif event == "UNIT_PORTRAIT_UPDATE" or event == "UNIT_MODEL_CHANGED" then
             if Readable(name) and type(name) == "string" and name:match("^party[1-4]$") then
