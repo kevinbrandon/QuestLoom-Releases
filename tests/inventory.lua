@@ -18,7 +18,7 @@ C_Container = {
     GetContainerItemInfo=function(bag,slot)
         local item = bags[bag] and bags[bag][slot]
         if item and not (unreadable and bag == 6 and slot == 25) then
-            return {itemID=item[1],stackCount=item[2],
+            return {itemID=item[1],stackCount=item[2],iconFileID=bag < 6 and 11111 or nil,
                 hyperlink="|cffaaffaa|Hitem:"..item[1].."|h["..labels[item[1]].."]|h|r"}
         end
     end,
@@ -33,7 +33,7 @@ C_Container = {
     end,
 }
 C_Item = {GetItemNameByID=function(id) return id~=ids.hide and labels[id] or nil end,
-    GetItemInfoInstant=function(id) return id,nil,nil,nil,nil,id==ids.use and 12 or 7 end}
+    GetItemInfoInstant=function(id) return id,nil,nil,nil,22222,id==ids.use and 12 or 7 end}
 local bankViewable = false
 C_Bank = {
     CanViewBank=function(kind) return bankViewable and kind==0 end,
@@ -88,6 +88,22 @@ local function find(state,id)
     for _,item in ipairs(state.items) do if item.id==id then return item end end
 end
 local storage, state = {}
+local onItemTooltip, primaryInfo
+Enum.TooltipDataType = {Item=0}
+Enum.TooltipDataLineType = {QuestTitle=17}
+TooltipDataProcessor = {AddTooltipPostCall=function(kind, callback)
+    assert(kind==Enum.TooltipDataType.Item)
+    onItemTooltip=callback
+end}
+GameTooltip = {IsForbidden=function() return false end, GetPrimaryTooltipInfo=function() return primaryInfo end,
+    AddLine=function(self, text) self.lines[#self.lines+1]=text end}
+local function bagTooltip(id, getter, lines, link)
+    local payload = {id=id, lines=lines, hyperlink=link}
+    primaryInfo = {getterName=getter or "GetBagItem", tooltipData=payload}
+    GameTooltip.lines = {"Native use text"}
+    onItemTooltip(GameTooltip, payload)
+    return table.concat(GameTooltip.lines, "\n")
+end
 addon.QuestItems.Init(storage,function(s) state=s end)
 flush()
 assert(state.bagsKnown and state.at==nil and #state.pickups==0)
@@ -96,6 +112,18 @@ bankViewable=true
 fire("BANKFRAME_OPENED")
 assert(state.bankLive and state.at==timestamp and #state.pickups==2)
 local hides=find(state,ids.hide)
+assert(hides.icon==11111 and find(state,ids.use).icon==22222, "Prefer bag art and resolve missing snapshot icons by ID")
+assert(bagTooltip(ids.use)=="Native use text\nQuest · Use the Orb")
+assert(bagTooltip(nil, nil, nil, "|Hitem:19433|h[Scrying Orb]|h")=="Native use text\nQuest · Use the Orb")
+assert(bagTooltip(ids.hide, nil, {{type=17,leftText="Deviate Hides"}})=="Native use text")
+assert(bagTooltip(ids.book)=="Native use text", "An unaccepted quest starter has no active quest title")
+assert(bagTooltip(ids.normal)=="Native use text" and bagTooltip(ids.hide, "GetHyperlink")=="Native use text")
+onItemTooltip(GameTooltip, {id=ids.hide})
+assert(#GameTooltip.lines==1, "Ignore appended item data")
+local secret = {}
+issecretvalue = function(value) return value==secret end
+assert(bagTooltip(secret)=="Native use text")
+issecretvalue = nil
 assert(hides.bank==14 and hides.bags==10 and hides.pickup==10)
 assert(hides.bagsSlots[1].bag=="Backpack" and hides.bagsSlots[1].slot==4 and hides.bagsSlots[2].bag=="Bag 1")
 assert(hides.bankSlots[1].bag=="Main bank" and hides.bankSlots[1].slot==25)
@@ -103,6 +131,30 @@ assert(hides.bankSlots[2].bag=="Bank bag 1" and hides.bankSlots[2].slot==8)
 assert(state.byQuest[1486].items[1].count==10 and state.byQuest[999001].items[1].count==1)
 assert(find(state,ids.book).pickup==0, "unaccepted book quests must not cause warnings")
 assert(not find(state,ids.normal), "unrelated materials must not show")
+do
+    local oldProvider, oldComplete = LibQuestieDB, C_QuestLog.IsComplete
+    local deliveryID = 999005
+    local instruction = "Bring the Unrelated item to the courier on the road to town."
+    data[#data+1] = {questID=deliveryID, title="Courier dispatch"}
+    LibQuestieDB = {flavor={name="Forever"}, RequireContract=function() return true end, Quest={
+        objectives=function() return {} end,
+        sourceItemId=function(id) if id==deliveryID then return ids.normal end end,
+        objectivesText=function() return {instruction} end,
+    }}
+    C_QuestLog.IsComplete = function(id) return id==deliveryID or oldComplete(id) end
+    fire("QUEST_LOG_UPDATE")
+    assert(state.bankQuests[deliveryID].items[1].count==1, "A ready delivery may lack a native item objective")
+    bags[1][1] = {ids.normal,1}
+    fire("BAG_UPDATE_DELAYED")
+    assert(not state.bankQuests[deliveryID], "One carried copy satisfies the delivery even with more in the bank")
+    bags[1][1] = nil
+    instruction = "Use the Unrelated item to open the door."
+    fire("BAG_UPDATE_DELAYED")
+    assert(state.byQuest[deliveryID] and not state.bankQuests[deliveryID], "An already-used source item is not a delivery")
+    table.remove(data)
+    LibQuestieDB, C_QuestLog.IsComplete = oldProvider, oldComplete
+    fire("QUEST_LOG_UPDATE")
+end
 local last = storage.bank
 unreadable = true
 timestamp = timestamp + 1
@@ -141,6 +193,7 @@ LibQuestieDB=previousProvider
 hideOn=false
 fire("QUEST_TURNED_IN",1486)
 assert(not state.byQuest[1486], "turned in quest must not create reminders")
+assert(bagTooltip(ids.hide)=="Native use text", "Turn-in must clear tooltip titles")
 print("Verified QuestieDB and native matching, exact bag and bank slots, carried quantities, partial and stale scans, hidden quests, save/reload, and removal")
 local hooks, timeouts = {}, {}
 function hooksecurefunc(api, name, callback)
@@ -172,6 +225,7 @@ hideOn, hideLog, bankViewable = true, false, true
 newSession()
 fire("BANKFRAME_OPENED")
 assert(state.abandonedCount == 0)
+assert(bagTooltip(ids.hide)=="Native use text\nQuest · Deviate Hides\nQuest · Other active hide quest")
 selectedID = 1486
 C_QuestLog.SetAbandonQuest()
 flush()
@@ -198,6 +252,7 @@ local group=state.abandoned[1]
 assert(group.title=="Deviate Hides" and #group.items==1)
 assert(group.items[1].item.id==ids.hide and group.items[1].item.bags==12 and group.items[1].item.bank==4)
 assert(group.items[1].alsoActive and group.items[1].count==0 and not state.bankQuests[1486])
+assert(bagTooltip(ids.hide)=="Native use text\nQuest · Other active hide quest")
 bankViewable=false
 fire("BANKFRAME_CLOSED")
 newSession()

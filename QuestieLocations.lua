@@ -89,6 +89,10 @@ local function Readable(value)
     return not issecretvalue or not issecretvalue(value)
 end
 
+function Locations.QuestLevel(id)
+    if LoadProvider() and provider.Quest.questLevel then return provider.Quest.questLevel(id) end
+end
+
 local function NameKey(name)
     if not Readable(name) or type(name) ~= "string" then return end
     name = name:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
@@ -138,27 +142,83 @@ local function MapMatchesDungeon(mapID, key)
     return false
 end
 
+local function NativeQuestMap(getter, id)
+    if not getter then return end
+    local ok, map = pcall(getter, id)
+    if not ok or not Readable(map) then return end
+    if type(map) == "table" then
+        if not Readable(map.uiMapID) then return end
+        map = map.uiMapID or map.mapID
+    end
+    if Readable(map) and type(map) == "number" and map > 0 then return map end
+end
+
 function Locations.MatchesDungeon(key, id, header, mapHint)
     if not key then return true end
-    if LoadProvider() then
+    if LoadProvider() and provider.Quest.zoneOrSort then
         local category = provider.Quest.zoneOrSort(id)
         local known = dungeonAreas[category]
         if known and dungeonLabels[key] then return known == key end
     end
     if NameMatchesDungeon(header, key) or MapMatchesDungeon(mapHint, key) then return true end
-    local questLog = C_QuestLog
-    if questLog and questLog.GetQuestUiMapID then
-        local ok, mapID = pcall(questLog.GetQuestUiMapID, id)
-        if ok and MapMatchesDungeon(mapID, key) then return true end
+    local log = C_QuestLog or EMPTY
+    return MapMatchesDungeon(NativeQuestMap(log.GetQuestUiMapID, id), key)
+        or MapMatchesDungeon(NativeQuestMap(log.GetNextWaypoint, id), key)
+end
+
+-- A micro map belongs to its enclosing zone. An instance has its own sharing filter.
+function Locations.RegionMap(mapID)
+    if not (C_Map and C_Map.GetMapInfo and Enum and Enum.UIMapType) then return end
+    for _ = 1, 6 do
+        if not Readable(mapID) or type(mapID) ~= "number" or mapID <= 0 then return end
+        local info = C_Map.GetMapInfo(mapID)
+        if not Readable(info) or not info or not Readable(info.mapType) or type(info.mapType) ~= "number" then return end
+        if info.mapType == Enum.UIMapType.Zone then
+            if Readable(info.name) and type(info.name) == "string" and info.name ~= "" then return mapID, info.name end
+            return
+        end
+        if info.mapType ~= Enum.UIMapType.Micro and info.mapType ~= Enum.UIMapType.Orphan then return end
+        mapID = info.parentMapID
     end
-    if questLog and questLog.GetNextWaypoint then
-        local ok, first = pcall(questLog.GetNextWaypoint, id)
-        if ok and Readable(first) then
-            local mapID = type(first) == "table" and (first.uiMapID or first.mapID) or first
-            if MapMatchesDungeon(mapID, key) then return true end
+end
+
+local zonesByHeader
+local function HeaderRegion(header)
+    if not Readable(header) or type(header) ~= "string" or not (C_Map and C_Map.GetMapChildrenInfo) then return end
+    if not zonesByHeader and Enum and Enum.UIMapType then
+        local world = C_Map.GetFallbackWorldMapID and C_Map.GetFallbackWorldMapID() or 947 -- Azeroth
+        local zones = C_Map.GetMapChildrenInfo(world, Enum.UIMapType.Zone, true)
+        if Readable(zones) and type(zones) == "table" and #zones > 0 then
+            zonesByHeader = {}
+            for _, zone in ipairs(zones) do
+                if Readable(zone) and Readable(zone.name) and type(zone.name) == "string"
+                    and Readable(zone.mapID) and type(zone.mapID) == "number" then
+                    local previous = zonesByHeader[zone.name]
+                    -- A duplicated localized name needs a quest-specific map to disambiguate it.
+                    if previous == nil or previous == zone.mapID then zonesByHeader[zone.name] = zone.mapID
+                    else zonesByHeader[zone.name] = false end
+                end
+            end
         end
     end
-    return false
+    return zonesByHeader and zonesByHeader[header]
+end
+
+function Locations.QuestRegionMap(id, header)
+    local region, name
+    if LoadProvider() and provider.Quest.zoneOrSort then
+        local area = provider.Quest.zoneOrSort(id)
+        if dungeonAreas[area] or dungeons[area] then return end
+        region, name = Locations.RegionMap(areaMaps[area])
+        if region then return region, name end
+    end
+    if dungeonNames[NameKey(header)] then return end
+    region, name = Locations.RegionMap(HeaderRegion(header))
+    if region then return region, name end
+    local log = C_QuestLog or EMPTY
+    region, name = Locations.RegionMap(NativeQuestMap(log.GetQuestUiMapID, id))
+    if region then return region, name end
+    return Locations.RegionMap(NativeQuestMap(log.GetNextWaypoint, id))
 end
 
 local function EntityLocations(entities, supportCache, filterMap)
@@ -276,6 +336,64 @@ local function HasBit(mask, flag)
     return mask and flag and flag > 0 and math.floor(mask / flag) % 2 == 1
 end
 
+local serviceIndex, serviceListeners, serviceReady
+
+-- Flight masters and innkeepers share a single, lazy, time-sliced NPC scan.
+local function GetServiceLocations(kind, maps, onReady)
+    if not LoadProvider() then return EMPTY end
+    local npc, flags = provider.Npc, provider.Enum and provider.Enum.npcFlags
+    if not flags or not flags[kind] or not npc or not npc.npcFlags or not npc.GetAllIds then return EMPTY end
+    if serviceReady then
+        local faction, result = UnitFactionGroup("player"), {}
+        for mapID in pairs(maps) do
+            for _, site in ipairs(serviceIndex[kind][mapID] or EMPTY) do
+                if site.faction and GiverMatchesFaction(site, faction) then result[#result + 1] = site end
+            end
+        end
+        return result
+    end
+    if serviceListeners then
+        if onReady then serviceListeners[onReady] = true end
+        return nil
+    end
+    serviceIndex, serviceListeners = { INNKEEPER = {}, FLIGHT_MASTER = {} }, {}
+    if onReady then serviceListeners[onReady] = true end
+    local ids, index = npc.GetAllIds(), 1
+    local function Batch()
+        local last = math.min(index + 249, #ids)
+        for i = index, last do
+            local id = ids[i]
+            local mask = npc.npcFlags(id)
+            for service, byMap in pairs(serviceIndex) do
+                if HasBit(mask, flags[service]) then
+                    local name = npc.name(id)
+                    for _, point in ipairs(EntityLocations({ { id } })) do
+                        point.name, point.possible = name, true
+                        local sites = byMap[point.mapID] or {}
+                        sites[#sites + 1], byMap[point.mapID] = point, sites
+                    end
+                end
+            end
+        end
+        index = last + 1
+        if index <= #ids then C_Timer.After(.01, Batch)
+        else
+            serviceReady = true
+            for listener in pairs(serviceListeners) do listener() end
+            serviceListeners = nil
+        end
+    end
+    C_Timer.After(0, Batch)
+end
+
+function Locations.GetBindInns(maps, onReady)
+    return GetServiceLocations("INNKEEPER", maps, onReady)
+end
+
+function Locations.GetFlightMasters(maps, onReady)
+    return GetServiceLocations("FLIGHT_MASTER", maps, onReady)
+end
+
 local function MatchesPlayer(required, flag)
     return not required or required <= 0 or HasBit(required, flag)
 end
@@ -288,7 +406,8 @@ end
 -- sometimes used for "while active" gates. Exclusions and expiry are not edges.
 local REVIEW_FIELDS = { "name", "zoneOrSort", "requiredClasses", "requiredRaces",
     "preQuestSingle", "preQuestGroup", "nextQuestInChain", "childQuests",
-    "parentQuest", "availableStartingWith", "breadcrumbForQuestId", "questFlags", "breadcrumbs" }
+    "parentQuest", "availableStartingWith", "breadcrumbForQuestId", "questFlags", "breadcrumbs",
+    "requiredSkill", "requiredSpecialization", "requiredRanks" }
 
 function Locations.KnownPrerequisites(id)
     if not LoadProvider() or not provider.Quest.GetAll then return end
@@ -308,12 +427,59 @@ function Locations.KnownPrerequisites(id)
     end
     return names
 end
-local CLASS_SORT = {
-    [-81] = "WARRIOR", [-141] = "PALADIN", [-261] = "HUNTER", [-162] = "ROGUE",
-    [-262] = "PRIEST", [-82] = "SHAMAN", [-161] = "MAGE", [-61] = "WARLOCK",
-    [-263] = "DRUID", [-372] = "DEATH_KNIGHT", [-1004] = "MONK",
-}
-local reviewNodes, reviewEdges, reviewCallbacks
+local reviewNodes, reviewEdges, reviewLineParents, reviewCallbacks
+local headerKinds = {}
+
+local function ReviewSorts(enum)
+    local classes, professions, known = { [-1004] = "MONK" }, {}, {}
+    local function Header(name, kind)
+        local key = NameKey(name)
+        if key and key ~= "" then headerKinds[key] = kind end
+    end
+    Header("Class", "class")
+    Header(_G.CLASS, "class")
+    Header("Profession", "profession")
+    Header("Professions", "profession")
+    Header(_G.PROFESSIONS, "profession")
+    Header("Camping", "profession")
+    local trades = _G.C_TradeSkillUI
+    for name, skill in pairs(enum.professionKeys) do
+        Header(name, "profession")
+        if trades and trades.GetTradeSkillDisplayName then Header(trades.GetTradeSkillDisplayName(skill), "profession") end
+    end
+    for _, names in ipairs({ _G.LOCALIZED_CLASS_NAMES_MALE or EMPTY, _G.LOCALIZED_CLASS_NAMES_FEMALE or EMPTY }) do
+        for token, name in pairs(names) do Header(token, "class"); Header(name, "class") end
+    end
+    for key, sort in pairs(enum.sortKeys) do
+        known[sort] = true
+        if enum.classKeys[key] or key == "DEATHKNIGHT" then
+            classes[sort] = key:gsub("_", "")
+            Header(key, "class")
+        elseif enum.professionKeys[key] or key == "CAMPING" then
+            professions[sort] = true
+        end
+    end
+    return classes, professions, known
+end
+
+local function LiveReviewKind(id, header)
+    local kind = headerKinds[NameKey(header)]
+    if kind then return kind end
+    if not C_QuestLog.GetQuestTagInfo then return end
+    local tag = C_QuestLog.GetQuestTagInfo(id)
+    if not Readable(tag) then return "unknown" end
+    if type(tag) ~= "table" then return end
+    if not Readable(tag.tagID) or not Readable(tag.tradeskillLineID) or not Readable(tag.worldQuestType)
+        or not Readable(tag.tagName) then return "unknown" end
+    if tag.tagID == 21 or (Enum and Enum.QuestTag and Enum.QuestTag.Class and tag.tagID == Enum.QuestTag.Class) then
+        return "class"
+    end
+    if (type(tag.tradeskillLineID) == "number" and tag.tradeskillLineID > 0)
+        or (tag.worldQuestType and Enum and Enum.QuestTagType and tag.worldQuestType == Enum.QuestTagType.Profession) then
+        return "profession"
+    end
+    return headerKinds[NameKey(tag.tagName)]
+end
 
 local function AddUnlock(edges, from, to)
     if type(from) ~= "number" or type(to) ~= "number" or from == 0 or to == 0 then return end
@@ -331,14 +497,17 @@ function Locations.PrepareQuestReview(onReady)
         reviewCallbacks[onReady] = true
         return "loading"
     end
+    local enum = provider.Enum
+    if not (enum and enum.sortKeys and enum.professionKeys and enum.classKeys) then return "unavailable" end
+    local classes, professions, knownSorts = ReviewSorts(enum)
     reviewCallbacks = { [onReady] = true }
-    local nodes, edges, providerDungeonAreas = {}, {}, {}
+    local nodes, edges, lineParents, providerDungeonAreas = {}, {}, {}, {}
     for areaID, dungeon in pairs(dungeons) do
         providerDungeonAreas[areaID] = true
         for _, alias in ipairs(dungeon[2] or EMPTY) do providerDungeonAreas[alias] = true end
     end
     local ids = provider.Quest.GetAllIds()
-    local enum, cursor = provider.Enum, 1
+    local cursor = 1
     local function Batch()
         local last = math.min(cursor + 199, #ids)
         for i = cursor, last do
@@ -347,14 +516,23 @@ function Locations.PrepareQuestReview(onReady)
             if row and row[1] then
                 local category, classMask = row[2], row[3]
                 nodes[id] = { name = row[1], classMask = classMask, raceMask = row[4],
-                    classSort = CLASS_SORT[category],
-                    classQuest = CLASS_SORT[category] ~= nil or (classMask and classMask > 0
+                    areaID = category and category > 0 and category or nil,
+                    knownCategory = category and (category > 0 or knownSorts[category]),
+                    profession = professions[category] or (row[14] and (row[14][1] or 0) > 0)
+                        or (row[15] or 0) > 0 or (row[16] and #row[16] > 0),
+                    classSort = classes[category],
+                    classQuest = classes[category] ~= nil or (classMask and classMask > 0
                         and classMask ~= enum.classKeys.ALL_CLASSES and classMask ~= 2047),
                     dungeon = providerDungeonAreas[category] or HasBit(row[12], enum.questFlags.RAID) }
                 for _, pre in ipairs(row[5] or EMPTY) do AddUnlock(edges, pre, id) end
                 for _, pre in ipairs(row[6] or EMPTY) do AddUnlock(edges, pre, id) end
                 AddUnlock(edges, id, row[7])
-                for _, child in ipairs(row[8] or EMPTY) do AddUnlock(edges, id, child) end
+                AddUnlock(lineParents, row[7], id)
+                for _, child in ipairs(row[8] or EMPTY) do
+                    AddUnlock(edges, id, child)
+                    AddUnlock(lineParents, child, id)
+                end
+                AddUnlock(lineParents, id, row[9])
                 AddUnlock(edges, row[9], id)
                 AddUnlock(edges, row[10], id)
                 AddUnlock(edges, id, row[11])
@@ -366,7 +544,7 @@ function Locations.PrepareQuestReview(onReady)
             C_Timer.After(0.01, Batch)
         else
             local listeners = reviewCallbacks
-            reviewNodes, reviewEdges, reviewCallbacks = nodes, edges, nil
+            reviewNodes, reviewEdges, reviewLineParents, reviewCallbacks = nodes, edges, lineParents, nil
             for callback in pairs(listeners) do callback() end
         end
     end
@@ -376,12 +554,14 @@ end
 
 -- Only a verified, standalone row is eligible. Other chains and links to
 -- unknown rows still warrant review, even when we can't name a protected goal.
-function Locations.QuestChainRisk(id)
+function Locations.QuestChainRisk(id, header)
     local root = reviewNodes and reviewNodes[id]
     if not root then return "unknown" end
+    local live = LiveReviewKind(id, header)
+    if live then return live, root.name, id end
     local _, class = UnitClass("player")
     local _, _, race = UnitRace("player")
-    local classFlag = provider.Enum.classKeys[class]
+    local classFlag = provider.Enum.classKeys[class] or (class == "DEATHKNIGHT" and provider.Enum.classKeys.DEATH_KNIGHT)
     local raceFlag = provider.Enum.raceMaskById[race]
     if not classFlag or not raceFlag then return "unknown" end
 
@@ -394,7 +574,7 @@ function Locations.QuestChainRisk(id)
         local usable = node and MatchesPlayer(node.classMask, classFlag)
             and MatchesPlayer(node.raceMask, raceFlag) and (not node.classSort or node.classSort == class)
         if at == id or usable then
-            local kind = node.classQuest and "class" or node.dungeon and "dungeon"
+            local kind = node.classQuest and "class" or node.profession and "profession" or node.dungeon and "dungeon"
             local turnedIn = at ~= id and C_QuestLog.IsQuestFlaggedCompleted and TurnedIn(at)
             if kind and (not issecretvalue or not issecretvalue(turnedIn)) and not turnedIn then
                 return kind, node.name, at
@@ -408,7 +588,46 @@ function Locations.QuestChainRisk(id)
             end
         end
     end
-    return hasLink and "chain" or "standalone"
+    if hasLink then return "chain" end
+    -- A final step may use a zone category even though its explicit quest line
+    -- is for a class or profession. Ordinary prerequisite gates are not line membership.
+    queue, seen, index = { id }, { [id] = true }, 1
+    while queue[index] do
+        for parent in pairs(reviewLineParents[queue[index]] or EMPTY) do
+            if not seen[parent] then
+                seen[parent] = true
+                local node = reviewNodes[parent]
+                if not node then return "unknown" end
+                local kind = node.classQuest and "class" or node.profession and "profession"
+                if kind then return kind, node.name, parent, "ancestor" end
+                queue[#queue + 1] = parent
+            end
+        end
+        index = index + 1
+    end
+    return root.knownCategory and "standalone" or "unknown"
+end
+
+-- Prefer the quest's own area. A quest waypoint also works for non-geographic log categories.
+function Locations.QuestReviewRegion(id)
+    if not C_Map then return end
+    local area = reviewNodes and reviewNodes[id] and reviewNodes[id].areaID
+    local function Name(value)
+        if Readable(value) and type(value) == "string" and value ~= "" then return value end
+    end
+    if area and C_Map.GetAreaInfo then
+        local name = Name(C_Map.GetAreaInfo(area))
+        if name then return name end
+    end
+    local function MapName(mapID)
+        if not Readable(mapID) or type(mapID) ~= "number" or mapID <= 0 or not C_Map.GetMapInfo then return end
+        local info = C_Map.GetMapInfo(mapID)
+        if Readable(info) and info then return Name(info.name) end
+    end
+    local name = MapName(area and areaMaps[area])
+    if name then return name end
+    local log = C_QuestLog or EMPTY
+    return MapName(NativeQuestMap(log.GetQuestUiMapID, id)) or MapName(NativeQuestMap(log.GetNextWaypoint, id))
 end
 
 local function Started(id)
@@ -637,6 +856,7 @@ function Locations.VisitPickupPoints(mapID, canInclude, onReady, visit)
 end
 
 function Locations.GetPickups(start, canInclude, onReady)
+    if not LoadProvider() then return EMPTY end
     local nearest, picks = {}, {}
     Locations.VisitPickupPoints(start.mapID, canInclude, onReady, function(id, point, isDungeonQuest)
         local dx, dy = start.x - point.x, start.y - point.y
@@ -780,6 +1000,64 @@ local function PickupTargets(id, unfinished)
     end
     if not unfinished then pickupTargetCache[id] = targets end
     return targets
+end
+
+local gearDrops, gearRewards, gearListeners
+
+-- Build reverse lookups once, only when the player opens the gear planner.
+function Locations.PrepareGear(onReady)
+    if gearDrops then return "ready" end
+    if not LoadProvider() then return "unavailable" end
+    local item = provider.Item
+    if not (item and item.GetAllIds and item.class and item.questRewards and item.npcDrops) then return "unavailable" end
+    if gearListeners then gearListeners[onReady] = true; return "loading" end
+    gearListeners = { [onReady] = true }
+    local ids, cursor, drops, rewards = item.GetAllIds(), 1, {}, {}
+    local function Index(index, sources, itemID)
+        for _, id in ipairs(sources or EMPTY) do
+            local list = index[id] or {}
+            index[id] = list
+            list[#list + 1] = itemID
+        end
+    end
+    local function Batch()
+        local last = math.min(cursor + 199, #ids)
+        for i = cursor, last do
+            local id = ids[i]
+            local class = item.class(id)
+            if class == 2 or class == 4 then
+                Index(drops, item.npcDrops(id), id)
+                Index(rewards, item.questRewards(id), id)
+            end
+        end
+        cursor = last + 1
+        if cursor <= #ids then C_Timer.After(0.01, Batch); return end
+        gearDrops, gearRewards = drops, rewards
+        local listeners = gearListeners
+        gearListeners = nil
+        for callback in pairs(listeners) do callback() end
+    end
+    C_Timer.After(0, Batch)
+    return "loading"
+end
+
+function Locations.VisitQuestGear(id, active, level, visit)
+    if not gearDrops then return end
+    local function Visit(items, kind, npc)
+        for _, item in ipairs(items or EMPTY) do
+            local required = provider.Item.requiredLevel and provider.Item.requiredLevel(item)
+            if not required or required <= level then visit(item, kind, npc) end
+        end
+    end
+    Visit(gearRewards[id], "possible")
+    if active then
+        local done = C_QuestLog.IsComplete(id)
+        if not Readable(done) or done then return end
+    end
+    for key in pairs(PickupTargets(id, active)) do
+        local npc = tonumber(key:match("^npc:(%d+)$"))
+        if npc and gearDrops[npc] then Visit(gearDrops[npc], "drop", provider.Npc.name(npc) or ("NPC " .. npc)) end
+    end
 end
 
 function Locations.PickupTargetMatcher(route)

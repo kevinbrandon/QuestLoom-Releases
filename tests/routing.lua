@@ -5,6 +5,48 @@ assert(loadfile("Terrain.lua"))("QuestLoom", QL)
 assert(loadfile("Gathering.lua"))("QuestLoom", QL)
 C_QuestLog = {}
 C_Map = { GetMapInfo = function() return { name = "Test zone" } end }
+
+do
+    local R = QuestLoomRouter
+    local function at(x, y, map)
+        return { mapID = map or 1, continentID = 1, worldX = x, worldY = y, turnInCount = 0 }
+    end
+    local start, a, b = at(0, 0), at(250, 0), at(550, 0, 2)
+    local near, remote, wrongFloor, expensive = at(50, 5), at(500, 12, 2), at(60, 5), at(260, 210)
+    local pickups = { near, remote, wrongFloor, expensive }
+    for i, offer in ipairs(pickups) do
+        offer.questID, offer.questIDs, offer.questNames = i, { i }, { "Offer " .. i }
+        offer.pickupCount, offer.possiblePickupCount = 1, 1
+    end
+    local function floors(_, to) return to == wrongFloor end
+    local route = { a, b }
+    R.AddRoutePickups(route, pickups, start, 2, floors)
+    assert(#route == 4 and route[1].questID == near.questID and route[2] == a
+        and route[3].questID == remote.questID and route[4] == b, "Add cheap offers on either map without reordering objectives")
+    route = { a, b }
+    R.AddRoutePickups(route, pickups, start, 1, floors)
+    assert(#route == 3 and route[1].questID == near.questID)
+    route = { at(12, 0), b }
+    route[1].turnInCount = 1
+    R.AddRoutePickups(route, pickups, start, 1, floors)
+    assert(route[1].turnInCount == 1 and route[2].questID == near.questID, "Hand in an in-range quest before a detour")
+    local roadside, hub = at(-52, 23), at(980, 0)
+    for i, offer in ipairs({ roadside, hub }) do
+        offer.questID, offer.questIDs, offer.questNames = i + 20, { i + 20 }, { "Candidate " .. i }
+        offer.pickupCount, offer.possiblePickupCount = 1, 1
+    end
+    route = { at(1100, 0) }
+    route[1].turnInCount = 1
+    R.AddRoutePickups(route, { hub, roadside }, start, 1, floors)
+    assert(route[1].questID == roadside.questID, "Leave preview room for a cheap pickup at hand before a distant hub")
+    R.SetTerrain({ Plan = function() end, Blocks = function(from, to) return from == near or to == near end })
+    route = { a }
+    R.AddRoutePickups(route, { near }, start, 1, floors)
+    R.SetTerrain(nil)
+    assert(#route == 1, "A mapped obstruction without a walkable leg is not a cheap available pickup")
+    print("Verified low-cost pickup insertion across route maps, quest slots, elevation, barriers, and in-reach hand-ins")
+end
+
 -- Spawn encounter volume and XP estimates
 do
     local R = QuestLoomRouter
@@ -132,6 +174,38 @@ do
     assert(T.CanRecord(here))
 end
 
+-- Passing a lower-ranked accepted objective is only a saving if we would
+-- otherwise double back. Account for the sweep exit and the following leg.
+do
+    local router = QuestLoomRouter
+    router.SetTerrain(nil)
+    local function point(x)
+        return {mapID=1, continentID=1, worldX=x, worldY=0, kind="objective", turnInCount=0, difficultyTier=3}
+    end
+    local start, first, nextStop, near = point(0), point(140), point(221), point(46)
+    local function planned(tail, floors)
+        local order = {first, nextStop, near, tail}
+        router.PromoteNearbyObjective(order, start, floors or function() return false end)
+        return order[1]
+    end
+    assert(planned() == near and math.abs(near.onWaySaving - 175 * 1.25 / 7) < .001)
+    assert(planned(point(47)) == first, "A later visit already brings us back")
+    assert(planned(nil, function() return true end) == first)
+    router.SetTerrain({Plan=function() end, Blocks=function(a,b) return a == start and b == near end})
+    assert(planned() == first, "A short line across a barrier cannot qualify")
+    router.SetTerrain(nil)
+    near.spawnPlan = {exit=point(-200)}
+    assert(planned() == first, "Do not promote a sweep that finishes far off the route")
+    near.spawnPlan, near.xpGroup = nil, true
+    assert(planned() == first)
+    near.xpGroup, near.difficultyTier = false, 5
+    assert(planned() == first)
+    near.difficultyTier, first.xpBatch = 3, {}
+    assert(planned() == first, "Retain an already priced hub batch")
+    first.xpBatch, first.kind, first.turnInCount, first.worldX = nil, "turnIn", 1, 20
+    assert(planned() == first, "Hand in when already within reach")
+end
+
 -- XP hub route order and quick delivery alternatives
 do
     local router=QuestLoomRouter
@@ -178,6 +252,34 @@ do
     assert(router.PlanXPHub(route,start)==route,"Cannot promote a sweep if the known ground path costs more")
     router.SetTerrain(nil)
     print("Verified two objectives sharing separate hand-ins, no speculative pins, shorter-trip logic, solo/local gating and terrain")
+end
+
+-- Completionist compares identical work through the next common stop and
+-- reuses directed terrain estimates across its bounded insertion passes.
+do
+    local router = QuestLoomRouter
+    local function stop(x, map, id, ready)
+        return { continentID = 1, worldX = x, worldY = 100, mapID = map, logIndex = id, questID = id,
+            kind = ready and "turnIn" or "objective", turnInCount = ready and 1 or 0 }
+    end
+    local start = stop(0, 1, 0)
+    local delivery, work, tail = stop(500, 2, 1, true), stop(-100, 1, 2), stop(-900, 3, 3)
+    local calls = {}
+    router.SetTerrain({ Plan = function(a, b)
+        calls[a] = calls[a] or {}
+        assert(not calls[a][b], "Each directed leg should be priced at most once per comparison pass set")
+        calls[a][b] = true
+    end, Blocks = function() return false end })
+    local itinerary = router.OrderForCompletion({ delivery, work, tail }, start, "log")
+    assert(itinerary[1] == delivery and not work.completionTravel,
+        "The apparent saving of doing the first two stops in reverse is lost on the onward leg")
+    work.xpTurnIn = stop(480, 1, 4)
+    calls = {}
+    itinerary = router.OrderForCompletion({ delivery, work, tail }, start, "log")
+    assert(#itinerary == 3 and itinerary[1] == work and itinerary[2] == delivery and itinerary[3] == tail
+        and work.completionTravel.seconds > 150, "Price a known future hand-in without adding a waypoint")
+    router.SetTerrain(nil)
+    print("Verified Completionist onward legs, future hand-in positioning and memoized directional travel")
 end
 
 -- Personal gathering pins and detours

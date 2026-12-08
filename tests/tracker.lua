@@ -3,6 +3,7 @@ local inventory = {items={},pickups={},byQuest={},bankQuests={},bagsKnown=true}
 local addon = {QuestItems = {Get=function() return inventory end}}
 date = os.date
 assert(loadfile("Router.lua"))("QuestLoom", addon)
+assert(loadfile("QuestGold.lua"))("QuestLoom", addon)
 assert(loadfile("Gathering.lua"))("QuestLoom", addon)
 assert(loadfile("PartyProgress.lua"))("QuestLoom", addon)
 assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
@@ -47,6 +48,17 @@ assert(entries[1].sharedMembers[1].name == "TestHunter" and entries[1].sharedMem
 assert(entries[2].sharedMembers == nil)
 assert(addon.PartyProgress.SharedCounts({{questID=1}, {questID=2}})[1] == 2)
 
+do
+    local original = C_QuestLog.IsUnitOnQuest
+    C_QuestLog.IsUnitOnQuest=function(unit) if unit=="party4" then return false end end
+    local missing = addon.PartyProgress.MissingQuestCheck()
+    assert(missing(1), "Tooltip explicitly names an online player missing this quest")
+    assert(not missing(2), "Unknown progress and an offline player must not trigger an offer")
+    C_QuestLog.IsUnitOnQuest=function() return true end
+    assert(not missing(2), "Already shared with all online members")
+    C_QuestLog.IsUnitOnQuest=original
+end
+
 local widget = {}
 local created, timers = {}, {}
 function widget:CreateFontString() return CreateFrame("FontString", nil, self) end
@@ -65,6 +77,7 @@ function widget:SetValue(value)
 end
 function widget:SetText(value)
     self.text = value
+    if self.kind == "GameTooltip" then self.lines = {} end
     if self.kind == "EditBox" and self.scripts.OnTextChanged then self.scripts.OnTextChanged(self) end
 end
 function widget:GetText() return self.text or "" end
@@ -72,7 +85,14 @@ function widget:ClearFocus() self.focused = false end
 function widget:SetNormalTexture(value) self.texture = value end
 function widget:RegisterForClicks(...) self.clicks = { ... } end
 function widget:SetScript(event, action) self.scripts[event] = action end
-function widget.HookScript() end
+function widget:GetScript(event) return self.scripts[event] end
+function widget:HookScript(event, callback)
+    local previous = self.scripts[event]
+    self.scripts[event] = function(...)
+        if previous then previous(...) end
+        callback(...)
+    end
+end
 function widget:SetShown(value)
     if self.visible == not not value then return end
     self.visible = not not value
@@ -91,6 +111,8 @@ function widget:GetWidth() return self.width or 1400 end
 function widget:SetHeight(value) self.height = value end
 function widget:SetWidth(value) self.width = value end
 function widget:SetSize(w,h) self:SetWidth(w); self:SetHeight(h) end
+function widget:GetEffectiveScale() return self.scale or 1 end
+function widget:SetPadding(right, bottom, left, top) self.padding = {right, bottom, left, top} end
 function widget:SetPoint(...) self.anchor = {...} end
 function widget:GetTop() return self.top or self:GetHeight() end
 function widget:GetLeft() return self.left or 0 end
@@ -168,6 +190,7 @@ end
 local context, dungeonChanged, sortChanged, gatheringChanged, mapChanged, marked
 MenuUtil = {CreateContextMenu=function(owner, generator) context=menu(); generator(owner,context) end}
 addon.Terrain = {}
+local flightCalls = {changed = 0, list = 0}
 local terrainChanged=0
 local dungeonChanges=0
 local xpChanges,xpResets=0,0
@@ -175,6 +198,8 @@ local saved = {includeDungeonQuests=true, minimapInterests=true, gatheringPins=t
     gatheringTypes={herb=true,ore=true,fish=true}, partyQuestSort="log", trackerLocked=true}
 addon.Tracker.Init(saved, {
     rebuild=noop,skip=noop,
+    showFlights=function() flightCalls.list=flightCalls.list+1 end,
+    flightsChanged=function() flightCalls.changed=flightCalls.changed+1 end,
     pauseXP=function() xpChanges=xpChanges+1 end,
     resetXP=function() xpResets=xpResets+1 end,
     dungeonFocusChanged=function() dungeonChanges=dungeonChanges+1 end,
@@ -191,14 +216,15 @@ for _, frame in ipairs(created) do
     assert(frame.text ~= "Blizzard")
     if frame.kind == "Button" and frame.text == "Options" then optionsButton=frame end
     if frame.kind == "Button" and frame.text == "QuestLoom" then returnButton=frame end
-    if frame.kind == "FontString" and frame.visible and frame.text=="With" then summary=frame end
+    if frame.kind == "FontString" and frame.visible and frame.text=="Party" then summary=frame end
     if frame.kind == "DropdownButton" then dropdown=frame end
     if frame.kind == "CheckButton" then nearby=frame end
     assert(not frame.text or not frame.text:find("5/10 Harpies", 1, true), "party objectives should not be inline")
 end
 assert(summary and summary.visible)
 local chips=summary.parent.partyChips
-assert(#chips==2 and chips[1].label.text=="TestHunter" and chips[2].label.text=="TestMage")
+assert(#chips==2 and chips[1].label.text:find("TestHunter", 1, true) and chips[1].label.text:find("5/10", 1, true))
+assert(chips[2].label.text:find("TestMage", 1, true) and chips[2].label.text:find("On quest", 1, true))
 assert(chips[1].portrait.portraitUnit=="party1" and chips[2].portrait.portraitUnit=="party2")
 summary.parent.scripts.OnEnter(summary.parent)
 assert(GameTooltip.owner == summary.parent and GameTooltip.shownQuest == 1)
@@ -281,11 +307,11 @@ lock.scripts.OnClick(lock)
 assert(not tracker.movable and not tracker.resizable and not gripLeft.visible and not gripRight.visible)
 print("Verified locked and unlocked dragging, both resize corners, saved layout, row reflow, and exact height across refresh/collapse")
 
-local hides={id=6443,name="Deviate Hide",pickup=4,bags=16,bank=4,
+local hides={id=6443,name="Deviate Hide",icon=134366,pickup=4,bags=16,bank=4,
     bagsSlots={{bag="Backpack",slot=2,count=16}},bankSlots={{bag="Bank bag 1",slot=7,count=4}},quests={}}
 local feather={id=5165,name="Sunscale Feather",pickup=1,bags=0,bank=1,
     bagsSlots={},bankSlots={{bag="Main bank",slot=3,count=1}},quests={}}
-local update={id=16744,name="Warsong Scout Update",pickup=0,bags=1,bank=0,
+local update={id=16744,name="Warsong Scout Update",icon=133471,pickup=0,bags=1,bank=0,
     bagsSlots={{bag="Bag 2",slot=2,count=1}},bankSlots={},quests={}}
 local visibleQuest={title="Shared quest", items={{item=hides,count=4},{item=feather,count=1},{item=update,count=0}}}
 local unwatchedQuest={title="Unwatched bank quest", items={{item=hides,count=4}}}
@@ -300,16 +326,135 @@ addon.Tracker.InventoryChanged(inventory)
 flush()
 assert(tracker.bankAlert.visible and tracker.bankAlert.text=="Bank · 2")
 local row=tracker.rows[1]
-assert(row.itemLines[1].label.text:find("Take 4 × Deviate Hide",1,true))
+assert(row.itemLines[1].label.text:find("Withdraw 4 × |T134366:12:12|t Deviate Hide",1,true))
 assert(row.itemLines[1].label.text:find("16 in bags · 4 in bank",1,true))
-assert(row.itemLines[2].label.text:find("Take 1 × Sunscale Feather",1,true))
-assert(row.itemLines[3].label.text:find("Warsong Scout Update",1,true))
+assert(row.itemLines[2].label.text:find("Withdraw 1 × Sunscale Feather",1,true))
+assert(row.itemLines[3].label.text:find("|T133471:12:12|t Warsong Scout Update",1,true))
 assert(row.itemLines[3].label.text:find("1 in bags",1,true))
 row.itemLines[1].scripts.OnEnter(row.itemLines[1])
-assert(GameTooltip.visible and GameTooltip.text=="Deviate Hide" and
-    GameTooltip.lines[3]:find("Bank last seen (4)  Bank bag 1, slot 7",1,true))
+local itemTip
+for _, frame in ipairs(created) do if frame.name == "QuestLoomItemTooltip" then itemTip = frame end end
+assert(itemTip.visible and itemTip.text=="Deviate Hide" and itemTip.lines[1]=="Quest · Shared quest" and
+    itemTip.lines[4]=="Bank last seen (4)  Bank bag 1")
+assert(itemTip.icon.texture==134366 and itemTip.icon.visible and itemTip.icon:GetWidth()==37)
+assert(itemTip.icon.anchor[1]=="TOPLEFT" and itemTip.icon.anchor[2]==itemTip and itemTip.padding[3]>37)
 row.itemLines[1].scripts.OnLeave(row.itemLines[1])
-assert(not GameTooltip.visible)
+assert(not itemTip.visible)
+do
+    local bank, hooks = CreateFrame("Frame"), {}
+    local function makePulse(border)
+        local pulse = CreateFrame("AnimationGroup", nil, border)
+        border.pulse = pulse
+        function pulse:GetParent() return self.parent end
+        function pulse:CreateAnimation() return CreateFrame("Alpha", nil, self) end
+        function pulse:Play() self.playing = true end
+        function pulse:Stop() self.playing = false end
+        function pulse:IsPlaying() return self.playing end
+        return pulse
+    end
+    local function slot(id)
+        local button = CreateFrame("Button", nil, bank)
+        button.itemInfo = {itemID=id}
+        function button:CreateTexture()
+            local border = CreateFrame("Texture", nil, self)
+            self.border = border
+            border.CreateAnimationGroup = makePulse
+            return border
+        end
+        return button
+    end
+    local a, b, c, other = slot(hides.id), slot(hides.id), slot(feather.id), slot(update.id)
+    local active = {[a]=true, [b]=true, [c]=true, [other]=true}
+    function bank.EnumerateValidItems() return pairs(active) end
+    function bank:IsVisible() return self.visible end
+    function bank:GetActiveBankType() return self.bankType end
+    local oldHook = hooksecurefunc
+    hooksecurefunc = function(target, method, callback)
+        assert(target == bank and not hooks[method])
+        hooks[method] = callback
+    end
+    _G.BankFrame, Enum.BankType, bank.bankType = {BankPanel=bank}, {Character=0, Account=1}, 0
+    inventory.bankLive = true
+    addon.Tracker.InventoryChanged(inventory)
+    assert(a.border.pulse.playing and b.border.pulse.playing and c.border.pulse.playing and not other.border)
+    row.itemLines[2].scripts.OnEnter(row.itemLines[2])
+    assert(not a.border.visible and not b.border.pulse.playing and c.border.pulse.playing)
+    visibleQuest.items[2] = {item=feather, count=1}
+    addon.Tracker.InventoryChanged(inventory)
+    flush()
+    assert(itemTip.visible and not a.border.visible and c.border.pulse.playing)
+    row.itemLines[2].scripts.OnLeave(row.itemLines[2])
+    assert(a.border.visible and b.border.pulse.playing)
+    a.itemInfo, b.itemInfo, other.itemInfo = nil, {itemID=update.id}, {itemID=hides.id}
+    hooks.RefreshAllItemsForSelectedTab()
+    assert(not a.border.visible and not b.border.visible and other.border.pulse.playing)
+    bank.bankType = 1
+    hooks.GenerateItemSlotsForSelectedTab()
+    assert(not c.border.visible and not other.border.visible)
+    bank.bankType = 0
+    hooks.GenerateItemSlotsForSelectedTab()
+    assert(c.border.visible)
+    bank:Hide()
+    assert(not c.border.pulse.playing and not other.border.visible)
+    _G.BankFrame, Enum.BankType, inventory.bankLive, hooksecurefunc = nil, nil, false, oldHook
+end
+do
+    local slot = CreateFrame("Button")
+    slot.icon = slot:CreateTexture()
+    slot.icon:SetSize(40,40)
+    _G.ContainerFrameSettingsManager = {IsUsingCombinedBags=function() return true end}
+    _G.ContainerFrameCombinedBags = {Items={slot}}
+    slot.scale, itemTip.scale = 0.75, 1.25
+    row.itemLines[3].scripts.OnEnter(row.itemLines[3])
+    assert(itemTip.icon.texture==133471 and itemTip.icon:GetWidth()==24 and itemTip.icon:GetHeight()==24)
+    assert(itemTip.padding[3]>24 and itemTip.icon:GetWidth()*itemTip.scale==slot.icon:GetWidth()*slot.scale)
+    row.itemLines[3].scripts.OnLeave(row.itemLines[3])
+    local backpackSlot = CreateFrame("Button")
+    backpackSlot:SetSize(35,35)
+    _G.ContainerFrame1 = {Items={backpackSlot}}
+    _G.ContainerFrameSettingsManager.IsUsingCombinedBags = function() return false end
+    row.itemLines[1].scripts.OnEnter(row.itemLines[1])
+    assert(itemTip.icon:GetWidth()==28 and itemTip.icon:GetHeight()==28, "Use separate backpack slots in separate-bag mode")
+    row.itemLines[1].scripts.OnLeave(row.itemLines[1])
+    _G.ContainerFrame1, _G.ContainerFrameCombinedBags, _G.ContainerFrameSettingsManager, itemTip.scale = nil, nil, nil, nil
+end
+do
+    local oldComplete = C_QuestLog.IsComplete
+    C_QuestLog.IsComplete = function() return true end
+    local function refreshInventory()
+        addon.Tracker.InventoryChanged(inventory)
+        flush()
+    end
+    refreshInventory()
+    local line = row.itemLines[1]
+    assert(not row.disclosure.visible and line.visible and line.scripts.OnUpdate)
+    local red = line.label.textColor[2]
+    line.scripts.OnUpdate(line, .9)
+    assert(line.label.textColor[1] == 1 and line.label.textColor[2] > red and not row.itemLines[3].scripts.OnUpdate)
+    local needs = visibleQuest.items
+    local carried = {item={name="Test sample", bags=1, bank=2}, count=0}
+    visibleQuest.items, inventory.bankQuests[1] = {carried}, nil
+    refreshInventory()
+    assert(row.disclosure.visible and row.header.label.text:find("Ready", 1, true))
+    assert(not line.visible and not row.objectives[1].visible)
+    local compactHeight = row:GetHeight()
+    row.disclosure.scripts.OnClick(row.disclosure)
+    flush()
+    assert(row:GetHeight() > compactHeight and line.visible and line.label.text:find("1 in bags · 2 in bank", 1, true))
+    assert(not line.label.text:find("|T", 1, true), "A recycled row must clear the previous item's icon")
+    assert(not line.scripts.OnUpdate and line.label.textColor[1] ~= 1, "Carried items must regain the normal text color")
+    assert(row.objectives[1].visible and row.objectives[1].text == "Ready to turn in")
+    row.header.scripts.OnClick(row.header, "LeftButton")
+    assert(OpenedQuestID == 1)
+    row.disclosure.scripts.OnClick(row.disclosure)
+    flush()
+    assert(row:GetHeight() == compactHeight)
+    visibleQuest.items, inventory.bankQuests[1] = {{item=hides, count=0, shared=true}}, visibleQuest
+    refreshInventory()
+    assert(line.visible and line.scripts.OnUpdate and line.label.text:find("Shared bank pickup", 1, true))
+    visibleQuest.items, C_QuestLog.IsComplete = needs, oldComplete
+    refreshInventory()
+end
 tracker.bankAlert.scripts.OnClick(tracker.bankAlert)
 assert(tracker.bankAlert.text=="Back" and tracker.bankMode.visible and not nearby:GetChecked())
 assert(tracker.rows[2].visible and tracker.rows[2].header.questID==3, "bank view must include unwatched quests hidden by Nearby")
@@ -326,6 +471,47 @@ tracker.bankAlert.scripts.OnClick(tracker.bankAlert)
 assert(not tracker.bankAlert.visible)
 optionsButton.scripts.OnClick(optionsButton)
 assert(context.children["Quest tools"].children["Quest items in bags and bank"], "full quest inventory should still be available from Options")
+do
+    inventory.items, inventory.questTitlesByItem = {update}, {[update.id]={"Shared quest"}}
+    context.children["Quest tools"].children["Quest items in bags and bank"].action()
+    local details
+    for _, frame in ipairs(created) do if frame.text == "Quest items" then details = frame.parent end end
+    assert(details.text.text:find("|T133471:12:12|t Warsong Scout Update", 1, true))
+    assert(details.text.text:find("Shared quest", 1, true))
+    details:Hide()
+end
+do
+    local enabled
+    local previousLocations = addon.QuestieLocations
+    assert(loadfile("QuestieLocations.lua"))("QuestLoom", addon)
+    addon.PartyShare = {
+        Count=function() return 0 end,
+        FilterLabel=function() return "All quests" end,
+        Regions=function() return {{id=20, name="Test vale"}} end,
+        SetFilter=function(value) saved.partyShareFilter = value end,
+    }
+    addon.PartyQuestChat = {SetEnabled=function(value) enabled=value end}
+    optionsButton.scripts.OnClick(optionsButton)
+    local sharing = context.children["Quest tools"].children["Party sharing"]
+    local filter = sharing.children["Share filter · All quests"]
+    assert(filter.children["All quests"].selected())
+    local region = filter.children.Region.children["Test vale"]
+    region.click()
+    assert(region.selected() and saved.partyShareFilter == 20 and not saved.dungeonFocus)
+    local dungeon = filter.children.Dungeon.children["Classic dungeons"].children["The Deadmines"]
+    dungeon.click()
+    assert(dungeon.selected() and saved.partyShareFilter == "deadmines" and not region.selected())
+    filter.children["All quests"].click()
+    assert(not saved.partyShareFilter)
+    local checkbox = sharing.children["Announce completions and reply with progress"]
+    assert(not checkbox.selected())
+    checkbox.click()
+    assert(enabled and saved.partyQuestChat and checkbox.selected())
+    checkbox.click()
+    assert(enabled == false and saved.partyQuestChat == false)
+    addon.PartyShare, addon.PartyQuestChat = nil, nil
+    addon.QuestieLocations = previousLocations
+end
 print("Verified every item row, carried and banked counts, last-seen slot tooltips, Bank filter without a popup, and restoration of Nearby")
 inventory.abandoned = {{title="Abandoned raptor quest", id=10,
     items={{item=feather,count=0,alsoActive=true}}}}
@@ -342,12 +528,12 @@ assert(saved.abandonedItemsExpanded and section.titles[1].text=="Abandoned rapto
 local abandonedEntry=section.itemLines[1]
 assert(abandonedEntry.visible and abandonedEntry.label.text:find("Sunscale Feather",1,true))
 assert(abandonedEntry.label.text:find("active quest too",1,true))
-GameTooltip.lines={}
 abandonedEntry.scripts.OnEnter(abandonedEntry)
-assert(GameTooltip.lines[1]=="Also used by an active quest.")
-assert(GameTooltip.lines[3]:find("Bank last seen (1)  Main bank, slot 3",1,true))
+assert(itemTip.text=="Sunscale Feather" and not itemTip.icon.visible and itemTip.padding[3]==0)
+assert(itemTip.lines[1]=="Abandoned quest · Abandoned raptor quest" and itemTip.lines[2]=="Also used by an active quest.")
+assert(itemTip.lines[4]=="Bank last seen (1)  Main bank")
 section.header.scripts.OnClick(section.header)
-assert(not abandonedEntry.visible and not GameTooltip.visible)
+assert(not abandonedEntry.visible and not itemTip.visible)
 inventory.pickups={feather}
 inventory.bankQuests={[3]=unwatchedQuest}
 addon.Tracker.InventoryChanged(inventory)
@@ -358,17 +544,21 @@ tracker.bankAlert.scripts.OnClick(tracker.bankAlert)
 assert(section.visible)
 print("Verified collapsible abandoned section, menu shortcut, inventory slot tooltip, active quest warning and exclusion from Bank view")
 
+grouped = true
 local reviewState = "ready"
 addon.IsDungeonQuest = function(info) return info.questID == 36 end
 addon.QuestItems.GetActiveQuests = function()
     return { [31]={title="Protected class step"}, [32]={title="Lowest reward"},
         [33]={title="Worked on it"}, [34]={title="Server-only quest"},
         [35]={title="Higher reward"}, [36]={title="Native dungeon"},
-        [37]={title="Ready hand-in"}, [38]={title="Banked quest item"} }
+        [37]={title="Ready hand-in"}, [38]={title="Banked quest item"}, [39]={title="Party objective"},
+        [40]={title="Apprentice errand", header="Camping"} }
 end
 addon.QuestieLocations = {
     PrepareQuestReview = function() return reviewState end,
-    QuestChainRisk = function(id)
+    QuestReviewRegion = function(id) if id == 32 then return "Silverpine Forest" end end,
+    QuestChainRisk = function(id, category)
+        if category == "Camping" then return "profession", "Apprentice errand", id end
         if id == 31 then return "class", "Final class quest", 101 end
         if id == 34 or reviewState == "unavailable" then return "unknown" end
         return "standalone"
@@ -378,36 +568,71 @@ C_QuestLog.GetQuestObjectives = function(id)
     return {{type="monster", numRequired=5, numFulfilled=id == 33 and 1 or 0, finished=false}}
 end
 C_QuestLog.IsComplete = function(id) return id == 37 end
+local reviewMembership = C_QuestLog.IsUnitOnQuest
+C_QuestLog.IsUnitOnQuest = function(unit,id) return id == 39 or reviewMembership(unit,id) end
 GetQuestLogRewardXP = function(id) return id == 32 and 100 or 500 end
 inventory.byQuest[38]={items={{item=feather,count=1}}}
 optionsButton.scripts.OnClick(optionsButton)
-context.children["Quest tools"].children["Review quest log"].action()
-local review, candidateText
+context.children["Quest tools"].children["Abandon advisor"].action()
+local review
 for _, frame in ipairs(created) do
-    if frame.text == "Quest log review" then review=frame.parent end
+    if frame.text == "Abandon advisor" then review=frame.parent end
 end
 assert(review)
-candidateText=review.text.text
-local suggestions, cautions=candidateText:match("(.-)Keep or check manually(.*)")
-assert(suggestions:find("Consider abandoning  ·  2",1,true))
-assert(suggestions:find("Lowest reward",1,true)<suggestions:find("Higher reward",1,true))
-assert(not suggestions:find("Protected class step",1,true) and not suggestions:find("Ready hand-in",1,true))
+local cautions=review.keepText.text
+assert(review.text.text:find("Consider abandoning  ·  2",1,true) and #review.rows==2)
+assert(review.rows[1].action.questID==32 and review.rows[1].label.text:find("Lowest reward",1,true))
+assert(review.rows[1].label.text:find("Silverpine Forest  ·  100 XP",1,true))
+assert(review.rows[2].action.questID==35 and review.rows[2].label.text:find("Region unknown",1,true))
+assert(review.rows[2].label.text:find("Higher reward",1,true))
+assert(cautions:find("Profession quest",1,true))
 assert(cautions:find("Class quest ahead · Final class quest",1,true))
 assert(cautions:find("Quest line could not be verified",1,true))
 assert(cautions:find("Dungeon quest",1,true))
 assert(cautions:find("Progress or quest items already collected",1,true))
 assert(cautions:find("Ready to turn in",1,true))
+assert(cautions:find("Shared with a party member",1,true))
+do
+    local opened, pending
+    addon.OpenQuestActions=function(id) opened=id; return true end
+    _G.QuestMapQuestOptions_AbandonQuest=function(id) pending=id end
+    _G.StaticPopup_Visible=function(which) return which=="ABANDON_QUEST" and pending end
+    local first, second = review.rows[1].action, review.rows[2].action
+    second.scripts.OnClick(second)
+    assert(pending==35 and review:IsShown(), "The second row opens that quest's confirmation")
+    first.scripts.OnClick(first)
+    assert(pending==35, "A second button cannot retarget an open confirmation")
+    pending=nil
+    C_QuestLog.CanAbandonQuest=function(id) return id ~= 32 end
+    first.scripts.OnClick(first)
+    assert(not pending and not opened and first.questID==35 and not review.rows[2]:IsShown(),
+        "Rechecking may recycle the row but cannot abandon the replacement quest")
+    C_QuestLog.CanAbandonQuest=nil
+    addon.Tracker.ShowQuestReview()
+    first.scripts.OnClick(first)
+    assert(pending==32 and not opened)
+    pending=nil
+    _G.QuestMapQuestOptions_AbandonQuest=nil
+    second.scripts.OnClick(second)
+    assert(opened==35 and not review:IsShown(), "Clients without the confirmation helper open quest details")
+    _G.StaticPopup_Visible=nil
+end
 reviewState = "unavailable"
 addon.Tracker.ShowQuestReview()
 assert(review.status.text:find("Enable QuestieDB",1,true))
 assert(review.text.text:find("No recommended candidates.",1,true))
+assert(not review.rows[1]:IsShown() and not review.rows[1].action.questID and not review.rows[2]:IsShown())
 review:Hide()
+grouped = false
+C_QuestLog.IsUnitOnQuest = reviewMembership
 
 local xpSort=menu()
 dropdown.menu(dropdown, xpSort)
 assert(xpSort.children["XP per minute"])
 nearby:SetChecked(false)
 nearby.scripts.OnClick(nearby)
+xpSort.children["Gold per hour"].click()
+assert(saved.partyQuestSort == "gold")
 xpSort.children["XP per minute"].click()
 assert(saved.partyQuestSort == "xp")
 local estimate = {xp=860, seconds=120, rate=430}
@@ -566,7 +791,178 @@ addon.Tracker.SetRouteState(false,{},nil,{})
 flush()
 assert(not tracker.rows[1].header.label.text:find("1.|r",1,true), "must clear number when route pauses")
 print("Verified route indices in quest log order, multi-digit numbers, grouped stops, unrouted rows and clearing on pause")
+-- The pinned comparison follows the route identity even when a filter hides
+-- the current row. All names, counts, and readiness come from this fixture.
+do
+    local oldRoster, wasGrouped, oldObjectives = roster, grouped, C_QuestLog.GetQuestObjectives
+    local oldDistance = C_QuestLog.GetDistanceSqToQuest
+    C_QuestLog.GetDistanceSqToQuest = function() return 500^2, true end
+    C_QuestLog.GetQuestObjectives = function() return {{text="1/10 Harpies"}} end
+    local oldTooltip, oldComplete, oldTitle = C_TooltipInfo.GetQuestPartyProgress, C_QuestLog.IsComplete, C_QuestLog.GetTitleForQuestID
+    local reads, progress = 0, { { type=2, leftText="5/10 Harpies" } }
+    roster, grouped = { party1="TestHunter" }, true
+    C_QuestLog.IsComplete = function(id) return id == 2 end
+    C_QuestLog.GetTitleForQuestID = function(id) return id == 2 and "Solo quest" or "Shared quest" end
+    C_TooltipInfo.GetQuestPartyProgress = function(id)
+        if id ~= 1 then return end
+        reads = reads + 1
+        local lines = { { type=1, leftText="TestHunter" } }
+        for _, line in ipairs(progress) do lines[#lines+1] = line end
+        return { lines=lines }
+    end
+    local first = stop("Shared quest", {1, 2})
+    first.questID, first.kind = 1, "objective"
+    local oldPalette = _G.QuestDifficultyColors
+    _G.QuestDifficultyColors = { difficult = { r = .93, g = .88, b = .04 } }
+    local priorities = { [1] = { difficulty = "yellow", level = 6, difficultyTier = 3 },
+        [2] = { difficulty = "green", level = 3, difficultyTier = 3 } }
+    addon.Tracker.SetRouteState(true, {first}, 200, priorities, {}, {})
+    flush()
+    assert(reads == 1, "The header and row must share the same native progress read")
+    assert(tracker.focusKind.text == "Current quest" and tracker.nextLabel.text == "Shared quest +1 more")
+    assert(tracker.partyProgress.visible and tracker.partyProgress.text == "You · 1/10    TestHunter · 5/10")
+    local current, other = tracker.rows[1], tracker.rows[2]
+    assert(current.focusWash.visible and current.rule.width == 4 and current.header.label.text:find("NOW", 1, true))
+    assert(current.header.label.textColor[1] == .93 and tracker.nextLabel.textColor[2] == .88,
+        "NOW and the pinned title keep the map's yellow difficulty color")
+    assert(other.header.label.textColor[2] == .75, "Each quest at a shared stop has its own difficulty color")
+    assert(current.objectives[1].text == "You · 1/10 Harpies")
+    assert(not other.focusWash.visible and not other.header.label.text:find("NOW", 1, true))
+    local wasComplete, priorBank = C_QuestLog.IsComplete, inventory.bankQuests
+    inventory.bankQuests = {}
+    C_QuestLog.IsComplete = function() return true end
+    priorities[1].difficultyTier = 2
+    events.scripts.OnEvent(events, "QUEST_LOG_UPDATE")
+    flush()
+    assert(current.header.label.text:find("Ready · Near grey", 1, true) and
+        current.header.label.text:find("Party in progress", 1, true) and not current.header.party.visible)
+    current.disclosure.scripts.OnClick(current.disclosure)
+    flush()
+    priorities[1].difficultyTier = 3
+    quests[1], quests[2] = quests[2], quests[1]
+    events.scripts.OnEvent(events, "QUEST_LOG_UPDATE")
+    flush()
+    assert(current.header.questID == 2 and not current.objectives[1].visible)
+    assert(other.header.questID == 1 and other.header.party.visible and other.objectives[1].visible)
+    events.scripts.OnEvent(events, "QUEST_REMOVED", 1)
+    flush()
+    assert(not other.objectives[1].visible, "A repeat of the same quest starts compact")
+    quests[1], quests[2] = quests[2], quests[1]
+    C_QuestLog.IsComplete, inventory.bankQuests = wasComplete, priorBank
+    events.scripts.OnEvent(events, "QUEST_LOG_UPDATE")
+    flush()
+    local compactShift = tracker.listShift
+    tracker.partyProgress.GetStringHeight = function() return 36 end
+    events.scripts.OnEvent(events, "QUEST_WATCH_UPDATE")
+    flush()
+    assert(tracker.listShift == compactShift + 24, "Wrapped progress must move the sort controls and list")
+    tracker.partyProgress.GetStringHeight = nil
+    saved.partyNearbyRange = 250
+    nearby:SetChecked(true)
+    nearby.scripts.OnClick(nearby)
+    assert(not shown(1) and tracker.partyProgress.text:find("TestHunter · 5/10", 1, true))
+    progress = { {type=2, leftText="10/10 Harpies", completed=true}, {type=2, leftText="1/2 Feathers"} }
+    events.scripts.OnEvent(events, "QUEST_WATCH_UPDATE")
+    flush()
+    assert(tracker.partyProgress.text:find("TestHunter · 1/2 objectives", 1, true))
+    progress[2] = {type=2, leftText="2/2 Feathers"}
+    events.scripts.OnEvent(events, "QUEST_WATCH_UPDATE")
+    flush()
+    assert(tracker.partyProgress.text:find("TestHunter · Objectives done", 1, true))
+    progress = { {type=2, leftText="Quest Complete"} }
+    events.scripts.OnEvent(events, "QUEST_WATCH_UPDATE")
+    flush()
+    assert(tracker.partyProgress.text:find("TestHunter · Ready to turn in", 1, true))
+    nearby:SetChecked(false)
+    nearby.scripts.OnClick(nearby)
+    local oldGUID, oldSurface = UnitGUID, _G.TooltipUtil
+    UnitGUID = function(unit) return "test-guid-" .. unit end
+    _G.TooltipUtil = { SurfaceArgs = function(line)
+        for _, arg in ipairs(line.args) do line[arg.field] = arg.value end
+    end }
+    C_TooltipInfo.GetQuestPartyProgress = function(id)
+        if id == 1 then return {lines={
+            {type=1, leftText="Unmatched display alias", guid="test-guid-party1"},
+            {type=2, leftText="Gather feathers", args={{field="numFulfilled",value=3},{field="numRequired",value=8}}},
+        }} end
+    end
+    events.scripts.OnEvent(events, "QUEST_WATCH_UPDATE")
+    flush()
+    assert(tracker.partyProgress.text:find("TestHunter · 3/8", 1, true), "Use native counters and roster identity")
+    GameTooltip.lines = {}
+    tracker.partyDetails.scripts.OnEnter(tracker.partyDetails)
+    assert(table.concat(GameTooltip.lines," "):find("Gather feathers · 3/8", 1, true))
+    UnitGUID, _G.TooltipUtil = oldGUID, oldSurface
+    C_TooltipInfo.GetQuestPartyProgress = function(id)
+        if id == 1 then return {lines={{type=1,leftText="TestHunter"},{type=2,leftText="Quest Complete"},
+            {type=1,leftText="TestShaman"},{type=2,leftText="4/5 Turnips"}}} end
+    end
+    roster = oldRoster
+    events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+    flush()
+    assert(tracker.partyProgress.text:find("1 ready", 1, true) and tracker.partyProgress.text:find("1 offline", 1, true)
+        and tracker.partyProgress.text:find("1 unknown", 1, true))
+    GameTooltip.lines = {}
+    tracker.partyDetails.scripts.OnEnter(tracker.partyDetails)
+    assert(table.concat(GameTooltip.lines, " "):find("TestShaman · Offline", 1, true))
+    assert(not table.concat(GameTooltip.lines, " "):find("4/5 Turnips", 1, true), "Ignore stale offline counts")
+    local override = stop("Shared quest", {1,2})
+    override.questID, override.manualQuestID = 1, 2
+    addon.Tracker.SetRouteState(true, {override}, nil, priorities)
+    flush()
+    assert(tracker.nextLabel.text == "Solo quest +1 more" and tracker.focusKind.text == "Current quest · Turn in")
+    assert(not current.focusWash.visible and other.focusWash.visible)
+    assert(tracker.nextLabel.textColor[1] == .25 and tracker.nextLabel.textColor[2] == .75)
+    assert(tracker.partyProgress.text:find("You · Ready to turn in", 1, true))
+    grouped = false
+    events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+    flush()
+    assert(not tracker.partyProgress.visible and not tracker.partyDetails.visible)
+    addon.Tracker.SetRouteState(false, {}, nil, {})
+    flush()
+    assert(not tracker.focusKind.visible and not tracker.focusWash.visible and not other.focusWash.visible)
+    grouped, saved.partyNearbyRange, C_QuestLog.GetQuestObjectives = wasGrouped, 1500, oldObjectives
+    C_QuestLog.GetDistanceSqToQuest = oldDistance
+    C_TooltipInfo.GetQuestPartyProgress, C_QuestLog.IsComplete, C_QuestLog.GetTitleForQuestID = oldTooltip, oldComplete, oldTitle
+    _G.QuestDifficultyColors = oldPalette
+end
+print("Verified pinned current quest, individual and group progress, grouped overrides, filters, wrapped layout, solo and pause")
+
 optionsButton.scripts.OnClick(optionsButton)
+do
+    local choices = context.children["Route & map"].children["Flight paths"].children
+    choices["Use flight paths"].click()
+    assert(saved.flightRouting and flightCalls.changed == 1)
+    choices["Show learned flight paths"].action()
+    assert(flightCalls.list == 1)
+    local details
+    for _, frame in ipairs(created) do
+        if frame.kind == "Frame" and frame.parent == tracker.body and frame.scripts.OnMouseUp and frame.scripts.OnEnter then
+            details = frame
+            break
+        end
+    end
+    local function travel(plan)
+        addon.Tracker.SetRouteState(true, {groupedStop, groupedStop}, 310, {}, nil, nil, plan)
+        GameTooltip.lines = {}
+        details.scripts.OnEnter(details)
+        return table.concat(GameTooltip.lines, " ")
+    end
+    local plan = {kind="flight", index=1, from={name="First"}, to={name="Second"}, finalTo={name="Third"},
+        hops=2, firstFare=12, fare=24, via=70, walk=240, savings=170, estimated=true}
+    local info = travel(plan)
+    assert(tracker.routeDetail.text == "Fly from First to Second")
+    assert(info:find("select Second (12 copper)",1,true) and info:find("2 tickets, 24 copper total",1,true))
+    plan.kind, plan.name = "hearth", "Home"
+    assert(travel(plan):find("After hearthing, visit the flight master at First",1,true))
+    assert(tracker.routeDetail.text:find("Hearth to Home",1,true))
+    plan = {kind="discover", index=2, station={name="Nearby"}, detour=7, possible=true, futureIndex=3}
+    info = travel(plan)
+    assert(info:find("After stop #1, check with Nearby",1,true) and info:find("QuestieDB",1,true))
+    plan.index, plan.possible = 1, false
+    assert(travel(plan):find("undiscovered",1,true) and tracker.routeDetail.text:find("Learn flight path",1,true))
+    addon.Tracker.SetRouteState(false,{},nil,{})
+end
 local trails=context.children["Route & map"].children["Trail length · 2 legs"].children
 assert(trails["2 legs"].selected())
 trails["All legs"].click()
@@ -583,6 +979,13 @@ local routeOptions=context.children["Route & map"]
 assert(routeOptions.children["Trail length · 5 legs"])
 assert(table.concat(routeOptions.order,","):find("#Route planning",1,true))
 assert(table.concat(routeOptions.order,","):find("#Map display",1,true))
+do
+    local highlights = routeOptions.children["Keep quest area highlights"]
+    saved.keepQuestAreaHighlights = true
+    assert(highlights.selected())
+    highlights.click()
+    assert(saved.keepQuestAreaHighlights == false and not highlights.selected())
+end
 assert(table.concat(context.children.Gathering.order,","):find("#Mark this location",1,true))
 local meter=context.children["XP tracking"]
 meter.children["Pause XP timer"].click()
@@ -754,6 +1157,9 @@ for _,r in ipairs(tracker.rows) do
 end
 assert(active and active.visible and finished and finished.visible)
 assert(active.header.label.textColor[3]==1 and finished.header.label.textColor[3]==1)
+assert(finished.header.label.text:find("|cff8fe8d4Ready|r",1,true))
+finished.disclosure.scripts.OnClick(finished.disclosure)
+flush()
 assert(finished.objectives[1].text=="Ready to turn in" and finished.objectives[1].textColor[1]==.56)
 local editAccent=appearance.colorRows.accent
 editAccent.scripts.OnClick(editAccent)
@@ -940,3 +1346,56 @@ for profile = 1, 3 do
     assert(tracker:IsShown() and not ObjectiveTrackerFrame:IsShown())
 end
 print("Mocked Blizzard/QuestLoom tracker switching alone, with QuestieDB, and with Questie present without touching its settings")
+
+do
+    local pursuit
+    addon.Tracker.Init({}, {inspectQuest=noop, makeNext=function(id,value) if value then pursuit=id end end})
+    addon.QuestieLocations = {
+        PrepareGear=function() return "ready" end,
+        VisitQuestGear=function(id,_,_,add) if id==1 then add(500,"drop","Sample creature") end end,
+    }
+    assert(loadfile("GearPlanner.lua"))("QuestLoom",addon)
+    GetInventoryItemID=function(_,slot) if slot==1 then return 499 end end
+    local equippedLink="|cff00aa00|Hitem:499:0:0:0:0:0:17|h[Old helm]|h|r"
+    _G.GetInventoryItemLink=function() return equippedLink end
+    C_Item={
+        GetItemInfo=function(ref)
+            if ref==equippedLink then return "Old helm","item:499",2,5,1,"Armor","Cloth",1,"INVTYPE_HEAD" end
+            return "Test helm","item:500",2,20,1,"Armor","Cloth",1,"INVTYPE_HEAD"
+        end,
+        GetItemStats=function(link) return {ITEM_MOD_STAMINA_SHORT=link==equippedLink and 2 or 6} end,
+    }
+    C_PlayerInfo={CanUseItem=function() return true end}
+    UnitLevel=function() return 20 end
+    addon.Tracker.SetRouteState(true,{stop("Shared quest",{1})},150,{}, {}, {})
+    addon.Tracker.ShowGear()
+    local planner
+    for _, frame in ipairs(created) do if frame.pursue then planner=frame end end
+    assert(planner and planner.text.text:find("Test helm",1,true) and planner.text.text:find("Drop from Sample creature",1,true))
+    assert(planner.pursue.enabled and not pursuit, "Previewing gear alone must not change the route")
+    assert(planner.text.text:find(equippedLink,1,true) and planner.text.text:find("|Hitem:500|h",1,true))
+    GameTooltip.SetHyperlink=function(self,link) self.itemLink=link end
+    local content=planner.content
+    content.scripts.OnHyperlinkEnter(content,"item:499:0:0:0:0:0:17")
+    assert(GameTooltip:IsOwned(content) and GameTooltip.itemLink=="item:499:0:0:0:0:0:17")
+    local clicked
+    _G.SetItemRef=function(link) clicked=link end
+    content.scripts.OnHyperlinkClick(content,"item:499:0:0:0:0:0:17",equippedLink,"LeftButton")
+    assert(clicked==GameTooltip.itemLink)
+    _G.SetItemRef=nil
+    content.scripts.OnHyperlinkLeave(content)
+    assert(not GameTooltip:IsShown())
+    local function loadout() planner.loadout.scripts.OnClick(planner.loadout); return context.children end
+    planner.stats.scripts.OnClick(planner.stats)
+    assert(planner.text.text:find("Stamina   2   to   6",1,true))
+    loadout()["Start from equipped gear"].action()
+    assert(planner.text.text:find("Stamina   2   to   2",1,true) and not planner.pursue.enabled)
+    loadout().Head.children["Test helm  (+15)"].click()
+    assert(planner.text.text:find("Stamina   2   to   6",1,true) and planner.pursue.enabled)
+    planner.stats.scripts.OnClick(planner.stats)
+    assert(planner.text.text:find(equippedLink,1,true))
+    planner.pursue.scripts.OnClick(planner.pursue)
+    for _, entry in pairs(context.children) do entry.action() end
+    assert(pursuit==1 and not planner:IsShown())
+end
+print("Verified the gear preview opens and Make quest next selects the matching route quest")

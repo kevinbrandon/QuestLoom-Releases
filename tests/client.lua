@@ -53,7 +53,9 @@ end}
 GetCVar=function() return "0" end
 GameTooltip={IsOwned=function() return false end}
 CreateFrame=function(_,_,parent)
-    local f=widget({parent=parent,
+    local f=widget({parent=parent, registered={},
+        EnableMouseMotion=function(self, enabled) self.motion=enabled end,
+        RegisterEvent=function(self, event) self.registered[event]=true end,
         SetScript=function(self,key,fn) self[key]=fn end,
         Show=function(self) self.visible=true end,Hide=function(self) self.visible=false end,
         SetPoint=function(self,_,_,_,x,y) self.x,self.y=x,y end,
@@ -77,14 +79,15 @@ CreateFrame=function(_,_,parent)
     return f
 end
 C_Timer.NewTicker=function(_,tick) TerrainTick=tick return {Cancel=none} end
-local routedDistanceSq
+local routedDistanceSq, hearthHint
 QL.Tracker={
     Init=function(options, actions)
         options.partyQuestSort, options.minimapInterests="xp",false
         TerrainActions=actions
     end,
-    SetRouteState=function(_,route,dist,_,_,routed)
+    SetRouteState=function(_,route,dist,_,_,routed,travel)
         TerrainRoute,TerrainDistance,routedDistanceSq=route,dist,routed
+        hearthHint = travel
     end
 }
 local time=0
@@ -533,6 +536,53 @@ QuestLoomDB.options.partyQuestSort = "log"
 QuestLoomDB.options.gatheringDetours = false
 QuestLoomDB.options.terrainRouting = false
 QuestLoomDB.options.routeTrailLegs = 2
+do
+    local originalPoints, originalComplete = waypoints, C_QuestLog.IsComplete
+    waypoints = {{1420, .95, .5}, {1420, .40, .5}, {1420, .55, .5}}
+    C_QuestLog.IsComplete = function() return true end
+    C_QuestLog.HaveQuestRewardData = function() return true end
+    _G.GetQuestLogRewardMoney = function(id) return ({1000, 700, 0})[id - 92000] end
+    _G.GetNumQuestLogRewards = function() return 0 end
+    _G.GetNumQuestLogChoices = function() return 0 end
+    QuestLoomDB.options.partyQuestSort = "gold"
+    rebuild()
+    assert(#TerrainRoute == 3 and TerrainRoute[1].questID == 92002 and TerrainRoute[2].questID == 92001)
+    assert(TerrainRoute[1].estimate.gold and TerrainRoute[1].estimate.rate > TerrainRoute[2].estimate.rate)
+    assert(TerrainRoute[3].estimate.rate == 0 and TerrainActions.inspectQuest(92002).reason:find("/hr", 1, true))
+    position.x = .94
+    time = time + 4
+    TerrainTick()
+    assert(TerrainRoute[1].questID == 92001, "Approaching the larger payout changes the best gold rate")
+    position.x = .30
+    waypoints, C_QuestLog.IsComplete = originalPoints, originalComplete
+    C_QuestLog.HaveQuestRewardData, _G.GetQuestLogRewardMoney, _G.GetNumQuestLogRewards, _G.GetNumQuestLogChoices = nil, nil, nil, nil
+end
+do
+    local originalPoints, originalComplete = waypoints, C_QuestLog.IsComplete
+    local originalObjectives, originalReward = C_QuestLog.GetQuestObjectives, C_QuestLog.GetQuestLogRewardXP
+    local originalTurnIn = QL.QuestieLocations.FindTurnIn
+    waypoints = {{1420,.440,.5}, {1420,.521,.5}, {1420,.601,.5}, {1420,.70,.5}, {1420,.346,.5}}
+    C_QuestLog.IsComplete = function() return false end
+    C_QuestLog.GetQuestObjectives = function(id)
+        return {{type="item", numFulfilled=0, numRequired=id == 92005 and 6 or 1}}
+    end
+    C_QuestLog.GetQuestLogRewardXP = function(id) return (92006 - id) * 320 end
+    QL.QuestieLocations.FindTurnIn = function() return {mapID=1420, x=.44, y=.5} end
+    QuestLoomDB.options.partyQuestSort = "xp"
+    rebuild()
+    assert(#TerrainRoute == 5 and TerrainRoute[1].questID == 92005 and TerrainRoute[1].onWaySaving > 5)
+    assert(TerrainRoute[1].estimate.rate < TerrainRoute[2].estimate.rate and TerrainRoute[2].questID == 92001)
+    assert(TerrainActions.inspectQuest(92005).reason == "Nearby objective · avoids backtracking")
+    TerrainActions.makeNext(92001, true)
+    assert(TerrainRoute[1].questID == 92001 and TerrainRoute[1].manualNext)
+    TerrainActions.makeNext(92001, false)
+    QuestLoomDB.options.partyQuestSort = "log"
+    rebuild()
+    assert(TerrainRoute[1].questID == 92001 and TerrainRoute[5].questID == 92005)
+    waypoints, C_QuestLog.IsComplete = originalPoints, originalComplete
+    C_QuestLog.GetQuestObjectives, C_QuestLog.GetQuestLogRewardXP = originalObjectives, originalReward
+    QL.QuestieLocations.FindTurnIn = originalTurnIn
+end
 rebuild()
 assert(#TerrainRoute == 4 and TerrainRoute[2].questID == 92002 and TerrainRoute[3].questID == 92003)
 
@@ -556,6 +606,7 @@ local cityDots, cityPins = WorldTrailOn(1458)
 assert(#cityDots > 0, "The second leg must enter the city map from the earlier outdoor stop")
 assert(cityPins[2] and not cityPins[1] and not cityPins[3])
 local cityPin = cityPins[2]
+assert(cityPin.motion == true, "Turn-ins keep their route tooltip")
 assert(cityPin.worldQuestIcon.visible and cityPin.worldQuestIcon.atlas == "QuestTurnin" and not cityPin.worldQuestIcon.nativeSize)
 assert(cityPin.worldQuestIcon.height == 16 and cityPin.worldQuestIcon.width == 8)
 assert(not cityPin.texture.visible and cityPin.number.text == "2" and cityPin.number.height == 14)
@@ -605,6 +656,20 @@ cityDots, cityPins = WorldTrailOn(1458)
 assert(#cityDots == 0 and cityPins[2] and not cityPins[2].worldQuestIcon.visible and cityPins[2].number.text == "2",
     "Reused markers must not keep a stale turn-in icon")
 assert(cityPin.texture.visible and cityPin.number.color[2] == 1 and cityPin.number.point[1] == "CENTER")
+do
+    assert(QuestLoomDB.options.keepQuestAreaHighlights == true)
+    assert(cityPin.motion == false and cityMinimapPin.motion == true, "Only world objectives yield native hover")
+    _G.IsShiftKeyDown = function() return true end
+    WorldTrailOn(1458)
+    assert(cityPin.motion == true, "Shift exposes the route tooltip at the same location")
+    _G.IsShiftKeyDown = nil
+    WorldTrailOn(1458)
+    assert(cityPin.motion == false)
+    QuestLoomDB.options.keepQuestAreaHighlights = false
+    WorldTrailOn(1458)
+    assert(cityPin.motion == true, "Opting out restores QuestLoom hover")
+    QuestLoomDB.options.keepQuestAreaHighlights = true
+end
 assert(cityMinimapPin.x == miniCityX and cityMinimapPin.y == miniCityY and cityMinimapPin.number.point[5] == -1
     and cityMinimapPin.number.color[2] == 1, "Offset the label without shifting the waypoint")
 print("Verified world trails entering city and zone maps, crossing with neither endpoint visible, and honoring the leg limit")
@@ -621,6 +686,7 @@ assert(TerrainRoute[1].kind == "pickup")
 local _, pickupPins = WorldTrailOn(1420)
 local offeredPin = pickupPins[1]
 assert(offeredPin.worldQuestIcon.atlas == "QuestNormal" and offeredPin.number.text == "1")
+assert(offeredPin.motion == true, "The reused world marker handles hover again for a pickup")
 C_Texture = nil
 -- Switching through another style forces the renderer to pick its fallback.
 QuestLoomDB.options.partyQuestSort = "log"
@@ -635,10 +701,10 @@ assert(offeredPin.worldQuestIcon.path == "Interface\\GossipFrame\\AvailableQuest
     and offeredPin.worldQuestIcon.height == 16 and offeredPin.number.height == 14)
 print("Verified compact world-map symbols at different zoom levels, stock texture fallback and minimap label offset")
 
--- A nearby offer and an untouched objective are tempting detours, but the
--- Completionist toggle should finish work in the log without replacing Sort.
+-- Completionist orders accepted quests without replacing Sort. Isolate the
+-- ordering check from the nearby offer used to test the stock pin above.
 local completionLog = { 92101, 92102, 92103, 92104 }
-local completionX = { [92101] = .34, [92102] = .62, [92103] = .54, [92104] = .87 }
+local completionX = { [92101] = .315, [92102] = .62, [92103] = .54, [92104] = .325 }
 local ready = { [92104] = true }
 C_QuestLog.GetNumQuestLogEntries = function() return #completionLog, #completionLog end
 C_QuestLog.GetMaxNumQuestsCanAccept = function() return 40 end
@@ -652,6 +718,52 @@ C_QuestLog.GetQuestObjectives = function(id)
     return { { type = "monster", numFulfilled = id == 92103 and 2 or 0, numRequired = 10 } }
 end
 local oldDetours, detourCalls = QL.Gathering.AddDetours, 0
+do
+    local logInfo, oldLevel, oldRange = C_QuestLog.GetInfo, UnitLevel, C_QuestLog.GetTrivialRange
+    local oldCapacity, oldReward = C_QuestLog.GetMaxNumQuestsCanAccept, C_QuestLog.GetQuestLogRewardXP
+    local oldGroup = IsInGroup
+    IsInGroup = function() return false end
+    local level = 15
+    UnitLevel = function() return level end
+    C_QuestLog.GetTrivialRange = function() return 5 end
+    C_QuestLog.GetMaxNumQuestsCanAccept = function() return #completionLog end
+    C_QuestLog.GetQuestLogRewardXP = function(id) return id == 92104 and 100 or 2500 end
+    local levels = {20, 18, 16, 10}
+    C_QuestLog.GetInfo = function(index)
+        local info = logInfo(index)
+        info.level = levels[index]
+        return info
+    end
+    for _, completing in ipairs({false, true}) do
+        QuestLoomDB.options.completionist = completing
+        for _, sort in ipairs({"xp", "gold", "route", "log", "distance", "name", "teammates"}) do
+            QuestLoomDB.options.partyQuestSort = sort
+            TerrainActions.sortChanged()
+            for i, expected in ipairs({92104, 92103, 92102, 92101}) do
+                assert(TerrainRoute[i].questID == expected, "Difficulty order for " .. sort)
+            end
+            assert(TerrainRoute[1].difficulty == "green" and QL.Router.UrgentTurnIn(TerrainRoute[1]))
+        end
+    end
+    TerrainActions.makeNext(92101, true)
+    assert(TerrainRoute[1].questID == 92101 and TerrainRoute[1].manualNext)
+    TerrainActions.makeNext(92101, false)
+    level = 16
+    events:OnEvent("PLAYER_LEVEL_UP", level)
+    flush(Timers)
+    for _, entry in ipairs(TerrainRoute) do
+        if entry.questID == 92104 then
+            assert(entry.difficulty == "grey" and not QL.Router.UrgentTurnIn(entry))
+        end
+        if entry.questID == 92101 then assert(entry.difficulty == "orange") end
+    end
+    C_QuestLog.GetInfo, UnitLevel, C_QuestLog.GetTrivialRange = logInfo, oldLevel, oldRange
+    C_QuestLog.GetMaxNumQuestsCanAccept, C_QuestLog.GetQuestLogRewardXP = oldCapacity, oldReward
+    IsInGroup = oldGroup
+    QuestLoomDB.options.completionist = false
+end
+print("Verified green turn-in deadlines, hard objectives, manual override and level-up across all route sorts")
+C_QuestLog.IsOnQuest = function(id) return id == 92010 end
 QL.Gathering.AddDetours = function(...)
     detourCalls = detourCalls + 1
     return oldDetours(...)
@@ -679,13 +791,14 @@ for _, sort in ipairs({ "xp", "route" }) do
     TerrainActions.sortChanged()
     assert(#TerrainRoute == 4 and TerrainRoute[1].questID == 92104 and TerrainRoute[4].questID == 92101)
     assert(not TerrainRoute[1].xpQuick and not TerrainRoute[1].xpBatch and detourCalls == 1,
-        "Completionist keeps discovery, XP batches and gathering from displacing active work")
+        "Completionist keeps XP batches and gathering from displacing accepted work")
 end
 table.remove(completionLog, 4)
 events:OnEvent("QUEST_LOG_UPDATE")
 flush(Timers)
 assert(TerrainRoute[1].completionStarted and TerrainRoute[1].questID ~= 92101)
 ready[92102] = true
+position.x = .60
 events:OnEvent("QUEST_LOG_UPDATE")
 flush(Timers)
 assert(TerrainRoute[1].questID == 92102 and TerrainRoute[1].kind == "turnIn")
@@ -696,17 +809,19 @@ assert(TerrainRoute[1].questID == 92101 and detourCalls == 2, "Turning Completio
 QuestLoomDB.options.partyQuestSort = "route"
 QuestLoomDB.options.completionist = true
 completionLog = {}
+position.x = .30
+C_QuestLog.IsOnQuest = function() return false end
 events:OnEvent("QUEST_LOG_UPDATE")
 flush(Timers)
 assert(TerrainRoute[1].questID == 92010 and TerrainRoute[1].kind == "pickup",
     "Once there are no active waypoints the normal pickup behavior resumes")
 print("Verified Completionist tiers, sort tiebreaks, manual next, progress updates, deferred detours and normal discovery fallback")
 
--- Recreate the two ready hand-ins across different zones, with the higher
--- XP/min hand-in a little closer but near two quest offers.
+-- Recreate the two ready hand-ins across different zones, with a better
+-- XP/min rate at the hub but less travel if we do the isolated one first.
 mapBounds[1421] = { 800, 0, 1000, 1000, 1 }
 completionLog = { 92104, 92102 }
-completionX[92104], completionX[92102] = .05, .91
+completionX[92104], completionX[92102] = .05, .82
 GetQuestLogRewardXP = function(id) return id == 92104 and 625 or 460 end
 C_QuestLog.GetNextWaypoint = function(id)
     return id == 92104 and 1421 or 1420, completionX[id], .50
@@ -730,7 +845,7 @@ end
 QuestLoomDB.options.minimapInterests = false
 QuestLoomDB.options.partyQuestSort = "xp"
 TerrainActions.sortChanged()
-assert(scannedRemote and TerrainRoute[1].questID == 92104 and not TerrainRoute[1].completionHub,
+assert(scannedRemote and TerrainRoute[1].questID == 92102 and not TerrainRoute[2].completionHub,
     "Duplicate sightings and distant offers aren't a hub")
 secondOffer = true
 TerrainActions.sortChanged()
@@ -749,7 +864,10 @@ events:OnEvent("QUEST_DETAIL")
 C_Map.GetBestMapForUnit = playerMap
 position.x, position.y = .30, .50
 flush(Timers)
-local evidence = TerrainRoute[2].completionHub
+local evidence
+for _, entry in ipairs(TerrainRoute) do
+    if entry.questID == 92104 then evidence = entry.completionHub end
+end
 assert(TerrainRoute[1].questID == 92102 and evidence.confirmed == 1 and evidence.possible == 1)
 position.x = .84
 TerrainActions.sortChanged()
@@ -761,11 +879,16 @@ C_QuestLog.GetNextWaypoint = function(id)
     return 1421, completionX[id], .50
 end
 TerrainActions.sortChanged()
-assert(TerrainRoute[1].questID == 92104, "Don't make a large detour just to put a hub last")
+local function FirstHandIn()
+    for _, entry in ipairs(TerrainRoute) do
+        if entry.turnInCount > 0 then return entry end
+    end
+end
+assert(FirstHandIn().questID == 92104, "Don't make a large detour just to put a hub last")
 C_QuestLog.GetNextWaypoint = function(id) return id == 92104 and 1421 or 1420, completionX[id], .50 end
 QuestLoomDB.options.completionist = false
 TerrainActions.sortChanged()
-assert(TerrainRoute[1].questID == 92104 and not TerrainRoute[1].completionHub,
+assert(FirstHandIn().questID == 92104 and not FirstHandIn().completionHub,
     "Turning Completionist off restores ordinary XP ordering")
 print("Verified Completionist clears comparable isolated hand-ins before remote pickup hubs without routing those offers")
 
@@ -797,10 +920,10 @@ assert(TerrainRoute[1].questID == 92102 and TerrainRoute[2].questID == 92101 and
 assert(TerrainRoute[2].completionBeforeHub == TerrainRoute[3].completionHub and #TerrainRoute == 3)
 suggestedGroup = 3
 TerrainActions.sortChanged()
-assert(TerrainRoute[2].questID == 92104, "Don't promote a group objective as a quick local stop")
+assert(TerrainRoute[3].questID == 92101, "Don't promote a group objective as a quick local stop")
 suggestedGroup, objectiveY = nil, .085
 TerrainActions.sortChanged()
-assert(TerrainRoute[2].questID == 92104, "Don't promote a local objective that needs a large detour")
+assert(TerrainRoute[3].questID == 92101, "Don't promote a local objective outside the work radius")
 objectiveY = .595
 table.remove(completionLog, 1)
 position.x, position.y = .22, .448
@@ -809,3 +932,246 @@ assert(TerrainRoute[1].questID == 92101 and TerrainRoute[2].questID == 92104,
     "Keep the local objective first after finishing the original nearby hand-in")
 assert(TerrainActions.inspectQuest(92101).reason == "Clear this objective before leaving")
 print("Verified Completionist local objective before leaving for a cross-zone hub, including after the first hand-in")
+
+-- A hand-in freshly made ready by accepting a delivery must not displace
+-- cheaper local work, even when its destination has no pickup offers.
+QL.QuestieLocations.VisitPickupPoints = function() end
+TerrainActions.sortChanged()
+assert(TerrainRoute[1].questID == 92101 and TerrainRoute[2].questID == 92104 and not TerrainRoute[2].completionHub)
+assert(TerrainRoute[1].completionTravel.seconds > 0 and not TerrainRoute[1].completionBeforeHub)
+
+-- Turning in can reveal several offers at the same giver. Use gold for
+-- observed offers even when extra minimap interests are disabled.
+C_GossipInfo = { GetAvailableQuests = function()
+    return { { questID = 92401, title = "Offer one" }, { questID = 92402, title = "Offer two" },
+        { questID = 92403, title = "Offer three" } }
+end }
+events:OnEvent("QUEST_TURNED_IN", 92102)
+events:OnEvent("GOSSIP_SHOW")
+flush(Timers)
+assert(TerrainRoute[1].recentFollowUp and TerrainRoute[1].pickupCount == 3 and TerrainRoute[1].possiblePickupCount == 0)
+assert(TerrainActions.inspectQuest(92401).reason == "Pick up quests near your turn-in")
+C_QuestLog.GetMaxNumQuestsCanAccept = function() return #completionLog + 1 end
+TerrainActions.sortChanged()
+assert(TerrainRoute[1].recentFollowUp and TerrainRoute[1].pickupCount == 1, "Don't route more offers than free slots")
+C_QuestLog.GetMaxNumQuestsCanAccept = function() return #completionLog end
+TerrainActions.sortChanged()
+assert(not TerrainRoute[1].recentFollowUp, "A full log excludes these pickups")
+C_QuestLog.GetMaxNumQuestsCanAccept = function() return 40 end
+TerrainActions.sortChanged()
+position.x = .25
+TerrainTick()
+flush(Timers)
+assert(not TerrainRoute[1].recentFollowUp, "Drop the offer when the player leaves the hand-in area")
+position.x = .22
+C_GossipInfo.GetAvailableQuests = function() return {} end
+events:OnEvent("GOSSIP_SHOW")
+flush(Timers)
+local unlocked = false
+QL.QuestieLocations.GetPickups = function(start, canInclude)
+    if unlocked and start.mapID == 1420 and canInclude(92404) then
+        return { { id = 92404, title = "Possible offer", point = { mapID = 1420, x = .222, y = .448 } } }
+    end
+    return {}
+end
+TerrainActions.sortChanged()
+assert(not TerrainRoute[1].recentFollowUp)
+unlocked = true
+events:OnEvent("QUEST_TURNED_IN", 92102)
+flush(Timers)
+assert(TerrainRoute[1].recentFollowUp and TerrainRoute[1].possiblePickupCount == 1)
+assert(TerrainActions.inspectQuest(92404).reason == "Possible pickup near your turn-in")
+time = time + 91
+TerrainTick()
+flush(Timers)
+assert(not TerrainRoute[1].recentFollowUp, "The local recheck expires even if you stay put")
+print("Verified regular deliveries, nearby post-turn-in offers, quest log capacity and leaving the hand-in area")
+
+-- Observe the actual binder prompt, then plan a return to that area.
+GetBindLocation = function() return "Test Inn" end
+C_Item.GetItemCount = function() return 1 end
+C_Container = { GetItemCooldown = function() return 0, 0, 1 end }
+local playerMapForHearth = C_Map.GetBestMapForUnit
+C_Map.GetBestMapForUnit = function() return 1421 end
+position.x, position.y = .06, .44
+events:OnEvent("CONFIRM_BINDER", "Test Inn")
+events:OnEvent("HEARTHSTONE_BOUND")
+C_Map.GetBestMapForUnit = playerMapForHearth
+position.x, position.y = .05, .20
+QuestLoomDB.options.completionist = false
+QuestLoomDB.options.partyQuestSort = "log"
+flush(Timers)
+assert(TerrainRoute[1].questID == 92104 and hearthHint and hearthHint.index == 1 and hearthHint.savings > 200)
+QuestLoomDB.options.hearthstoneRouting = false
+TerrainActions.hearthstoneChanged()
+assert(not hearthHint and TerrainRoute[1].questID == 92104, "Hearth advice doesn't alter the walkable route or its indices")
+print("Verified learned Hearthstone advice reaches the tracker without changing route indices")
+
+-- Before any turn-in, a nearby possible quest should enter the actual route
+-- even with extra minimap interests off. Use the walking geometry of a
+-- pickup beside the player and a delivery farther down the zone.
+C_Map.GetBestMapForUnit = function() return 1421 end
+completionLog = { 92104 }
+C_QuestLog.GetNextWaypoint = function() return 1421, .429, .409 end
+position.x, position.y = .576, .105
+local inLog, completed = false, false
+C_QuestLog.IsOnQuest = function(id) return id == 92104 or (id == 92501 and inLog) end
+C_QuestLog.IsQuestFlaggedCompleted = function(id) return id == 92501 and completed end
+QL.QuestieLocations.GetPickups = function(start, canInclude)
+    if start.mapID ~= 1421 then return {} end
+    local offers = {}
+    for _, entry in ipairs({ { 92501, .562, .092 }, { 92502, .85, .10 } }) do
+        if canInclude(entry[1]) then
+            offers[#offers + 1] = { id = entry[1], title = "Travel offer",
+                point = { mapID = 1421, x = entry[2], y = entry[3] } }
+        end
+    end
+    return offers
+end
+QuestLoomDB.options.minimapInterests = false
+IsInGroup = function() return false end
+for _, sort in ipairs({ "xp", "gold", "route", "distance", "log", "name", "teammates" }) do
+    QuestLoomDB.options.partyQuestSort = sort
+    QuestLoomDB.options.completionist = true
+    TerrainActions.sortChanged()
+    assert(#TerrainRoute == 2 and TerrainRoute[1].questID == 92501 and TerrainRoute[2].questID == 92104, sort)
+    assert(TerrainRoute[1].possiblePickupCount == 1 and TerrainRoute[1].pickupDetour < 20)
+end
+local _, pins = WorldTrailOn(1421)
+assert(pins[1].worldQuestIcon.path:match("AvailableQuestIcon$") and pins[1].number.text == "1")
+assert(TerrainActions.inspectQuest(92501).reason:match("^Possible pickup along your route"))
+QuestLoomDB.options.completionist = false
+TerrainActions.sortChanged()
+assert(TerrainRoute[1].questID == 92501, "Fixed sorts also consider pickups with Completionist off")
+TerrainActions.makeNext(92104, true)
+assert(TerrainRoute[1].questID == 92104 and TerrainRoute[1].manualNext)
+TerrainActions.makeNext(92104, false)
+C_QuestLog.GetMaxNumQuestsCanAccept = function() return 1 end
+TerrainActions.sortChanged()
+assert(#TerrainRoute == 1 and TerrainRoute[1].questID == 92104)
+C_QuestLog.GetMaxNumQuestsCanAccept = function() return 40 end
+inLog = true
+TerrainActions.sortChanged()
+assert(#TerrainRoute == 1, "Do not route offers already accepted")
+inLog, completed = false, true
+TerrainActions.sortChanged()
+assert(#TerrainRoute == 1, "Do not route offers already completed")
+completed = false
+position.x, position.y = .53, .20
+TerrainActions.sortChanged()
+assert(#TerrainRoute == 1)
+position.x, position.y, time = .576, .105, time + 4
+TerrainTick()
+flush(Timers)
+assert(TerrainRoute[1].questID == 92501, "Reconsider offers on approach without a quest or settings event")
+C_QuestLog.GetQuestsOnMap = function()
+    return { { questID = 92501, x = .562, y = .092, isQuestStart = true },
+        { questID = 92502, x = .57, y = .103, isQuestStart = true, inProgress = true },
+        { questID = 92503, x = .57, y = .103 } }
+end
+TerrainActions.sortChanged()
+assert(#TerrainRoute == 2 and TerrainRoute[1].questID == 92501 and TerrainRoute[1].possiblePickupCount == 0)
+assert(TerrainActions.inspectQuest(92501).source == "Game map · quest start")
+print("Verified opportunistic pickups as numbered stops, all Completionist sorts, movement refresh, capacity and native precedence")
+
+-- A character with one delivery approaches a discoverable station, unlocks
+-- it in the taxi UI, and can then board an affordable flight to the delivery.
+do
+    assert(events.registered.TAXIMAP_OPENED and events.registered.TAXIMAP_CLOSED
+        and events.registered.TAXI_NODE_STATUS_CHANGED and events.registered.PLAYER_MONEY)
+    C_Map.GetBestMapForUnit = function() return 1421 end
+    mapBounds[1415] = {0, 0, 20000, 15000, 1}
+    C_Map.GetMapInfo = function(id)
+        if id == 1415 then return {name="Eastern Kingdoms", mapType=2} end
+        return {name="Silverpine Forest", mapType=3, parentMapID=1415}
+    end
+    local wallet, unlockedStation = 200, false
+    GetMoney = function() return wallet end
+    GetTaxiMapID = function() return 1415 end
+    local function nativeNode(id, name, slot, x, state, undiscovered, mapID)
+        local positionOnMap = vector(x, .5)
+        if mapID == 1415 then
+            local _, world = C_Map.GetWorldPosFromMapPos(1421, positionOnMap)
+            _, positionOnMap = C_Map.GetMapPosFromWorldPos(1, world, 1415)
+        end
+        return {nodeID=id, name=name, slotIndex=slot, position=positionOnMap, faction=1,
+            state=state, isUndiscovered=undiscovered, useSpecialIcon=false, isMapLayerTransition=false}
+    end
+    local function atlas(id)
+        return {
+            nativeNode(141, "West Post", 1, .15, 0, not unlockedStation, id),
+            nativeNode(142, "East Post", 2, .85, 1, false, id),
+        }
+    end
+    C_TaxiMap = {
+        GetTaxiNodesForMap = function(id) if id == 1421 or id == 1415 then return atlas(id) end end,
+        GetAllTaxiNodes = function(id) assert(id == 1415) return atlas(id) end,
+    }
+    TaxiNodeCost = function(slot) assert(slot == 2) return 75 end
+    GetNumRoutes = function(slot) assert(slot == 2) return 1 end
+    TaxiNodePosition = function(slot) return slot == 1 and .15 or .85, .5 end
+    local opt = QuestLoomDB.options
+    opt.partyQuestSort, opt.completionist, opt.gatheringDetours = "log", false, false
+    opt.flightRouting, opt.hearthstoneRouting = true, false
+    position.x, position.y = .14, .5
+    C_QuestLog.GetQuestsOnMap = function() return {} end
+    C_QuestLog.GetNextWaypoint = function() return 1421, .86, .5 end
+    QL.QuestieLocations.GetPickups = function() return {} end
+    QL.QuestieLocations.GetFlightMasters = function() return {} end
+
+    viewedMap = 1421
+    local function checkMarkers(action, landing)
+        update(nil, .2)
+        local mini, board, land, overflight = false, false, false, false
+        for _, marker in ipairs(TerrainFrames) do
+            if marker.visible and type(marker.station) == "table" then
+                assert(action, "No stale station pins after the advice is cleared")
+                if marker.parent == Minimap then
+                    mini = marker.station.id == 141 and marker.action == action
+                elseif marker.parent == canvas then
+                    board = board or (marker.station.id == 141 and marker.action == action)
+                    land = land or (marker.station.id == 142 and marker.action == "Land")
+                end
+            elseif marker.visible and marker.parent == canvas and type(marker.stop) ~= "table"
+                and type(marker.x) == "number" and math.abs(marker.x) < 100 then
+                overflight = true
+            end
+        end
+        if action then assert(mini and board and land == landing, "Station guidance on both maps") end
+        if landing then assert(not overflight, "The flight must not be drawn as a walk between the two masters") end
+    end
+    events:OnEvent("TAXI_NODE_STATUS_CHANGED")
+    flush(Timers)
+    assert(hearthHint and hearthHint.kind == "discover" and hearthHint.station.id == 141)
+    checkMarkers("Learn flight path", false)
+    unlockedStation = true
+    position.x = .15
+    events:OnEvent("TAXI_NODE_STATUS_CHANGED")
+    events:OnEvent("TAXIMAP_OPENED", 1)
+    flush(Timers)
+    assert(hearthHint and hearthHint.kind == "flight" and hearthHint.from.id == 141
+        and hearthHint.to.id == 142 and hearthHint.fare == 75)
+    assert(#TerrainRoute == 1 and TerrainRoute[1].questID == 92104)
+    checkMarkers("Board flight", true)
+    events:OnEvent("TAXIMAP_CLOSED")
+    wallet = 50
+    events:OnEvent("PLAYER_MONEY")
+    flush(Timers)
+    assert(not hearthHint, "A fare over the player's remaining copper must clear the prior flight")
+    checkMarkers(nil, false)
+    wallet = 200
+    events:OnEvent("PLAYER_MONEY")
+    flush(Timers)
+    assert(hearthHint and hearthHint.kind == "flight")
+    opt.flightRouting = false
+    TerrainActions.flightsChanged()
+    flush(Timers)
+    assert(not hearthHint)
+    local chat, originalPrint = {}, print
+    print = function(msg) chat[#chat + 1] = msg end
+    SlashCmdList.QUESTLOOM("flights")
+    print = originalPrint
+    local output = table.concat(chat, " ")
+    assert(output:find("West Post", 1, true) and output:find("East Post", 1, true))
+end
+print("Verified a discovered station becomes a funded flight, spending and options invalidate guidance, and /ql flights reports learned stations")

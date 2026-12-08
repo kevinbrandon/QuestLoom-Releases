@@ -42,13 +42,26 @@ def release_files(root: Path) -> tuple[str, dict[str, bytes]]:
     if len(entries) != len({name.lower() for name in entries}):
         raise ValueError("The manifest lists a Lua file more than once")
 
+    # A bundled icon is TOC metadata rather than a Lua load-order entry.
+    icon = re.search(r"(?im)^## IconTexture:[ \t]*Interface\\AddOns\\QuestLoom\\([^\r\n]*)$", manifest)
+    icon_name = icon[1].strip() if icon else None
+    if icon and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*\.png", icon_name, re.IGNORECASE):
+        raise ValueError("The bundled icon must be a top-level PNG")
+
     files = {}
-    for name in [*entries, *RELEASE_DOCS]:
+    names = [*entries, *RELEASE_DOCS]
+    if icon_name:
+        names.append(icon_name)
+    for name in names:
         path = root / name
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"{name} must be a regular file in the source directory")
         files[name] = path.read_bytes()
-        scan_text(name, files[name])
+        if name == icon_name:
+            if not files[name].startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError(f"{name} must be a PNG")
+        else:
+            scan_text(name, files[name])
     return version[1], files
 
 

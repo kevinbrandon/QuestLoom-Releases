@@ -1,0 +1,109 @@
+local addon = {}
+assert(loadfile("QuestGold.lua"))("QuestLoom",addon)
+assert(loadfile("GearPlanner.lua"))("QuestLoom",addon)
+local gear = addon.GearPlanner
+local log = {{id=20, active=true, title="Marsh collection", order=1}, {id=21, title="River crossing", order=2}}
+local records = {
+    [1]={"Old helm","HEAD",5,1}, [2]={"Old shield","SHIELD",10,7}, [3]={"Worn axe","WEAPON",5,3},
+    [10]={"Helm","HEAD",15,5}, [11]={"Boots","FEET",9,2}, [12]={"Staff","2HWEAPON",16,9},
+    [13]={"Plain ring","FINGER",5,3}, [14]={"Unusable","CHEST",100,10}, [15]={"Future","LEGS",100,10,99},
+    [16]={"Heavy band","FINGER",5,4}, [17]={"Bargain band","FINGER",5,3}, [18]={"Bound necklace","NECK",5,5},
+}
+GetInventoryItemID=function(_,slot) return ({[1]=1,[16]=3,[17]=2})[slot] end
+C_Item={
+    GetItemInfo=function(id)
+        local r=records[id]
+        if r then return r[1],id,2,r[3],r[5] or 1,"","",1,"INVTYPE_"..r[2],0,0,4,0,id==18 and 1 or 2 end
+    end,
+    GetItemStats=function(id) return {ITEM_MOD_STRENGTH_SHORT=records[id][4]} end,
+    GetItemUniquenessByID=function(id) if id==16 or id==17 then return true,"Matching bands",1,50 end end,
+}
+C_PlayerInfo={CanUseItem=function(id) return id~=14 end}
+UnitLevel=function() return 10 end
+GetMoney=function() return 100 end
+GetServerTime=function() return 1000000 end
+_G.GetNumQuestLogChoices=function() return 2 end
+_G.GetQuestLogChoiceInfo=function(i) return "Choice",0,1,2,true,({10,11})[i] end
+C_QuestLog={}
+addon.QuestieLocations={VisitQuestGear=function(id,_,_,add)
+    if id==20 then add(10,"possible"); add(11,"possible"); return end
+    for i=12,18 do add(i,"drop","River beast") end
+end}
+local quotes=0
+_G.AuctionDB={sv={}, PlayerHouse=function() return "Horde" end, LastPrice=function(_,id,house)
+    assert(id~=18 and house=="Horde")
+    quotes=quotes+1
+    if id==17 then return {999500,90,95,1} end
+    if id==16 then return {999500,0,20,1} end
+end}
+local plan=gear.Build(log,"Item level")
+assert(plan.projected[1].id==10 and not plan.projected[8], "Count at most one reward choice")
+assert(not plan.projected[5] and not plan.projected[7], "Respect usability and required level")
+assert(plan.projected[16].id==12 and not plan.projected[17], "Two-hander replaces both hands")
+assert(plan.projected[11].id==17 and plan.projected[12].id==13, "Affordable recent quote breaks ties; unique category respected")
+assert(plan.chosen[11].source.quest.id==21 and plan.chosen[11].source.mob=="River beast")
+assert(plan.projected[11].auction.cost==90 and quotes>0 and not plan.projected[2].auction)
+C_Item.GetItemCount=function(id) return id==16 and 1 or 0 end
+assert(gear.Build(log,"Item level").projected[11].owned, "Already owned upgrades come before a purchase")
+C_Item.GetItemCount=nil
+do
+    gear.ApplyLoadout(plan, {}, false)
+    assert(plan.projected[1].id==1 and not next(plan.chosen))
+    local before, complete=gear.LoadoutStats(plan.equipped)
+    assert(complete and before.ITEM_MOD_STRENGTH_SHORT==11)
+    gear.ApplyLoadout(plan, {[8]=11,[16]=12}, false)
+    local after, known=gear.LoadoutStats(plan.projected)
+    assert(known and after.ITEM_MOD_STRENGTH_SHORT==12 and not plan.projected[17] and not plan.projected[1].owned)
+    assert(plan.projected[8].id==11 and not plan.blocked[8])
+    assert(gear.ApplyLoadout(plan, {[1]=10,[8]=11}, false)[8], "A manual loadout cannot take both quest choices")
+    assert(gear.ApplyLoadout(plan, {[16]=12,[17]=0}, false)[16], "Preserve an explicitly retained shield")
+    gear.ApplyLoadout(plan, {[8]=11}, true)
+    assert(plan.projected[1].id==1 and plan.projected[8].id==11, "Pinning an alternative takes priority over auto choices")
+    gear.ApplyLoadout(plan, {[1]=-1}, true)
+    assert(not plan.projected[1] and plan.projected[8].id==11)
+    local _, allKnown=gear.LoadoutStats({[1]={name="Pending item"}})
+    assert(not allKnown, "Missing item data must not become a zero stat contribution")
+    local suffix="|cff00ff00|Hitem:99:0:0:0:0:0:17|h[Random suffix]|h|r"
+    assert(gear.ItemLink({id=99,link=suffix})==suffix and gear.ItemLink(plan.equipped[1]):find("|Hitem:1|h",1,true))
+end
+local stat=gear.Build(log,"Strength")
+assert(stat.projected[16].id==3 and stat.projected[17].id==2, "A staff must beat the combined hand stats")
+_G.AuctionDB=nil
+assert(gear.Build(log,"Item level").projected[11].id==13)
+C_Item.IsItemDataCachedByID=function() return false end
+local requested=0
+C_Item.RequestLoadItemDataByID=function() requested=requested+1 end
+addon.QuestieLocations.VisitQuestGear=function(_,_,_,add) for id=100,199 do add(id,"drop","Mob") end end
+local requests={}
+assert(next(gear.Build(log,"Item level",requests).pending) and requested==24)
+gear.Build(log,"Item level",requests)
+assert(requested==48, "Advance uncached items in batches")
+print("Verified gear comparisons, exclusive choices, class and level, two-handed loadouts, historical buyouts and bounded requests")
+
+-- A database objective can point to a creature or to an item dropped by one.
+local qdb = {flavor={name="Forever"}, RequireContract=function(n) return n==4 end,
+    Support={Get=function() return {private={areaIdToUiMapId="return {}"}} end},
+    Item={GetAllIds=function() return {201,202,203} end, class=function(id) return id==203 and 0 or 4 end,
+        questRewards=function(id) if id==201 then return {20} end end,
+        npcDrops=function(id) if id==202 or id==700 then return {77} end end,
+        objectDrops=function() end, name=function() return "River stone" end, requiredLevel=function() return 8 end},
+    Quest={objectives=function() return {[3]={{700}}} end}, Npc={name=function() return "River beast" end}}
+LibQuestieDB=qdb
+assert(loadfile("QuestieLocations.lua"))("QuestLoom",addon)
+local tasks, callbacks={},0
+C_Timer={After=function(_,cb) tasks[#tasks+1]=cb end}
+C_QuestLog.IsComplete=function() return false end
+local function ready() callbacks=callbacks+1 end
+assert(addon.QuestieLocations.PrepareGear(ready)=="loading")
+assert(addon.QuestieLocations.PrepareGear(ready)=="loading" and #tasks==1)
+table.remove(tasks,1)()
+assert(callbacks==1 and addon.QuestieLocations.PrepareGear(ready)=="ready")
+local found={}
+local function visit(id,kind,mob) found[id]=mob or kind end
+addon.QuestieLocations.VisitQuestGear(20,true,10,visit)
+assert(found[201]=="possible" and found[202]=="River beast" and not found[203])
+found={}
+C_QuestLog.IsComplete=function() return true end
+addon.QuestieLocations.VisitQuestGear(20,true,10,visit)
+assert(found[201] and not found[202])
+print("Verified lazy QuestieDB reward and objective-drop indexes and turn-in handling")

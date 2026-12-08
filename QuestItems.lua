@@ -5,7 +5,7 @@ addon.QuestItems = QuestItems
 local saved, changed
 local bags, bankOpen, bankLive = nil, false, false
 local pendingBags, pendingBank, queued
-local result = { items = {}, pickups = {}, byQuest = {}, bankQuests = {}, abandoned = {}, abandonedCount = 0 }
+local result = { items = {}, pickups = {}, byQuest = {}, questTitlesByItem = {}, bankQuests = {}, abandoned = {}, abandonedCount = 0 }
 local waitingNames = {}
 local abandonSelection, pendingAbandons = nil, {}
 
@@ -19,6 +19,10 @@ end
 
 local function IsTable(value)
     return Readable(value) and type(value) == "table"
+end
+
+local function PublicTable(value)
+    return IsTable(value) and not (_G.issecrettable and _G.issecrettable(value))
 end
 
 local function Plain(value)
@@ -39,12 +43,13 @@ local function ItemName(id)
     if getter then return Plain(getter(id)) end
 end
 
-local function IsQuestItemClass(id)
+local function FillItemInfo(item)
     local getter = C_Item and C_Item.GetItemInfoInstant
-    if not getter then return false end
-    local class = select(6, getter(id))
+    if not getter or (item.icon and item.questItem) then return end
+    local icon, class = select(5, getter(item.id))
+    if not item.icon and IsNumber(icon, 1) then item.icon = icon end
     local questClass = Enum and Enum.ItemClass and (Enum.ItemClass.Questitem or Enum.ItemClass.Quest)
-    return Readable(class) and class == (questClass or 12)
+    item.questItem = item.questItem or (Readable(class) and class == (questClass or 12))
 end
 
 local function Time()
@@ -67,6 +72,7 @@ local function ScanContainer(id, label, size)
                 id = info.itemID,
                 count = info.stackCount,
                 name = Plain(info.hyperlink) or ItemName(info.itemID),
+                icon = IsNumber(info.iconFileID, 1) and info.iconFileID or nil,
             }
             local getQuest = C_Container.GetContainerItemQuestInfo
             local quest = getQuest and getQuest(id, slot)
@@ -168,6 +174,7 @@ local function OwnedItems()
                     items[id] = item
                 end
                 if stored.questItem or stored.questID then item.questItem = true end
+                if not item.icon and IsNumber(stored.icon, 1) then item.icon = stored.icon end
                 item.name = item.name or stored.name
                 item[where] = item[where] + stored.count
                 local locations = item[where .. "Slots"]
@@ -186,7 +193,7 @@ local function OwnedItems()
         local name = item.name and item.name:lower()
         if name then names[name] = names[name] == nil and id or false end
         if not name then waitingNames[id] = true end
-        item.questItem = item.questItem or IsQuestItemClass(id)
+        FillItemInfo(item)
         table.sort(item.bagsSlots, LocationLess)
         table.sort(item.bankSlots, LocationLess)
     end
@@ -245,6 +252,23 @@ end
 
 function QuestItems.GetActiveQuests()
     if saved then return ActiveQuests() end
+end
+
+local deliveryVerbs = { bring = true, take = true, deliver = true, give = true, carry = true, ["return"] = true }
+
+local function NamesDelivery(texts, itemName)
+    if not IsTable(texts) or not itemName then return false end
+    local name = itemName:lower():gsub("^the%s+", "")
+    for _, objective in ipairs(texts) do
+        local text = Plain(objective)
+        if text then
+            local verb, object = text:lower():match("^(%a+)%s+(.-)%s+to%s+")
+            if deliveryVerbs[verb] and object:gsub("^the%s+", "") == name then
+                return true
+            end
+        end
+    end
+    return false
 end
 
 local function MatchQuestItems(all, names)
@@ -306,9 +330,13 @@ local function MatchQuestItems(all, names)
                 Link(ItemID(GetQuestLogSpecialItemInfo(entry.index)), required)
             end
             local source = provider and provider.sourceItemId and ItemID(provider.sourceItemId(id))
-            -- A source item can be handed out as a souvenir. Only native Use
-            -- items and database requiredSourceItems generate pickup reminders.
-            if source then Link(source) end
+            if source and all[source] then
+                -- Simple deliveries can have only a source item and a written hand-in instruction.
+                -- A source item alone could be a keepsake or an already-used tool.
+                local delivery = all[source].bank > 0 and IsTable(metadata) and not next(metadata)
+                    and provider.objectivesText and NamesDelivery(provider.objectivesText(id), all[source].name)
+                Link(source, delivery and 1 or nil, delivery)
+            end
             local sources = provider and provider.requiredSourceItems and provider.requiredSourceItems(id)
             if IsTable(sources) then
                 for _, itemID in ipairs(sources) do Link(ItemID(itemID), required) end
@@ -361,7 +389,7 @@ local function BuildResult()
     local all, names = OwnedItems()
     MatchQuestItems(all, names)
     local snapshot = BankSnapshot()
-    local nextResult = { items = {}, pickups = {}, byQuest = {}, bankQuests = {}, at = snapshot and snapshot.at,
+    local nextResult = { items = {}, pickups = {}, byQuest = {}, questTitlesByItem = {}, bankQuests = {}, at = snapshot and snapshot.at,
         bankLive = bankLive, bagsKnown = bags ~= nil }
     nextResult.abandoned, nextResult.abandonedCount = CollectAbandoned(all, snapshot)
     for _, item in pairs(all) do
@@ -376,7 +404,9 @@ local function BuildResult()
                 end
                 item.pickup = math.max(0, math.min(item.bank, math.max(collectionCount, reusableCount) - item.bags))
             end
+            local titles = {}
             for id, quest in pairs(item.quests) do
+                titles[#titles + 1] = quest.title
                 local group = nextResult.byQuest[id] or { title = quest.title, items = {} }
                 local take = bags and math.max(0, math.min(item.bank, quest.required - item.bags)) or 0
                 -- The same turn-in material can be shared by two active quests
@@ -385,6 +415,10 @@ local function BuildResult()
                 group.items[#group.items + 1] = { item = item, count = take, shared = shared }
                 nextResult.byQuest[id] = group
                 if take > 0 or shared then nextResult.bankQuests[id] = group end
+            end
+            if #titles > 0 then
+                table.sort(titles)
+                nextResult.questTitlesByItem[item.id] = titles
             end
             nextResult.items[#nextResult.items + 1] = item
             if item.pickup > 0 then nextResult.pickups[#nextResult.pickups + 1] = item end
@@ -490,11 +524,41 @@ function QuestItems.Get()
     return result
 end
 
+local function AddBagQuestTitles(tooltip, data)
+    if tooltip ~= GameTooltip or tooltip:IsForbidden() or not PublicTable(data) or not Readable(data.id) then return end
+    local id = ItemID(data.id) or ItemID(data.hyperlink)
+    local titles = result.questTitlesByItem[id]
+    if not titles then return end
+    local info = tooltip:GetPrimaryTooltipInfo()
+    if not PublicTable(info) or not Readable(info.getterName) or info.getterName ~= "GetBagItem"
+        or not Readable(info.tooltipData) or info.tooltipData ~= data then return end
+    local displayed = {}
+    local questTitleType = Enum.TooltipDataLineType and Enum.TooltipDataLineType.QuestTitle
+    if questTitleType and PublicTable(data.lines) then
+        for _, line in ipairs(data.lines) do
+            if PublicTable(line) and Readable(line.type) and line.type == questTitleType then
+                local title = Plain(line.leftText)
+                if title then displayed[title] = true end
+            end
+        end
+    end
+    for _, title in ipairs(titles) do
+        if not displayed[title] then
+            tooltip:AddLine("Quest · " .. title, 1, 0.82, 0, true)
+            displayed[title] = true
+        end
+    end
+end
+
 function QuestItems.Init(storage, onChanged)
     saved, changed = storage, onChanged
     if not IsTable(saved.knownQuests) then saved.knownQuests = {} end
     if not IsTable(saved.abandoned) then saved.abandoned = {} end
     ObserveAbandons()
+    if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType
+        and Enum.TooltipDataType.Item and GameTooltip and GameTooltip.GetPrimaryTooltipInfo then
+        TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, AddBagQuestTitles)
+    end
     -- Register here so events cannot fire before the per-character data is ready.
     local frame = CreateFrame("Frame")
     for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED", "BANKFRAME_OPENED",

@@ -9,9 +9,9 @@ function QuestLoomRouter.NormalizeTrailLegs(value)
 end
 
 function QuestLoomRouter.QuestLess(a, b, sort)
-    if sort == "xp" then
-        local aRate = a.estimate and a.estimate.rate or -1
-        local bRate = b.estimate and b.estimate.rate or -1
+    if sort == "xp" or sort == "gold" then
+        local aRate = a.estimate and a.estimate.rate or -math.huge
+        local bRate = b.estimate and b.estimate.rate or -math.huge
         if aRate ~= bRate then return aRate > bRate end
     elseif sort == "distance" then
         local aDistance, bDistance = a.distanceSq or math.huge, b.distanceSq or math.huge
@@ -32,6 +32,70 @@ end
 
 local function Number(value)
     if Readable(value) and type(value) == "number" and value >= 0 and value < math.huge then return value end
+end
+
+local function ReadDifficultyValue(getter, ...)
+    if getter then
+        local ok, value = pcall(getter, ...)
+        if ok and Readable(value) then return value end
+    end
+end
+
+function QuestLoomRouter.DifficultyContext()
+    return {
+        level = Number(ReadDifficultyValue(UnitLevel, "player")),
+        greenRange = Number(ReadDifficultyValue(C_QuestLog and C_QuestLog.GetTrivialRange))
+            or Number(ReadDifficultyValue(_G.GetQuestGreenRange)),
+        atCap = ReadDifficultyValue(IsPlayerAtEffectiveMaxLevel) == true or ReadDifficultyValue(UnitXPMax, "player") == 0,
+    }
+end
+
+local difficultyNames = { [0] = "grey", "green", "yellow", "orange", "red" } -- Enum.RelativeContentDifficulty
+
+local function SuggestedLevel(value)
+    if Readable(value) and type(value) == "number" and (value == -1 or value > 0 and value < math.huge) then return value end
+end
+
+function QuestLoomRouter.QuestDifficulty(id, suggested, player)
+    if not Number(id) or id == 0 then return end
+    local level = SuggestedLevel(suggested)
+        or SuggestedLevel(ReadDifficultyValue(C_QuestLog and C_QuestLog.GetQuestDifficultyLevel, id))
+        or SuggestedLevel(ReadDifficultyValue(addon.QuestieLocations and addon.QuestieLocations.QuestLevel, id))
+    if level == -1 then level = player.level end -- Scaling quests follow the character.
+    local native = _G.C_PlayerInfo and _G.C_PlayerInfo.GetContentDifficultyQuestForPlayer
+    local hasData = C_QuestLog and C_QuestLog.HaveQuestData or HaveQuestData
+    -- Uncached IDs can report Fair for any level. Prefer the log/DB estimate until data arrives.
+    if native and (not hasData or ReadDifficultyValue(hasData, id) == true) then
+        local band = difficultyNames[ReadDifficultyValue(native, id)]
+        if band then return band, level end
+    end
+    if not level or not player.level or player.level == 0 then return nil, level end
+    local delta = level - player.level
+    if delta >= 5 then return "red", level end
+    if delta >= 3 then return "orange", level end
+    if delta >= -2 then return "yellow", level end
+    if player.greenRange then return -delta <= player.greenRange and "green" or "grey", level end
+    return nil, level
+end
+
+local difficultyTiers = { lastGreen = 1, nearGrey = 2, normal = 3, orange = 4, red = 5 }
+QuestLoomRouter.DifficultyTiers = difficultyTiers
+
+function QuestLoomRouter.DifficultyTier(stop, player)
+    if stop.kind == "objective" then return difficultyTiers[stop.difficulty] or difficultyTiers.normal end
+    if stop.kind == "turnIn" and stop.difficulty == "green" and not player.atCap
+        and player.level and stop.level and player.greenRange then
+        -- Measure against today's inclusive cutoff. The client can widen its range on level-up.
+        local margin = stop.level + player.greenRange - player.level
+        if (margin == 0 or margin == 1) and QuestLoomRouter.RewardXP(stop.questID) ~= 0 then
+            return margin == 0 and difficultyTiers.lastGreen or difficultyTiers.nearGrey
+        end
+    end
+    return difficultyTiers.normal
+end
+
+function QuestLoomRouter.UrgentTurnIn(stop)
+    return stop and stop.difficultyTier and stop.difficultyTier < difficultyTiers.normal
 end
 
 local requestedXP = {}
@@ -94,7 +158,11 @@ function QuestLoomRouter.ObjectiveWork(id, covered)
     return nil, progressed and true or nil
 end
 
-local terrain
+local terrain, travelContext
+
+function QuestLoomRouter.SetTravelContext(context)
+    travelContext = context
+end
 
 function QuestLoomRouter.SetTerrain(planner)
     terrain = planner
@@ -113,30 +181,68 @@ local function TravelSeconds(a, b)
     return DirectTravelSeconds(a, b)
 end
 
-function QuestLoomRouter.EstimateXP(id, start, target, turnIn, complete, groupQuest)
-    local questXP = QuestLoomRouter.RewardXP(id)
+QuestLoomRouter.TravelSeconds = TravelSeconds
+
+-- Raw walking costs stay available for station approaches, local detours and
+-- the Hearthstone comparison. Long-distance scoring uses the same taxi quote
+-- as the tracker, including the cost to reach and leave each station.
+local function JourneySeconds(from, to)
+    if not from or not to then return end
+    if travelContext then return travelContext:TravelSeconds(from, to) end
+    return TravelSeconds(from, to)
+end
+
+local function EstimateTime(estimate, id, start, target, turnIn, complete, groupQuest)
     local plan = target.spawnPlan
-    local estimate = { xp = questXP, questXP = questXP }
-    if target.fieldStep then return estimate end
-    local travel, approach = TravelSeconds(start, target)
-    if not travel then return estimate end
+    if target.fieldStep then return end
+    local travel, approach, approachFare = JourneySeconds(start, target)
+    if not travel then return end
     local seconds = 15 + travel
+    local fare = approachFare or 0
     if not complete then
-        if groupQuest then return estimate end
+        if groupQuest then return end
         local work = QuestLoomRouter.ObjectiveWork(id, plan and plan.covered)
-        local nextLeg, departure = TravelSeconds(plan and plan.exit or target, turnIn)
-        if not work or not nextLeg then return estimate end
+        local nextLeg, departure, departureFare = JourneySeconds(plan and plan.exit or target, turnIn)
+        if not work or not nextLeg then return end
+        fare = fare + (departureFare or 0)
         estimate.terrain = approach and departure and "Terrain-aware travel"
             or (approach or departure) and "Partly terrain-aware travel"
+        if approach == "Flight path" or departure == "Flight path" then estimate.terrain = "Includes flight travel" end
         estimate.workSeconds = 15 + work + (plan and plan.seconds or 0)
         seconds = seconds + estimate.workSeconds + nextLeg
-        if plan then
+        if plan and not estimate.gold then
             estimate.killXP = plan.killXP
-            if questXP and plan.killXP then estimate.xp = questXP + plan.killXP end
+            if estimate.questXP and plan.killXP then estimate.xp = estimate.questXP + plan.killXP end
         end
-    elseif approach then estimate.terrain = "Terrain-aware travel" end
+    elseif approach then estimate.terrain = approach == "Flight path" and "Includes flight travel" or "Terrain-aware travel" end
     estimate.seconds = math.max(30, seconds)
-    if estimate.xp then estimate.rate = estimate.xp * 60 / estimate.seconds end
+    return fare
+end
+
+function QuestLoomRouter.EstimateXP(id, start, target, turnIn, complete, groupQuest)
+    local xp = QuestLoomRouter.RewardXP(id)
+    local estimate = { xp = xp, questXP = xp }
+    EstimateTime(estimate, id, start, target, turnIn, complete, groupQuest)
+    if estimate.xp and estimate.seconds then estimate.rate = estimate.xp * 60 / estimate.seconds end
+    return estimate
+end
+
+function QuestLoomRouter.EstimateGold(id, start, target)
+    local reward = target and target.goldReward
+    local partial
+    if reward == nil then
+        reward, partial = addon.QuestGold.Reward(id)
+        if target and not partial then target.goldReward = reward end
+    end
+    local estimate = { gold = true, copper = reward, partial = partial }
+    if target then
+        local fare = EstimateTime(estimate, id, start, target, target.xpTurnIn, target.kind == "turnIn", target.xpGroup)
+        if fare and reward then
+            estimate.fare = fare
+            estimate.copper = reward - fare
+            estimate.rate = estimate.copper * 3600 / estimate.seconds
+        end
+    end
     return estimate
 end
 
@@ -147,12 +253,17 @@ function QuestLoomRouter.EstimateLabel(estimate)
     local format = BreakUpLargeNumbers or tostring
     local text = xp and ((estimate.killXP and estimate.killXP > 0 and "~" or "") .. format(xp) .. " XP")
         or "XP unknown"
+    if estimate and estimate.gold then
+        text = estimate.copper and ((estimate.partial and "At least " or "") .. addon.QuestGold.Coins(estimate.copper))
+            or "Gold unknown"
+    end
     if seconds then
         text = text .. (seconds < 60 and string.format(" · ~%d sec", math.floor(seconds + 0.5))
             or string.format(" · ~%.1f min", seconds / 60))
     else
         text = text .. " · Time unknown"
     end
+    if rate and estimate.gold then return text .. " · ~" .. addon.QuestGold.Coins(rate) .. "/hr" end
     return rate and (text .. " · ~" .. format(math.floor(rate + 0.5)) .. " XP/min") or text
 end
 
@@ -177,6 +288,13 @@ QuestLoomRouter.Distance = Distance
 function QuestLoomRouter.RouteDistance(a, b)
     local plan = terrain and terrain.Plan(a, b)
     return plan and plan.seconds * 7 / 1.25 or Distance(a, b)
+end
+
+-- Express detour budgets in walking-equivalent yards, comparing the actual
+-- travel options before inserting a pickup into a leg.
+function QuestLoomRouter.JourneyDistance(from, to)
+    local seconds = travelContext and JourneySeconds(from, to)
+    return seconds and seconds * 7 / 1.25 or QuestLoomRouter.RouteDistance(from, to)
 end
 
 local SITE_SIZE, POCKET_SIZE, POCKET_REACH = 22, 100, 270
@@ -350,16 +468,30 @@ local NEARBY_TURN_IN_YARDS = 30
 
 function QuestLoomRouter.StopReason(stop, sort, completionist)
     if stop.manualNext then return "Chosen as next stop" end
+    if QuestLoomRouter.UrgentTurnIn(stop) then return "Turn in before this quest goes grey" end
     if stop.fieldStep then return stop.fieldStep.collect and "Required quest item" or "Use the quest item" end
     if stop.profession then return "Gathering detour" end
     if stop.xpQuick then return "Quick follow-up near this turn-in" end
     if stop.xpBatch and stop.kind == "objective" then return "Finish these before returning to town" end
+    if stop.onWaySaving then return "Nearby objective · avoids backtracking" end
+    if stop.recentFollowUp then
+        return stop.pickupCount == stop.possiblePickupCount and "Possible pickup near your turn-in"
+            or "Pick up quests near your turn-in"
+    end
+    if stop.pickupDetour then
+        local reason = stop.pickupCount == stop.possiblePickupCount and "Possible pickup along your route"
+            or "Quest pickup along your route"
+        return reason .. (stop.pickupDetour < 3 and " · on the way" or string.format(" · ~%.0fs extra travel", stop.pickupDetour))
+    end
     if (stop.pickupCount or 0) > 0 and stop.pickupCount == #(stop.questIDs or {}) then
         if stop.possiblePickupCount == stop.pickupCount then return "Possible pickup · QuestieDB" end
         return stop.sharedPickupTargets and "Pickup shares your quest targets" or "Confirmed quest pickup"
     end
-    if completionist and stop.completionBeforeHub then
-        return (stop.turnInCount or 0) > 0 and "Finish this before the pickup hub" or "Clear this objective before leaving"
+    if completionist and stop.completionTravel then
+        if stop.turnInCount > 0 then
+            return stop.completionBeforeHub and "Finish this before the pickup hub" or "Shorter hand-in route"
+        end
+        return stop.completionTravel.crossZone and "Clear this objective before leaving" or "Do this now to save travel"
     end
     if (stop.turnInCount or 0) > 1 then return "Turn in " .. stop.turnInCount .. " quests here" end
     if completionist then
@@ -370,6 +502,11 @@ function QuestLoomRouter.StopReason(stop, sort, completionist)
     if stop.nearbyTurnIn then return "Ready to turn in nearby" end
     if sort == "xp" and stop.estimate and stop.estimate.rate then
         return string.format("Estimated %.0f XP/min", stop.estimate.rate)
+    end
+    if sort == "gold" then
+        local estimate = stop.estimate
+        return estimate and estimate.rate and ((estimate.partial and "At least " or "Estimated ")
+            .. addon.QuestGold.Coins(estimate.rate) .. "/hr") or "Gold per hour unknown"
     end
     if sort == "route" then return "Optimized travel order" end
     if sort == "distance" then return "Distance sort" end
@@ -390,6 +527,54 @@ function QuestLoomRouter.FindNearbyTurnIn(stops, start)
         end
     end
     return nearest, nearestIndex
+end
+
+local function AccessibleJourney(from, to)
+    local seconds, source = JourneySeconds(from, to)
+    -- A direct estimate cannot establish a shortcut across a known barrier.
+    if seconds and (source or not terrain or not terrain.Blocks(from, to)) then return seconds end
+end
+
+-- Compare moving one accepted objective to the front with leaving it in its
+-- current slot. Only three directed legs change. Work at each stop cancels.
+function QuestLoomRouter.PromoteNearbyObjective(route, start, differentFloors)
+    local first = route[1]
+    if #route < 2 or first.xpBatch or first.xpQuick or first.fieldStep or QuestLoomRouter.UrgentTurnIn(first)
+        or first.difficultyTier > difficultyTiers.normal then return end
+    local direct = AccessibleJourney(start, first)
+    if not direct or direct <= NEARBY_TURN_IN_YARDS * 1.25 / 7 then return end
+    local function TravelSaved(index)
+        local stop = route[index]
+        if stop.kind ~= "objective" or stop.turnInCount > 0 or stop.xpGroup or start.mapID ~= stop.mapID
+            or (first.completionStarted and not stop.completionStarted)
+            or Distance(start, stop) > 80 or differentFloors(start, stop) then return end
+        local approach = AccessibleJourney(start, stop)
+        if not approach or approach > 15 or approach >= direct then return end
+        local exit = QuestLoomRouter.Exit(stop)
+        local onward = AccessibleJourney(exit, first)
+        if not onward then return end
+        local extra = approach + onward - direct
+        if extra > 15 then return end
+        local previous, tail = QuestLoomRouter.Exit(route[index - 1]), route[index + 1]
+        local oldIn = AccessibleJourney(previous, stop)
+        if not oldIn then return end
+        if not tail then return oldIn - extra end
+        local oldOut, bypass = AccessibleJourney(exit, tail), AccessibleJourney(previous, tail)
+        if oldOut and bypass then return oldIn + oldOut - bypass - extra end
+    end
+    local bestIndex, bestSaving = nil, 5
+    for index = 2, #route do
+        if route[index].difficultyTier ~= first.difficultyTier then break end
+        local saving = TravelSaved(index)
+        if saving and saving > bestSaving then
+            bestIndex, bestSaving = index, saving
+        end
+    end
+    if bestIndex then
+        local stop = table.remove(route, bestIndex)
+        stop.onWaySaving = bestSaving
+        table.insert(route, 1, stop)
+    end
 end
 
 -- Compare the same small set of quests in both orders. Future hand-ins are
@@ -423,7 +608,7 @@ function QuestLoomRouter.PlanXPHub(stops, start, quickPickups)
     local function Travel(from, to)
         local row = cache[from]
         if not row then row = {} cache[from] = row end
-        if row[to] == nil then row[to] = TravelSeconds(from, to) or math.huge end
+        if row[to] == nil then row[to] = JourneySeconds(from, to) or math.huge end
         return row[to]
     end
 
@@ -550,17 +735,6 @@ function QuestLoomRouter.PlanXPHub(stops, start, quickPickups)
     return ordered, best
 end
 
-local function RouteCost(route, start, turnInWeights)
-    local total, delay, previous = 0, 0, start
-    for _, stop in ipairs(route) do
-        total = total + QuestLoomRouter.RouteDistance(previous, stop)
-            + (stop.spawnPlan and stop.spawnPlan.seconds * 7 / 1.25 or 0)
-        delay = delay + (turnInWeights[stop] or 0) * math.min(total, 1500)
-        previous = QuestLoomRouter.Exit(stop)
-    end
-    return total + delay
-end
-
 local function Reverse(route, first, last)
     while first < last do
         route[first], route[last] = route[last], route[first]
@@ -584,6 +758,20 @@ function QuestLoomRouter.Optimize(stops, start)
         for stop, weight in pairs(turnInWeights) do turnInWeights[stop] = weight * 0.65 / totalWeight end
     end
 
+    -- The optimizer revisits the same directed leg during refinement. Cache the
+    -- complete cost through the destination's work, including spawn sweep exits.
+    local rows = {}
+    local function Cost(from, to)
+        local row = rows[from]
+        if not row then row = {} rows[from] = row end
+        if not row[to] then
+            local origin = QuestLoomRouter.Exit(from)
+            local distance = QuestLoomRouter.JourneyDistance(origin, to)
+            row[to] = distance + (to.spawnPlan and to.spawnPlan.seconds * 7 / 1.25 or 0)
+        end
+        return row[to]
+    end
+
     local current = start
     local nearby, nearbyIndex = QuestLoomRouter.FindNearbyTurnIn(remaining, start)
     if nearby then
@@ -594,7 +782,7 @@ function QuestLoomRouter.Optimize(stops, start)
     while #remaining > 0 do
         local bestIndex, bestScore
         for i, stop in ipairs(remaining) do
-            local distance = QuestLoomRouter.RouteDistance(current, stop)
+            local distance = Cost(current, stop)
             local score = distance - (turnInWeights[stop] or 0) * math.min(distance, 1500)
             if not bestScore or score < bestScore
                 or (score == bestScore and stop.label < remaining[bestIndex].label) then
@@ -603,108 +791,169 @@ function QuestLoomRouter.Optimize(stops, start)
         end
         local nextStop = table.remove(remaining, bestIndex)
         route[#route + 1] = nextStop
-        current = QuestLoomRouter.Exit(nextStop)
+        current = nextStop
     end
 
-    -- Refine both travel distance and time to ready turn-ins.
-    local changed, passes = true, 0
-    local firstMutable = nearby and 2 or 1
-    while changed and passes < 8 and #route > firstMutable do
-        changed, passes = false, passes + 1
-        local oldCost = RouteCost(route, start, turnInWeights)
-        for i = firstMutable, #route - 1 do
-            for j = i + 1, #route do
-                Reverse(route, i, j)
-                local newCost = RouteCost(route, start, turnInWeights)
-                if newCost + 0.01 < oldCost then
-                    oldCost, changed = newCost, true
-                else
-                    Reverse(route, i, j)
-                end
+    -- Forward and reverse prefix sums preserve asymmetric taxis and sweep exits.
+    -- They give the new arrival time at any stop in a reversal in O(1).
+    local n, first = #route, nearby and 2 or 1
+    if n <= first then return route end
+    local forward, reverse, weighted = { [0] = 0 }, {}, {}
+    local function Index()
+        local previous, delay, count = start, 0, 0
+        for i, stop in ipairs(route) do
+            forward[i] = forward[i-1] + Cost(previous, stop)
+            reverse[i] = i == 1 and 0 or reverse[i-1] + Cost(stop, previous)
+            if turnInWeights[stop] then
+                count = count + 1
+                weighted[count] = i
+                delay = delay + turnInWeights[stop] * math.min(forward[i], 1500)
             end
+            previous = stop
         end
+        return forward[n] + delay
     end
-    return route
-end
-
-local MAX_HUB_APPROACH_EXTRA = 220
-local LOCAL_OBJECTIVE_REACH, MAX_HUB_DETOUR = 1100, 750
-
-local function FinishBeforePickupHubs(handIns, start)
-    local current = start
-    for index = 1, #handIns - 1 do
-        local hub = handIns[index]
-        if hub.completionHub and DirectTravelSeconds(current, hub)
-            and (Distance(current, hub) > NEARBY_TURN_IN_YARDS or (terrain and terrain.Blocks(current, hub))) then
-            local budget = QuestLoomRouter.RouteDistance(current, hub) + MAX_HUB_APPROACH_EXTRA
-            for later = index + 1, #handIns do
-                local other = handIns[later]
-                if not other.completionHub and DirectTravelSeconds(current, other)
-                    and QuestLoomRouter.RouteDistance(current, other) <= budget then
-                    table.insert(handIns, index, table.remove(handIns, later))
-                    other.completionBeforeHub = hub.completionHub
-                    break
-                end
-            end
-        end
-        current = handIns[index]
-    end
-end
-
-local function ClearLocalObjectiveBeforeHub(ordered, start)
-    local current, index = start, 1
-    while index < #ordered do
-        local hub = ordered[index]
-        -- Don't cross into a new quest hub and immediately backtrack for a
-        -- nearby solo objective. Price the detour from the preceding stop.
-        if hub.completionHub and current.mapID ~= hub.mapID and DirectTravelSeconds(current, hub)
-            and Distance(current, hub) > NEARBY_TURN_IN_YARDS then
-            local direct = QuestLoomRouter.RouteDistance(current, hub)
-            for later = index + 1, #ordered do
-                local other = ordered[later]
-                local exit = QuestLoomRouter.Exit(other)
-                if other.kind == "objective" and other.turnInCount == 0 and not other.xpGroup and not other.fieldStep
-                    and other.mapID == current.mapID and exit.mapID == current.mapID
-                    and DirectTravelSeconds(current, other) and DirectTravelSeconds(exit, hub) then
-                    local approach = QuestLoomRouter.RouteDistance(current, other)
-                    local detour = approach + QuestLoomRouter.RouteDistance(exit, hub) - direct
-                    local returnCost = QuestLoomRouter.RouteDistance(hub, other)
-                    local budget = math.min(MAX_HUB_DETOUR, direct * .45, returnCost * .6)
-                    if approach <= LOCAL_OBJECTIVE_REACH and detour <= budget then
-                        table.insert(ordered, index, table.remove(ordered, later))
-                        other.completionBeforeHub = hub.completionHub
-                        index = index + 1 -- Consider at most one local stop before each hub.
-                        break
+    local best = Index()
+    if n - first + 1 <= 7 then
+        -- Exact search on small tours. Remaining cost and all delay penalties
+        -- are nonnegative, so a partial score can safely prune its subtree.
+        local path, used = {}, {}
+        local function Visit(previous, depth, elapsed, delay)
+            for i = first, n do
+                if not used[i] then
+                    local stop = remaining[i]
+                    local arrival = elapsed + Cost(previous, stop)
+                    local penalty = delay + (turnInWeights[stop] or 0) * math.min(arrival, 1500)
+                    if arrival + penalty + .000001 < best then
+                        used[i], path[depth] = true, stop
+                        if depth == n then
+                            best = arrival + penalty
+                            for k = first, n do route[k] = path[k] end
+                        else Visit(stop, depth + 1, arrival, penalty) end
+                        used[i] = nil
                     end
                 end
             end
         end
-        current = QuestLoomRouter.Exit(ordered[index])
-        index = index + 1
+        for i = first, n do remaining[i] = route[i] end
+        local prefixDelay = nearby and turnInWeights[nearby] * math.min(forward[1], 1500) or 0
+        Visit(nearby or start, first, forward[first-1], prefixDelay)
+        return route
+    end
+
+    for _ = 1, 8 do
+        local changed = false
+        for i = first, n - 1 do
+            for j = i + 1, n do
+                local arrival = forward[i-1] + Cost(route[i-1] or start, route[j])
+                local last = arrival + reverse[j] - reverse[i]
+                local delta = j == n and last - forward[n] or last + Cost(route[i], route[j+1]) - forward[j+1]
+                local score = forward[n] + delta
+                for _, k in ipairs(weighted) do
+                    if score >= best then break end
+                    local t = k < i and forward[k] or k <= j and arrival + reverse[j] - reverse[k] or forward[k] + delta
+                    score = score + turnInWeights[route[k]] * math.min(t, 1500)
+                end
+                if score + .01 < best then
+                    Reverse(route, i, j)
+                    best, changed = Index(), true
+                end
+            end
+        end
+        if not changed then break end
+    end
+    return route
+end
+
+local LOCAL_OBJECTIVE_REACH, MIN_TRAVEL_SAVING, MAX_COMPLETION_PASSES = 1100, 5, 4
+
+local function CompletionExit(stop)
+    local exit = QuestLoomRouter.Exit(stop)
+    -- Price the onward trip after a known future hand-in without creating a pin.
+    if stop.turnInCount == 0 and stop.xpTurnIn and DirectTravelSeconds(exit, stop.xpTurnIn) then
+        return stop.xpTurnIn
+    end
+    return exit
+end
+
+local function ImproveCompletionTravel(ordered, start)
+    local cache, exits = {}, {}
+    for _, stop in ipairs(ordered) do exits[stop] = CompletionExit(stop) end
+    local function Leg(from, to)
+        if not to then return 0 end
+        local row = cache[from]
+        if not row then row = {} cache[from] = row end
+        if row[to] == nil then row[to] = JourneySeconds(from, to) or math.huge end
+        return row[to]
+    end
+    local moves = {}
+    -- Look across the whole itinerary before taking a saving at its start.
+    -- A later saving can be larger and prevent a premature trip out of the area.
+    for _ = 1, MAX_COMPLETION_PASSES do
+        local current, best, bestSaving = start, nil, MIN_TRAVEL_SAVING
+        for index = 1, #ordered - 1 do
+            local first = ordered[index]
+            if first.turnInCount > 0 and DirectTravelSeconds(current, first)
+                and (Distance(current, first) > NEARBY_TURN_IN_YARDS or (terrain and terrain.Blocks(current, first))) then
+                local approach = Leg(current, first)
+                for later = index + 1, #ordered do
+                    local other = ordered[later]
+                    local exit = exits[other]
+                    local localWork = other.kind == "objective" and not other.xpGroup and not other.fieldStep
+                        and other.mapID == current.mapID and exit.mapID == current.mapID
+                        and Distance(current, other) <= LOCAL_OBJECTIVE_REACH
+                    if (other.turnInCount > 0 or localWork) and DirectTravelSeconds(current, other) then
+                        -- Compare the same visits through their next common point.
+                        -- Unchanged legs, combat and hand-in time cancel.
+                        local previous, tail = exits[ordered[later - 1]], ordered[later + 1]
+                        local before = approach + Leg(previous, other) + Leg(exit, tail)
+                        local after = Leg(current, other) + Leg(exit, first) + Leg(previous, tail)
+                        if before < math.huge and before - after > bestSaving then
+                            bestSaving = before - after
+                            best = { from = later, to = index, target = first, crossZone = current.mapID ~= first.mapID }
+                        end
+                    end
+                end
+            end
+            current = exits[first]
+        end
+        if not best then break end
+        local promoted = table.remove(ordered, best.from)
+        table.insert(ordered, best.to, promoted)
+        best.seconds = bestSaving
+        moves[promoted] = best
+    end
+    local positions = {}
+    for index, stop in ipairs(ordered) do positions[stop] = index end
+    for stop, move in pairs(moves) do
+        if positions[stop] < positions[move.target] then
+            stop.completionBeforeHub = move.target.completionHub
+            stop.completionTravel = { seconds = move.seconds, title = move.target.title, crossZone = move.crossZone }
+        end
     end
 end
 
 function QuestLoomRouter.OrderForCompletion(stops, start, sort)
-    -- Rank quest states before the selected sort. Route order optimizes each
-    -- tier from the end of the previous one so it can't cross the priority boundary.
+    -- Start with the chosen sort inside each tier. Only override it when the
+    -- travel comparison finds a shorter sequence of the same accepted work.
     local tiers, ordered = { {}, {}, {} }, {}
     for _, stop in ipairs(stops) do
         stop.completionBeforeHub = nil
+        stop.completionTravel = nil
         local rank = stop.turnInCount > 0 and 1 or stop.completionStarted and 2 or 3
         local tier = tiers[rank]
         tier[#tier + 1] = stop
     end
     local current = start
-    for rank, tier in ipairs(tiers) do
+    for _, tier in ipairs(tiers) do
         if #tier > 0 then
             if sort == "route" then tier = QuestLoomRouter.Optimize(tier, current)
             else table.sort(tier, function(a, b) return QuestLoomRouter.QuestLess(a, b, sort) end) end
-            if rank == 1 then FinishBeforePickupHubs(tier, current) end
             for _, stop in ipairs(tier) do ordered[#ordered + 1] = stop end
-            current = QuestLoomRouter.Exit(ordered[#ordered])
+            current = CompletionExit(ordered[#ordered])
         end
     end
-    ClearLocalObjectiveBeforeHub(ordered, start)
+    ImproveCompletionTravel(ordered, start)
     return ordered
 end
 
@@ -724,14 +973,15 @@ function QuestLoomRouter.AddPickups(route, pickups, start)
             local benefit = math.min(3, confirmed > 0 and confirmed or stop.pickupCount)
             local previous = start
             for nextIndex, nextStop in ipairs(route) do
-                local toPickup = QuestLoomRouter.RouteDistance(previous, stop)
-                local fromPickup = QuestLoomRouter.RouteDistance(stop, nextStop)
-                local direct = QuestLoomRouter.RouteDistance(previous, nextStop)
+                local toPickup = QuestLoomRouter.JourneyDistance(previous, stop)
+                local fromPickup = QuestLoomRouter.JourneyDistance(stop, nextStop)
+                local direct = QuestLoomRouter.JourneyDistance(previous, nextStop)
                 local keepConfirmedFirst = pickupsOnly and nextIndex == 1 and confirmed == 0
                     and nextStop.pickupCount > nextStop.possiblePickupCount
                 local preserveFirst = nextIndex == 1 and (keepTurnInFirst or keepConfirmedFirst)
                 -- Large placeholder distances mean there is no shared coordinate space.
-                if not preserveFirst and math.max(toPickup, fromPickup, direct) < 100000 then
+                if not preserveFirst and not QuestLoomRouter.UrgentTurnIn(nextStop)
+                    and math.max(toPickup, fromPickup, direct) < 100000 then
                     local detour = math.max(0, toPickup + fromPickup - direct)
                     local score = (detour + 30) / benefit + penalty
                     if detour <= limit and (not bestScore or score < bestScore) then
@@ -740,7 +990,7 @@ function QuestLoomRouter.AddPickups(route, pickups, start)
                 end
                 previous = QuestLoomRouter.Exit(nextStop)
             end
-            local distance = QuestLoomRouter.RouteDistance(previous, stop)
+            local distance = QuestLoomRouter.JourneyDistance(previous, stop)
             local score = (distance + 30) / benefit + penalty
             if distance <= limit and (not bestScore or score < bestScore) then
                 pickupIndex, routeIndex, bestDetour, bestScore = index, #route + 1, distance, score
@@ -767,10 +1017,88 @@ local function CopyXPPickup(source, slots, shared)
     return stop
 end
 
+-- Insert spare-capacity offers into cheap walking legs without reordering
+-- accepted work. Use a bounded greedy insertion, not a permutation search.
+function QuestLoomRouter.AddRoutePickups(route, pickups, start, slots, differentFloors)
+    if slots <= 0 or #pickups == 0 then return end
+    local used = {}
+    for _, stop in ipairs(route) do
+        slots = slots - (stop.pickupCount or 0)
+        for _, pickup in ipairs(stop.pickups or {}) do used[pickup.questID] = true end
+    end
+    local groups = {}
+    for _, stop in ipairs(pickups) do
+        local duplicate
+        for _, id in ipairs(stop.questIDs) do duplicate = duplicate or used[id] end
+        if not duplicate then groups[#groups + 1] = stop end
+    end
+    local budget, seen = 70, {}
+    local function Time(from, to)
+        if not from or not to then return end
+        local row = seen[from]
+        if not row then row = {} seen[from] = row end
+        if row[to] == nil then
+            row[to] = AccessibleJourney(from, to) or false
+        end
+        return row[to] or nil
+    end
+    local first = route[1]
+    local protectFirst = first and (first.manualNext or first.recentFollowUp or first.fieldStep
+        or (first.turnInCount > 0 and QuestLoomRouter.FindNearbyTurnIn({ first }, start)))
+    for _ = 1, 6 do
+        if slots <= 0 or #groups == 0 then break end
+        local best, at, bestScore, extra, bestIndex, bestAtHand
+        for i, stop in ipairs(groups) do
+            local count = math.min(slots, stop.pickupCount)
+            local confirmed = math.min(count, stop.pickupCount - stop.possiblePickupCount)
+            local value = math.min(3, confirmed + (count - confirmed) * .75)
+            local limit = math.min(budget, (confirmed > 0 and 28 or 20) + 6 * (math.min(count, 3) - 1))
+            local from = start
+            for index = 1, #route + 1 do
+                local destination, added = route[index], nil
+                local coLocatedHandIn = destination and destination.turnInCount > 0
+                    and Distance(stop, destination) <= NEARBY_TURN_IN_YARDS
+                if not coLocatedHandIn and not QuestLoomRouter.UrgentTurnIn(destination) and not (index == 1 and protectFirst) then
+                    local localFrom = from.mapID == stop.mapID
+                    local localTo = destination and destination.mapID == stop.mapID
+                    if (localFrom or localTo) and not differentFloors(from, stop)
+                        and (not destination or not differentFloors(destination, stop)) then
+                        local approach = Time(from, stop)
+                        local direct = destination and Time(from, destination)
+                        local onward = direct and Time(stop, destination)
+                        if approach and onward then
+                            added = math.max(0, approach + onward - direct)
+                        elseif approach and localFrom and (not destination or (not direct and approach <= 14)) then
+                            -- If a journey has no comparable walking leg, only make an at-hand stop.
+                            added = destination and approach * 2 or approach
+                        end
+                        if added and added <= limit then
+                            -- Spend a stop on cheap work at hand before filling the
+                            -- preview with zero-cost offers around a distant hub.
+                            local atHand = index == 1 and localFrom and approach <= 17
+                            local score = (added + 5) / value + (confirmed > 0 and 0 or 5) + (index - 1) * 1.5
+                            if not bestScore or (atHand and not bestAtHand) or (atHand == bestAtHand and score < bestScore) then
+                                best, at, bestScore, extra, bestIndex, bestAtHand = stop, index, score, added, i, atHand
+                            end
+                        end
+                    end
+                end
+                if destination then from = QuestLoomRouter.Exit(destination) end
+            end
+        end
+        if not best then break end
+        local stop = CopyXPPickup(best, slots)
+        stop.pickupDetour = extra
+        table.insert(route, at, stop)
+        table.remove(groups, bestIndex)
+        slots, budget = slots - stop.pickupCount, budget - extra
+    end
+end
+
 -- These are cheap preparatory stops, not XP estimates for unaccepted quests.
 -- Keep the accepted quests in XP order and revisit the decision on acceptance.
 function QuestLoomRouter.AddXPPickup(route, pickups, start, slots, sharesTargets)
-    if #pickups == 0 then return end
+    if #pickups == 0 or QuestLoomRouter.UrgentTurnIn(route[1]) then return end
     local first = route[1]
     local best, bestScore, bestShared
     if slots > 0 then
@@ -787,8 +1115,8 @@ function QuestLoomRouter.AddXPPickup(route, pickups, start, slots, sharesTargets
             if count > 0 and approach <= maxApproach then
                 local extra = approach
                 if first then
-                    local onward = QuestLoomRouter.RouteDistance(stop, first)
-                    local direct = QuestLoomRouter.RouteDistance(start, first)
+                    local onward = QuestLoomRouter.JourneyDistance(stop, first)
+                    local direct = QuestLoomRouter.JourneyDistance(start, first)
                     if math.max(onward, direct) < 100000 then extra = math.max(0, approach + onward - direct) end
                 end
                 local shared = sharesTargets and sharesTargets(stop, count)
@@ -821,7 +1149,7 @@ function QuestLoomRouter.AddXPPickup(route, pickups, start, slots, sharesTargets
     -- A second giver in the same cluster is worth visiting before leaving.
     -- A known building can include separate floors, even on the same zone map.
     local follow, followScore, followShared
-    local direct = first and QuestLoomRouter.RouteDistance(stop, first)
+    local direct = first and QuestLoomRouter.JourneyDistance(stop, first)
     for _, candidate in ipairs(pickups) do
         if candidate ~= best and candidate.mapID == stop.mapID then
             local sameSite = stop.pickupSite and stop.pickupSite == candidate.pickupSite
@@ -829,7 +1157,7 @@ function QuestLoomRouter.AddXPPickup(route, pickups, start, slots, sharesTargets
             if leg <= (sameSite and 65 or 45) then
                 local extra = leg
                 if direct and direct < 100000 then
-                    local onward = QuestLoomRouter.RouteDistance(candidate, first)
+                    local onward = QuestLoomRouter.JourneyDistance(candidate, first)
                     if onward < 100000 then extra = math.max(0, leg + onward - direct) end
                 end
                 if extra <= (sameSite and 110 or 70) then

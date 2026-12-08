@@ -1,6 +1,6 @@
 # QuestLoom architecture
 
-QuestLoom reads the local WoW Forever client and renders guidance in game. It does not accept, abandon, or turn in quests, move the character, or send player data elsewhere. The manifest defines load order. Lua files receive a shared private addon table from WoW. The global `QuestLoomDB` is declared to WoW as per-character SavedVariables.
+QuestLoom reads the local WoW Forever client and renders guidance in game. Players control quest interactions and movement. Optional completion messages use the game’s party chat. The manifest defines load order. Lua files receive a shared private addon table from WoW. The global `QuestLoomDB` is declared to WoW as per-character SavedVariables.
 
 ```mermaid
 flowchart LR
@@ -11,6 +11,10 @@ flowchart LR
     WoW --> Party[PartyProgress]
     Core --> Router[Router and XP estimates]
     Terrain[Terrain] --> Router
+    WoW --> Taxi[FlightNetwork]
+    Adapter --> Taxi
+    Taxi --> Travel[TravelPlanner]
+    Travel --> Router
     Gather[Gathering] --> Core
     Core --> XP[XPMonitor]
     XP --> UI[QuestTracker]
@@ -24,23 +28,48 @@ flowchart LR
 | File | Responsibility |
 | --- | --- |
 | `QuestLoom.lua` | Owns the event loop, coalesces route rebuilds, keeps observed offers, controls the ticker and prepares route state for the tracker and maps. |
-| `Router.lua` | Route distances, turn-in weights, bounded route refinement, candidate pickup insertion, encounter sweeps and XP/time estimates. |
+| `Router.lua` | Quest difficulty and turn-in urgency, route distances, turn-in weights, bounded route refinement, candidate pickup insertion, encounter sweeps and shared timing for XP and gold rates. |
+| `GearPlanner.lua` | Builds an in-memory equipment projection when the gear panel opens. Joins quest reward IDs and objective NPC IDs against time-sliced reverse indexes in the QuestieDB adapter. Checks native item usability and equipped stats, then applies session-local slot selections before filling open slots with suggested upgrades. Both use the same hand, unique-category and quest-choice constraints. The stats view sums item attributes for each projected slot using its exact item link. Optional AuctionDB supplies historical base-item prices from the player’s house. |
+| `QuestGold.lua` | Values quest cash and reward stacks in copper using the native quest and item APIs. The router caches fully priced rewards on each candidate for the route pass and retries partial values on the next sort refresh. |
 | `QuestieLocations.lua` | Checks the Forever provider contract, maps database coordinates to WoW maps, filters eligible pickups and contributes optional turn-in, quest-chain, mob and drop data. |
 | `Terrain.lua` | Learns directional outdoor ground paths from sampled movement and plans optional terrain-aware legs. |
 | `Gathering.lua` | Tracks personal manual and observed gathering points and inserts optional detours without reordering quest stops. |
 | `MinimapOverlay.lua` | Projects world positions into minimap space, clips legs, keeps pin density low and renders known elevation hints. |
-| `QuestTracker.lua` | Replacement tracker, options, filters, layouts, themes and display of route and XP state. |
+| `Hearthstone.lua` | Learns actual binds and nearby inn confirmations, checks item readiness, and scores candidate inns on request using the route's ground and flight estimates. |
+| `FlightNetwork.lua` | Indexes native stations by node ID and bookable tickets by departure and destination. Captures fares at taxi offices and times completed rides. Supplies a versioned snapshot and separate QuestieDB discovery candidates. |
+| `TravelPlanner.lua` | Prices directed flights between quest stops, budgets fares across the itinerary, and compares transport with a single ready Hearthstone. |
+| `QuestTracker.lua` | Replacement tracker, options, filters, layouts, themes and display of route and XP state. Item rows share a dedicated hover tooltip that sizes its left icon from the stock backpack slot at the current UI scale. |
 | `PartyProgress.lua` | Reads native quest-party tooltip and quest-log APIs. Distinguishes confirmed shared quests from unavailable details. Does not broadcast party data. |
-| `PartyShare.lua` | Queues eligible quest IDs in memory and hands off the selected quest to Blizzard's UI. Does not push offers or accept quests. |
-| `QuestItems.lua` | Scans bags and the open personal bank, preserves a last-good bank snapshot, and tracks items for observed abandonments. It only hooks the game's abandon action to observe it. |
+| `PartyQuestChat.lua` | Registers party chat and quest events when enabled. Tracks each active quest’s ready state in memory, announces transitions, and reads current objective counts for replies. |
+| `PartyShare.lua` | Applies the character's share filter to log scans, new pickups and queued offers. Saves a region map ID or dungeon key in `options.partyShareFilter`. Queues missing quests with their log headings and observes native Share clicks to advance. The abandon advisor uses Blizzard's per-quest confirmation and falls back to quest details when needed. |
+| `QuestItems.lua` | Scans bags and the open personal bank, preserves a last-good bank snapshot, and tracks items for observed abandonments. Indexes active quest titles by item ID on inventory or quest updates. The native bag tooltip reads that index when the player hovers an item. [Forever tooltip handler](https://github.com/Gethe/wow-ui-source/blob/forever/Interface/AddOns/Blizzard_SharedXMLGame/Tooltip/TooltipDataHandler.lua) |
 | `XPMonitor.lua` | Measures earned XP and active time per waypoint, compares completed quests against estimates and forecasts the next level. |
+
+The party sharing menu uses the tracker's dungeon catalog and matcher. Region matching reads the quest's assigned area from QuestieDB when available, then tries the localized log heading and the native quest map or waypoint. A session-local index maps unambiguous zone headings to map IDs. The region menu scans the current quest log when opened. A filter change retains matching queue entries and invalidates pending callbacks from the previous batch.
+
+A route rebuild reads the player level and inclusive green range once. Candidates use the cached client quest-specific difficulty when available, with suggested levels from the log, client or QuestieDB as fallback. A linear pass groups accepted stops by turn-in urgency and objective difficulty before geographic merging and route optimization. Each group starts at the previous group’s exit. Moving-player reorders reuse the recorded bands, and the tracker reads the same per-quest entries even when multiple quests share a stop. [Forever quest difficulty API](https://wowaddons.gg/forever-api/C_PlayerInfo#GetContentDifficultyQuestForPlayer) and [quest log API](https://wowaddons.gg/forever-api/C_QuestLog).
+
+During automatic XP ordering, a linear scan checks whether moving a nearby accepted objective to the front saves travel. Each candidate changes at most three directed legs. Both orders use the same quest work and sweep exits. A move requires an approach and extra travel of at most 15 seconds each, and a saving above five seconds across the route. The same comparison can refine a leading objective in Completionist mode within its progress and difficulty priorities.
+
+The abandon advisor indexes quest categories, class masks, skills, specialization and rank requirements by quest ID. It checks outgoing unlocks and explicit chain ancestry, then rechecks the live log header and quest tag on each click. Rows use the quest’s area name or a known quest map.
 
 ## Route and coordinate contracts
 
 - A position carries a WoW `mapID` and normalized `x`/`y` in `[0,1]`. When available it also has `continentID`, `worldX`, and `worldY` in yards. QuestieDB uses map percentages, converted in the provider adapter. Do not mix these units.
 - Native quest data drives active quests. Game-confirmed offers are stronger evidence than database suggestions. Missing coordinates are handled as unknown rather than fabricated. World and minimap markers share stop order but have different projection and clipping rules.
 - A route stop can group several quest IDs. One objective can have a sweep entry, exit and path. Estimates are planning heuristics, not promises about live spawns, drop outcomes, travel time or player performance.
+- Pickup candidates come from current-zone map starts, observed offers, and an optional per-zone QuestieDB index. The route compares each candidate against existing legs using cached travel times per pass. It greedily inserts a bounded number of low-cost pickups while preserving accepted quest order, reserving quest-log space, and respecting manual and at-hand hand-ins. Candidate discovery refreshes on quest changes and after moving across the zone, not on every rendered frame.
 - A QuestieDB integration change belongs in the provider boundary where possible. Its map and drop payloads are documented Lua table strings and are compiled with an empty global environment. This is defense in depth, not isolation from another installed addon, which already runs in the client.
+
+## Travel planning
+
+A taxi edge is one ticket the game offered from a specific master. A single ticket can cover several native taxi segments. The edge stores its fare and either an elapsed time from a completed ride or an estimate from its itinerary geometry. Routing requires both stations to be learned and a usable time and fare. Reopening the master's map refreshes its outgoing tickets. QuestieDB contributes faction-compatible master locations for discovery. The client's discovery state takes precedence where the sources overlap.
+
+For each planning pass, the planner groups stations by continent, indexes incoming tickets by destination, and caches the walking costs to and from stations. For a new quest destination, a reverse, multi-source Dijkstra search starts from the possible landing stations with the walk to the quest already priced. A binary heap orders stations by elapsed time. The resulting table prices several origins against the same destination. When the fastest connection exceeds the character's funds, a second search keeps alternatives that save copper at the cost of a longer trip. Separate tickets at the same station can be chained, with boarding time and fare charged for each.
+
+For advice, a dynamic program compares the next eight already-ordered route legs. It tracks cumulative seconds and copper in two sets of states, one with the Hearthstone available and one with it used. A cheaper, equally fast state supersedes a more expensive one. Exceptional fare/time trade-offs are capped at 64 alternatives per station or route state set. The walk to a flight master and the walk after landing use the same ground-cost function as the quest route. A discovery suggestion prices the extra walking and interaction along an actual ground segment.
+
+Quest order, transit times, and bind advice are estimates. The fare and Hearthstone budget applies across the advice horizon. Route comparisons outside that horizon use leg estimates. The system can only quote recorded tickets, and the bounded search can skip alternatives on very large networks. Missing world coordinates, transport between continents, unobserved flight offers, and live terrain conditions limit the comparisons it can make.
 
 ## Saved data and privacy
 
@@ -48,7 +77,9 @@ flowchart LR
 | --- | --- |
 | `options`, `skipped` | Settings, tracker layout, active colors and named local theme copies, and skipped quest IDs. |
 | `questGiverElevations`, `gatheringSpawns`, `terrainPaths` | Observed NPC height samples, gathering spots, and outdoor movement samples used for routing. |
-| `questInventory` | Last successful personal-bank snapshot (including item counts and slots), remembered quest IDs and observed abandonments. Current bag scan data is held in memory. |
+| `hearthstone` | Confirmed bind coordinates and up to 48 game-observed inn locations. Possible QuestieDB sites are queried in memory. |
+| `flightNetwork` | Native station coordinates, character unlock state, outgoing ticket fares and itineraries, and estimated or measured ride times. QuestieDB master candidates remain in memory. |
+| `questInventory` | Last successful personal-bank snapshot (including item counts, slots and available icon IDs), remembered quest IDs and observed abandonments. Current bag scans and tooltip quest titles are held in memory. |
 | `xpRun` | Last completed comparison between the route estimate and actual XP/time. |
 
-The client holds current party names and quest progress for display. They are not stored as a party history or sent by QuestLoom. Neither the addon ZIP nor the source snapshot should contain SavedVariables, account files, credentials, or game captures.
+The client holds current party names and quest progress for display. With quest chat enabled, QuestLoom posts the local character’s quest completion or unfinished objectives to the party. The completion and reply state lasts for the session. Neither the addon ZIP nor the source snapshot should contain SavedVariables, account files, credentials, or game captures.

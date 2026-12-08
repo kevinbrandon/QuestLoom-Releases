@@ -31,6 +31,24 @@ class ReleaseTest(unittest.TestCase):
             )})
         self.assertEqual(build(self.root, self.root / "again")[1], digest)
 
+    def test_bundled_icon_matches_the_manifest_and_source(self):
+        source = Path(__file__).resolve().parents[1]
+        archive, _ = build(source, self.root)
+        with ZipFile(archive) as package:
+            manifest = package.read("QuestLoom/QuestLoom.toc").decode("utf-8").splitlines()
+            self.assertIn(r"## IconTexture: Interface\AddOns\QuestLoom\QuestLoom.png", manifest)
+            self.assertEqual(package.read("QuestLoom/QuestLoom.png"), (source / "QuestLoom.png").read_bytes())
+
+    def test_bundled_icon_rejects_unsafe_paths_and_non_images(self):
+        prefix = "## IconTexture: Interface\\AddOns\\QuestLoom\\"
+        for name in ("../Private.png", "WTF\\Private.png", "QuestLoom.lua", "QuestLoom.png"):
+            with self.subTest(name=name):
+                self.manifest.write_text(f"## Version: 1.2.3\n{prefix}{name}\nQuestLoom.lua\n", encoding="utf-8")
+                if name == "QuestLoom.png":
+                    (self.root / name).write_bytes(b"invalid")
+                with self.assertRaises(ValueError):
+                    release_files(self.root)
+
     def test_manifest_rejects_non_addon_paths_and_duplicates(self):
         for entry in ("../Elsewhere.lua", "WTF/QuestLoom.lua", "QuestLoom.lua", "questloom.lua", ".env"):
             with self.subTest(entry=entry):

@@ -6,11 +6,13 @@ addon.Tracker = Tracker
 local options, panel, returnButton, nativeTracker, hidNative
 local refreshQueued, rangeTicker, layoutGesture, QueueRefresh
 local routeStops, routePriorities = {}, {}
+local travelPlan
 local partyPortraitVersion, partyRosterVersion = {}, 0
 local waypointDistances, routedDistances
 local itemsPanel, bankOnly, reviewPanel, appearancePanel
 local inspector, inspectActions
 local sharedWith, requireAll = {}, false
+local expandedReadyQuests = {}
 local WIDTH, TITLE_HEIGHT, LIST_OFFSET = 286, 34, 115
 local FOOTER = 15
 local MIN_WIDTH, MIN_HEIGHT = 268, LIST_OFFSET + 64
@@ -48,6 +50,7 @@ local SORT_CHOICES = {
     { id = "route", label = "Route order" },
     { id = "distance", label = "Nearest first" },
     { id = "xp", label = "XP per minute" },
+    { id = "gold", label = "Gold per hour" },
     { id = "name", label = "Quest name" },
     { id = "teammates", label = "Most teammates" },
 }
@@ -93,6 +96,21 @@ end
 
 local function TextColor(widget, role)
     widget:SetTextColor(ThemeRGB(role))
+end
+
+local difficultyColors = {
+    grey = { key = "trivial", .5, .5, .5 }, green = { key = "standard", .25, .75, .25 },
+    yellow = { key = "difficult", 1, 1, 0 }, orange = { key = "verydifficult", 1, .5, .25 },
+    red = { key = "impossible", 1, .1, .1 },
+}
+
+local function QuestTitleColor(widget, band, fallback)
+    local style = difficultyColors[band]
+    if not style then TextColor(widget, fallback) return end
+    local palette = _G.QuestDifficultyColors or _G.QuestDifficultyColor
+    local color = type(palette) == "table" and palette[style.key]
+    if color then widget:SetTextColor(color.r, color.g, color.b)
+    else widget:SetTextColor(style[1], style[2], style[3]) end
 end
 
 local function ThemeText(widget, role)
@@ -167,9 +185,12 @@ local function ApplyAppearance(refreshRows)
     if refreshRows then
         for widget, role in pairs(panel.themedText) do TextColor(widget, role) end
         if panel.accent then TextureColor(panel.accent, "accent", 1) end
+        TextureColor(panel.focusWash, "accent", .09)
         if panel.divider then TextureColor(panel.divider, "detail", 0.24) end
         if panel.abandonedDivider then TextureColor(panel.abandonedDivider, "detail", 0.24) end
-        if panel.nextLabel and not panel.nextProfessionColor then TextColor(panel.nextLabel, "accent") end
+        if panel.nextLabel and not panel.nextProfessionColor then
+            QuestTitleColor(panel.nextLabel, panel.focusDifficulty, "accent")
+        end
         QueueRefresh()
     end
     if appearancePanel then
@@ -319,23 +340,40 @@ local function XPRowHeight()
     return addon.XPMonitor and options.partyQuestSort == "xp" and 31 or 0
 end
 
-local function UpdateXPLayout()
-    local extra = XPRowHeight()
-    if panel.listShift == extra then return end
-    panel.listShift = extra
-    if panel.xpMeter then panel.xpMeter:SetShown(extra > 0) end
-    panel.listControls:ClearAllPoints()
-    panel.listControls:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 0, -extra)
-    panel.listControls:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", 0, -extra)
-    panel.scroll:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 10, TITLE_HEIGHT - LIST_OFFSET - extra)
+local function UpdateHeaderLayout()
+    local xpHeight = XPRowHeight()
+    local titleTop = panel.focusKind:IsShown() and 19 or 4
+    panel.nextLabel:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 12, -titleTop)
+    panel.nextLabel:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -62, -titleTop)
+    local bottom = titleTop + math.max(16, math.ceil(panel.nextLabel:GetStringHeight()))
+    panel.routeDetail:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 12, -bottom - 2)
+    panel.routeDetail:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -12, -bottom - 2)
+    if panel.routeDetail:GetText() ~= "" then bottom = bottom + 2 + math.ceil(panel.routeDetail:GetStringHeight()) end
+    if panel.partyProgress:IsShown() then
+        panel.partyProgress:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 12, -bottom - 4)
+        panel.partyProgress:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -12, -bottom - 4)
+        bottom = bottom + 4 + math.ceil(panel.partyProgress:GetStringHeight())
+    end
+    panel.focusWash:SetHeight(bottom + 4)
+    if panel.xpMeter then
+        panel.xpMeter:SetShown(xpHeight > 0)
+        panel.xpMeter:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 12, -bottom - 7)
+        panel.xpMeter:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -12, -bottom - 7)
+    end
+    local shift = bottom + 7 + xpHeight - 47
+    if panel.listShift == shift then return end
+    panel.listShift = shift
+    panel.listControls:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 0, -shift)
+    panel.listControls:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", 0, -shift)
+    panel.scroll:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 10, TITLE_HEIGHT - LIST_OFFSET - shift)
 end
 
 local function SetBodyHeight(height)
-    local listOffset = LIST_OFFSET + XPRowHeight()
-    if layoutGesture == "resize" then return panel:GetHeight() - listOffset - FOOTER end
+    local listOffset = LIST_OFFSET + (panel.listShift or 0)
+    if layoutGesture == "resize" then return math.max(1, panel:GetHeight() - listOffset - FOOTER) end
     local limit = math.max(MIN_HEIGHT, UIParent:GetHeight() - 24)
     local automatic = listOffset + math.min(height, math.max(140, UIParent:GetHeight() * 0.55)) + FOOTER
-    local panelHeight = math.min(options.trackerHeight or automatic, limit)
+    local panelHeight = math.min(math.max(options.trackerHeight or automatic, listOffset + FOOTER + 32), limit)
     panel:SetHeight(panelHeight)
     return panelHeight - listOffset - FOOTER
 end
@@ -349,6 +387,83 @@ local function InventoryLocations(slots)
     return table.concat(text, "  ·  ")
 end
 
+local function InventoryItemName(item)
+    return item.icon and ("|T" .. item.icon .. ":12:12|t " .. item.name) or item.name
+end
+
+local itemTooltip
+local bankBorders, hookedBank = {}, nil
+local hoveredBankItem
+
+local function RefreshBankBorders()
+    local bank = _G.BankFrame and _G.BankFrame.BankPanel
+    local inventory = addon.QuestItems and addon.QuestItems.Get()
+    if not (inventory and inventory.bankLive and bank and bank.EnumerateValidItems and bank:IsVisible()
+        and Enum and Enum.BankType and bank:GetActiveBankType() == Enum.BankType.Character) then
+        for _, pulse in pairs(bankBorders) do
+            pulse:Stop()
+            pulse:GetParent():Hide()
+        end
+        if not (inventory and inventory.bankLive) then hoveredBankItem = nil end
+        return
+    end
+    if hookedBank ~= bank then
+        hookedBank = bank
+        hooksecurefunc(bank, "GenerateItemSlotsForSelectedTab", RefreshBankBorders)
+        hooksecurefunc(bank, "RefreshAllItemsForSelectedTab", RefreshBankBorders)
+        bank:HookScript("OnHide", RefreshBankBorders)
+    end
+    local wanted = {}
+    if hoveredBankItem then
+        wanted[hoveredBankItem] = true
+    else
+        for _, item in ipairs(inventory.pickups) do wanted[item.id] = true end
+    end
+    for button in bank:EnumerateValidItems() do
+        local info = button.itemInfo
+        local id = Readable(info) and info and not (_G.issecrettable and _G.issecrettable(info)) and info.itemID
+        local match = Readable(id) and wanted[id]
+        local pulse = bankBorders[button]
+        if match and not pulse then
+            local border = button:CreateTexture(nil, "OVERLAY", nil, 7)
+            border:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+            border:SetBlendMode("ADD")
+            border:SetVertexColor(1, 0.79, 0.16)
+            border:SetPoint("CENTER", button)
+            border:SetSize(button:GetWidth() * 1.7, button:GetHeight() * 1.7)
+            pulse = border:CreateAnimationGroup()
+            pulse:SetLooping("BOUNCE")
+            local fade = pulse:CreateAnimation("Alpha")
+            fade:SetFromAlpha(0.38)
+            fade:SetToAlpha(1)
+            fade:SetDuration(0.8)
+            fade:SetSmoothing("IN_OUT")
+            bankBorders[button] = pulse
+        end
+        if pulse then
+            pulse:GetParent():SetShown(match == true)
+            if match then
+                if not pulse:IsPlaying() then pulse:Play() end
+            else
+                pulse:Stop()
+            end
+        end
+    end
+end
+
+local function BackpackIconSize(tooltip)
+    local settings = _G.ContainerFrameSettingsManager
+    local bag = settings and settings:IsUsingCombinedBags() and _G.ContainerFrameCombinedBags or _G.ContainerFrame1
+    local button = bag and bag.Items and bag.Items[1]
+    local width = button and (button.icon or button):GetWidth() or 0
+    -- Forever's stock slot is 37 UI units before the bag has allocated its buttons.
+    return (width > 0 and width or 37) * (button or bag or UIParent):GetEffectiveScale() / tooltip:GetEffectiveScale()
+end
+
+local function HideItemTooltip(owner)
+    if itemTooltip and itemTooltip:IsOwned(owner) then itemTooltip:Hide() end
+end
+
 local function CreateQuestItemLine(row)
     local line = CreateFrame("Frame", nil, row)
     if line.EnableMouseMotion then line:EnableMouseMotion(true) else line:EnableMouse(true) end
@@ -357,51 +472,100 @@ local function CreateQuestItemLine(row)
     line.label:SetPoint("TOPRIGHT")
     line:SetScript("OnEnter", function(self)
         local item, entry, inventory = self.entry.item, self.entry, self.inventory
-        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:SetText(item.name)
+        if not itemTooltip then
+            itemTooltip = CreateFrame("GameTooltip", "QuestLoomItemTooltip", UIParent, "GameTooltipTemplate")
+            itemTooltip:SetFrameStrata("TOOLTIP")
+            itemTooltip:SetClampedToScreen(true)
+            itemTooltip:HookScript("OnHide", function()
+                if hoveredBankItem then
+                    hoveredBankItem = nil
+                    RefreshBankBorders()
+                end
+            end)
+            itemTooltip.icon = itemTooltip:CreateTexture(nil, "ARTWORK")
+            itemTooltip.icon:SetPoint("TOPLEFT", itemTooltip, "TOPLEFT", 9, -9)
+        end
+        itemTooltip:SetOwner(self, "ANCHOR_LEFT")
+        itemTooltip:SetPadding(0, 0, 0, 0)
+        itemTooltip:SetText(item.name)
+        local prefix = entry.alsoActive ~= nil and "Abandoned quest · " or "Quest · "
+        itemTooltip:AddLine(prefix .. self.questTitle, 1, 0.82, 0, true)
         if entry.alsoActive then
-            GameTooltip:AddLine("Also used by an active quest.", 1, 0.73, 0.38, true)
+            itemTooltip:AddLine("Also used by an active quest.", 1, 0.73, 0.38, true)
         end
         if entry.count > 0 then
-            GameTooltip:AddLine("Withdraw " .. entry.count .. " for this quest", 1, 0.73, 0.38, true)
+            itemTooltip:AddLine("Withdraw " .. entry.count .. " for this quest", 1, 0.73, 0.38, true)
         end
         if entry.shared then
-            GameTooltip:AddLine("Withdraw " .. item.pickup .. " total for quests that share this item", 1, 0.73, 0.38, true)
+            itemTooltip:AddLine("Withdraw " .. item.pickup .. " total for quests that share this item", 1, 0.73, 0.38, true)
         end
         if inventory.bagsKnown then
-            GameTooltip:AddLine("Bags (" .. item.bags .. ")  " .. InventoryLocations(item.bagsSlots), 1, 1, 1, true)
+            itemTooltip:AddLine("Bags (" .. item.bags .. ")  " .. InventoryLocations(item.bagsSlots), 1, 1, 1, true)
         else
-            GameTooltip:AddLine("Bag contents are not available yet.", 0.70, 0.79, 0.77, true)
+            itemTooltip:AddLine("Bag contents are not available yet.", 0.70, 0.79, 0.77, true)
         end
         if inventory.at then
             local label = inventory.bankLive and "Bank" or "Bank last seen"
-            GameTooltip:AddLine(label .. " (" .. item.bank .. ")  " .. InventoryLocations(item.bankSlots), 1, 1, 1, true)
+            local containers = {}
+            for _, location in ipairs(item.bankSlots) do
+                if containers[#containers] ~= location.bag then containers[#containers + 1] = location.bag end
+            end
+            local locations = #containers > 0 and ("  " .. table.concat(containers, " · ")) or ""
+            itemTooltip:AddLine(label .. " (" .. item.bank .. ")" .. locations, 1, 1, 1, true)
         else
-            GameTooltip:AddLine("Bank not scanned yet.", 0.70, 0.79, 0.77, true)
+            itemTooltip:AddLine("Bank not scanned yet.", 0.70, 0.79, 0.77, true)
         end
-        GameTooltip:Show()
+        itemTooltip.icon:SetTexture(item.icon)
+        itemTooltip.icon:SetShown(item.icon ~= nil)
+        itemTooltip:Show()
+        hoveredBankItem = item.bank > 0 and item.id or nil
+        if inventory.bankLive then RefreshBankBorders() end
+        if item.icon then
+            local size = BackpackIconSize(itemTooltip)
+            itemTooltip.icon:SetSize(size, size)
+            itemTooltip:SetPadding(0, math.max(0, size + 18 - itemTooltip:GetHeight()), size + 6, 0)
+        end
     end)
-    line:SetScript("OnLeave", HideTooltip)
-    line:SetScript("OnHide", HideTooltip)
+    line:SetScript("OnLeave", HideItemTooltip)
+    line:SetScript("OnHide", HideItemTooltip)
     return line
 end
 
-local function LayoutInventoryLine(owner, entry, inventory, index, height, indent)
+local function PulseBankItem(line, elapsed)
+    line.pulseTime = (line.pulseTime + elapsed) % 1.8
+    local shade = 0.4 - 0.16 * math.cos(line.pulseTime * 2 * math.pi / 1.8)
+    line.label:SetTextColor(1, shade, shade)
+end
+
+local function LayoutInventoryLine(owner, entry, inventory, index, height, indent, questTitle)
     local line = owner.itemLines[index] or CreateQuestItemLine(owner)
     owner.itemLines[index] = line
-    if line.entry ~= entry then HideTooltip(line) end
-    line.entry, line.inventory = entry, inventory
+    local refreshTooltip = false
+    if (line.entry ~= entry or line.questTitle ~= questTitle) and itemTooltip
+        and itemTooltip:IsShown() and itemTooltip:IsOwned(line) then
+        refreshTooltip = line.entry and line.entry.item.id == entry.item.id and line.questTitle == questTitle
+        if not refreshTooltip then HideItemTooltip(line) end
+    end
+    line.entry, line.inventory, line.questTitle = entry, inventory, questTitle
     local item = entry.item
-    local name = item.name
-    if entry.count > 0 then
-        name = ColorCode("pickup") .. "Take " .. entry.count .. " × " .. name .. "|r"
-    elseif entry.shared then
-        name = ColorCode("pickup") .. "Shared pickup · " .. name .. "|r"
+    local name = InventoryItemName(item)
+    if entry.count > 0 or entry.shared then
+        name = entry.count > 0 and ("Withdraw " .. entry.count .. " × " .. name) or ("Shared bank pickup · " .. name)
+        if not line.pulseTime then
+            line.pulseTime = 0
+            PulseBankItem(line, 0)
+            line:SetScript("OnUpdate", PulseBankItem)
+        end
+    else
+        if line.pulseTime then
+            line:SetScript("OnUpdate", nil)
+            line.pulseTime = nil
+        end
+        TextColor(line.label, "text")
     end
     local counts = inventory.bagsKnown and (item.bags .. " in bags") or "bags unknown"
     if item.bank > 0 then counts = counts .. " · " .. item.bank .. " in bank" end
     if entry.alsoActive then counts = counts .. " · active quest too" end
-    TextColor(line.label, "text")
     line.label:SetText(name .. "  " .. ColorCode("detail") .. "· " .. counts .. "|r")
     line:ClearAllPoints()
     line:SetPoint("TOPLEFT", indent, -height)
@@ -409,6 +573,7 @@ local function LayoutInventoryLine(owner, entry, inventory, index, height, inden
     local lineHeight = line.label:GetStringHeight() + 2
     line:SetHeight(lineHeight)
     line:Show()
+    if refreshTooltip then line:GetScript("OnEnter")(line) end
     return height + lineHeight
 end
 
@@ -434,12 +599,21 @@ end
 
 local function CreateQuestRow()
     local row = CreateFrame("Frame", nil, panel.content)
+    row.focusWash = row:CreateTexture(nil, "BACKGROUND")
+    row.focusWash:SetAllPoints(row)
+    row.focusWash:Hide()
     row.rule = row:CreateTexture(nil, "ARTWORK")
     row.rule:SetPoint("TOPLEFT")
     row.rule:SetWidth(2)
     row.header = CreateFrame("Button", nil, row)
-    row.header:SetPoint("TOPLEFT", 9, 0)
     row.header:SetPoint("TOPRIGHT", -4, 0)
+    row.disclosure = IconButton(row, "Interface\\Buttons\\UI-PlusButton-UP", "Show quest details", function()
+        local id = row.header.questID
+        expandedReadyQuests[id] = not expandedReadyQuests[id] or nil
+        QueueRefresh()
+    end)
+    row.disclosure:SetSize(16, 16)
+    row.disclosure:SetPoint("TOPLEFT", 6, 0)
     row.header.label = NewText(row.header, "GameFontNormal")
     row.header.label:SetPoint("TOPLEFT")
     row.header.label:SetPoint("TOPRIGHT")
@@ -530,10 +704,10 @@ local function LayoutParty(row, members, headerHeight)
         return headerHeight
     end
     local top = headerHeight + 3
-    local width = row:GetWidth() - 13
+    local width = header:GetWidth()
     prefix:ClearAllPoints()
     prefix:SetPoint("TOPLEFT", header, "TOPLEFT", 0, -top - 1)
-    prefix:SetText("With")
+    prefix:SetText("Party")
     TextColor(prefix, "detail")
     prefix:Show()
     local indent = math.ceil(prefix:GetStringWidth()) + 7
@@ -548,7 +722,8 @@ local function LayoutParty(row, members, headerHeight)
         else
             TextColor(chip.label, "detail")
         end
-        chip.label:SetText(member.name)
+        local role = (member.state == "ready" or member.state == "done") and "complete" or "text"
+        chip.label:SetText(member.name .. "  " .. ColorCode(role) .. (member.state == "ready" and "Ready" or member.summary) .. "|r")
         local nameWidth = chip.label.GetUnboundedStringWidth and chip.label:GetUnboundedStringWidth() or chip.label:GetStringWidth()
         local chipWidth = math.min(width - indent, PARTY_PORTRAIT_SIZE + 4 + math.ceil(nameWidth))
         if x > indent and x + chipWidth > width then
@@ -578,6 +753,28 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
     local title = quest.title
     if quest.level and quest.level > 0 then title = string.format("[%d] %s", quest.level, title) end
     if stopNumber then title = string.format("%s%d.|r  %s", ColorCode("accent"), stopNumber, title) end
+    local current = quest.id == panel.focusID and stopNumber == 1
+    if current then title = ColorCode("accent") .. "NOW|r   " .. title end
+    local complete = not pickup and C_QuestLog.IsComplete(quest.id)
+    complete = Readable(complete) and complete
+    local canCollapse = complete and not (inventory and inventory.bankQuests[quest.id])
+    local collapsed = canCollapse and not expandedReadyQuests[quest.id]
+    local risk = complete and QuestLoomRouter.UrgentTurnIn(quest) and " · Near grey" or ""
+    row.disclosure:SetShown(canCollapse == true)
+    if canCollapse then
+        row.disclosure:SetNormalTexture(collapsed and "Interface\\Buttons\\UI-PlusButton-UP" or "Interface\\Buttons\\UI-MinusButton-UP")
+        row.disclosure.tooltip = collapsed and "Show quest details" or "Hide quest details"
+    end
+    row.header:SetPoint("TOPLEFT", canCollapse and 24 or 9, 0)
+    if collapsed then
+        title = title .. "  " .. ColorCode("complete") .. "Ready" .. risk .. "|r"
+        for _, member in ipairs(quest.sharedMembers or {}) do
+            if member.state == "working" then
+                title = title .. "  " .. ColorCode("detail") .. "Party in progress|r"
+                break
+            end
+        end
+    end
     if displayDistance then
         title = title .. string.format("  %s%.0f yd|r", ColorCode("detail"), math.sqrt(displayDistance))
     elseif quest.dungeonContext or stopNumber then
@@ -585,20 +782,28 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
     end
     row.header.label:SetText(title)
     local headerHeight = math.max(16, row.header.label:GetStringHeight())
-    headerHeight = LayoutParty(row, quest.sharedMembers, headerHeight)
+    headerHeight = LayoutParty(row, not collapsed and quest.sharedMembers, headerHeight)
     row.header:SetHeight(headerHeight)
 
-    local complete = not pickup and C_QuestLog.IsComplete(quest.id)
-    complete = Readable(complete) and complete
-    if stopNumber == 1 then
+    row.focusWash:SetShown(current)
+    row.rule:SetWidth(current and 4 or 2)
+    if current then
+        TextureColor(row.focusWash, "accent", .12)
         TextureColor(row.rule, "accent", 1)
-        TextColor(row.header.label, "accent")
     else
         TextureColor(row.rule, "detail", 0.5)
-        TextColor(row.header.label, "quest")
     end
+    QuestTitleColor(row.header.label, quest.difficulty, current and "accent" or "quest")
 
     local used, height = 0, headerHeight + 3
+    if collapsed then
+        HideUnusedLines(row.objectives, 0)
+        HideUnusedLines(row.itemLines, 0)
+        row.rule:SetHeight(height)
+        row:SetHeight(height)
+        return height
+    end
+    local owner = quest.sharedMembers and "You · " or ""
     local function AddObjective(text, role)
         used = used + 1
         local label = row.objectives[used]
@@ -621,18 +826,18 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
         AddObjective(color .. action .. "|r" .. (pickup.pickupGiverName and (" · " .. pickup.pickupGiverName) or ""))
         if pickup.pickupHint then AddObjective(pickup.pickupHint, "detail") end
     elseif complete then
-        AddObjective("Ready to turn in", "complete")
+        AddObjective(owner .. "Ready to turn in" .. risk, "complete")
     else
         local objectives = C_QuestLog.GetQuestObjectives(quest.id)
         if Readable(objectives) and type(objectives) == "table" then
             for _, objective in ipairs(objectives) do
                 local text, finished = objective.text, objective.finished
                 if Readable(text) and type(text) == "string" and text ~= "" then
-                    AddObjective(text, Readable(finished) and finished and "complete" or nil)
+                    AddObjective((used == 0 and owner or "") .. text, Readable(finished) and finished and "complete" or nil)
                 end
             end
         end
-        if used == 0 then AddObjective("In progress") end
+        if used == 0 then AddObjective(owner .. "In progress") end
     end
     if quest.estimate then
         AddObjective(QuestLoomRouter.EstimateLabel(quest.estimate), "detail")
@@ -644,7 +849,7 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
     if entries and #entries > 0 then
         height = height + 2
         for index, entry in ipairs(entries) do
-            height = LayoutInventoryLine(row, entry, inventory, index, height, 13)
+            height = LayoutInventoryLine(row, entry, inventory, index, height, 13, group.title)
         end
     end
     HideUnusedLines(row.itemLines, entries and #entries or 0)
@@ -689,7 +894,7 @@ local function LayoutAbandoned(inventory, offset, width, partyFiltered)
             height = height + title:GetStringHeight() + 3
             for _, entry in ipairs(group.items) do
                 usedItems = usedItems + 1
-                height = LayoutInventoryLine(section, entry, inventory, usedItems, height, 14)
+                height = LayoutInventoryLine(section, entry, inventory, usedItems, height, 14, group.title)
             end
             height = height + 5
         end
@@ -712,7 +917,8 @@ local function WithPickupRows(quests, routePositions, nearbyOnly)
             local distanceSq = waypointDistances and waypointDistances[id]
             if not known[id] and Readable(accepted) and not accepted
                 and (not nearbyOnly or (distanceSq and distanceSq <= options.partyNearbyRange ^ 2)) then
-                picks[#picks + 1] = { id = id, title = pickup.title, pickup = pickup, distanceSq = distanceSq, stopIndex = index }
+                picks[#picks + 1] = { id = id, title = pickup.title, pickup = pickup, distanceSq = distanceSq,
+                    level = pickup.level, difficulty = pickup.difficulty, stopIndex = index }
                 known[id] = true
             end
         end
@@ -729,9 +935,34 @@ local function WithPickupRows(quests, routePositions, nearbyOnly)
     return merged
 end
 
+local PARTY_STATES = {
+    { "ready", "ready" }, { "done", "objectives done" }, { "working", "in progress" },
+    { "shared", "on quest" }, { "absent", "off quest" }, { "offline", "offline" }, { "unknown", "unknown" },
+}
+
+local function UpdatePartySummary(statuses)
+    panel.focusMembers = statuses
+    panel.partyProgress:SetShown(statuses ~= nil and #statuses > 0)
+    panel.partyDetails:SetShown(statuses ~= nil and #statuses > 0)
+    if not statuses or #statuses == 0 then return end
+    local you = "You · " .. addon.PartyProgress.PlayerStatus(panel.focusID)
+    local party
+    if #statuses == 1 then
+        local member = statuses[1]
+        party = member.name .. " · " .. (member.state == "shared" and "Progress unavailable" or member.summary)
+    else
+        local counts, parts = {}, {}
+        for _, member in ipairs(statuses) do counts[member.state] = (counts[member.state] or 0) + 1 end
+        for _, state in ipairs(PARTY_STATES) do
+            if counts[state[1]] then parts[#parts + 1] = counts[state[1]] .. " " .. state[2] end
+        end
+        party = "Party · " .. table.concat(parts, ", ")
+    end
+    panel.partyProgress:SetText(you .. "    " .. party)
+end
+
 local function Refresh()
     if not panel or not panel:IsShown() or options.trackerCollapsed then return end
-    UpdateXPLayout()
     local routePositions = {}
     for index, stop in ipairs(routeStops) do
         for _, id in ipairs(stop.questIDs) do routePositions[id] = routePositions[id] or index end
@@ -739,9 +970,12 @@ local function Refresh()
     local inventory = addon.QuestItems and addon.QuestItems.Get()
     local focus = options.dungeonFocus
     local nearbyOnly = not bankOnly and not focus and options.partyNearbyOnly
-    local quests, members = addon.PartyProgress.Collect(options.partyQuestSort, nearbyOnly,
+    local quests, members, statuses = addon.PartyProgress.Collect(options.partyQuestSort, nearbyOnly,
         routePositions, routePriorities, bankOnly and inventory and inventory.bankQuests or nil,
-        waypointDistances, options.partyNearbyRange, focus, sharedWith, requireAll, options.completionist and not bankOnly)
+        waypointDistances, options.partyNearbyRange, focus, sharedWith, requireAll, options.completionist and not bankOnly,
+        panel.focusAccepted and panel.focusID)
+    UpdatePartySummary(statuses)
+    UpdateHeaderLayout()
     local partyFiltered = #members > 0
     if not partyFiltered then
         quests = WithPickupRows(quests, routePositions, nearbyOnly)
@@ -868,11 +1102,9 @@ local function RefreshItemsPanel(state)
     end
     for _, item in ipairs(state.items) do
         local action = item.pickup > 0 and ("|cffffbb61Withdraw " .. item.pickup .. " × |r") or ""
-        lines[#lines + 1] = action .. "|cffffdf8a" .. item.name .. "|r"
-        local quests = {}
-        for _, quest in pairs(item.quests) do quests[#quests + 1] = quest.title end
-        if #quests > 0 then
-            table.sort(quests)
+        lines[#lines + 1] = action .. "|cffffdf8a" .. InventoryItemName(item) .. "|r"
+        local quests = state.questTitlesByItem[item.id]
+        if quests then
             lines[#lines + 1] = "|cffadbfbd" .. table.concat(quests, "  ·  ") .. "|r"
         end
         lines[#lines + 1] = state.bagsKnown
@@ -999,12 +1231,12 @@ local function ReviewActiveQuests()
     local items = addon.QuestItems
     local inventoryLog = items and items.GetActiveQuests and items.GetActiveQuests()
     local active = {}
-    if inventoryLog then
+    if inventoryLog and next(inventoryLog) then
         for id, entry in pairs(inventoryLog) do
             local info = entry.index and C_QuestLog.GetInfo(entry.index)
             if not info or not Readable(info.questID) or info.questID ~= id then info = nil end
             if not info or not info.isHidden then
-                active[#active + 1] = { id = id, info = info, title = entry.title }
+                active[#active + 1] = { id = id, info = info, title = entry.title, header = entry.header }
             end
         end
     else
@@ -1013,12 +1245,255 @@ local function ReviewActiveQuests()
     return active
 end
 
-local function ReviewStatus(quest, inventory)
+do
+    local frame, metric = nil, "Item level"
+    local overrides, suggest, showStats = {}, true, false
+    local sourceLabels = { reward="Quest reward", choice="Reward choice", possible="Possible reward", drop="Drop" }
+
+    local function GearQuests()
+        local byID, list = {}, {}
+        for _, quest in ipairs(ReviewActiveQuests()) do
+            quest.active = true
+            byID[quest.id], list[#list + 1] = quest, quest
+        end
+        local function Include(id, title, index)
+            if not id then return end
+            local quest = byID[id]
+            if not quest then
+                quest = { id=id, title=title }
+                byID[id], list[#list + 1] = quest, quest
+            end
+            quest.order = quest.order or index
+        end
+        for index, stop in ipairs(routeStops) do
+            for i, id in ipairs(stop.questIDs or {}) do
+                Include(id, stop.questNames and stop.questNames[i] or stop.label, index)
+            end
+            for _, pickup in ipairs(stop.pickups or {}) do Include(pickup.questID, pickup.label, index) end
+        end
+        return list
+    end
+
+    local function StatLines(plan)
+        local gear = addon.GearPlanner
+        local before, beforeKnown = gear.LoadoutStats(plan.equipped)
+        local after, afterKnown = gear.LoadoutStats(plan.projected)
+        local lines = { "|cff8ff1d7Item stats   ·   Equipped to planned|r" }
+        if not beforeKnown or not afterKnown then lines[#lines + 1] = "Some item stats are unavailable." end
+        local seen = {}
+        local function Add(key, name)
+            seen[key] = true
+            local old, new = before[key] or 0, after[key] or 0
+            local delta = ""
+            if beforeKnown and afterKnown and old ~= new then
+                delta = (new > old and "  |cff88de9a(+" or "  |cffff9785(") .. (new-old) .. ")|r"
+            end
+            lines[#lines + 1] = name .. "   " .. (beforeKnown and old or "?") .. "   to   "
+                .. (afterKnown and new or "?") .. delta
+        end
+        for i = 2, #gear.metrics do
+            local name = gear.metrics[i]
+            Add("ITEM_MOD_" .. name:upper() .. "_SHORT", name)
+        end
+        local extra = {}
+        for _, totals in ipairs({before, after}) do
+            for key in pairs(totals) do
+                if not seen[key] then seen[key] = true; extra[#extra + 1] = key end
+            end
+        end
+        table.sort(extra)
+        for _, key in ipairs(extra) do
+            local name = _G[key] or key:gsub("^ITEM_MOD_", ""):gsub("_SHORT$", ""):lower():gsub("_", " ")
+            Add(key, name)
+        end
+        lines[#lines + 1] = "\nTotals cover item attributes. Buffs, procs and set bonuses are excluded."
+        return lines
+    end
+
+    local function RenderGear()
+        local plan, state = frame.plan, frame.providerState
+        local gear = addon.GearPlanner
+        local lines, unchanged, routable, matches = {}, {}, false, 0
+        for _, entry in ipairs(addon.GearPlanner.slots) do
+            local slot, label = entry[1], entry[2]
+            local pick, old, new = plan.chosen[slot], plan.equipped[slot], plan.projected[slot]
+            if pick then
+                matches = matches + 1
+                local source, price = pick.source, new.auction
+                local title = source.quest.title or ("Quest " .. source.quest.id)
+                lines[#lines + 1] = "|cff8ff1d7" .. label .. "|r  " .. gear.ItemLink(old)
+                    .. "  to  " .. gear.ItemLink(new) .. ("  (%+g %s)"):format(pick.gain, metric:lower())
+                lines[#lines + 1] = "    " .. sourceLabels[source.kind] .. (source.mob and " from " .. source.mob or "")
+                    .. " · " .. title
+                if new.owned then lines[#lines + 1] = "    Already owned · check your bags" end
+                if price and not new.owned then
+                    local age = price.hours == 0 and "<1h" or price.hours .. "h"
+                    lines[#lines + 1] = "    AHDB base-item buyout · " .. addon.QuestGold.Coins(price.cost)
+                        .. " · " .. age .. " ago" .. (price.affordable and " · affordable" or " · over budget")
+                end
+                routable = routable or (not new.owned and source.quest.order ~= nil)
+            elseif old and not new then
+                matches = matches + 1
+                lines[#lines + 1] = label .. "  " .. gear.ItemLink(old) .. "  to  Empty"
+            else
+                unchanged[#unchanged + 1] = label .. "  ·  " .. gear.ItemLink(new)
+            end
+        end
+        if matches == 0 then lines[1] = "This loadout matches your equipped gear." end
+        lines[#lines + 1] = "\n|cff8ff1d7Other loadout slots|r"
+        lines[#lines + 1] = table.concat(unchanged, "\n")
+        if state == "loading" then lines[#lines + 1] = "\nIndexing QuestieDB drop sources…"
+        elseif state ~= "ready" then lines[#lines + 1] = "\nEnable QuestieDB for drop sources." end
+        if next(plan.pending) then lines[#lines + 1] = "Some item details are still unavailable." end
+        if not plan.house and not plan.selfFound then lines[#lines + 1] = "Enable Auction House DataBase for historical buyouts." end
+        if showStats then lines = StatLines(plan) end
+        for _, entry in ipairs(gear.slots) do
+            if plan.blocked[entry[1]] then lines[#lines + 1] = entry[2] .. " · " .. plan.blocked[entry[1]] end
+        end
+        local mode = (next(overrides) and "Custom loadout") or (suggest and "Suggested loadout") or "Equipped loadout"
+        frame.status:SetText(mode .. "  ·  " .. metric .. "  ·  " .. matches .. " changed slots")
+        frame.stats:SetText(showStats and "Show items" or "Show stats")
+        frame.text:SetText(table.concat(lines, "\n"))
+        frame.content:SetHeight(math.max(frame.scroll:GetHeight(), frame.text:GetStringHeight() + 4))
+        frame.pursue:SetEnabled(routable and inspectActions and inspectActions.makeNext ~= nil)
+    end
+
+    local function RefreshGear()
+        if not frame or not frame:IsShown() then return end
+        frame.providerState = addon.QuestieLocations.PrepareGear(RefreshGear)
+        frame.plan = addon.GearPlanner.Build(GearQuests(), metric, frame.requests, overrides, suggest)
+        RenderGear()
+    end
+
+    local function LoadoutMenu(button)
+        local gear = addon.GearPlanner
+        local function Reset(useSuggested)
+            overrides, suggest = {}, useSuggested
+            gear.ApplyLoadout(frame.plan, overrides, suggest)
+            RenderGear()
+        end
+        MenuUtil.CreateContextMenu(button, function(_, menu)
+            menu:CreateButton("Use suggested gear", function() Reset(true) end)
+            menu:CreateButton("Start from equipped gear", function() Reset(false) end)
+            menu:CreateDivider()
+            for _, entry in ipairs(gear.slots) do
+                local slot = entry[1]
+                local slotOptions = frame.plan.bySlot[slot] or {}
+                if #slotOptions > 0 or frame.plan.equipped[slot] or overrides[slot] then
+                    local sub = menu:CreateButton(entry[2])
+                    if sub.SetScrollMode then sub:SetScrollMode(360) end
+                    local function IsSelected(id) return overrides[slot] == id end
+                    local function Select(id)
+                        local plan = frame.plan
+                        local old, previous = overrides[slot], plan.blocked
+                        overrides[slot] = id
+                        local blocked = gear.ApplyLoadout(plan, overrides, suggest)
+                        local reason = blocked[slot]
+                        for other, problem in pairs(blocked) do
+                            if not previous[other] then reason = problem end
+                        end
+                        if reason then
+                            overrides[slot] = old
+                            gear.ApplyLoadout(plan, overrides, suggest)
+                        end
+                        RenderGear()
+                        if reason then frame.status:SetText(entry[2] .. " · " .. reason) end
+                    end
+                    sub:CreateRadio("Use loadout default", IsSelected, Select)
+                    sub:CreateRadio("Keep equipped", IsSelected, Select, 0)
+                    sub:CreateRadio("Leave empty", IsSelected, Select, -1)
+                    for _, option in ipairs(slotOptions) do
+                        local item = option.item
+                        local choice = sub:CreateRadio(item.name .. ("  (%+g)"):format(option.gain), IsSelected, Select, item.id)
+                        if choice.SetTooltip then
+                            choice:SetTooltip(function(tooltip) tooltip:SetHyperlink(item.link or ("item:" .. item.id)) end)
+                        end
+                    end
+                end
+            end
+        end)
+    end
+
+    function Tracker.ShowGear()
+        if not frame then
+            frame = CreateDetailsPanel("Gear planner", 548, 470)
+            frame.content:SetHyperlinksEnabled(true)
+            frame.content:SetScript("OnHyperlinkEnter", function(owner, link)
+                if link:match("^item:") then
+                    GameTooltip:SetOwner(owner, "ANCHOR_CURSOR")
+                    GameTooltip:SetHyperlink(link)
+                    GameTooltip:Show()
+                end
+            end)
+            frame.content:SetScript("OnHyperlinkClick", function(owner, link, text, button)
+                if link:match("^item:") and _G.SetItemRef then _G.SetItemRef(link, text, button, owner) end
+            end)
+            frame.content:SetScript("OnHyperlinkLeave", HideTooltip)
+            frame.content:SetScript("OnHide", HideTooltip)
+            frame.scroll:SetPoint("TOPLEFT", 14, -99)
+            local compare = Button(frame, "Compare by…", 118, function(button)
+                MenuUtil.CreateContextMenu(button, function(_, menu)
+                    for _, name in ipairs(addon.GearPlanner.metrics) do
+                        menu:CreateButton(name, function() metric = name; RefreshGear() end)
+                    end
+                end)
+            end)
+            compare:SetPoint("TOPLEFT", 14, -66)
+            frame.pursue = Button(frame, "Make quest next…", 142, function(button)
+                RefreshGear()
+                MenuUtil.CreateContextMenu(button, function(_, menu)
+                    for _, slot in ipairs(addon.GearPlanner.slots) do
+                        local pick = frame.plan.chosen[slot[1]]
+                        local quest = pick and pick.source.quest
+                        if quest and quest.order and not pick.item.owned then
+                            menu:CreateButton(pick.item.name .. " · " .. (quest.title or quest.id), function()
+                                inspectActions.makeNext(quest.id, true)
+                                frame:Hide()
+                            end)
+                        end
+                    end
+                end)
+            end)
+            frame.loadout = Button(frame, "Loadout…", 92, LoadoutMenu)
+            frame.loadout:SetPoint("LEFT", compare, "RIGHT", 6, 0)
+            frame.stats = Button(frame, "Show stats", 95, function()
+                showStats = not showStats
+                frame.scroll:SetVerticalScroll(0)
+                RenderGear()
+            end)
+            frame.stats:SetPoint("LEFT", frame.loadout, "RIGHT", 6, 0)
+            frame.pursue:SetPoint("LEFT", frame.stats, "RIGHT", 6, 0)
+            for _, event in ipairs({"PLAYER_EQUIPMENT_CHANGED","PLAYER_LEVEL_UP","QUEST_LOG_UPDATE",
+                "QUEST_DATA_LOAD_RESULT","GET_ITEM_INFO_RECEIVED","ITEM_DATA_LOAD_RESULT","PLAYER_MONEY"}) do frame:RegisterEvent(event) end
+            frame:SetScript("OnEvent", function(_, event, id)
+                if not frame:IsShown() or frame.queued then return end
+                if (event == "GET_ITEM_INFO_RECEIVED" or event == "ITEM_DATA_LOAD_RESULT")
+                    and not (frame.requests[id] or (frame.plan and frame.plan.pending[id])) then return end
+                frame.queued = true
+                C_Timer.After(0.3, function() frame.queued = nil; RefreshGear() end)
+            end)
+        end
+        frame.requests = {}
+        frame:Show()
+        frame.scroll:SetVerticalScroll(0)
+        RefreshGear()
+    end
+end
+
+local function ReviewStatus(quest, inventory, shared)
     local id = quest.id
-    local risk, target, targetID = addon.QuestieLocations.QuestChainRisk(id)
-    if risk == "class" or risk == "dungeon" then
-        local kind = risk == "class" and "Class quest" or "Dungeon or raid quest"
+    if C_QuestLog.CanAbandonQuest then
+        local allowed = C_QuestLog.CanAbandonQuest(id)
+        if not Readable(allowed) or not allowed then return "Abandon unavailable" end
+    end
+    if shared and (shared[id] or 0) > 0 then return "Shared with a party member" end
+    local first = routeStops[1]
+    if first and first.manualQuestID == id then return "Chosen as your next quest" end
+    local risk, target, targetID, relation = addon.QuestieLocations.QuestChainRisk(id, quest.header)
+    if risk == "class" or risk == "profession" or risk == "dungeon" then
+        local kind = risk == "class" and "Class quest" or risk == "profession" and "Profession quest" or "Dungeon or raid quest"
         if id == targetID then return kind end
+        if relation == "ancestor" then return kind .. " line · " .. target end
         return kind .. " ahead · " .. target
     end
     if addon.IsDungeonQuest(quest.info or { questID = id, title = quest.title }) then
@@ -1037,10 +1512,65 @@ local function ReviewStatus(quest, inventory)
     if progressed == nil then return "Objective progress unavailable" end
 end
 
-local function RefreshQuestReview()
+local RefreshQuestReview
+
+local function ReviewCandidateClicked(button)
+    local id = button.questID
+    if not id then return end
+    -- Refresh can recycle this button. Act only on the quest the player clicked.
+    for _, quest in ipairs(RefreshQuestReview() or {}) do
+        if quest.id == id then
+            if InCombatLockdown() then
+                print("QuestLoom: Try abandoning " .. quest.title .. " after combat.")
+                return
+            end
+            local visible = _G.StaticPopup_Visible
+            if visible and (visible("ABANDON_QUEST") or visible("ABANDON_QUEST_WITH_ITEMS")) then return end
+            local confirm = _G.QuestMapQuestOptions_AbandonQuest
+            if confirm and pcall(confirm, id) then return end
+            if addon.OpenQuestActions(id) then reviewPanel:Hide()
+            else print("QuestLoom: Open " .. quest.title .. " in your quest log to abandon it.") end
+            return
+        end
+    end
+end
+
+local function LayoutReviewCandidates(candidates, offset)
+    for index, quest in ipairs(candidates) do
+        local row = reviewPanel.rows[index]
+        if not row then
+            row = CreateFrame("Frame", nil, reviewPanel.content)
+            reviewPanel.rows[index] = row
+            row.action = Button(row, "Abandon…", 84, ReviewCandidateClicked)
+            row.action:SetPoint("TOPRIGHT")
+            row.label = NewText(row, "GameFontHighlightSmall")
+            row.label:SetPoint("TOPLEFT", 0, -3)
+            row.label:SetPoint("TOPRIGHT", row.action, "TOPLEFT", -8, -3)
+        end
+        row:SetPoint("TOPLEFT", 0, -offset)
+        row:SetPoint("TOPRIGHT", 0, -offset)
+        row.action.questID = quest.id
+        local xp = quest.xp and ((BreakUpLargeNumbers or tostring)(quest.xp) .. " XP") or "XP unknown"
+        local region = addon.QuestieLocations.QuestReviewRegion(quest.id) or "Region unknown"
+        row.label:SetText("|cffffd580" .. quest.title .. "|r\n" .. region .. "  ·  " .. xp)
+        row:Show()
+        local height = math.max(row.action:GetHeight(), row.label:GetStringHeight() + 6)
+        row:SetHeight(height)
+        offset = offset + height + 4
+    end
+    for index = #candidates + 1, #reviewPanel.rows do
+        local row = reviewPanel.rows[index]
+        row.action.questID = nil
+        row:Hide()
+    end
+    return offset
+end
+
+RefreshQuestReview = function()
     if not reviewPanel or not reviewPanel:IsShown() then return end
     local state = addon.QuestieLocations.PrepareQuestReview(RefreshQuestReview)
     local lines, candidates, keep = {}, {}, {}
+    local keepLines = {}
     if state == "loading" then
         reviewPanel.status:SetText("Checking class and dungeon quest lines in QuestieDB…")
     elseif state == "unavailable" then
@@ -1051,14 +1581,21 @@ local function RefreshQuestReview()
     if state ~= "loading" then
         local inventory = addon.QuestItems and addon.QuestItems.Get()
         local active = ReviewActiveQuests()
+        local checks = {}
+        for _, quest in ipairs(active) do checks[#checks + 1] = { questID = quest.id } end
+        local shared = addon.PartyProgress.SharedCounts(checks)
         local shown, total = C_QuestLog.GetNumQuestLogEntries()
         if Readable(shown) and type(shown) == "table" then total = shown.numQuests end
+        local maxQuests = C_QuestLog.GetMaxNumQuestsCanAccept and C_QuestLog.GetMaxNumQuestsCanAccept()
+        if Readable(total) and type(total) == "number" and Readable(maxQuests) and type(maxQuests) == "number" then
+            lines[#lines + 1] = ("Quest log · %d of %d slots used\n"):format(total, maxQuests)
+        end
         if state == "ready" and Readable(total) and type(total) == "number" and total > #active then
             lines[#lines + 1] = "|cffadbfbdExpand quest log categories to include any quests not seen yet.|r\n"
         end
         for _, quest in ipairs(active) do
             quest.title = quest.title or "Quest " .. quest.id
-            quest.reason = ReviewStatus(quest, inventory)
+            quest.reason = ReviewStatus(quest, inventory, shared)
             if quest.reason then
                 keep[#keep + 1] = quest
             else
@@ -1082,27 +1619,40 @@ local function RefreshQuestReview()
             lines[#lines + 1] = "No recommended candidates."
         else
             lines[#lines + 1] = "No recorded progress or known follow-ups. Lowest reward XP first."
-            for _, quest in ipairs(candidates) do
-                local xp = quest.xp and ((BreakUpLargeNumbers or tostring)(quest.xp) .. " XP") or "XP unknown"
-                lines[#lines + 1] = "  |cffffd580" .. quest.title .. "|r  ·  " .. xp
-            end
         end
         if #keep > 0 then
-            lines[#lines + 1] = "\n|cff8ff1d7Keep or check manually  ·  " .. #keep .. "|r"
+            keepLines[#keepLines + 1] = "|cff8ff1d7Keep or check manually  ·  " .. #keep .. "|r"
             for _, quest in ipairs(keep) do
-                lines[#lines + 1] = "  |cffffd580" .. quest.title .. "|r\n    " .. quest.reason
+                keepLines[#keepLines + 1] = "  |cffffd580" .. quest.title .. "|r\n    " .. quest.reason
             end
         end
     end
     reviewPanel.text:SetText(table.concat(lines, "\n"))
+    local offset = LayoutReviewCandidates(candidates, reviewPanel.text:GetStringHeight() + 6)
+    local footer = reviewPanel.keepText
+    footer:SetShown(#keepLines > 0)
+    if #keepLines > 0 then
+        offset = offset + 5
+        footer:SetPoint("TOPLEFT", 0, -offset)
+        footer:SetPoint("TOPRIGHT", 0, -offset)
+        footer:SetText(table.concat(keepLines, "\n"))
+        offset = offset + footer:GetStringHeight()
+    end
     local scroll = reviewPanel.scroll
-    local height = math.max(scroll:GetHeight(), reviewPanel.text:GetStringHeight() + 4)
+    local height = math.max(scroll:GetHeight(), offset + 4)
     reviewPanel.content:SetHeight(height)
-    scroll:SetVerticalScroll(math.min(scroll:GetVerticalScroll(), math.max(0, height - scroll:GetHeight())))
+    scroll:SetVerticalScroll(math.min(scroll:GetVerticalScroll(), height - scroll:GetHeight()))
+    return candidates
 end
 
 function Tracker.ShowQuestReview()
-    reviewPanel = reviewPanel or CreateDetailsPanel("Quest log review", 455, 430)
+    if not reviewPanel then
+        reviewPanel = CreateDetailsPanel("Abandon advisor", 455, 430)
+        reviewPanel:SetFrameStrata("HIGH")
+        reviewPanel.rows = {}
+        reviewPanel.keepText = NewText(reviewPanel.content, "GameFontHighlightSmall")
+        reviewPanel.keepText:SetSpacing(3)
+    end
     reviewPanel:Show()
     reviewPanel.scroll:SetVerticalScroll(0)
     RefreshQuestReview()
@@ -1148,23 +1698,40 @@ local function SetDungeonFocus(key, actions)
     end
 end
 
-local function AddDungeonChoices(menu, actions)
+local function AddDungeonEntries(menu, selected, selectDungeon)
     local locations = addon.QuestieLocations
-    local function Selected(key) return (options.dungeonFocus or "all") == key end
-    local function Select(key) SetDungeonFocus(key, actions) end
-    menu:CreateRadio("All quests", Selected, Select, "all")
     local current = locations.CurrentDungeon()
     if current then
-        menu:CreateButton("Current dungeon · " .. locations.DungeonLabel(current), function() Select(current) end)
+        menu:CreateButton("Current dungeon · " .. locations.DungeonLabel(current), function() selectDungeon(current) end)
+        menu:CreateDivider()
     end
-    menu:CreateDivider()
     for _, group in ipairs(locations.DungeonGroups) do
         local category = menu:CreateButton(group.name)
-        for _, row in ipairs(group.entries) do category:CreateRadio(row[1], Selected, Select, row.key) end
+        for _, row in ipairs(group.entries) do category:CreateRadio(row[1], selected, selectDungeon, row.key) end
     end
 end
 
+local function AddDungeonChoices(menu, actions)
+    local function Selected(key) return (options.dungeonFocus or "all") == key end
+    local function Select(key) SetDungeonFocus(key, actions) end
+    menu:CreateRadio("All quests", Selected, Select, "all")
+    AddDungeonEntries(menu, Selected, Select)
+end
+
+local function AddShareFilter(menu, share)
+    local function Selected(value) return options.partyShareFilter == value end
+    menu:CreateRadio("All quests", function() return Selected(nil) end, function() share.SetFilter(nil) end)
+    local regionMenu = menu:CreateButton("Region")
+    local regions = share.Regions()
+    if #regions == 0 then regionMenu:CreateTitle("No known quest regions") end
+    for _, region in ipairs(regions) do
+        regionMenu:CreateRadio(region.name, Selected, share.SetFilter, region.id)
+    end
+    AddDungeonEntries(menu:CreateButton("Dungeon"), Selected, share.SetFilter)
+end
+
 function Tracker.InventoryChanged(state)
+    RefreshBankBorders()
     if not panel then return end
     UpdateBankControl(state)
     RefreshItemsPanel(state)
@@ -1264,6 +1831,12 @@ function Tracker.AddStopEntries(tooltip, stop)
     end
     if stop.estimate then
         tooltip:AddLine(QuestLoomRouter.EstimateLabel(stop.estimate), 0.60, 0.80, 0.77, true)
+        if stop.estimate.gold then
+            tooltip:AddLine("Counts quest cash and vendor value, including the most valuable reward choice.", 0.75, 0.83, 0.81, true)
+            if (stop.estimate.fare or 0) > 0 then
+                tooltip:AddLine("Flight fare deducted · " .. addon.QuestGold.Coins(stop.estimate.fare), 0.75, 0.83, 0.81, true)
+            end
+        end
     end
     local hub = stop.completionBeforeHub or stop.completionHub
     if hub then
@@ -1273,6 +1846,15 @@ function Tracker.AddStopEntries(tooltip, stop)
             line = action .. hub.title
         end
         tooltip:AddLine(string.format("%s · %d confirmed, %d possible pickups nearby", line, hub.confirmed, hub.possible),
+            0.72, 0.80, 0.80, true)
+    end
+    local travel = stop.completionTravel
+    if stop.onWaySaving then
+        tooltip:AddLine("Doing this objective now saves " .. HubTime(stop.onWaySaving) .. " of travel on this route.",
+            0.72, 0.80, 0.80, true)
+    end
+    if travel then
+        tooltip:AddLine("Saves " .. HubTime(travel.seconds) .. " of estimated travel vs. visiting " .. travel.title .. " first.",
             0.72, 0.80, 0.80, true)
     end
     local batch = stop.xpBatch
@@ -1405,36 +1987,137 @@ local function XPDetails(self)
     GameTooltip:Show()
 end
 
-function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, numberedDistances)
+local function Fare(copper)
+    if copper == 0 then return "free" end
+    if _G.GetCoinTextureString then return _G.GetCoinTextureString(copper) end
+    return copper .. " copper"
+end
+
+local function TravelDetail(plan)
+    if plan.kind == "discover" then
+        return (plan.possible and "Check flight master " or "Learn flight path at ") .. plan.station.name
+    elseif plan.kind == "flight" then
+        local from = plan.from.name:match("^[^,]+") or plan.from.name
+        local to = plan.to.name:match("^[^,]+") or plan.to.name
+        return "Fly from " .. from .. " to " .. to
+    end
+    return "Hearth to " .. plan.name .. " · saves " .. HubTime(plan.savings)
+end
+
+local function AddTravelDetails(plan)
+    local when = plan.index == 1 and "Before this stop" or "After stop #" .. (plan.index - 1)
+    if plan.kind == "discover" then
+        local action = plan.possible and "check with " or "visit the flight master at "
+        GameTooltip:AddLine(when .. ", " .. action .. plan.station.name .. " · " .. HubTime(plan.detour)
+            .. " extra travel and interaction time.", 1, 0.83, 0.40, true)
+        if plan.possible then
+            GameTooltip:AddLine("QuestieDB lists a flight master here. Speak to them to check your routes.", 0.72, 0.80, 0.80, true)
+        else
+            GameTooltip:AddLine("Your taxi map shows this flight path is undiscovered.", 0.72, 0.80, 0.80, true)
+        end
+        if plan.from then
+            GameTooltip:AddLine("Then board at " .. plan.from.name .. " and select " .. plan.to.name .. ".", 0.72, 0.80, 0.80, true)
+        end
+        if plan.futureIndex then
+            GameTooltip:AddLine("Stop #" .. plan.futureIndex .. " brings you back near this master.", 0.72, 0.80, 0.80, true)
+        end
+        return
+    end
+    if plan.kind ~= "flight" then
+        GameTooltip:AddLine(when .. ", hearth to " .. plan.name .. ".", 1, 0.83, 0.40, true)
+        when = "After hearthing"
+    end
+    if plan.from then
+        GameTooltip:AddLine(when .. ", visit the flight master at " .. plan.from.name .. " and select " .. plan.to.name
+            .. " (" .. Fare(plan.firstFare or plan.fare) .. ").", 1, 0.83, 0.40, true)
+        if plan.hops and plan.hops > 1 then
+            GameTooltip:AddLine("Transfer for " .. plan.finalTo.name .. " · " .. plan.hops .. " tickets, "
+                .. Fare(plan.fare) .. " total.", 0.72, 0.80, 0.80, true)
+        end
+        GameTooltip:AddLine(plan.estimated and "Flight time includes an estimate for an unmeasured route."
+            or "Flight time is based on your recorded trips.", 0.72, 0.80, 0.80, true)
+    end
+    GameTooltip:AddLine("Travel to stop #" .. plan.index .. " takes " .. HubTime(plan.via) .. " vs. " .. HubTime(plan.walk)
+        .. " on foot.", 0.72, 0.80, 0.80, true)
+end
+
+-- Grouped stops may contain several quests. A manually chosen member owns
+-- the focus title, row highlight, and party comparison together.
+local function FocusAtStop(stop)
+    if stop.profession then return nil, "Current stop · Gather", stop.label end
+    local id = stop.manualQuestID or stop.questID or stop.questIDs[1]
+    for _, pickup in ipairs(stop.pickups or {}) do
+        if pickup.questID == id then
+            return id, "Current stop · " .. PickupAction(pickup), pickup.title, false, pickup.difficulty
+        end
+    end
+    local title = stop.title or stop.label
+    local action = stop.fieldStep and (stop.fieldStep.collect and "Collect item" or "Use item") or (stop.kind == "turnIn" and "Turn in")
+    if stop.manualQuestID and id ~= (stop.questID or stop.questIDs[1]) then
+        local name = C_QuestLog.GetTitleForQuestID and C_QuestLog.GetTitleForQuestID(id)
+        if Readable(name) and type(name) == "string" then title = name
+        else
+            for index, memberID in ipairs(stop.questIDs) do
+                if memberID == id then title = stop.questNames[index] or title break end
+            end
+        end
+        local ready = C_QuestLog.IsComplete(id)
+        action = Readable(ready) and ready and "Turn in" or nil
+    end
+    local candidate = routePriorities and routePriorities[id]
+    return id, action and ("Current quest · " .. action) or "Current quest", title, true,
+        candidate and candidate.difficulty or (id == stop.questID and stop.difficulty)
+end
+
+function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, numberedDistances, travel)
     routePriorities, waypointDistances, routedDistances = priorities, distances, numberedDistances
+    travelPlan = enabled and travel
     if routeStops ~= stops then
         routeStops = stops
         RefreshInspector()
         QueueRefresh()
     end
-    local stop = stops[1]
+    local stop = enabled and stops[1] or nil
+    panel.focusKind:SetShown(stop ~= nil)
+    panel.focusWash:SetShown(stop ~= nil)
     panel.skip:SetEnabled(stop ~= nil)
     local profession = stop and addon.Gathering.Styles[stop.profession]
     panel.nextProfessionColor = profession
+    panel.focusDifficulty = nil
     if profession then
         panel.nextLabel:SetTextColor(profession[1], profession[2], profession[3])
     else
         TextColor(panel.nextLabel, "accent")
     end
     if stop then
-        local title = stop.label
+        local id, kind, title, accepted, difficulty = FocusAtStop(stop)
+        if difficulty then
+            panel.focusDifficulty = difficulty
+            QuestTitleColor(panel.nextLabel, difficulty, "accent")
+        end
+        if id ~= panel.focusID or accepted ~= panel.focusAccepted then UpdatePartySummary(nil) end
+        panel.focusID, panel.focusAccepted = id, accepted
+        panel.focusKind:SetText(kind)
         local possible = stop.possiblePickupCount
-        if stop.pickupCount > 0 and stop.pickupCount < #stop.questNames then
+        if accepted and stop.pickupCount > 0 and stop.pickupCount < #stop.questNames then
             local confirmed = stop.pickupCount - possible
             if confirmed > 0 then title = title .. " +" .. confirmed .. (confirmed == 1 and " pickup" or " pickups") end
             if possible > 0 then title = title .. " +" .. possible .. (possible == 1 and " possible pickup" or " possible pickups") end
-        elseif #stop.questNames > 1 then
-            title = title .. " +" .. (#stop.questNames - 1) .. " more"
+        elseif #stop.questIDs > 1 then
+            title = title .. " +" .. (#stop.questIDs - 1) .. " more"
         end
-        panel.nextLabel:SetText((profession and "Gather: " or "Next: ") .. title)
-        panel.routeDetail:SetText(QuestLoomRouter.StopReason(stop, options.partyQuestSort, options.completionist)
-            .. (distance and string.format("  ·  %.0f yd", distance) or ""))
+        panel.nextLabel:SetText(title)
+        if travelPlan and travelPlan.index == 1 then
+            panel.routeDetail:SetText(TravelDetail(travelPlan))
+        else
+            local reason = stop.fieldStep and id == stop.questID and stop.fieldStep.label
+                or QuestLoomRouter.StopReason(stop, options.partyQuestSort, options.completionist)
+            panel.routeDetail:SetText(reason
+                .. (distance and string.format("  ·  %.0f yd", distance) or ""))
+        end
     else
+        panel.focusID, panel.focusAccepted = nil, nil
+        UpdatePartySummary(nil)
         panel.nextLabel:SetText(enabled and (options.dungeonFocus and "No waypoints for this dungeon" or "No quest waypoints")
             or "Route paused")
         panel.routeDetail:SetText("")
@@ -1501,6 +2184,12 @@ local function CreateResizeGrip(corner, inset, flip)
     return grip
 end
 
+local function AddFocusPartyDetails()
+    for _, member in ipairs(panel.focusMembers or {}) do
+        GameTooltip:AddLine(member.name .. " · " .. member.detail, 1, 1, 1, true)
+    end
+end
+
 local function CreateListControls(parent, actions)
     local refresh = IconButton(parent, "Interface\\Buttons\\UI-RotationRight-Button-Up",
         "Recalculate route and restore skipped quests", actions.rebuild)
@@ -1510,11 +2199,36 @@ local function CreateListControls(parent, actions)
     panel.skip:SetPoint("TOPRIGHT", -9, -4)
     panel.skip:SetDisabledTexture("Interface\\Buttons\\UI-SpellbookIcon-NextPage-Disabled")
 
-    panel.nextLabel = NewText(parent, "GameFontNormal")
+    panel.focusWash = parent:CreateTexture(nil, "BACKGROUND")
+    panel.focusWash:SetPoint("TOPLEFT", 5, 0)
+    panel.focusWash:SetPoint("TOPRIGHT", -5, 0)
+    TextureColor(panel.focusWash, "accent", .09)
+    panel.focusWash:Hide()
+    panel.focusKind = NewText(parent, "GameFontNormalSmall")
+    panel.focusKind:SetPoint("TOPLEFT", 12, -3)
+    panel.focusKind:SetPoint("TOPRIGHT", -62, -3)
+    panel.focusKind:SetWordWrap(false)
+    ThemeText(panel.focusKind, "detail")
+    panel.focusKind:Hide()
+    panel.partyProgress = NewText(parent, "GameFontHighlightSmall")
+    ThemeText(panel.partyProgress, "text")
+    panel.partyProgress:Hide()
+    panel.partyDetails = CreateFrame("Frame", nil, parent)
+    panel.partyDetails:SetAllPoints(panel.partyProgress)
+    panel.partyDetails:EnableMouse(true)
+    panel.partyDetails:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:SetText(panel.nextLabel:GetText())
+        AddFocusPartyDetails()
+        GameTooltip:Show()
+    end)
+    panel.partyDetails:SetScript("OnLeave", HideTooltip)
+    panel.partyDetails:SetScript("OnHide", HideTooltip)
+    panel.partyDetails:Hide()
+    panel.nextLabel = NewText(parent, "GameFontNormalLarge")
     TextColor(panel.nextLabel, "accent")
     panel.nextLabel:SetPoint("TOPLEFT", 12, -4)
     panel.nextLabel:SetPoint("TOPRIGHT", -62, -4)
-    panel.nextLabel:SetHeight(27)
     panel.nextLabel:SetJustifyV("TOP")
     local nextStopDetails = CreateFrame("Frame", nil, parent)
     nextStopDetails:SetAllPoints(panel.nextLabel)
@@ -1531,11 +2245,13 @@ local function CreateListControls(parent, actions)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(stop.mapName)
         GameTooltip:AddLine(panel.routeDetail:GetText(), 1, 0.83, 0.40, true)
+        if travelPlan then AddTravelDetails(travelPlan) end
+        AddFocusPartyDetails()
         if stop.manualNext then
             GameTooltip:AddLine("Right-click to clear or inspect this next-stop override.", 0.72, 0.80, 0.80, true)
         end
         if options.completionist then
-            GameTooltip:AddLine("Completionist ranks ready turn-ins, started quests, then other active quests. Your sort still applies within each group.",
+            GameTooltip:AddLine("Completionist starts with ready turn-ins and started quests, then checks whether doing nearby accepted work first saves travel.",
                 0.72, 0.80, 0.80, true)
         end
         Tracker.AddStopEntries(GameTooltip, stop)
@@ -1896,12 +2612,23 @@ local function OpenTrackerOptions(owner, actions)
         local routing = menu:CreateButton("Route & map")
         routing:CreateTitle("Route planning")
         Toggle(routing, "Include dungeon quests", "includeDungeonQuests", actions.dungeonsChanged)
+        if actions.suggestBind then
+            local hearth = routing:CreateButton("Hearthstone")
+            Toggle(hearth, "Suggest when to hearth", "hearthstoneRouting", actions.hearthstoneChanged)
+            hearth:CreateButton("Suggest an inn to bind at", actions.suggestBind)
+        end
+        if actions.showFlights then
+            local flights = routing:CreateButton("Flight paths")
+            Toggle(flights, "Use flight paths", "flightRouting", actions.flightsChanged)
+            flights:CreateButton("Show learned flight paths", actions.showFlights)
+        end
         if actions.terrainChanged and addon.Terrain then
             Toggle(routing, "Use known ground paths", "terrainRouting", actions.terrainChanged)
             Toggle(routing, "Learn from my ground travel", "terrainLearn", actions.terrainChanged)
         end
         routing:CreateDivider()
         routing:CreateTitle("Map display")
+        Toggle(routing, "Keep quest area highlights", "keepQuestAreaHighlights")
         Toggle(routing, "Show quest pickup and turn-in pins", "minimapInterests", actions.minimapChanged)
 
         local function TrailLabel(limit)
@@ -1952,14 +2679,20 @@ local function OpenTrackerOptions(owner, actions)
         if share then
             local count = share.Count()
             local sharing = quests:CreateButton("Party sharing" .. (count > 0 and (" · " .. count .. " queued") or ""))
+            AddShareFilter(sharing:CreateButton("Share filter · " .. share.FilterLabel()), share)
+            Toggle(sharing, "Announce completions and reply with progress", "partyQuestChat", function()
+                addon.PartyQuestChat.SetEnabled(options.partyQuestChat)
+            end)
             Toggle(sharing, "Auto-queue newly accepted quests", "autoQueuePartyShares")
-            sharing:CreateButton("Queue active quests", share.QueueActive)
-            sharing:CreateButton("Open next to share", function() share.OpenNext() end)
+            sharing:CreateButton(options.partyShareFilter and "Share matching missing quests" or "Share all missing quests",
+                share.StartAll)
+            sharing:CreateButton("Resume sharing", function() share.OpenNext() end)
             sharing:CreateButton("Clear queue", share.Clear)
         end
         quests:CreateButton("Quest items in bags and bank", Tracker.ShowQuestItems)
         if addon.QuestItems then quests:CreateButton("Abandoned quest items", ShowAbandonedItems) end
-        quests:CreateButton("Review quest log", Tracker.ShowQuestReview)
+        quests:CreateButton("Abandon advisor", Tracker.ShowQuestReview)
+        quests:CreateButton("Gear planner", Tracker.ShowGear)
     end)
 end
 
@@ -2102,7 +2835,7 @@ local function CreatePanel(actions)
     ThemeText(abandoned.empty, "detail")
     abandoned:Hide()
     CreateListControls(panel.body, actions)
-    UpdateXPLayout()
+    UpdateHeaderLayout()
     panel.resizeGrips = { CreateResizeGrip("BOTTOMLEFT", 1, true), CreateResizeGrip("BOTTOMRIGHT", -1) }
     UpdateLock(lock)
     Tracker.SetCollapsed(options.trackerCollapsed)
@@ -2162,7 +2895,7 @@ function Tracker.Init(savedOptions, actions)
     local events = CreateFrame("Frame")
     for _, event in ipairs({ "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED",
         "QUEST_LOG_UPDATE", "QUEST_WATCH_LIST_CHANGED", "QUEST_WATCH_UPDATE",
-        "QUEST_DATA_LOAD_RESULT", "QUEST_TURNED_IN", "QUEST_REMOVED", "DISPLAY_SIZE_CHANGED",
+        "QUEST_DATA_LOAD_RESULT", "QUEST_TURNED_IN", "QUEST_REMOVED", "DISPLAY_SIZE_CHANGED", "PLAYER_LEVEL_UP",
         "GROUP_ROSTER_UPDATE", "UNIT_PORTRAIT_UPDATE", "UNIT_MODEL_CHANGED", "ZONE_CHANGED_NEW_AREA" }) do
         pcall(events.RegisterEvent, events, event)
     end
@@ -2188,6 +2921,9 @@ function Tracker.Init(savedOptions, actions)
             panel:SetWidth(math.min(options.trackerWidth or WIDTH, UpdateResizeBounds()))
             QueueRefresh()
         else
+            if (event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED") and Readable(name) and type(name) == "number" then
+                expandedReadyQuests[name] = nil
+            end
             QueueRefresh()
             if event == "QUEST_LOG_UPDATE" or event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED"
                 or event == "QUEST_DATA_LOAD_RESULT" then

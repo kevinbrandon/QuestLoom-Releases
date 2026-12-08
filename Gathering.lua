@@ -163,17 +163,17 @@ function Gathering.AddDetours(questRoute, nodes, start, visited, now, keepFirst)
     local route, placed = {}, {}
     local previous, remaining, added = start, 120, 0
     for index, target in ipairs(questRoute) do
-        if added < 3 and index <= 6 and not (index == 1 and preserveFirst)
+        if added < 3 and index <= 6 and not router.UrgentTurnIn(target) and not (index == 1 and preserveFirst)
             and not (keepFirst and target.pickupCount and target.pickupCount > 0)
             and previous.continentID and previous.continentID == target.continentID then
-            local direct = router.RouteDistance(previous, target)
+            local direct = router.JourneyDistance(previous, target)
             local best, bestExtra, bestDistance
             for _, node in ipairs(nodes) do
                 if node.continentID == previous.continentID and not placed[node.nodeKey]
                     and (visited[node.nodeKey] or 0) <= now then
                     local distance = router.Distance(previous, node)
-                    local extra = math.max(0, router.RouteDistance(previous, node)
-                        + router.RouteDistance(node, target) - direct)
+                    local extra = math.max(0, router.JourneyDistance(previous, node)
+                        + router.JourneyDistance(node, target) - direct)
                     if distance > Gathering.ArrivalDistance and extra <= math.min(55, remaining)
                         and (not bestExtra or extra < bestExtra or (extra == bestExtra and distance < bestDistance)) then
                         best, bestExtra, bestDistance = node, extra, distance

@@ -132,3 +132,33 @@ assert(#remote == 2 and remote[1].point.x == .5 and remote[2].point.x == .5)
 local localOffers = lib.GetPickups(start, include, function() end)
 assert(#localOffers == 2 and localOffers[1].point.mapID == 101)
 print("Verified eligible pickup sources in a remote zone without adding extra normal discovery markers")
+
+LibQuestieDB.Enum.npcFlags = { INNKEEPER = 128 }
+LibQuestieDB.Npc.GetAllIds = function() return { 1, 2, 4 } end
+LibQuestieDB.Npc.npcFlags = function(id) return id == 2 and 1 or 129 end
+local innCallbackCount = 0
+local function innsReady() innCallbackCount = innCallbackCount + 1 end
+local previous = #queue
+assert(not lib.GetBindInns({ [102] = true }, innsReady))
+assert(not lib.GetBindInns({ [102] = true }, innsReady) and #queue == previous + 1)
+queue[#queue]()
+local inns = lib.GetBindInns({ [102] = true }, innsReady)
+assert(innCallbackCount == 1 and #inns == 2)
+for _, inn in ipairs(inns) do
+    assert(inn.mapID == 102 and inn.npcID == 1 and inn.possible, "Only friendly flagged inns on requested maps")
+end
+print("Verified lazy QuestieDB inn index, faction and map filters")
+
+local previousGetIds = LibQuestieDB.Npc.GetAllIds
+local scans = 0
+LibQuestieDB.Npc.GetAllIds = function() scans = scans + 1 return previousGetIds() end
+LibQuestieDB.Enum.npcFlags.FLIGHT_MASTER = 8
+LibQuestieDB.Npc.npcFlags = function(id) return id == 2 and 128 or 8 end
+local serviceLib = locations()
+assert(not serviceLib.GetFlightMasters({ [102] = true }, function() end))
+assert(not serviceLib.GetBindInns({ [102] = true }, function() end))
+queue[#queue]()
+local masters = serviceLib.GetFlightMasters({ [102] = true })
+local taverns = serviceLib.GetBindInns({ [102] = true })
+assert(scans == 1 and #masters == 2 and masters[1].npcID == 1 and #taverns == 2 and taverns[1].npcID == 2)
+print("Verified flight masters and innkeepers share a faction-filtered and map-indexed NPC pass")

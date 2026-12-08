@@ -76,18 +76,78 @@ local function DungeonQuestWithoutDistance(quest, instanceName)
     end
 end
 
-local function NativeProgress(questID, names)
+local function SurfaceTooltip(data)
+    if not IsReadable(data) or type(data) ~= "table" then return false end
+    if _G.TooltipUtil and _G.TooltipUtil.SurfaceArgs and IsReadable(data.args) and type(data.args) == "table" then
+        return pcall(_G.TooltipUtil.SurfaceArgs, data)
+    end
+    return true
+end
+
+local function CountObjective(entry, have, need, completed)
+    entry.total = entry.total + 1
+    if have and need and need > 0 then
+        entry.fraction = have .. "/" .. need
+        if have >= need or completed == true then entry.done = entry.done + 1 end
+    elseif completed == true then entry.done = entry.done + 1
+    elseif completed == nil then entry.partial = true end
+end
+
+local function ObjectiveStatus(entry)
+    if entry.total > 0 and entry.done == entry.total then return "done", "Objectives done" end
+    if entry.total == 1 and entry.fraction then return "working", entry.fraction end
+    if entry.total > 1 and not entry.partial then return "working", entry.done .. "/" .. entry.total .. " objectives" end
+    return "working", "In progress"
+end
+
+function PartyProgress.PlayerStatus(id)
+    local ready = C_QuestLog.IsComplete(id)
+    if IsReadable(ready) and ready then return "Ready to turn in" end
+    local objectives = C_QuestLog.GetQuestObjectives(id)
+    local entry = { total = 0, done = 0 }
+    if IsReadable(objectives) and type(objectives) == "table" then
+        for _, objective in ipairs(objectives) do
+            local have, need, _, finished = QuestLoomRouter.ObjectiveProgress(objective)
+            CountObjective(entry, have, need, finished)
+        end
+    end
+    local _, summary = ObjectiveStatus(entry)
+    return summary
+end
+
+local function RecordProgressLine(entry, text, line)
+    local completed, status = line.completed, text:lower():gsub("[%.!]+$", "")
+    if not IsReadable(completed) or type(completed) ~= "boolean" then completed = nil end
+    local have, need = QuestLoomRouter.ObjectiveProgress({ text = text,
+        numFulfilled = line.numFulfilled, numRequired = line.numRequired })
+    local counted = have and need and need > 0
+    local detail = text
+    if counted and not text:find("%d+%s*/%s*%d+") then detail = text .. " · " .. have .. "/" .. need end
+    entry.lines[#entry.lines + 1] = completed and ("|cff85dc98" .. detail .. "|r") or detail
+    if status == "ready to turn in" or status == "quest complete" or status == "complete"
+        or status == "completed" or status == "quest completed" or text == _G.QUEST_COMPLETE
+        or (completed and not counted and (status == "on quest" or text == _G.QUEST_PROGRESS_TOOLTIP_QUEST_ON_QUEST)) then
+        entry.ready = true
+    elseif status == "in progress" then
+        entry.working = true
+    elseif status ~= "on quest" and text ~= _G.QUEST_PROGRESS_TOOLTIP_QUEST_ON_QUEST then
+        CountObjective(entry, have, need, completed)
+    end
+end
+
+local function NativeProgress(questID, names, includeDetails)
     local getter = C_TooltipInfo and C_TooltipInfo.GetQuestPartyProgress
     local types = Enum and Enum.TooltipDataLineType
     local progress = {}
     if not getter or not types then return progress end
     local ok, tooltip = pcall(getter, questID, true, true)
-    if not ok or not IsReadable(tooltip) or not tooltip then return progress end
+    if not ok or not SurfaceTooltip(tooltip) then return progress end
     local lines = tooltip.lines
     if not IsReadable(lines) or type(lines) ~= "table" then return progress end
 
     local member
     for _, line in ipairs(lines) do
+        if not SurfaceTooltip(line) then return {} end
         local kind = line.type
         local value = PlainTooltipText(line.leftText)
         if IsReadable(kind) then
@@ -95,28 +155,32 @@ local function NativeProgress(questID, names)
             local name = value and value:lower()
             local match = name and (names[name] or names[name:match("^[^%s-]+") or ""])
             if kind == types.QuestPlayer or (kind == types.None and match and names[name]) then
-                member = match
+                local guid = line.guid
+                if IsReadable(guid) and type(guid) == "string" and names.byGUID[guid] then
+                    member = names.byGUID[guid]
+                elseif IsReadable(guid) and type(guid) == "string" and match and names.unitGUID[match] then
+                    member = nil
+                else member = match end
             elseif member and (kind == types.QuestObjective or kind == types.None) then
-                local status = value and value:gsub("^%-%s*", ""):lower()
-                if status == "not on quest" then
+                local text = value and value:gsub("^%-%s*", "")
+                local status = text and text:lower()
+                if status == "not on quest" or (text and text == _G.QUEST_PROGRESS_TOOLTIP_QUEST_NOT_ON_QUEST) then
                     progress[member] = false
-                elseif value and status ~= "" then
-                    local objectives = progress[member] or {}
-                    progress[member] = objectives
-                    local complete = line.completed
-                    if IsReadable(complete) and complete then
-                        value = "|cff85dc98" .. value .. "|r"
-                    end
-                    objectives[#objectives + 1] = value
+                elseif status and status ~= "" and status ~= "progress unavailable" then
+                    if includeDetails then
+                        local entry = progress[member] or { lines = {}, total = 0, done = 0 }
+                        progress[member] = entry
+                        RecordProgressLine(entry, text, line)
+                    else progress[member] = true end
                 end
             end
-        end
+        else member = nil end
     end
     return progress
 end
 
 local function CurrentParty()
-    local members, nativeNames = {}, {}
+    local members, nativeNames = {}, { byGUID = {}, unitGUID = {} }
     local function AddName(name, key)
         local alias = PlainTooltipText(name)
         if not alias or alias == "" then return end
@@ -143,6 +207,10 @@ local function CurrentParty()
                     unit = unit, name = name, key = key, offline = IsReadable(connected) and connected == false,
                     classFile = IsReadable(classFile) and classFile or nil,
                 }
+                local guid = UnitGUID and UnitGUID(unit)
+                if IsReadable(guid) and type(guid) == "string" then
+                    nativeNames.byGUID[guid], nativeNames.unitGUID[unit] = unit, guid
+                end
                 AddName(name, unit)
                 AddName(key, unit)
                 AddName(first, unit)
@@ -160,6 +228,25 @@ function PartyProgress.Roster()
     return (CurrentParty())
 end
 
+-- Capture the roster once for a batch, but check native membership per quest.
+function PartyProgress.MissingQuestCheck()
+    local members, names = CurrentParty()
+    return function(id)
+        local native = NativeProgress(id, names, false)
+        for _, member in ipairs(members) do
+            if not member.offline then
+                local onQuest = native[member.unit]
+                if onQuest == false then return true end
+                if onQuest == nil and C_QuestLog.IsUnitOnQuest then
+                    local ok, result = pcall(C_QuestLog.IsUnitOnQuest, member.unit, id)
+                    if ok and IsReadable(result) and (result == false or result == 0) then return true end
+                end
+            end
+        end
+        return false
+    end
+end
+
 function PartyProgress.FindMember(members, key)
     if key then
         for _, member in ipairs(members or {}) do
@@ -170,46 +257,37 @@ end
 
 local function MemberProgress(questID, members, names, includeDetails)
     if #members == 0 then return nil, 0 end
-    local native = NativeProgress(questID, names)
+    local native = NativeProgress(questID, names, includeDetails)
     local sharedCount = 0
-    local lines, sharedMembers, unavailable, notOnQuest, offline
-    if includeDetails then lines, sharedMembers, unavailable, notOnQuest, offline = {}, {}, {}, {}, {} end
-    local function AddShared(member, status)
-        sharedCount = sharedCount + 1
-        if includeDetails then
-            sharedMembers[#sharedMembers + 1] = member
-            lines[#lines + 1] = "|cff9bdcd3" .. member.name .. "|r  " .. status
-        end
-    end
+    local lines, shared, statuses
+    if includeDetails then lines, shared, statuses = {}, {}, {} end
     for _, member in ipairs(members) do
-        local objectives = native[member.unit]
-        if member.offline then
-            if includeDetails then offline[#offline + 1] = member.name end
-        elseif objectives then
-            AddShared(member, includeDetails and table.concat(objectives, "  ·  "))
-        else
-            local ok, onQuest
-            if C_QuestLog.IsUnitOnQuest then
-                ok, onQuest = pcall(C_QuestLog.IsUnitOnQuest, member.unit, questID)
-            end
-            if ok and IsReadable(onQuest) and onQuest then
-                AddShared(member, "On quest (progress unavailable)")
-            elseif includeDetails then
-                local list = objectives == false and notOnQuest or unavailable
-                list[#list + 1] = member.name
-            end
+        local entry = native[member.unit]
+        local onQuest = not member.offline and entry
+        if not member.offline and entry == nil and C_QuestLog.IsUnitOnQuest then
+            local ok, result = pcall(C_QuestLog.IsUnitOnQuest, member.unit, questID)
+            onQuest = ok and IsReadable(result) and (result == true or result == 1)
+        end
+        if onQuest then sharedCount = sharedCount + 1 end
+        if includeDetails then
+            local state, summary
+            if member.offline then state, summary = "offline", "Offline"
+            elseif entry == false then state, summary = "absent", "Not on quest"
+            elseif not onQuest then state, summary = "unknown", "Progress unavailable"
+            elseif entry and entry.ready then state, summary = "ready", "Ready to turn in"
+            elseif entry and (entry.total > 0 or entry.working) then state, summary = ObjectiveStatus(entry)
+            else state, summary = "shared", "On quest" end
+            local status = { name = member.name, key = member.key, unit = member.unit, classFile = member.classFile,
+                state = state, summary = summary }
+            statuses[#statuses + 1] = status
+            if onQuest then shared[#shared + 1] = status end
+            local detail = onQuest and entry and #entry.lines > 0 and table.concat(entry.lines, "  ·  ") or summary
+            if state == "shared" then detail = "On quest (progress unavailable)" end
+            status.detail = detail
+            lines[#lines + 1] = "|cff9bdcd3" .. member.name .. "|r  " .. detail
         end
     end
-    if not includeDetails or sharedCount == 0 then return nil, sharedCount end
-    local function AddStatus(namesWithStatus, status)
-        if #namesWithStatus > 0 then
-            lines[#lines + 1] = "|cffaaaaaa" .. table.concat(namesWithStatus, ", ") .. "  " .. status .. "|r"
-        end
-    end
-    AddStatus(notOnQuest, "Not on quest")
-    AddStatus(unavailable, "Progress unavailable")
-    AddStatus(offline, "Offline")
-    return lines, sharedCount, sharedMembers
+    return lines, sharedCount, shared and #shared > 0 and shared or nil, statuses
 end
 
 function PartyProgress.SharedCounts(stops)
@@ -223,7 +301,7 @@ function PartyProgress.SharedCounts(stops)
 end
 
 function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onlyQuests, waypointDistances,
-    nearbyRange, dungeonFocus, sharedWith, requireAll, completionist)
+    nearbyRange, dungeonFocus, sharedWith, requireAll, completionist, currentQuestID)
     local members, names = CurrentParty()
     local selected = {}
     if sharedWith then
@@ -281,16 +359,25 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
     local inInstance, instanceType = IsInInstance()
     local useDungeonContext = nearbyOnly and inInstance and instanceType == "party"
     local instanceName = useDungeonContext and PlainTooltipText(GetInstanceInfo())
-    local quests = {}
+    local quests, currentParty = {}, nil
+    local difficultyContext
     for _, quest in ipairs(candidates) do
         local inScope = not dungeonFocus or routePositions[quest.id]
             or addon.QuestieLocations.MatchesDungeon(dungeonFocus, quest.id, quest.header)
         if inScope and ((onlyQuests and onlyQuests[quest.id])
             or (not onlyQuests and (dungeonFocus or nearbyOnly or watched[quest.id] or #members > 0))) then
             local priority = priorities[quest.id]
+            if priority and priority.difficultyTier then
+                quest.difficulty, quest.level, quest.difficultyTier = priority.difficulty, priority.level, priority.difficultyTier
+            else
+                difficultyContext = difficultyContext or QuestLoomRouter.DifficultyContext()
+                quest.difficulty, quest.level = QuestLoomRouter.QuestDifficulty(quest.id, quest.level, difficultyContext)
+            end
             if sort == "xp" then
                 quest.estimate = priority and priority.estimate
                     or { xp = QuestLoomRouter.RewardXP(quest.id) }
+            elseif sort == "gold" then
+                quest.estimate = priority and priority.estimate or QuestLoomRouter.EstimateGold(quest.id)
             end
             if nearbyOnly or sort == "distance" then
                 quest.distanceSq = (sort == "distance" and priority and priority.distanceSq)
@@ -302,7 +389,9 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
             end
             if not nearbyOnly or quest.dungeonContext
                 or (quest.distanceSq and quest.distanceSq <= rangeSq) then
-                quest.partyLines, quest.sharedCount, quest.sharedMembers = MemberProgress(quest.id, members, names, true)
+                local statuses
+                quest.partyLines, quest.sharedCount, quest.sharedMembers, statuses = MemberProgress(quest.id, members, names, true)
+                if quest.id == currentQuestID then currentParty = statuses end
                 if Matches(quest.sharedMembers)
                     and (onlyQuests or dungeonFocus or nearbyOnly or watched[quest.id] or quest.sharedCount > 0) then
                     quests[#quests + 1] = quest
@@ -317,16 +406,24 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
             local aStop, bStop = routePositions[a.id] or math.huge, routePositions[b.id] or math.huge
             if aStop ~= bStop then return aStop < bStop end
         end
-        if useDungeonContext and sort ~= "xp" then
+        if useDungeonContext and sort ~= "xp" and sort ~= "gold" then
             local aUnknown = a.distanceSq == nil and routePositions[a.id] == nil
             local bUnknown = b.distanceSq == nil and routePositions[b.id] == nil
             if aUnknown ~= bUnknown then return bUnknown end
         end
-        if sort == "route" or sort == "xp" then
+        if sort == "route" or sort == "xp" or sort == "gold" then
             local aStop, bStop = routePositions[a.id] or math.huge, routePositions[b.id] or math.huge
             if aStop ~= bStop then return aStop < bStop end
         end
+        local normal = QuestLoomRouter.DifficultyTiers.normal
+        local aTier, bTier = a.difficultyTier or normal, b.difficultyTier or normal
+        if aTier ~= bTier then return aTier < bTier end
         return QuestLoomRouter.QuestLess(a, b, sort)
     end)
-    return quests, selected
+    if currentQuestID and not currentParty and #members > 0 then
+        -- The pinned quest stays visible when a list filter excludes its row.
+        local _, _, _, statuses = MemberProgress(currentQuestID, members, names, true)
+        currentParty = statuses
+    end
+    return quests, selected, currentParty
 end

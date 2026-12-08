@@ -1,62 +1,151 @@
 local party, raid, combat = false, false, false
-local shareable = { [101] = true, [102] = true, [103] = true }
-local restricted = {}
-local notices, selected, opened = {}, {}, {}
-local function NoSend() error("The addon must leave Blizzard's Share click to the player") end
+local shareable = { [101]=true, [102]=true, [103]=true }
+local missing = { [101]=true, [102]=true }
+local opened, notices, deferred = {}, {}, {}
+local onNativeClick
+local function NoSend() error("Only Blizzard's Share button may send the invitation") end
 rawset(_G, "QuestLogPushQuest", NoSend)
 rawset(_G, "SendChatMessage", NoSend)
-rawset(_G, "C_ChatInfo", { SendAddonMessage = NoSend })
+_G.C_ChatInfo = { SendAddonMessage=NoSend }
+hooksecurefunc = function(name, callback) assert(name == "QuestLogPushQuest"); onNativeClick = callback end
 IsInGroup = function() return party end
 IsInRaid = function() return raid end
 InCombatLockdown = function() return combat end
-issecretvalue = function(value) return value == restricted end
-print = function(message) notices[#notices + 1] = message end
+print = function(s) notices[#notices+1] = s end
+C_Timer = { After=function(_, cb) deferred[#deferred+1] = cb end }
 C_QuestLog = {
-    IsPushableQuest = function(id)
-        if id == 888 then return restricted end
-        if id == 889 then error("Unavailable") end
-        return shareable[id]
-    end,
-    SetSelectedQuest = function(id) selected[#selected + 1] = id end,
-    GetQuestUiMapID = function() return 1420 end,
-    GetTitleForQuestID = function(id) return "Example " .. id end,
+    IsPushableQuest=function(id) return shareable[id] end,
+    GetTitleForQuestID=function(id) return "Example " .. id end,
+    GetInfo=function(index) return {questID=({102,101,103})[index]} end,
 }
-C_Map = { OpenWorldMap = function(id) opened[#opened + 1] = id end }
-local inventory = { [101] = { index = 2 }, [102] = { index = 1 }, [103] = {}, [104] = { index = 3 } }
-local QL = { QuestItems = { GetActiveQuests = function() return inventory end } }
-assert(loadfile("PartyShare.lua"))("QuestLoom", QL)
-local share = QL.PartyShare
-
-share.OnEvent("QUEST_ACCEPTED", 101, true)
-assert(share.Count() == 0 and share.QueueActive() == 0, "No queue while solo")
-party, raid = true, true
-share.OnEvent("QUEST_ACCEPTED", 101, true)
-assert(share.Count() == 0, "Auto-queue is limited to parties")
-raid = false
-share.OnEvent("QUEST_ACCEPTED", 101, nil)
-assert(share.Count() == 0, "Auto-queue is opt-in")
-for _, id in ipairs({101, 101, 104, 888, 889, restricted}) do share.OnEvent("QUEST_ACCEPTED", id, true) end
-assert(share.Count() == 1 and #selected == 0 and #opened == 0)
-
-combat = true
-assert(not share.OpenNext() and share.Count() == 1 and #opened == 0)
-combat = false
-assert(share.OpenNext() == 101 and selected[1] == 101 and opened[1] == 1420 and share.Count() == 0)
-assert(notices[#notices]:find("Click Share in Blizzard's quest log", 1, true))
-
-assert(share.QueueActive() == 3 and share.QueueActive() == 0)
-assert(share.OpenNext() == 102, "Offers are queued in quest log order, including known collapsed rows")
-share.OnEvent("QUEST_TURNED_IN", 101)
-assert(share.Count() == 1)
-InputUtil = { IsGamepadUIEnabled = function() return true end }
-assert(share.OpenNext() == 103 and #selected == 2 and #opened == 2)
-assert(notices[#notices]:find("select Example 103", 1, true), "Gamepad handoff must leave Blizzard UI untouched")
-
-share.OnEvent("QUEST_ACCEPTED", 101, true)
-shareable[101] = false
-assert(not share.OpenNext() and share.Count() == 0, "Recheck eligibility before opening")
-share.OnEvent("QUEST_ACCEPTED", 102, true)
-party = false
+QuestLogPopupDetailFrame = {
+    IsShown=function(self) return self.visible end,
+    ShowQuest=function(self,id) self.visible=true; self.questID=id; opened[#opened+1]=id end,
+    Hide=function(self) self.visible=false end,
+}
+C_Map = { OpenWorldMap=NoSend }
+local inventory = { [101]={index=2}, [102]={index=1}, [103]={}, [104]={index=3} }
+local addon = { QuestItems={GetActiveQuests=function() return inventory end},
+    PartyProgress={MissingQuestCheck=function() return function(id) return missing[id] end end} }
+assert(loadfile("PartyShare.lua"))("QuestLoom",addon)
+local share=addon.PartyShare
+assert(not share.StartAll() and share.Count()==0)
+party, raid=true,true
+share.OnEvent("QUEST_ACCEPTED",101,true)
+assert(share.Count()==0)
+raid=false
+share.OnEvent("QUEST_ACCEPTED",101,false)
+assert(share.Count()==0)
+assert(share.StartAll()==102 and share.Count()==2 and opened[1]==102)
+QuestLogPopupDetailFrame.visible=false
+assert(share.OpenNext()==102 and share.Count()==2, "Closing details must keep the pending invitation")
+onNativeClick(3)
+assert(share.Count()==2, "An unrelated native share must not consume the queue")
+onNativeClick(1)
+assert(share.Count()==1 and #deferred==1)
+table.remove(deferred,1)()
+assert(opened[#opened]==101)
+onNativeClick(2)
+assert(share.Count()==0)
+share.OnEvent("QUEST_ACCEPTED",103,true)
+assert(share.Count()==0, "Everyone has this quest")
+share.OnEvent("QUEST_ACCEPTED",101,true)
+share.OnEvent("QUEST_ACCEPTED",101,true)
+assert(share.Count()==1)
+combat=true
+assert(not share.OpenNext() and share.Count()==1)
+combat=false
+missing[101]=false
+assert(not share.OpenNext() and share.Count()==0, "A member picked this up since queuing")
+share.QueueActive()
+InputUtil={IsGamepadUIEnabled=function() return true end}
+local before=#opened
+assert(share.OpenNext()==102 and #opened==before and share.Count()==1)
+share.OnEvent("QUEST_REMOVED",102)
+assert(share.Count()==0)
+missing[101]=true
+share.QueueActive()
+party=false
 share.OnEvent("GROUP_ROSTER_UPDATE")
-assert(share.Count() == 0)
-io.write("Verified opt-in party share queue, native eligibility and handoff, deduplication, and no addon-triggered sharing\n")
+assert(share.Count()==0)
+io.write("Verified missing-only batch, genuine native Share clicks, interruption and gamepad handoff\n")
+
+-- Exercise both matchers with real location code and native log/map data, including a collapsed header.
+party, InputUtil = true, nil
+assert(loadfile("QuestieLocations.lua"))("QuestLoom", addon)
+local opts = {}
+share.Init(opts)
+assert(share.FilterLabel() == "All quests")
+Enum = { UIMapType={Zone=3, Dungeon=4, Micro=5, Orphan=6} }
+local maps = {
+    [21]={name="West Vale", mapID=21, mapType=3}, [22]={name="East Vale", mapID=22, mapType=3},
+    [23]={name="Small camp", mapType=5, parentMapID=21},
+    [24]={name="Upper halls", mapType=4, parentMapID=22},
+}
+local indexBuilds = 0
+C_Map.GetBestMapForUnit = function() return 23 end
+C_Map.GetMapInfo = function(id) return maps[id] end
+C_Map.GetMapChildrenInfo = function(_,kind,all)
+    assert(kind==3 and all)
+    indexBuilds = indexBuilds + 1
+    return {maps[21], maps[22]}
+end
+inventory[101].header, inventory[102].header = "West Vale", "East Vale"
+inventory[103].header, missing[103] = "Deadmines", true
+inventory[105], shareable[105], missing[105] = {index=5, header="Camping"}, true, true
+inventory[106], shareable[106], missing[106] = {index=6, header="Camping"}, true, true
+C_QuestLog.GetNextWaypoint = function(id)
+    if id == 105 then return {uiMapID=23} elseif id == 106 then return 24 end
+end
+local regions = share.Regions()
+assert(#regions==2 and regions[1].id==22 and regions[2].id==21 and indexBuilds==1)
+share.SetFilter(21)
+assert(opts.partyShareFilter==21 and share.FilterLabel()=="West Vale")
+assert(share.StartAll()==101 and share.Count()==2, "Exclude a different zone, a dungeon and an unknown region")
+onNativeClick(2)
+assert(#deferred==1)
+share.SetFilter("deadmines")
+assert(share.Count()==0 and opts.partyShareFilter=="deadmines")
+local openings = #opened
+table.remove(deferred,1)()
+assert(#opened==openings, "A scheduled offer from an old filter must not open")
+assert(share.StartAll()==103 and share.Count()==1, "Collapsed dungeon quest matches its alias without QuestieDB")
+share.SetFilter(22)
+assert(not QuestLogPopupDetailFrame:IsShown() and share.Count()==0)
+assert(share.StartAll()==102 and share.Count()==1)
+share.Clear()
+share.OnEvent("QUEST_ACCEPTED", 102, true)
+assert(share.Count()==0)
+share.OnEvent("QUEST_ACCEPTED", 101, true)
+share.OnEvent("QUEST_LOG_UPDATE", nil, true)
+assert(share.Count()==1 and share.OpenNext()==102, "Only auto-queue the new pickup with the matching log header")
+share.Clear()
+local getInfo = C_QuestLog.GetInfo
+C_QuestLog.GetHeaderIndexForQuest = function(id) if id==102 then return 20 end end
+C_QuestLog.GetInfo = function(index) if index==20 then return {title="East Vale", isHeader=true} end return getInfo(index) end
+share.OnEvent("QUEST_ACCEPTED", 102, true)
+assert(share.Count()==1 and share.OpenNext()==102, "Use the native heading immediately when available")
+share.SetFilter(nil)
+assert(share.Count()==1 and share.StartAll()==102 and share.Count()==5, "All quests restores unclassified pickups")
+share.Clear()
+-- Cold login with a selected scope and no inventory cache uses PartyProgress' log fallback.
+opts.partyShareFilter = "deadmines"
+share.Init(opts)
+addon.QuestItems = nil
+addon.PartyProgress.ActiveQuests = function() return {{id=103,header="The Deadmines"}} end
+assert(share.FilterLabel()=="The Deadmines" and share.StartAll()==103)
+share.Clear()
+opts.partyShareFilter = "bad dungeon key"
+share.Init(opts)
+assert(not opts.partyShareFilter and indexBuilds==1)
+-- Database categories work from outside a region or dungeon, including quests with a remote destination.
+LibQuestieDB = {
+    RequireContract=function(n) return n==4 end, flavor={name="Forever"},
+    Support={Get=function() return {private={areaIdToUiMapId="return { [701]=21 }"}} end},
+    Quest={zoneOrSort=function(id) return id==103 and 1581 or 701 end},
+}
+local locations = addon.QuestieLocations
+assert(locations.QuestRegionMap(102, "East Vale")==21)
+assert(not locations.QuestRegionMap(103, "West Vale"))
+assert(locations.MatchesDungeon("deadmines",103,"West Vale"))
+io.write("Verified region and dungeon share filters, saved scopes, native fallback, delayed headers and batch switches\n")

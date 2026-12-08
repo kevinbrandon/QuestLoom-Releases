@@ -1,0 +1,122 @@
+local Q = {}
+assert(loadfile("Router.lua"))("QuestLoom", Q)
+assert(loadfile("TravelPlanner.lua"))("QuestLoom", Q)
+local router = Q.Router
+
+local function point(id, yards)
+    return { id = id, label = tostring(id), mapID = 1, continentID = 1,
+        x = yards / 10000, y = .5, worldX = yards, worldY = 0, turnInCount = 0 }
+end
+
+local start = point(0, 0)
+local function directed(from, to)
+    return 10 + (from.id * 47 + to.id * 31 + from.id * to.id * 13) % 113
+end
+
+local stops = {}
+for i = 1, 6 do stops[i] = point(i, i * 100) end
+stops[3].turnInCount = 1
+stops[4].spawnPlan = { seconds = 12, exit = point(7, 450) }
+router.SetTravelContext({ TravelSeconds = function(_, from, to) return directed(from, to) end })
+
+-- Independent exhaustive reference in seconds. A single ready hand-in has
+-- weight .18, with its arrival delay capped at 1,500 walking yards.
+local function score(order)
+    local previous, elapsed, delay = start, 0, 0
+    for _, stop in ipairs(order) do
+        elapsed = elapsed + directed(previous, stop) + (stop.spawnPlan and stop.spawnPlan.seconds or 0)
+        if stop.turnInCount == 1 then delay = .18 * math.min(elapsed, 1500 * 1.25 / 7) end
+        previous = stop.spawnPlan and stop.spawnPlan.exit or stop
+    end
+    return elapsed + delay
+end
+local best = math.huge
+local function permute(index)
+    if index > #stops then
+        best = math.min(best, score(stops))
+        return
+    end
+    for i = index, #stops do
+        stops[i], stops[index] = stops[index], stops[i]
+        permute(index + 1)
+        stops[i], stops[index] = stops[index], stops[i]
+    end
+end
+permute(1)
+assert(math.abs(score(router.Optimize(stops, start)) - best) < .000001,
+    "Small routes match exhaustive search with directed legs and an objective whose exit differs from its entry")
+
+-- Expensive ground/taxi quotes have a deterministic evaluation budget.
+local calls = 0
+router.SetTravelContext({ TravelSeconds = function(_, from, to)
+    calls = calls + 1
+    return directed(from, to)
+end })
+local medium = {}
+for i = 1, 32 do medium[i] = point(i, i * 100) end
+assert(#router.Optimize(medium, start) == #medium)
+assert(calls >= #medium and calls <= #medium * #medium,
+    "A source/destination leg is priced at most once during route refinement")
+
+local destination, midway = point(1, 6000), point(2, 3000)
+local board, land = point(10, 0), point(11, 6000)
+board.known, land.known = true, true
+midway.questID, midway.questIDs, midway.questNames = 23, {23}, {"Roadside quest"}
+midway.pickupCount, midway.possiblePickupCount = 1, 1
+local snapshot = { nodes = { [10] = board, [11] = land },
+    edges = { [10] = { [11] = { seconds = 60, fare = 5, measured = true } } } }
+local function withRoadsidePickup(copper)
+    router.SetTravelContext(Q.TravelPlanner.BuildContext(snapshot, copper))
+    local route = { destination }
+    router.AddRoutePickups(route, { midway }, start, 1, function() return false end)
+    return route
+end
+assert(#withRoadsidePickup(5) == 1, "An NPC under an affordable express flight is a costly ground detour")
+assert(withRoadsidePickup(4)[1].questID == midway.questID, "The same roadside offer is on the way when walking")
+print("Verified exact small-route priorities, quadratic quote budget and express-flight pickup detours")
+
+local player = { level = 15, greenRange = 5 }
+C_QuestLog = { HaveQuestData = function() return false end, GetQuestLogRewardXP = function() return 600 end }
+C_PlayerInfo = { GetContentDifficultyQuestForPlayer = function() return 2 end }
+for level, color in pairs({ [9]="grey", [10]="green", [12]="green", [13]="yellow",
+    [17]="yellow", [18]="orange", [19]="orange", [20]="red" }) do
+    assert(router.QuestDifficulty(77, level, player) == color)
+end
+C_QuestLog.HaveQuestData = function() return true end
+assert(router.QuestDifficulty(77, 20, player) == "yellow", "Cached native band overrides the level estimate")
+C_PlayerInfo.GetContentDifficultyQuestForPlayer = function() error("data unavailable") end
+Q.QuestieLocations = { QuestLevel = function() return 18 end }
+assert(router.QuestDifficulty(77, nil, player) == "orange", "Use the optional database's suggested level")
+C_QuestLog.GetQuestDifficultyLevel = function() return 12 end
+assert(router.QuestDifficulty(77, nil, player) == "green", "The client's suggested level takes precedence over the database")
+C_QuestLog.GetQuestDifficultyLevel = nil
+Q.QuestieLocations = nil
+assert(router.QuestDifficulty(77, nil, player) == nil)
+assert(router.QuestDifficulty(77, -1, player) == "yellow")
+local tier = router.DifficultyTiers
+local delivery = { questID = 77, level = 10, difficulty = "green", kind = "turnIn" }
+assert(router.DifficultyTier(delivery, player) == tier.lastGreen)
+delivery.level = 11
+assert(router.DifficultyTier(delivery, player) == tier.nearGrey)
+delivery.level = 12
+assert(router.DifficultyTier(delivery, player) == tier.normal)
+delivery.level, player.atCap = 10, true
+assert(router.DifficultyTier(delivery, player) == tier.normal)
+player.atCap = false
+C_QuestLog.GetQuestLogRewardXP = function() return 0 end
+assert(router.DifficultyTier(delivery, player) == tier.normal, "Confirmed zero XP carries no deadline")
+delivery.difficulty = "red"
+assert(router.DifficultyTier(delivery, player) == tier.normal, "An already finished quest has no difficult work left")
+delivery.kind = "objective"
+assert(router.DifficultyTier(delivery, player) == tier.red)
+router.SetTravelContext(nil)
+local deadline = point(78, 650)
+deadline.kind, deadline.turnInCount, deadline.difficultyTier = "turnIn", 1, tier.lastGreen
+local offer = point(79, 30)
+offer.questID, offer.questIDs, offer.questNames = 79, {79}, {"Nearby quest"}
+offer.pickupCount, offer.possiblePickupCount = 1, 0
+local itinerary = {deadline, destination}
+router.AddXPPickup(itinerary, {offer}, start, 1)
+router.AddRoutePickups(itinerary, {offer}, start, 1, function() return false end)
+assert(itinerary[1] == deadline, "A nearby quest offer cannot take the urgent turn-in's place")
+print("Verified native and fallback colors, scaling levels, inclusive green cutoff, zero rewards and capped characters")
