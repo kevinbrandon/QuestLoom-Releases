@@ -148,4 +148,10 @@ local locations = addon.QuestieLocations
 assert(locations.QuestRegionMap(102, "East Vale")==21)
 assert(not locations.QuestRegionMap(103, "West Vale"))
 assert(locations.MatchesDungeon("deadmines",103,"West Vale"))
+assert(locations.QuestListLocation(103, "Deadmines", 22) == 22,
+    "Group a dungeon quest with an outdoor stop by its waypoint")
+assert(locations.QuestListLocation(105, "East Vale") == 21,
+    "A native waypoint on a subzone map beats the quest log heading")
+assert(locations.QuestListLocation(106, "East Vale") == "instance:Upper halls",
+    "A native dungeon waypoint beats the quest's assigned outdoor area")
 io.write("Verified region and dungeon share filters, saved scopes, native fallback, delayed headers and batch switches\n")

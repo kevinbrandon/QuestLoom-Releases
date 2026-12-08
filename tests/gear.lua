@@ -107,3 +107,14 @@ C_QuestLog.IsComplete=function() return true end
 addon.QuestieLocations.VisitQuestGear(20,true,10,visit)
 assert(found[201] and not found[202])
 print("Verified lazy QuestieDB reward and objective-drop indexes and turn-in handling")
+
+do
+    C_Item.IsItemDataCachedByID = function(id) return records[id] ~= nil end
+    C_Item.GetItemCount = function(id, bank) assert(bank); return id == 10 and 1 or 0 end
+    local pending = {}
+    local upgrade = gear.RewardUpgradeCheck(10, function(id) pending[id] = true end)
+    assert(upgrade(11) == "Boots" and upgrade(12) == "Staff")
+    assert(not upgrade(1) and not upgrade(10) and not upgrade(14) and not upgrade(15))
+    assert(not upgrade(9999) and pending[9999])
+    print("Verified pickup gear exception uses wearable, unowned upgrades and handles uncached item data")
+end

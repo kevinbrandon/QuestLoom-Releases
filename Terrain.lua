@@ -17,6 +17,7 @@ local saved, options, project
 local graphs, cache, snaps = {}, {}, {}
 local bridgePoints
 local previous, anchor, walked, lastTime, lastMoving
+local Push, Pop
 
 local function Position(p)
     if issecretvalue and (issecretvalue(p) or (p and (issecretvalue(p.mapID) or issecretvalue(p.continentID)
@@ -64,13 +65,19 @@ function Terrain.ResetSample()
     previous, anchor, walked, lastTime, lastMoving = nil, nil, nil, nil, nil
 end
 
-function Terrain.Init(data, settings, mapPosition)
+function Terrain.Init(data, settings, mapPosition, onMapped)
     saved, options, project = data, settings, mapPosition
     if type(saved.zones) ~= "table" then saved.zones = {} end
     saved.serial = tonumber(saved.serial) or 0
     graphs, bridgePoints = {}, nil
     Terrain.BeginPass()
     Terrain.ResetSample()
+    if addon.GroundPaths then
+        addon.GroundPaths.Init(project, function()
+            Terrain.BeginPass()
+            if onMapped then onMapped() end
+        end, Push, Pop)
+    end
 end
 
 local function Flag(func, ...)
@@ -194,7 +201,7 @@ local function Attach(graph, pos)
     return nearest
 end
 
-local function Push(heap, item)
+Push = function(heap, item)
     local i = #heap + 1
     while i > 1 do
         local parent = math.floor(i / 2)
@@ -204,7 +211,7 @@ local function Push(heap, item)
     heap[i] = item
 end
 
-local function Pop(heap)
+Pop = function(heap)
     local first, last = heap[1], table.remove(heap)
     if #heap == 0 then return first end
     local i = 1
@@ -318,15 +325,18 @@ local function MappedBridge(a, b)
     return best
 end
 
-function Terrain.Plan(a, b)
+function Terrain.Plan(a, b, requestMap)
     if not options or options.terrainRouting == false or not Position(a) or not Position(b)
-        or a.mapID ~= b.mapID or a.continentID ~= b.continentID then return end
+        or a.continentID ~= b.continentID then return end
     local row = cache[a]
-    if row and row[b] ~= nil then return row[b] or nil end
+    if not requestMap and row and row[b] ~= nil then return row[b] or nil end
     local crossing = CrossesRiver(a, b)
-    local plan = Learned(a, b, Yards(a, b), crossing)
-    local mapped = crossing and MappedBridge(a, b)
-    if mapped and (not plan or mapped.seconds < plan.seconds) then plan = mapped end
+    local plan = not crossing and addon.GroundPaths and addon.GroundPaths.Plan(a, b, requestMap)
+    if not plan and a.mapID == b.mapID then
+        plan = Learned(a, b, Yards(a, b), crossing)
+        local mapped = crossing and MappedBridge(a, b)
+        if mapped and (not plan or mapped.seconds < plan.seconds) then plan = mapped end
+    end
     if not row then row = {} cache[a] = row end
     row[b] = plan or false
     return plan

@@ -264,6 +264,7 @@ do
     end
     local start = stop(0, 1, 0)
     local delivery, work, tail = stop(500, 2, 1, true), stop(-100, 1, 2), stop(-900, 3, 3)
+    work.completionWork = 115
     local calls = {}
     router.SetTerrain({ Plan = function(a, b)
         calls[a] = calls[a] or {}
@@ -278,6 +279,10 @@ do
     itinerary = router.OrderForCompletion({ delivery, work, tail }, start, "log")
     assert(#itinerary == 3 and itinerary[1] == work and itinerary[2] == delivery and itinerary[3] == tail
         and work.completionTravel.seconds > 150, "Price a known future hand-in without adding a waypoint")
+    work.completionWork, calls = 90 * 60, {}
+    itinerary = router.OrderForCompletion({ delivery, work, tail }, start, "log")
+    assert(itinerary[1] == delivery and not work.completionTravel,
+        "Travel savings do not justify a long delay in collecting a ready reward")
     router.SetTerrain(nil)
     print("Verified Completionist onward legs, future hand-in positioning and memoized directional travel")
 end

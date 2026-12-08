@@ -201,14 +201,18 @@ local function EstimateTime(estimate, id, start, target, turnIn, complete, group
     local fare = approachFare or 0
     if not complete then
         if groupQuest then return end
-        local work = QuestLoomRouter.ObjectiveWork(id, plan and plan.covered)
+        local work = target.completionWork
+        if not work then
+            local remaining = QuestLoomRouter.ObjectiveWork(id, plan and plan.covered)
+            if remaining then work = 15 + remaining + (plan and plan.seconds or 0) end
+        end
         local nextLeg, departure, departureFare = JourneySeconds(plan and plan.exit or target, turnIn)
         if not work or not nextLeg then return end
         fare = fare + (departureFare or 0)
         estimate.terrain = approach and departure and "Terrain-aware travel"
             or (approach or departure) and "Partly terrain-aware travel"
         if approach == "Flight path" or departure == "Flight path" then estimate.terrain = "Includes flight travel" end
-        estimate.workSeconds = 15 + work + (plan and plan.seconds or 0)
+        estimate.workSeconds = work
         seconds = seconds + estimate.workSeconds + nextLeg
         if plan and not estimate.gold then
             estimate.killXP = plan.killXP
@@ -467,6 +471,7 @@ end
 local NEARBY_TURN_IN_YARDS = 30
 
 function QuestLoomRouter.StopReason(stop, sort, completionist)
+    if stop.approachHint then return stop.approachHint end
     if stop.manualNext then return "Chosen as next stop" end
     if QuestLoomRouter.UrgentTurnIn(stop) then return "Turn in before this quest goes grey" end
     if stop.fieldStep then return stop.fieldStep.collect and "Required quest item" or "Use the quest item" end
@@ -866,6 +871,7 @@ function QuestLoomRouter.Optimize(stops, start)
 end
 
 local LOCAL_OBJECTIVE_REACH, MIN_TRAVEL_SAVING, MAX_COMPLETION_PASSES = 1100, 5, 4
+local SHORT_HAND_IN_DELAY = 120
 
 local function CompletionExit(stop)
     local exit = QuestLoomRouter.Exit(stop)
@@ -899,18 +905,29 @@ local function ImproveCompletionTravel(ordered, start)
                 for later = index + 1, #ordered do
                     local other = ordered[later]
                     local exit = exits[other]
+                    local work = other.completionWork
                     local localWork = other.kind == "objective" and not other.xpGroup and not other.fieldStep
-                        and other.mapID == current.mapID and exit.mapID == current.mapID
+                        and work and other.mapID == current.mapID and exit.mapID == current.mapID
                         and Distance(current, other) <= LOCAL_OBJECTIVE_REACH
                     if (other.turnInCount > 0 or localWork) and DirectTravelSeconds(current, other) then
                         -- Compare the same visits through their next common point.
                         -- Unchanged legs, combat and hand-in time cancel.
                         local previous, tail = exits[ordered[later - 1]], ordered[later + 1]
                         local before = approach + Leg(previous, other) + Leg(exit, tail)
-                        local after = Leg(current, other) + Leg(exit, first) + Leg(previous, tail)
-                        if before < math.huge and before - after > bestSaving then
-                            bestSaving = before - after
-                            best = { from = later, to = index, target = first, crossZone = current.mapID ~= first.mapID }
+                        local via = Leg(current, other) + Leg(exit, first)
+                        local saving = before - (via + Leg(previous, tail))
+                        if before < math.huge and saving > bestSaving then
+                            local delay = via - approach
+                            if localWork then
+                                delay = delay + work
+                                local fieldExit = QuestLoomRouter.Exit(other)
+                                if fieldExit ~= exit then delay = delay + Leg(fieldExit, exit) + 15 end
+                            end
+                            -- A long task can save walking and still hold up a ready reward.
+                            if not localWork or delay <= math.max(SHORT_HAND_IN_DELAY, approach + saving) then
+                                bestSaving = saving
+                                best = { from = later, to = index, target = first, crossZone = current.mapID ~= first.mapID }
+                            end
                         end
                     end
                 end
@@ -1045,6 +1062,25 @@ function QuestLoomRouter.AddRoutePickups(route, pickups, start, slots, different
     local first = route[1]
     local protectFirst = first and (first.manualNext or first.recentFollowUp or first.fieldStep
         or (first.turnInCount > 0 and QuestLoomRouter.FindNearbyTurnIn({ first }, start)))
+    local handIn, handInIndex
+    for index, stop in ipairs(route) do
+        if stop.kind ~= "pickup" and stop.kind ~= "possiblePickup" then
+            if stop.turnInCount > 0 then handIn, handInIndex = stop, index end
+            break
+        end
+    end
+    local atHandSeconds = 17
+    local afterHandIn = {}
+    if handIn then
+        -- Visit the givers around the first hand-in on the same trip. Only
+        -- put them ahead of it if the player is already close to the offer.
+        for _, stop in ipairs(groups) do
+            if stop.mapID == handIn.mapID and Distance(stop, handIn) <= 125
+                and (Time(start, stop) or math.huge) > atHandSeconds then
+                afterHandIn[stop] = true
+            end
+        end
+    end
     for _ = 1, 6 do
         if slots <= 0 or #groups == 0 then break end
         local best, at, bestScore, extra, bestIndex, bestAtHand
@@ -1058,7 +1094,8 @@ function QuestLoomRouter.AddRoutePickups(route, pickups, start, slots, different
                 local destination, added = route[index], nil
                 local coLocatedHandIn = destination and destination.turnInCount > 0
                     and Distance(stop, destination) <= NEARBY_TURN_IN_YARDS
-                if not coLocatedHandIn and not QuestLoomRouter.UrgentTurnIn(destination) and not (index == 1 and protectFirst) then
+                if not coLocatedHandIn and not (afterHandIn[stop] and index <= handInIndex)
+                    and not QuestLoomRouter.UrgentTurnIn(destination) and not (index == 1 and protectFirst) then
                     local localFrom = from.mapID == stop.mapID
                     local localTo = destination and destination.mapID == stop.mapID
                     if (localFrom or localTo) and not differentFloors(from, stop)
@@ -1075,7 +1112,7 @@ function QuestLoomRouter.AddRoutePickups(route, pickups, start, slots, different
                         if added and added <= limit then
                             -- Spend a stop on cheap work at hand before filling the
                             -- preview with zero-cost offers around a distant hub.
-                            local atHand = index == 1 and localFrom and approach <= 17
+                            local atHand = index == 1 and localFrom and approach <= atHandSeconds
                             local score = (added + 5) / value + (confirmed > 0 and 0 or 5) + (index - 1) * 1.5
                             if not bestScore or (atHand and not bestAtHand) or (atHand == bestAtHand and score < bestScore) then
                                 best, at, bestScore, extra, bestIndex, bestAtHand = stop, index, score, added, i, atHand
@@ -1090,6 +1127,7 @@ function QuestLoomRouter.AddRoutePickups(route, pickups, start, slots, different
         local stop = CopyXPPickup(best, slots)
         stop.pickupDetour = extra
         table.insert(route, at, stop)
+        if handInIndex and at <= handInIndex then handInIndex = handInIndex + 1 end
         table.remove(groups, bestIndex)
         slots, budget = slots - stop.pickupCount, budget - extra
     end

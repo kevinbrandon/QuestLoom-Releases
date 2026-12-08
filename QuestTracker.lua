@@ -4,6 +4,7 @@ local Tracker = {}
 addon.Tracker = Tracker
 
 local options, panel, returnButton, nativeTracker, hidNative
+local GetDungeonFocus, routeDungeonFocus
 local refreshQueued, rangeTicker, layoutGesture, QueueRefresh
 local routeStops, routePriorities = {}, {}
 local travelPlan
@@ -12,10 +13,14 @@ local waypointDistances, routedDistances
 local itemsPanel, bankOnly, reviewPanel, appearancePanel
 local inspector, inspectActions
 local sharedWith, requireAll = {}, false
+local selectedLocations = {}
+local OTHER_LOCATION = "other"
 local expandedReadyQuests = {}
 local WIDTH, TITLE_HEIGHT, LIST_OFFSET = 286, 34, 115
 local FOOTER = 15
 local MIN_WIDTH, MIN_HEIGHT = 268, LIST_OFFSET + 64
+local QUEST_TITLE_INSET, QUEST_DETAIL_INSET = 24, 42
+local WIDE_SORT_WIDTH, COMPACT_SORT_WIDTH, WIDE_CONTROLS_MIN = 146, 111, 340
 local NEARBY_RANGES = { 250, 500, 750, 1000, 1500, 2000, 3000, 5000 }
 local DEFAULT_NEARBY_RANGE = 1000
 local IDLE_FADE_DELAY, IDLE_FADE_SECONDS, IDLE_FADE_ALPHA = 3, 0.5, 0.25
@@ -46,13 +51,13 @@ local THEMES = {
     } },
 }
 local SORT_CHOICES = {
-    { id = "log", label = "Quest log order" },
+    { id = "log", label = "Quest log order", short = "Quest log" },
     { id = "route", label = "Route order" },
-    { id = "distance", label = "Nearest first" },
-    { id = "xp", label = "XP per minute" },
-    { id = "gold", label = "Gold per hour" },
+    { id = "distance", label = "Nearest first", short = "Nearest" },
+    { id = "xp", label = "XP per minute", short = "XP/min" },
+    { id = "gold", label = "Gold per hour", short = "Gold/hr" },
     { id = "name", label = "Quest name" },
-    { id = "teammates", label = "Most teammates" },
+    { id = "teammates", label = "Most teammates", short = "Teammates" },
 }
 
 local function Readable(value)
@@ -257,10 +262,11 @@ local function YardLabel(range)
 end
 
 local function UpdateNearbyControl()
-    panel.nearby:SetChecked(not bankOnly and not options.dungeonFocus and options.partyNearbyOnly == true)
+    local focused = bankOnly or GetDungeonFocus()
+    panel.nearby:SetChecked(not focused and options.partyNearbyOnly == true)
     panel.nearby.tooltip = "Show active quests within " .. YardLabel(options.partyNearbyRange)
         .. ". Change the range under Options."
-    if bankOnly or options.dungeonFocus then panel.nearby.tooltip = "Switch to Nearby quests." end
+    if focused then panel.nearby.tooltip = "Switch to Nearby quests." end
 end
 
 local function NewText(parent, template)
@@ -606,6 +612,7 @@ local function CreateQuestRow()
     row.rule:SetPoint("TOPLEFT")
     row.rule:SetWidth(2)
     row.header = CreateFrame("Button", nil, row)
+    row.header:SetPoint("TOPLEFT", QUEST_TITLE_INSET, 0)
     row.header:SetPoint("TOPRIGHT", -4, 0)
     row.disclosure = IconButton(row, "Interface\\Buttons\\UI-PlusButton-UP", "Show quest details", function()
         local id = row.header.questID
@@ -633,6 +640,7 @@ local function CreateQuestRow()
             GameTooltip:SetOwner(self, "ANCHOR_LEFT")
             GameTooltip:SetText(self.questTitle)
             GameTooltip:AddLine(PickupAction(pickup), 1, 0.83, 0.40, true)
+            if pickup.pickupReason then GameTooltip:AddLine(pickup.pickupReason, 1, 0.83, 0.40, true) end
             if pickup.pickupGiverName then GameTooltip:AddLine(pickup.pickupGiverName, 1, 1, 1, true) end
             if pickup.pickupHint then GameTooltip:AddLine(pickup.pickupHint, 0.72, 0.80, 0.80, true) end
             if pickup.kind == "possiblePickup" then
@@ -705,12 +713,13 @@ local function LayoutParty(row, members, headerHeight)
     end
     local top = headerHeight + 3
     local width = header:GetWidth()
+    local detailIndent = QUEST_DETAIL_INSET - QUEST_TITLE_INSET
     prefix:ClearAllPoints()
-    prefix:SetPoint("TOPLEFT", header, "TOPLEFT", 0, -top - 1)
+    prefix:SetPoint("TOPLEFT", header, "TOPLEFT", detailIndent, -top - 1)
     prefix:SetText("Party")
     TextColor(prefix, "detail")
     prefix:Show()
-    local indent = math.ceil(prefix:GetStringWidth()) + 7
+    local indent = detailIndent + math.ceil(prefix:GetStringWidth()) + 7
     local x, y = indent, top
     for index, member in ipairs(members) do
         local chip = chips[index] or CreatePartyChip(header)
@@ -765,7 +774,6 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
         row.disclosure:SetNormalTexture(collapsed and "Interface\\Buttons\\UI-PlusButton-UP" or "Interface\\Buttons\\UI-MinusButton-UP")
         row.disclosure.tooltip = collapsed and "Show quest details" or "Hide quest details"
     end
-    row.header:SetPoint("TOPLEFT", canCollapse and 24 or 9, 0)
     if collapsed then
         title = title .. "  " .. ColorCode("complete") .. "Ready" .. risk .. "|r"
         for _, member in ipairs(quest.sharedMembers or {}) do
@@ -788,7 +796,7 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
     row.focusWash:SetShown(current)
     row.rule:SetWidth(current and 4 or 2)
     if current then
-        TextureColor(row.focusWash, "accent", .12)
+        TextureColor(row.focusWash, "accent", .18)
         TextureColor(row.rule, "accent", 1)
     else
         TextureColor(row.rule, "detail", 0.5)
@@ -808,11 +816,16 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
         used = used + 1
         local label = row.objectives[used]
         if not label then
-            label = NewText(row, "GameFontHighlightSmall")
+            label = NewText(row, "GameFontHighlight")
             row.objectives[used] = label
         end
+        local font = (pickup or role == "detail") and "GameFontHighlightSmall" or "GameFontHighlight"
+        if label.objectiveFont ~= font then
+            label:SetFontObject(font)
+            label.objectiveFont = font
+        end
         label:ClearAllPoints()
-        label:SetPoint("TOPLEFT", 13, -height)
+        label:SetPoint("TOPLEFT", QUEST_DETAIL_INSET, -height)
         label:SetPoint("TOPRIGHT", -4, -height)
         label:SetText(text)
         TextColor(label, role or "text")
@@ -824,6 +837,7 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
         local action = PickupAction(pickup)
         local color = ColorCode(pickup.kind == "possiblePickup" and "possible" or "pickup")
         AddObjective(color .. action .. "|r" .. (pickup.pickupGiverName and (" · " .. pickup.pickupGiverName) or ""))
+        if pickup.pickupReason then AddObjective(pickup.pickupReason, "detail") end
         if pickup.pickupHint then AddObjective(pickup.pickupHint, "detail") end
     elseif complete then
         AddObjective(owner .. "Ready to turn in" .. risk, "complete")
@@ -849,7 +863,7 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
     if entries and #entries > 0 then
         height = height + 2
         for index, entry in ipairs(entries) do
-            height = LayoutInventoryLine(row, entry, inventory, index, height, 13, group.title)
+            height = LayoutInventoryLine(row, entry, inventory, index, height, QUEST_DETAIL_INSET, group.title)
         end
     end
     HideUnusedLines(row.itemLines, entries and #entries or 0)
@@ -860,7 +874,7 @@ end
 
 local function LayoutAbandoned(inventory, offset, width, partyFiltered)
     local section = panel.abandoned
-    if bankOnly or options.dungeonFocus or partyFiltered or not inventory then
+    if bankOnly or GetDungeonFocus() or next(selectedLocations) or partyFiltered or not inventory then
         section:Hide()
         return offset
     end
@@ -935,6 +949,74 @@ local function WithPickupRows(quests, routePositions, nearbyOnly)
     return merged
 end
 
+local function GroupQuestLocations(quests, routePositions, focus)
+    local locations = addon.QuestieLocations
+    local grouped, byKey, spawnCache = {}, {}, {}
+    local viewedMaps = locations and locations.ViewedQuestMaps and locations.ViewedQuestMaps() or {}
+    for _, quest in ipairs(quests) do
+        local stop = routeStops[routePositions[quest.id]]
+        local point = quest.pickup or (routePriorities and routePriorities[quest.id])
+        local mapID = stop and stop.mapID or point and point.mapID
+        local key, name
+        if locations and locations.QuestListLocation then
+            key, name = locations.QuestListLocation(quest.id, quest.header, mapID, focus, spawnCache, viewedMaps[quest.id])
+        end
+        key, name = key or OTHER_LOCATION, name or "Other quests"
+        local group = byKey[key]
+        if not group then
+            group = { key = key, name = name, quests = {} }
+            grouped[#grouped + 1], byKey[key] = group, group
+        end
+        group.quests[#group.quests + 1] = quest
+    end
+    local selectedCount, selectedName = 0, nil
+    for key in pairs(selectedLocations) do
+        if byKey[key] then
+            selectedCount, selectedName = selectedCount + 1, byKey[key].name
+        else
+            selectedLocations[key] = nil
+        end
+    end
+    local showLocations = #grouped > 1 or (#grouped == 1 and grouped[1].key ~= OTHER_LOCATION)
+    local button = panel.locationButton
+    button.groups = grouped
+    local name = selectedCount == 0 and "All areas" or selectedCount == 1 and selectedName or selectedCount .. " areas"
+    button:SetText(panel:GetWidth() < 345 and "Area" or name)
+    button.tooltip = "Filter tracker by area · " .. name
+    ThemeButtonText(button, selectedCount > 0 and "accent" or "text")
+    button:SetShown(showLocations)
+    return grouped, selectedCount > 0, showLocations
+end
+
+local function LayoutLocationHeader(index, title, offset)
+    local header = panel.locationHeaders[index]
+    if not header then
+        header = CreateFrame("Frame", nil, panel.content)
+        local label = NewText(header, "GameFontNormal")
+        label:SetWordWrap(false)
+        label:SetPoint("TOPLEFT", header, "TOPLEFT", 3, -1)
+        label:SetPoint("TOPRIGHT", header, "TOPRIGHT", -3, -1)
+        ThemeText(label, "accent")
+        header.label = label
+
+        local divider = header:CreateTexture(nil, "ARTWORK")
+        divider:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", 0, 3)
+        divider:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", 0, 3)
+        divider:SetHeight(1)
+        header.divider = divider
+        panel.locationHeaders[index] = header
+    end
+    header:ClearAllPoints()
+    header:SetPoint("TOPLEFT", panel.content, "TOPLEFT", 0, -offset)
+    header:SetPoint("TOPRIGHT", panel.content, "TOPRIGHT", 0, -offset)
+    header.label:SetText(title)
+    local height = math.ceil(header.label:GetStringHeight()) + 10
+    header:SetHeight(height)
+    TextureColor(header.divider, "accent", .42)
+    header:Show()
+    return offset + height
+end
+
 local PARTY_STATES = {
     { "ready", "ready" }, { "done", "objectives done" }, { "working", "in progress" },
     { "shared", "on quest" }, { "absent", "off quest" }, { "offline", "offline" }, { "unknown", "unknown" },
@@ -963,12 +1045,19 @@ end
 
 local function Refresh()
     if not panel or not panel:IsShown() or options.trackerCollapsed then return end
+    UpdateNearbyControl()
+    local sort = panel.sortDropdown
+    local sortWidth = panel:GetWidth() < WIDE_CONTROLS_MIN and COMPACT_SORT_WIDTH or WIDE_SORT_WIDTH
+    if sort:GetWidth() ~= sortWidth then
+        sort:SetWidth(sortWidth)
+        if sort.Update then sort:Update() end
+    end
     local routePositions = {}
     for index, stop in ipairs(routeStops) do
         for _, id in ipairs(stop.questIDs) do routePositions[id] = routePositions[id] or index end
     end
     local inventory = addon.QuestItems and addon.QuestItems.Get()
-    local focus = options.dungeonFocus
+    local focus = GetDungeonFocus()
     local nearbyOnly = not bankOnly and not focus and options.partyNearbyOnly
     local quests, members, statuses = addon.PartyProgress.Collect(options.partyQuestSort, nearbyOnly,
         routePositions, routePriorities, bankOnly and inventory and inventory.bankQuests or nil,
@@ -980,6 +1069,7 @@ local function Refresh()
     if not partyFiltered then
         quests = WithPickupRows(quests, routePositions, nearbyOnly)
     end
+    local groups, filtered, showLocations = GroupQuestLocations(quests, routePositions, focus)
     local width = panel:GetWidth() - 38
     panel.content:SetWidth(width)
     local offset = 0
@@ -1004,16 +1094,27 @@ local function Refresh()
         offset = offset + 22
     end
     local top = offset
-    for index, quest in ipairs(quests) do
-        local row = panel.rows[index] or CreateQuestRow()
-        panel.rows[index] = row
-        row:ClearAllPoints()
-        row:SetPoint("TOPLEFT", panel.content, "TOPLEFT", 0, -offset)
-        row:SetWidth(width)
-        offset = offset + LayoutQuest(row, quest, routePositions[quest.id], inventory) + 8
-        row:Show()
+    local usedRows, usedHeaders = 0, 0
+    for _, group in ipairs(groups) do
+        if not filtered or selectedLocations[group.key] then
+            if showLocations then
+                usedHeaders = usedHeaders + 1
+                offset = LayoutLocationHeader(usedHeaders, group.name, offset)
+            end
+            for _, quest in ipairs(group.quests) do
+                usedRows = usedRows + 1
+                local row = panel.rows[usedRows] or CreateQuestRow()
+                panel.rows[usedRows] = row
+                row:ClearAllPoints()
+                row:SetPoint("TOPLEFT", panel.content, "TOPLEFT", 0, -offset)
+                row:SetWidth(width)
+                offset = offset + LayoutQuest(row, quest, routePositions[quest.id], inventory) + 8
+                row:Show()
+            end
+        end
     end
-    for index = #quests + 1, #panel.rows do panel.rows[index]:Hide() end
+    HideUnusedLines(panel.rows, usedRows)
+    HideUnusedLines(panel.locationHeaders, usedHeaders)
     panel.empty:SetText(partyLabel and ("No quests confirmed with " .. partyLabel .. " in this view.")
         or bankOnly and "No bank pickups to show." or focus and "No matching active quests for this dungeon."
         or options.partyNearbyOnly
@@ -1678,7 +1779,7 @@ end
 
 local function ShowAbandonedItems()
     if bankOnly then ToggleBankView(panel.bankAlert) end
-    sharedWith, requireAll = {}, false
+    sharedWith, requireAll, selectedLocations = {}, false, {}
     options.abandonedItemsExpanded = true
     Tracker.SetCollapsed(false)
     local maxScroll = math.max(0, panel.content:GetHeight() - (panel.listHeight or 0))
@@ -1687,12 +1788,11 @@ end
 
 local function SetDungeonFocus(key, actions)
     if key == "all" then key = nil end
-    options.dungeonFocus = key
-    if actions.dungeonFocusChanged then actions.dungeonFocusChanged() end
+    if actions.dungeonFocusChanged then actions.dungeonFocusChanged(key)
+    else options.dungeonFocus = key end
     if bankOnly then
         ToggleBankView(panel.bankAlert)
     else
-        UpdateNearbyControl()
         panel.scroll:SetVerticalScroll(0)
         Refresh()
     end
@@ -1712,8 +1812,17 @@ local function AddDungeonEntries(menu, selected, selectDungeon)
 end
 
 local function AddDungeonChoices(menu, actions)
-    local function Selected(key) return (options.dungeonFocus or "all") == key end
+    local function Selected(key) return (GetDungeonFocus() or "all") == key end
     local function Select(key) SetDungeonFocus(key, actions) end
+    if actions.autoDungeonFocusChanged then
+        menu:CreateCheckbox("Automatically focus current dungeon", function() return options.autoDungeonFocus ~= false end,
+            function()
+                options.autoDungeonFocus = options.autoDungeonFocus == false
+                actions.autoDungeonFocusChanged()
+                Refresh()
+            end)
+        menu:CreateDivider()
+    end
     menu:CreateRadio("All quests", Selected, Select, "all")
     AddDungeonEntries(menu, Selected, Select)
 end
@@ -1997,11 +2106,26 @@ local function TravelDetail(plan)
     if plan.kind == "discover" then
         return (plan.possible and "Check flight master " or "Learn flight path at ") .. plan.station.name
     elseif plan.kind == "flight" then
-        local from = plan.from.name:match("^[^,]+") or plan.from.name
         local to = plan.to.name:match("^[^,]+") or plan.to.name
-        return "Fly from " .. from .. " to " .. to
+        local nextStep = (plan.hops or 1) > 1 and " · then transfer"
+            or (plan.walkAfter or 0) > 0 and " · then walk" or ""
+        return "Fly to " .. to .. nextStep
     end
     return "Hearth to " .. plan.name .. " · saves " .. HubTime(plan.savings)
+end
+
+local function AddFlightExit(plan)
+    if plan.hops and plan.hops > 1 then
+        GameTooltip:AddLine("Transfer at " .. plan.to.name .. " to reach " .. plan.finalTo.name .. " · "
+            .. plan.hops .. " tickets, " .. Fare(plan.fare) .. " total.", 0.72, 0.80, 0.80, true)
+    end
+    if (plan.walkAfter or 0) > 0 then
+        local stop = routeStops[plan.index]
+        local target = stop and stop.mapName
+        target = target and target ~= "Unknown zone" and (" in " .. target) or ""
+        GameTooltip:AddLine("From " .. (plan.finalTo or plan.to).name .. ", continue on foot to stop #"
+            .. plan.index .. target .. " · " .. HubTime(plan.walkAfter) .. " walking.", 0.72, 0.80, 0.80, true)
+    end
 end
 
 local function AddTravelDetails(plan)
@@ -2017,6 +2141,7 @@ local function AddTravelDetails(plan)
         end
         if plan.from then
             GameTooltip:AddLine("Then board at " .. plan.from.name .. " and select " .. plan.to.name .. ".", 0.72, 0.80, 0.80, true)
+            AddFlightExit(plan)
         end
         if plan.futureIndex then
             GameTooltip:AddLine("Stop #" .. plan.futureIndex .. " brings you back near this master.", 0.72, 0.80, 0.80, true)
@@ -2030,10 +2155,7 @@ local function AddTravelDetails(plan)
     if plan.from then
         GameTooltip:AddLine(when .. ", visit the flight master at " .. plan.from.name .. " and select " .. plan.to.name
             .. " (" .. Fare(plan.firstFare or plan.fare) .. ").", 1, 0.83, 0.40, true)
-        if plan.hops and plan.hops > 1 then
-            GameTooltip:AddLine("Transfer for " .. plan.finalTo.name .. " · " .. plan.hops .. " tickets, "
-                .. Fare(plan.fare) .. " total.", 0.72, 0.80, 0.80, true)
-        end
+        AddFlightExit(plan)
         GameTooltip:AddLine(plan.estimated and "Flight time includes an estimate for an unmeasured route."
             or "Flight time is based on your recorded trips.", 0.72, 0.80, 0.80, true)
     end
@@ -2072,8 +2194,9 @@ end
 function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, numberedDistances, travel)
     routePriorities, waypointDistances, routedDistances = priorities, distances, numberedDistances
     travelPlan = enabled and travel
-    if routeStops ~= stops then
-        routeStops = stops
+    local focus = GetDungeonFocus()
+    if routeStops ~= stops or routeDungeonFocus ~= focus then
+        routeStops, routeDungeonFocus = stops, focus
         RefreshInspector()
         QueueRefresh()
     end
@@ -2110,7 +2233,7 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
         if travelPlan and travelPlan.index == 1 then
             panel.routeDetail:SetText(TravelDetail(travelPlan))
         else
-            local reason = stop.fieldStep and id == stop.questID and stop.fieldStep.label
+            local reason = stop.approachHint or stop.fieldStep and id == stop.questID and stop.fieldStep.label
                 or QuestLoomRouter.StopReason(stop, options.partyQuestSort, options.completionist)
             panel.routeDetail:SetText(reason
                 .. (distance and string.format("  ·  %.0f yd", distance) or ""))
@@ -2118,7 +2241,7 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
     else
         panel.focusID, panel.focusAccepted = nil, nil
         UpdatePartySummary(nil)
-        panel.nextLabel:SetText(enabled and (options.dungeonFocus and "No waypoints for this dungeon" or "No quest waypoints")
+        panel.nextLabel:SetText(enabled and (focus and "No waypoints for this dungeon" or "No quest waypoints")
             or "Route paused")
         panel.routeDetail:SetText("")
     end
@@ -2308,14 +2431,19 @@ local function CreateListControls(parent, actions)
         Refresh()
     end
 
-    local sortLabel = NewText(controls, "GameFontNormalSmall")
-    sortLabel:SetPoint("TOPLEFT", 12, -53)
-    ThemeText(sortLabel, "detail")
-    sortLabel:SetText("Sort")
     local sort = CreateFrame("DropdownButton", nil, controls, "WowStyle1DropdownTemplate")
     panel.sortDropdown = sort
-    sort:SetPoint("LEFT", sortLabel, "RIGHT", 5, 0)
-    sort:SetWidth(133)
+    sort:SetPoint("LEFT", controls, "TOPLEFT", 12, -53)
+    sort:SetWidth(panel:GetWidth() < WIDE_CONTROLS_MIN and COMPACT_SORT_WIDTH or WIDE_SORT_WIDTH)
+    if sort.SetSelectionText then
+        sort:SetSelectionText(function()
+            for _, choice in ipairs(SORT_CHOICES) do
+                if choice.id == options.partyQuestSort then
+                    return (sort:GetWidth() == COMPACT_SORT_WIDTH and choice.short) or choice.label
+                end
+            end
+        end)
+    end
     sort:SetupMenu(function(_, menu)
         local function IsSelected(choice) return options.partyQuestSort == choice end
         local function Select(choice)
@@ -2338,12 +2466,12 @@ local function CreateListControls(parent, actions)
     local nearby = CreateFrame("CheckButton", nil, controls, "UICheckButtonTemplate")
     panel.nearby = nearby
     nearby:SetSize(22, 22)
-    nearby:SetPoint("TOPRIGHT", -67, -48)
+    nearby:SetPoint("TOPRIGHT", -67, -42)
     nearby:SetHitRectInsets(0, -52, 0, 0)
     SetControlHint(nearby, "")
     UpdateNearbyControl()
     nearby:SetScript("OnClick", function(self)
-        if options.dungeonFocus then
+        if GetDungeonFocus() then
             options.partyNearbyOnly = true
             HideTooltip(self)
             SetDungeonFocus(nil, actions)
@@ -2362,6 +2490,60 @@ local function CreateListControls(parent, actions)
     nearbyLabel:SetPoint("LEFT", nearby, "RIGHT", 2, 0)
     ThemeText(nearbyLabel, "text")
     nearbyLabel:SetText("Nearby")
+
+    local area = HeaderButton(controls, "All areas", 60, function(self)
+        HideTooltip(self)
+        MenuUtil.CreateContextMenu(self, function(_, menu)
+            local function Selected(key) return selectedLocations[key] == true end
+            local function Toggle(key)
+                selectedLocations[key] = not selectedLocations[key] or nil
+                ApplyListOptions()
+            end
+            menu:CreateCheckbox("All areas", function() return not next(selectedLocations) end, function()
+                selectedLocations = {}
+                ApplyListOptions()
+            end)
+            local regions, dungeons, other = {}, {}, nil
+            for _, group in ipairs(self.groups) do
+                if group.key == OTHER_LOCATION then other = group
+                else
+                    local choices = type(group.key) == "number" and regions or dungeons
+                    choices[#choices + 1] = group
+                end
+            end
+            local function AddChoices(title, choices)
+                if #choices == 0 then return end
+                table.sort(choices, function(a, b)
+                    if a.name == b.name then return a.key < b.key end
+                    return a.name < b.name
+                end)
+                menu:CreateDivider()
+                menu:CreateTitle(title)
+                for _, group in ipairs(choices) do menu:CreateCheckbox(group.name, Selected, Toggle, group.key) end
+            end
+            AddChoices("Regions", regions)
+            AddChoices("Dungeons", dungeons)
+            if other then
+                menu:CreateDivider()
+                menu:CreateCheckbox(other.name, Selected, Toggle, other.key)
+            end
+        end)
+    end)
+    panel.locationButton = area
+    area.groups = {}
+    area:SetPoint("LEFT", sort, "RIGHT", 5, 0)
+    area:SetPoint("RIGHT", controls, "TOPRIGHT", -92, -53)
+    AddMenuArrow(area)
+    local label = area.GetFontString and area:GetFontString()
+    if label then
+        label:SetPoint("LEFT", area, "LEFT", 5, 0)
+        label:SetJustifyH("LEFT")
+    end
+    local background = area:CreateTexture(nil, "BACKGROUND")
+    background:SetAllPoints(area)
+    background:SetColorTexture(0, 0, 0, .2)
+    SetControlHint(area, "Filter tracker by area")
+    area:Hide()
 
     local divider = controls:CreateTexture(nil, "ARTWORK")
     divider:SetPoint("TOPLEFT", 10, -76)
@@ -2592,7 +2774,7 @@ local function OpenTrackerOptions(owner, actions)
             ranges:CreateRadio(YardLabel(range), function(value) return options.partyNearbyRange == value end,
                 function(value)
                     options.partyNearbyRange, options.partyNearbyOnly = value, true
-                    if options.dungeonFocus then
+                    if GetDungeonFocus() then
                         SetDungeonFocus(nil, actions)
                     elseif bankOnly then
                         ToggleBankView(panel.bankAlert)
@@ -2604,7 +2786,7 @@ local function OpenTrackerOptions(owner, actions)
                 end, range)
         end
         if addon.QuestieLocations and addon.QuestieLocations.DungeonGroups then
-            local dungeon = options.dungeonFocus and addon.QuestieLocations.DungeonLabel(options.dungeonFocus)
+            local dungeon = addon.QuestieLocations.DungeonLabel(GetDungeonFocus())
             AddDungeonChoices(menu:CreateButton("Dungeon filter" .. (dungeon and (" · " .. dungeon) or "")), actions)
         end
         menu:CreateDivider()
@@ -2623,7 +2805,7 @@ local function OpenTrackerOptions(owner, actions)
             flights:CreateButton("Show learned flight paths", actions.showFlights)
         end
         if actions.terrainChanged and addon.Terrain then
-            Toggle(routing, "Use known ground paths", "terrainRouting", actions.terrainChanged)
+            Toggle(routing, "Use mapped and learned ground paths", "terrainRouting", actions.terrainChanged)
             Toggle(routing, "Learn from my ground travel", "terrainLearn", actions.terrainChanged)
         end
         routing:CreateDivider()
@@ -2809,7 +2991,7 @@ local function CreatePanel(actions)
     panel.empty:SetPoint("TOPRIGHT", -3, -2)
     panel.empty:SetText("Track a quest in the quest log to see it here.")
     ThemeText(panel.empty, "detail")
-    panel.rows = {}
+    panel.rows, panel.locationHeaders = {}, {}
     local abandoned = CreateFrame("Frame", nil, panel.content)
     panel.abandoned = abandoned
     abandoned.titles, abandoned.itemLines = {}, {}
@@ -2842,9 +3024,10 @@ local function CreatePanel(actions)
 end
 
 function Tracker.Init(savedOptions, actions)
-    sharedWith, requireAll = {}, false
+    sharedWith, requireAll, selectedLocations = {}, false, {}
     inspectActions = actions.inspectQuest and actions or nil
     options = savedOptions
+    GetDungeonFocus = actions.getDungeonFocus or function() return options.dungeonFocus end
     options.trackerBackground = NormalizeBackground(options.trackerBackground)
     options.trackerPalette = NormalizePalette(options.trackerPalette)
     local savedThemes = {}
@@ -2894,7 +3077,7 @@ function Tracker.Init(savedOptions, actions)
     end)
     local events = CreateFrame("Frame")
     for _, event in ipairs({ "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED",
-        "QUEST_LOG_UPDATE", "QUEST_WATCH_LIST_CHANGED", "QUEST_WATCH_UPDATE",
+        "QUEST_LOG_UPDATE", "QUEST_POI_UPDATE", "QUEST_WATCH_LIST_CHANGED", "QUEST_WATCH_UPDATE",
         "QUEST_DATA_LOAD_RESULT", "QUEST_TURNED_IN", "QUEST_REMOVED", "DISPLAY_SIZE_CHANGED", "PLAYER_LEVEL_UP",
         "GROUP_ROSTER_UPDATE", "UNIT_PORTRAIT_UPDATE", "UNIT_MODEL_CHANGED", "ZONE_CHANGED_NEW_AREA" }) do
         pcall(events.RegisterEvent, events, event)

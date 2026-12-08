@@ -41,14 +41,22 @@ local function widget(properties) return setmetatable(properties,{__index=functi
 TerrainFrames={}
 local canvasScale = 1
 local canvas={GetWidth=function() return 800 end,GetHeight=function() return 540 end,
-    GetScale=function() return canvasScale end}
+    GetScale=function() return canvasScale end, GetFrameLevel=function() return 10 end}
 WorldMapFrame={IsShown=function() return true end,GetMapID=function() return map end,GetCanvas=function() return canvas end}
+local mapLayers = {GetFrameLevelStart=function(_, name)
+    if name == "PIN_FRAME_LEVEL_MAP_HIGHLIGHT" then return 2008 end
+    if name == "PIN_FRAME_LEVEL_SUPER_TRACKED_QUEST" then return 2766 end
+    error("Unexpected map layer " .. name)
+end}
+WorldMapFrame.GetPinFrameLevelsManager=function() return mapLayers end
 Minimap={IsShown=function() return true end,GetZoom=function() return 0 end,
     GetWidth=function() return 200 end,GetHeight=function() return 200 end}
 C_Minimap={GetViewRadius=function() return 850 end}
 C_Texture={GetAtlasInfo=function(name)
     if name == "QuestTurnin" then return {width=10, height=20} end
     if name == "QuestNormal" then return {width=9, height=18} end
+    if name == "Quest-In-Progress-Icon-yellow" then return {width=14, height=4} end
+    if name == "UI-QuestPoi-QuestNumber" then return {width=18, height=18} end
 end}
 GetCVar=function() return "0" end
 GameTooltip={IsOwned=function() return false end}
@@ -60,6 +68,10 @@ CreateFrame=function(_,_,parent)
         Show=function(self) self.visible=true end,Hide=function(self) self.visible=false end,
         SetPoint=function(self,_,_,_,x,y) self.x,self.y=x,y end,
         SetScale=function(self,scale) self.scale=scale end,
+        SetFrameLevel=function(self,level) self.level=level end,
+        SetFrameStrata=function(self,strata) self.strata=strata end,
+        SetSize=function(self,w,h) self.width,self.height=w,h end,
+        SetAlpha=function(self,alpha) self.alpha=alpha end,
         GetParent=function(self) return self.parent end, SetParent=function(self,value) self.parent=value end,
         CreateTexture=function()
             return widget({SetShown=function(self, shown) self.visible=shown end,
@@ -621,12 +633,19 @@ assert(cityMinimapPin.number.text == "2" and math.abs(cityMinimapPin.number.poin
     "On the minimap only the number moves clear of the game's icon")
 local miniCityX, miniCityY = cityMinimapPin.x, cityMinimapPin.y
 for _, dot in ipairs(cityDots) do
+    assert(dot.level == 2008 and cityPin.level == 2766 and not rawget(dot, "strata") and not rawget(cityPin, "strata"),
+        "World dots and waypoints inherit the map layer, with the trail below the pins")
     assert(dot.x > -400 and dot.x < 160 and math.abs(dot.y) < .001, "Trail aims at the actual hand-in")
 end
 local cityX, cityY = cityPin.x, cityPin.y
 for _, zoom in ipairs({ 3, .75, 1 }) do
     canvasScale = zoom
-    WorldTrailOn(1458)
+    local dots = WorldTrailOn(1458)
+    local gap = (dots[2].x - dots[1].x) * zoom
+    assert(gap >= 9 and gap <= 20 and dots[1].alpha >= .72,
+        "Keep long trails legible on parchment across zoom levels")
+    assert(math.abs(dots[1].width * zoom - 4.5) < .001 and math.abs(dots[1].texture.width * zoom - 2.75) < .001,
+        "Preserve the dot and its contrasting outline at each zoom level")
     assert(math.abs(cityPin.scale * zoom - 1) < .001, "The map zoom must not enlarge or shrink the marker")
     assert(math.abs(cityPin.x * cityPin.scale - cityX) < .001 and math.abs(cityPin.y * cityPin.scale - cityY) < .001,
         "Inverse scaling must not move the pin away from the trail endpoint")
@@ -645,17 +664,105 @@ forestDots, forestPins = WorldTrailOn(1421)
 assert(#forestDots > 0 and forestPins[3] and not forestPins[2] and not forestPins[4])
 local crossingDots, crossingPins = WorldTrailOn(91001)
 assert(#crossingDots > 0 and next(crossingPins) == nil, "A visible crossing doesn't need any in-zone endpoints")
-assert(crossingDots[1].x < -350 and crossingDots[16].x > 350, "Clip both ends at the map edges")
+do
+    local x = -400
+    for _, dot in ipairs(crossingDots) do
+        assert(dot.x > x and dot.x - x <= 11, "Clipped trail should be visible all the way across the map")
+        x = dot.x
+        if x > 390 then break end
+    end
+    assert(x > 390, "Reach the opposite map edge when both stops are outside the zone")
+end
 assert(#WorldTrailOn(91002) == 0 and #WorldTrailOn(91003) == 0)
+do
+    local originalPoints, originalComplete, originalInfo = waypoints, C_QuestLog.IsComplete, C_Map.GetMapInfo
+    local originalSort, originalCompletion = QuestLoomDB.options.partyQuestSort, QuestLoomDB.options.completionist
+    local playerMap = C_Map.GetBestMapForUnit
+    C_Map.GetMapInfo = function(id)
+        if id == 91003 then return {name="Far Shore", mapType=3} end
+        return originalInfo(id)
+    end
+    waypoints = {{91003,.4,.5}, {1420,.45,.5}, {1421,.25,.5}}
+    C_QuestLog.IsComplete = function(id) return id == 92001 end
+    QuestLoomDB.options.partyQuestSort, QuestLoomDB.options.completionist = "distance", true
+    QuestLoomDB.options.routeTrailLegs = 1
+    rebuild()
+    assert(#TerrainRoute == 3 and TerrainRoute[1].questID == 92002 and TerrainRoute[2].questID == 92003
+        and TerrainRoute[3].questID == 92001, "A remote ready turn-in cannot strand nearby or cross-zone work")
+    local function AssertOrigin(playerX)
+        local dots = WorldTrailOn(1420)
+        assert(#dots > 0 and math.abs(dots[1].x - ((playerX - .5) * 800 + 5)) < .01
+            and math.abs(dots[1].y) < .01, "The world trail must start at the moving player's arrow")
+        for _, dot in ipairs(TerrainFrames) do
+            if dot.visible and dot.parent == Minimap and type(dot.stop) ~= "table"
+                and type(dot.x) == "number" and math.abs(dot.x - 3) < .01 and math.abs(dot.y) < .01 then return end
+        end
+        error("Missing minimap trail from the center toward stop 1")
+    end
+    AssertOrigin(.30)
+    position.x = .35
+    AssertOrigin(.35)
+    TerrainActions.makeNext(92001, true)
+    assert(TerrainRoute[1].questID == 92001 and TerrainRoute[1].manualNext and #WorldTrailOn(1420) == 0)
+    assert(TerrainActions.inspectQuest(92001).reason == "Travel to Far Shore")
+    TerrainActions.makeNext(92001, false)
+    assert(TerrainRoute[1].questID == 92002)
+    waypoints = {waypoints[1]}
+    rebuild()
+    assert(TerrainRoute[1].approachHint == "Travel to Far Shore" and #WorldTrailOn(1420) == 0)
+    C_Map.GetBestMapForUnit = function() return 91003 end
+    events:OnEvent("ZONE_CHANGED_NEW_AREA")
+    flush(Timers)
+    assert(not TerrainRoute[1].approachHint and #WorldTrailOn(91003) > 0,
+        "Arrival on the destination continent restores the walking trail")
+    position.x = .30
+    waypoints, C_QuestLog.IsComplete, C_Map.GetMapInfo = originalPoints, originalComplete, originalInfo
+    QuestLoomDB.options.partyQuestSort, QuestLoomDB.options.completionist = originalSort, originalCompletion
+    C_Map.GetBestMapForUnit = playerMap
+    rebuild()
+end
+do
+    -- Relatively short terrain bends individually span less than one dot spacing.
+    -- The rendered polyline should have the same density as a straight route.
+    local originalPlan, originMap = QL.Terrain.Plan, C_Map.GetBestMapForUnit("player")
+    QuestLoomDB.options.terrainRouting, QuestLoomDB.options.routeTrailLegs = true, 1
+    QL.Terrain.Plan = function(a, b, request)
+        if not request or not a or not b or a.mapID ~= originMap or b.mapID ~= originMap then return end
+        local path = {}
+        for i = 1, 39 do
+            path[i] = {mapID=originMap, x=a.x+(b.x-a.x)*i/40, y=a.y+(b.y-a.y)*i/40,
+                continentID=a.continentID, worldX=a.worldX+(b.worldX-a.worldX)*i/40,
+                worldY=a.worldY+(b.worldY-a.worldY)*i/40}
+        end
+        return {path=path, yards=150, seconds=30, source="Estimated outdoor terrain path"}
+    end
+    rebuild()
+    local dots = WorldTrailOn(originMap)
+    assert(#dots == 12, "Forty three-unit terrain segments must render as one 120-unit trail")
+    for i = 2, #dots do assert(math.abs(dots[i].x - dots[i-1].x - 10) < .001) end
+    local miniDots = 0
+    for _, frame in ipairs(TerrainFrames) do
+        if frame.visible and frame.parent == Minimap and type(frame.stop) ~= "table" and type(frame.x) == "number" then
+            miniDots = miniDots + 1
+            assert(math.abs(frame.x - (3 + (miniDots - 1) * 6)) < .01 and math.abs(frame.y) < .01)
+        end
+    end
+    assert(miniDots == 3, "The minimap must carry dot spacing across sub-pixel terrain bends")
+    QL.Terrain.Plan, QuestLoomDB.options.terrainRouting = originalPlan, false
+    rebuild()
+end
 QuestLoomDB.options.routeTrailLegs = 0
 cityDots, cityPins = WorldTrailOn(1458)
 assert(#cityDots == 0 and cityPins[2], "No trail doesn't hide numbered pins")
 C_QuestLog.IsComplete = function() return false end
 rebuild()
 cityDots, cityPins = WorldTrailOn(1458)
-assert(#cityDots == 0 and cityPins[2] and not cityPins[2].worldQuestIcon.visible and cityPins[2].number.text == "2",
-    "Reused markers must not keep a stale turn-in icon")
-assert(cityPin.texture.visible and cityPin.number.color[2] == 1 and cityPin.number.point[1] == "CENTER")
+assert(#cityDots == 0 and cityPins[2] and cityPins[2].number.text == "2")
+assert(cityPin.worldQuestIcon.visible and cityPin.worldQuestIcon.atlas == "Quest-In-Progress-Icon-yellow"
+    and cityPin.worldQuestIcon.width == 14, "The recycled turn-in marker now uses the stock ellipsis")
+assert(cityPin.worldQuestBackground.visible and cityPin.worldQuestBackground.atlas == "UI-QuestPoi-QuestNumber")
+assert(cityPin.number.color[2] == .82 and cityPin.number.height == 14 and cityPin.number.point[1] == "LEFT"
+    and cityPin.number.point[2] == cityPin and cityPin.number.point[3] == "RIGHT")
 do
     assert(QuestLoomDB.options.keepQuestAreaHighlights == true)
     assert(cityPin.motion == false and cityMinimapPin.motion == true, "Only world objectives yield native hover")
@@ -1081,9 +1188,15 @@ do
         and events.registered.TAXI_NODE_STATUS_CHANGED and events.registered.PLAYER_MONEY)
     C_Map.GetBestMapForUnit = function() return 1421 end
     mapBounds[1415] = {0, 0, 20000, 15000, 1}
+    local landingBounds = mapBounds[1421]
+    local remoteMap = 91004
+    -- The remote map's artwork includes a strip of its neighbor, including
+    -- the landing. There is no learned flight master in the quest's zone.
+    mapBounds[remoteMap] = {landingBounds[1] + .8 * landingBounds[3], landingBounds[2],
+        .3 * landingBounds[3], landingBounds[4], 1}
     C_Map.GetMapInfo = function(id)
         if id == 1415 then return {name="Eastern Kingdoms", mapType=2} end
-        return {name="Silverpine Forest", mapType=3, parentMapID=1415}
+        return {name=id == remoteMap and "East Fen" or "Silverpine Forest", mapType=3, parentMapID=1415}
     end
     local wallet, unlockedStation = 200, false
     GetMoney = function() return wallet end
@@ -1099,8 +1212,8 @@ do
     end
     local function atlas(id)
         return {
-            nativeNode(141, "West Post", 1, .15, 0, not unlockedStation, id),
-            nativeNode(142, "East Post", 2, .85, 1, false, id),
+            nativeNode(141, "West Post, Silverpine Forest", 1, .15, 0, not unlockedStation, id),
+            nativeNode(142, "East Post, Silverpine Forest", 2, .85, 1, false, id),
         }
     end
     C_TaxiMap = {
@@ -1111,48 +1224,88 @@ do
     GetNumRoutes = function(slot) assert(slot == 2) return 1 end
     TaxiNodePosition = function(slot) return slot == 1 and .15 or .85, .5 end
     local opt = QuestLoomDB.options
+    local trailLegs = opt.routeTrailLegs
     opt.partyQuestSort, opt.completionist, opt.gatheringDetours = "log", false, false
-    opt.flightRouting, opt.hearthstoneRouting = true, false
+    opt.flightRouting, opt.hearthstoneRouting, opt.routeTrailLegs = true, false, 2
     position.x, position.y = .14, .5
-    C_QuestLog.GetQuestsOnMap = function() return {} end
+    C_QuestLog.GetQuestsOnMap = function()
+        return {{questID=92104, x=.15, y=.50, isQuestStart=true}}
+    end
     C_QuestLog.GetNextWaypoint = function() return 1421, .86, .5 end
     QL.QuestieLocations.GetPickups = function() return {} end
     QL.QuestieLocations.GetFlightMasters = function() return {} end
 
     viewedMap = 1421
-    local function checkMarkers(action, landing)
+    local function checkMarkers(title, landing)
         update(nil, .2)
         local mini, board, land, overflight = false, false, false, false
         for _, marker in ipairs(TerrainFrames) do
-            if marker.visible and type(marker.station) == "table" then
-                assert(action, "No stale station pins after the advice is cleared")
+            local info = marker.info
+            if marker.visible and type(info) == "table" then
+                assert(title, "No stale station pins after the advice is cleared")
                 if marker.parent == Minimap then
-                    mini = marker.station.id == 141 and marker.action == action
+                    mini = info.station.id == 141 and info.title == title
                 elseif marker.parent == canvas then
-                    board = board or (marker.station.id == 141 and marker.action == action)
-                    land = land or (marker.station.id == 142 and marker.action == "Land")
+                    board = board or (info.station.id == 141 and info.title == title)
+                    land = land or (info.station.id == 142 and info.title == "Continue on foot")
                 end
             elseif marker.visible and marker.parent == canvas and type(marker.stop) ~= "table"
                 and type(marker.x) == "number" and math.abs(marker.x) < 100 then
                 overflight = true
             end
         end
-        if action then assert(mini and board and land == landing, "Station guidance on both maps") end
+        if title then assert(mini and board and land == landing, "Station guidance on both maps") end
         if landing then assert(not overflight, "The flight must not be drawn as a walk between the two masters") end
     end
     events:OnEvent("TAXI_NODE_STATUS_CHANGED")
     flush(Timers)
     assert(hearthHint and hearthHint.kind == "discover" and hearthHint.station.id == 141)
-    checkMarkers("Learn flight path", false)
+    checkMarkers("Learn flight path · West Post, Silverpine Forest", false)
     unlockedStation = true
     position.x = .15
     events:OnEvent("TAXI_NODE_STATUS_CHANGED")
     events:OnEvent("TAXIMAP_OPENED", 1)
     flush(Timers)
     assert(hearthHint and hearthHint.kind == "flight" and hearthHint.from.id == 141
-        and hearthHint.to.id == 142 and hearthHint.fare == 75)
-    assert(#TerrainRoute == 1 and TerrainRoute[1].questID == 92104)
-    checkMarkers("Board flight", true)
+        and hearthHint.to.id == 142 and hearthHint.fare == 75 and hearthHint.walkAfter > 0)
+    assert(#TerrainRoute == 1 and TerrainRoute[1].questID == 92104 and TerrainRoute[1].x == .86,
+        "The accepted quest routes to its destination, not a POI marking where it started")
+    checkMarkers("Board flight to East Post, Silverpine Forest", true)
+    C_QuestLog.GetNextWaypoint = function() return remoteMap, .55, .5 end
+    viewedMap = remoteMap
+    rebuild()
+    update(nil, .2)
+    assert(hearthHint and hearthHint.to.mapID ~= remoteMap and TerrainRoute[1].mapID == remoteMap)
+    local boardTooltip, walkTooltip, walkingDots
+    local oldTooltip = GameTooltip
+    GameTooltip = {
+        SetOwner=none, Show=none, IsOwned=function() return false end,
+        SetText=function(self, title) self.title=title end, AddLine=function(self, detail) self.detail=detail end,
+    }
+    for _, marker in ipairs(TerrainFrames) do
+        local info = marker.info
+        if marker.visible and type(info) == "table" then
+            marker:OnEnter()
+            if marker.parent == Minimap then
+                assert(GameTooltip.title == "Board flight to East Post, Silverpine Forest")
+                assert(GameTooltip.detail == "Board here at West Post, Silverpine Forest. After landing, walk to East Fen.")
+                boardTooltip = true
+            elseif marker.parent == canvas then
+                assert(GameTooltip.title == "Walk to East Fen" and marker.walkText.text == GameTooltip.title)
+                assert(GameTooltip.detail == "Start walking here after landing at East Post, Silverpine Forest.")
+                assert(marker.texture.path == "Interface\\Icons\\INV_Boots_05")
+                walkTooltip = true
+            end
+        elseif marker.visible and marker.parent == canvas and type(marker.stop) ~= "table"
+            and type(marker.x) == "number" and marker.x < 400 * (.55 * 2 - 1) then
+            walkingDots = true
+        end
+    end
+    GameTooltip = oldTooltip
+    assert(boardTooltip and walkTooltip and walkingDots, "The adjacent zone shows a walk, not a flight into the quest zone")
+    C_QuestLog.GetNextWaypoint = function() return 1421, .86, .5 end
+    viewedMap = 1421
+    rebuild()
     events:OnEvent("TAXIMAP_CLOSED")
     wallet = 50
     events:OnEvent("PLAYER_MONEY")
@@ -1173,5 +1326,198 @@ do
     print = originalPrint
     local output = table.concat(chat, " ")
     assert(output:find("West Post", 1, true) and output:find("East Post", 1, true))
+    C_QuestLog.GetQuestsOnMap = function() return {} end
+    opt.routeTrailLegs = trailLegs
 end
-print("Verified a discovered station becomes a funded flight, spending and options invalidate guidance, and /ql flights reports learned stations")
+print("Verified bookable flight pin destinations, separate cross-zone walking guidance, fare changes, and /ql flights")
+
+do
+    -- A ready reward and several DB-only starts in one hub. The game's quest
+    -- distance points somewhere else for the second accepted quest.
+    mapBounds[1421] = {0, 0, 1000, 1000, 1}
+    position.x, position.y = .30, .50
+    local ids, x = {92601, 92602}, {.573, .85}
+    C_QuestLog.GetNumQuestLogEntries = function() return #ids, #ids end
+    C_QuestLog.GetInfo = function(index) return {questID=ids[index], title="Hub test " .. index} end
+    C_QuestLog.GetNextWaypoint = function(id) return 1421, x[id - 92600], .50 end
+    C_QuestLog.GetDistanceSqToQuest = function(id) return id == 92601 and 500^2 or 75^2, true end
+    C_QuestLog.IsComplete = function() return true end
+    C_QuestLog.IsOnQuest = function(id) return id == 92601 or id == 92602 end
+    C_QuestLog.IsQuestFlaggedCompleted = function() return false end
+    QL.QuestieLocations.GetPickups = function(start)
+        return {
+            {id=92610, title="West giver", point={mapID=start.mapID, x=.538, y=.50}},
+            {id=92611, title="East giver", point={mapID=start.mapID, x=.62, y=.50}},
+            {id=92612, title="Northeast giver", point={mapID=start.mapID, x=.624, y=.52}},
+        }
+    end
+    QuestLoomDB.options.partyQuestSort = "distance"
+    for _, completionist in ipairs({false, true}) do
+        QuestLoomDB.options.completionist = completionist
+        TerrainActions.sortChanged()
+        assert(TerrainRoute[1].questID == 92601 and routedDistanceSq[92601] < routedDistanceSq[92602],
+            "Nearest first uses the actual routed waypoint and hands in before visiting the hub's possible pickups")
+        assert(TerrainRoute[2].pickupCount > 0 and TerrainRoute[3].pickupCount > 0
+            and TerrainRoute[#TerrainRoute].questID == 92602, "Keep the possible pickups on the same visit")
+    end
+    position.x = .50
+    TerrainActions.sortChanged()
+    assert(TerrainRoute[1].questID == 92610, "A cheap offer right in front of the player can still go first")
+
+    -- A long objective on the opposite side saves a return walk on paper,
+    -- but delays a much faster payout. The same geography works for quick work.
+    position.x, x[2] = .30, .12
+    C_QuestLog.IsComplete = function(id) return id == 92601 end
+    C_QuestLog.GetQuestLogRewardXP = function(id) return id == 92601 and 3300 or 9500 end
+    QL.QuestieLocations.GetPickups = function() return {} end
+    QL.QuestieLocations.FindTurnIn = function() return {mapID=1421, x=.574, y=.50} end
+    local items = 190
+    C_QuestLog.GetQuestObjectives = function()
+        return {{type="item", numFulfilled=0, numRequired=items}}
+    end
+    QuestLoomDB.options.partyQuestSort = "xp"
+    TerrainActions.sortChanged()
+    assert(TerrainRoute[1].questID == 92601 and TerrainRoute[2].estimate.seconds > 90 * 60
+        and TerrainRoute[2].estimate.rate < TerrainRoute[1].estimate.rate,
+        "Completionist counts objective time before delaying the next XP payout")
+    items = 1
+    TerrainActions.sortChanged()
+    assert(TerrainRoute[1].questID == 92602 and TerrainRoute[1].completionTravel,
+        "Quick objectives can still go first when doing so avoids backtracking")
+end
+print("Verified waypoint-based Nearest first, pickups after a hub hand-in, and work-aware Completionist ordering")
+
+do
+    local entries = {
+        {isHeader=true, title="City of Dalaran"}, {questID=92621, title="Dungeon objective", isDungeonQuest=true},
+        {isHeader=true, title="Shadowfang Keep"}, {questID=92622, title="Other dungeon objective", isDungeonQuest=true},
+        {isHeader=true, title="Hillsbrad Foothills"}, {questID=92623, title="Outdoor objective"},
+    }
+    C_QuestLog.GetNumQuestLogEntries = function() return #entries, 3 end
+    C_QuestLog.GetInfo = function(index) return entries[index] end
+    C_QuestLog.GetNextWaypoint = function(id) return 1421, (id - 92620) * .2, .5 end
+    C_QuestLog.IsComplete = function() return false end
+    local opts = QuestLoomDB.options
+    opts.dungeonFocus, opts.includeDungeonQuests, opts.partyQuestSort = "shadowfangkeep", false, "log"
+    local zoneName, zoneType = "Hillsbrad Foothills", "none"
+    GetInstanceInfo = function() return zoneName, zoneType end
+    local function CheckRoute(event, focus, quest)
+        events:OnEvent(event)
+        flush(Timers)
+        assert(TerrainActions.getDungeonFocus() == focus)
+        assert(#TerrainRoute == 1 and TerrainRoute[1].questID == quest)
+    end
+    CheckRoute("PLAYER_ENTERING_WORLD", "shadowfangkeep", 92622)
+    zoneName, zoneType = "Dalaran", "party"
+    CheckRoute("PLAYER_ENTERING_WORLD", "cityofdalaran", 92621)
+    assert(opts.dungeonFocus == "shadowfangkeep", "Automatic focus leaves the saved manual choice intact")
+    TerrainActions.dungeonFocusChanged(nil)
+    CheckRoute("ZONE_CHANGED_NEW_AREA", nil, 92623)
+    assert(opts.dungeonFocus == "shadowfangkeep", "All quests is temporary inside an automatically focused dungeon")
+    zoneName, zoneType = "Hillsbrad Foothills", "none"
+    CheckRoute("PLAYER_ENTERING_WORLD", "shadowfangkeep", 92622)
+    zoneName, zoneType = "Dalaran", "party"
+    CheckRoute("PLAYER_ENTERING_WORLD", "cityofdalaran", 92621)
+    opts.autoDungeonFocus = false
+    TerrainActions.autoDungeonFocusChanged()
+    CheckRoute("ZONE_CHANGED_NEW_AREA", "shadowfangkeep", 92622)
+    opts.dungeonFocus, opts.autoDungeonFocus = nil, true
+    TerrainActions.autoDungeonFocusChanged()
+    CheckRoute("ZONE_CHANGED_NEW_AREA", "cityofdalaran", 92621)
+    zoneName, zoneType = "Test Raid", "raid"
+    CheckRoute("PLAYER_ENTERING_WORLD", nil, 92623)
+end
+print("Verified automatic dungeon entry and exit, temporary manual overrides, restored preferences, and raid exclusion")
+
+do
+    -- The only globally reported waypoint is a ready delivery. Two other
+    -- quests have objectives outside the player's zone, one hidden by a
+    -- collapsed log heading. The continent preview should show them all.
+    local delivery, hunt, supplies = 92801, 92802, 92803
+    local otherZone, supplyZone = 91012, 91013
+    local continent = 1415
+    mapBounds[otherZone] = { 2100, 750, 2000, 1000, 1 }
+    mapBounds[supplyZone] = { 4750, 1400, 1000, 1500, 1 }
+    C_Map.GetMapInfo = function(id)
+        if mapBounds[id] then return {name="Map " .. id, mapType=id == continent and 2 or 3} end
+    end
+    C_Map.GetBestMapForUnit = function() return 1421 end
+    GetInstanceInfo = function() return "Home", "none" end
+    C_QuestLog.GetNumQuestLogEntries = function() return 3, 3 end
+    local entries = {
+        {questID=delivery,title="Delivery"}, {questID=hunt,title="Remote hunt"}, {isHeader=true,title="Collapsed zone"},
+    }
+    C_QuestLog.GetInfo = function(index) return entries[index] end
+    C_QuestLog.GetNumQuestWatches = function() return 1 end
+    C_QuestLog.GetQuestIDForQuestWatchIndex = function() return supplies end
+    C_QuestLog.GetLogIndexForQuestID = function() end
+    C_QuestLog.GetTitleForQuestID = function() return "Supplies past the pass" end
+    C_QuestLog.IsOnQuest = function(id) return id == delivery or id == hunt or id == supplies end
+    C_QuestLog.IsComplete = function(id) return id == delivery end
+    C_QuestLog.GetNextWaypoint = function(id) if id == delivery then return 1421, .9, .5 end end
+    C_QuestLog.GetNextWaypointForMap = function(id, mapID)
+        if id == hunt and mapID == otherZone then return .67, .5 end
+    end
+    C_QuestLog.GetQuestsOnMap = function() return {} end
+    C_QuestLog.SetMapForQuestPOIs = function() error("Don't change the game's open map context") end
+    C_QuestLog.GetQuestObjectives = function(id)
+        if id == hunt then return {{type="monster",text="0/8 Ridge Hunter",finished=false}} end
+        if id == supplies then
+            return {{type="object",text="1/1 Old Cache",finished=true},
+                {type="object",text="0/1 Remote Cache",finished=false}}
+        end
+    end
+    LibQuestieDB = {
+        RequireContract=function() return true end, flavor={name="Forever"},
+        Support={Get=function(key)
+            if key == "ZoneDB" then return {private={areaIdToUiMapId="return {[1]=1421,[2]=91012,[3]=91013}"}} end
+        end},
+        Quest={finishedBy=function() return {} end, objectives=function(id)
+            if id == hunt then return { {{91}} } end
+            if id == supplies then return {[2]={{92},{93}}} end
+        end},
+        Npc={name=function() return "Ridge Hunter" end, friendlyToFaction=function() return "AH" end,
+            minLevel=function() return 20 end, maxLevel=function() return 20 end,
+            spawns=function() return {[2]={{60,50}}} end},
+        Object={name=function(id) return id == 92 and "Old Cache" or "Remote Cache" end,
+            spawns=function(id) return id == 92 and {[1]={{35,50}}} or {[3]={{75,50}}} end},
+    }
+    assert(loadfile("QuestieLocations.lua"))("QuestLoom", QL)
+    local opts = QuestLoomDB.options
+    opts.includeDungeonQuests, opts.completionist = true, false
+    opts.terrainRouting, opts.flightRouting, opts.routeTrailLegs = false, false, "all"
+    C_QuestLog.GetMaxNumQuestsCanAccept = function() return 3 end
+    viewedMap = continent
+    position.x, position.y = .25, .5
+    local function ContinentDots()
+        local count = 0
+        for _, frame in ipairs(TerrainFrames) do
+            if frame.parent == canvas and frame.visible and type(frame.stop) ~= "table"
+                and type(frame.x) == "number" then count = count + 1 end
+        end
+        return count
+    end
+    for _, sort in ipairs({"route", "distance"}) do
+        opts.partyQuestSort = sort
+        rebuild()
+        update(nil, .2)
+        local remotePins = {}
+        for _, frame in ipairs(TerrainFrames) do
+            if frame.parent == canvas and frame.visible and type(frame.stop) == "table" then
+                remotePins[frame.stop.questID] = frame
+            end
+        end
+        assert(#TerrainRoute == 3 and remotePins[delivery] and remotePins[hunt] and remotePins[supplies],
+            "Every accepted quest with a waypoint, including collapsed rows, joins the continent route")
+        assert(remotePins[hunt].stop.mapID == otherZone and remotePins[hunt].stop.x == .67
+            and remotePins[hunt].stop.locationSource == "Game quest marker", "Prefer the game once the objective map is known")
+        assert(remotePins[supplies].stop.mapID == supplyZone and remotePins[supplies].stop.x == .75
+            and remotePins[supplies].stop.fromQuestieDB, "Use the unfinished remote object, not the completed local one")
+        local all = ContinentDots()
+        opts.routeTrailLegs = 1
+        update(nil, .2)
+        assert(all > ContinentDots(), "All legs draws walking dots past the first numbered stop")
+        opts.routeTrailLegs = "all"
+    end
+end
+print("Verified remote quest objectives and collapsed log entries extend the numbered trail in both route and distance order")

@@ -61,7 +61,11 @@ end
 
 local widget = {}
 local created, timers = {}, {}
-function widget:CreateFontString() return CreateFrame("FontString", nil, self) end
+function widget:CreateFontString(_, _, template)
+    local label = CreateFrame("FontString", nil, self)
+    label.fontTemplate = template
+    return label
+end
 function widget:CreateTexture() return CreateFrame("Texture", nil, self) end
 
 function widget:SetBackdropColor(...) self.background={...} end
@@ -83,6 +87,7 @@ end
 function widget:GetText() return self.text or "" end
 function widget:ClearFocus() self.focused = false end
 function widget:SetNormalTexture(value) self.texture = value end
+function widget:SetFontObject(font) self.fontObject = font end
 function widget:RegisterForClicks(...) self.clicks = { ... } end
 function widget:SetScript(event, action) self.scripts[event] = action end
 function widget:GetScript(event) return self.scripts[event] end
@@ -113,7 +118,11 @@ function widget:SetWidth(value) self.width = value end
 function widget:SetSize(w,h) self:SetWidth(w); self:SetHeight(h) end
 function widget:GetEffectiveScale() return self.scale or 1 end
 function widget:SetPadding(right, bottom, left, top) self.padding = {right, bottom, left, top} end
-function widget:SetPoint(...) self.anchor = {...} end
+function widget:SetPoint(point, ...)
+    self.anchor = {point, ...}
+    self.anchors = self.anchors or {}
+    self.anchors[point] = self.anchor
+end
 function widget:GetTop() return self.top or self:GetHeight() end
 function widget:GetLeft() return self.left or 0 end
 function widget:GetRight() return self:GetLeft() + self:GetWidth() end
@@ -136,6 +145,8 @@ function SetPortraitTexture(texture,unit)
     texture.portraitUnit=unit
 end
 function widget:SetupMenu(cb) self.menu = cb end
+function widget:SetSelectionText(callback) self.selectionText = callback end
+function widget:Update() self.text = self.selectionText and self.selectionText() or self.text end
 function widget:GenerateMenu() self.menuGenerations = (self.menuGenerations or 0) + 1 end
 function widget:SetOwner(owner) self.owner = owner end
 function widget:IsOwned(owner) return self.owner == owner end
@@ -184,7 +195,11 @@ local function menu()
         self.children[label] = item
         return item
     end
-    container.CreateRadio = container.CreateCheckbox
+    function container:CreateRadio(...)
+        local item = self:CreateCheckbox(...)
+        item.radio = true
+        return item
+    end
     return container
 end
 local context, dungeonChanged, sortChanged, gatheringChanged, mapChanged, marked
@@ -193,6 +208,7 @@ addon.Terrain = {}
 local flightCalls = {changed = 0, list = 0}
 local terrainChanged=0
 local dungeonChanges=0
+local automaticFocus
 local xpChanges,xpResets=0,0
 local saved = {includeDungeonQuests=true, minimapInterests=true, gatheringPins=true,
     gatheringTypes={herb=true,ore=true,fish=true}, partyQuestSort="log", trackerLocked=true}
@@ -202,7 +218,11 @@ addon.Tracker.Init(saved, {
     flightsChanged=function() flightCalls.changed=flightCalls.changed+1 end,
     pauseXP=function() xpChanges=xpChanges+1 end,
     resetXP=function() xpResets=xpResets+1 end,
-    dungeonFocusChanged=function() dungeonChanges=dungeonChanges+1 end,
+    getDungeonFocus=function() return automaticFocus or saved.dungeonFocus end,
+    dungeonFocusChanged=function(key) saved.dungeonFocus=key dungeonChanges=dungeonChanges+1 end,
+    autoDungeonFocusChanged=function()
+        automaticFocus=saved.autoDungeonFocus and "wailingcaverns" or nil
+    end,
     terrainChanged=function() terrainChanged=terrainChanged+1 end,
     dungeonsChanged=function() dungeonChanged=true end,
     sortChanged=function() sortChanged=true end,
@@ -223,6 +243,7 @@ for _, frame in ipairs(created) do
 end
 assert(summary and summary.visible)
 local chips=summary.parent.partyChips
+assert(chips[1].anchors.TOPLEFT[4] > summary.anchors.TOPLEFT[4] and summary.anchors.TOPLEFT[4] > 0)
 assert(#chips==2 and chips[1].label.text:find("TestHunter", 1, true) and chips[1].label.text:find("5/10", 1, true))
 assert(chips[2].label.text:find("TestMage", 1, true) and chips[2].label.text:find("On quest", 1, true))
 assert(chips[1].portrait.portraitUnit=="party1" and chips[2].portrait.portraitUnit=="party2")
@@ -326,6 +347,7 @@ addon.Tracker.InventoryChanged(inventory)
 flush()
 assert(tracker.bankAlert.visible and tracker.bankAlert.text=="Bank · 2")
 local row=tracker.rows[1]
+assert(row.itemLines[1].anchors.TOPLEFT[2] == row.objectives[1].anchors.TOPLEFT[2])
 assert(row.itemLines[1].label.text:find("Withdraw 4 × |T134366:12:12|t Deviate Hide",1,true))
 assert(row.itemLines[1].label.text:find("16 in bags · 4 in bank",1,true))
 assert(row.itemLines[2].label.text:find("Withdraw 1 × Sunscale Feather",1,true))
@@ -636,10 +658,26 @@ assert(saved.partyQuestSort == "gold")
 xpSort.children["XP per minute"].click()
 assert(saved.partyQuestSort == "xp")
 local estimate = {xp=860, seconds=120, rate=430}
-addon.Tracker.SetRouteState(true, {{kind="objective", label="Shared quest", questNames={"Shared quest"},
-    questIDs={1}, estimate=estimate, pickupCount=0, possiblePickupCount=0, mapName="Barrens"}},
-    100, {[1]={estimate=estimate}})
-flush()
+do
+    local width = tracker:GetWidth()
+    local sample = {kind="objective", label="Shared quest", questNames={"Shared quest"},
+        questIDs={1}, estimate=estimate, pickupCount=0, possiblePickupCount=0, mapName="Barrens"}
+    local function SetWidth(value)
+        tracker:SetWidth(value)
+        addon.Tracker.SetRouteState(true, {sample}, 100, {[1]={estimate=estimate}})
+        flush()
+    end
+    SetWidth(286)
+    assert(dropdown.selectionText() == "XP/min")
+    SetWidth(380)
+    assert(dropdown.selectionText() == "XP per minute")
+    SetWidth(width)
+    local sampleRow = tracker.rows[1]
+    assert(sampleRow.objectives[1].fontObject == "GameFontHighlight"
+        and sampleRow.objectives[2].fontObject == "GameFontHighlightSmall")
+    assert(sampleRow.objectives[1].anchors.TOPLEFT[2] > sampleRow.header.anchors.TOPLEFT[2])
+    assert(sampleRow.objectives[1].anchors.TOPLEFT[2] == sampleRow.objectives[2].anchors.TOPLEFT[2])
+end
 local inline = false
 for _, frame in ipairs(created) do
     if type(frame.text) == "string" and frame.text:find("860 XP · ~2.0 min · ~430 XP/min",1,true) then inline=true end
@@ -697,11 +735,11 @@ print("Verified bank-view escape, range menu, exact boundary, collapsed and unwa
 saved.terrainRouting,saved.terrainLearn=true,true
 optionsButton.scripts.OnClick(optionsButton)
 local submenu=context.children["Route & map"]
-assert(submenu.children["Use known ground paths"].selected())
+assert(submenu.children["Use mapped and learned ground paths"].selected())
 assert(submenu.children["Learn from my ground travel"].selected())
 submenu.children["Learn from my ground travel"].click()
 assert(saved.terrainRouting and saved.terrainLearn==false and terrainChanged==1)
-submenu.children["Use known ground paths"].click()
+submenu.children["Use mapped and learned ground paths"].click()
 assert(saved.terrainRouting==false and terrainChanged==2)
 GameTooltip.lines={}
 addon.Tracker.AddStopEntries(GameTooltip,{questNames={"Test stop"},terrainHint="Mapped Hillsbrad bridge"})
@@ -736,6 +774,27 @@ assert(saved.dungeonFocus=="wailingcaverns")
 nearby:SetChecked(true)
 nearby.scripts.OnClick(nearby)
 assert(not saved.dungeonFocus and nearby:GetChecked() and dungeonChanges==5)
+do
+    local stops = {}
+    addon.Tracker.SetRouteState(false, stops, nil, {})
+    flush()
+    automaticFocus = "wailingcaverns"
+    addon.Tracker.SetRouteState(false, stops, nil, {})
+    flush()
+    assert(tracker.dungeonMode.visible and shown(914) and not shown(1013) and not nearby:GetChecked(),
+        "The tracker updates its filter and Nearby control even with routing paused")
+    tracker.dungeonMode.scripts.OnClick(tracker.dungeonMode)
+    local automatic = context.children["Automatically focus current dungeon"]
+    assert(automatic.selected())
+    automatic.click()
+    assert(saved.autoDungeonFocus == false and not tracker.dungeonMode.visible and nearby:GetChecked())
+    optionsButton.scripts.OnClick(optionsButton)
+    context.children["Dungeon filter"].children["Automatically focus current dungeon"].click()
+    assert(saved.autoDungeonFocus and tracker.dungeonMode.visible and not saved.dungeonFocus)
+    saved.autoDungeonFocus, automaticFocus = nil, nil
+    addon.Tracker.SetRouteState(false, stops, nil, {})
+    flush()
+end
 print("Verified dungeon picker, current dungeon, selected label, exact list, collapsed quest, and restoring Nearby")
 
 nearby:SetChecked(false)
@@ -951,11 +1010,15 @@ do
     local plan = {kind="flight", index=1, from={name="First"}, to={name="Second"}, finalTo={name="Third"},
         hops=2, firstFare=12, fare=24, via=70, walk=240, savings=170, estimated=true}
     local info = travel(plan)
-    assert(tracker.routeDetail.text == "Fly from First to Second")
+    assert(tracker.routeDetail.text == "Fly to Second · then transfer")
     assert(info:find("select Second (12 copper)",1,true) and info:find("2 tickets, 24 copper total",1,true))
     plan.kind, plan.name = "hearth", "Home"
     assert(travel(plan):find("After hearthing, visit the flight master at First",1,true))
     assert(tracker.routeDetail.text:find("Hearth to Home",1,true))
+    plan.kind, plan.hops, plan.finalTo, plan.walkAfter = "flight", 1, plan.to, 180
+    info = travel(plan)
+    assert(tracker.routeDetail.text == "Fly to Second · then walk")
+    assert(info:find("From Second, continue on foot",1,true) and info:find("~3.0 min walking",1,true))
     plan = {kind="discover", index=2, station={name="Nearby"}, detour=7, possible=true, futureIndex=3}
     info = travel(plan)
     assert(info:find("After stop #1, check with Nearby",1,true) and info:find("QuestieDB",1,true))
@@ -1083,6 +1146,103 @@ addon.Tracker.SetRouteState(false, {}, nil, {})
 flush()
 assert(not partyMenu().children["Shared with"], "Don't show a party picker while solo")
 print("Verified dropdown member subsets, any/all matching, unchanged route and sort, Nearby, clear and roster changes")
+
+do
+    local priorQuests, priorMap, priorTypes = quests, C_Map, Enum.UIMapType
+    local watchCount, watchID = C_QuestLog.GetNumQuestWatches, C_QuestLog.GetQuestIDForQuestWatchIndex
+    local priorComplete = C_QuestLog.IsComplete
+    local priorSort, priorNearby = saved.partyQuestSort, saved.partyNearbyOnly
+    local function heading(name) return {isHeader=true, title=name} end
+    local function quest(id) return {questID=id, title="Area test " .. id} end
+    quests = {heading("West Vale"), quest(501),
+        heading("Deadmines"), quest(502), quest(503), heading("Professions"), quest(504)}
+    Enum.UIMapType = {Zone=3, Dungeon=4, Micro=5}
+    local maps = {[21]={mapID=21,name="West Vale",mapType=3},
+        [22]={mapID=22,name="East Vale",mapType=3}, [23]={mapType=5,parentMapID=22},
+        [24]={name="The Deadmines",mapType=4}}
+    C_Map = {GetMapInfo=function(id) return maps[id] end, GetMapChildrenInfo=function() return {maps[21], maps[22]} end}
+    local watched = {501, 502, 503, 504}
+    C_QuestLog.GetNumQuestWatches = function() return #watched end
+    C_QuestLog.GetQuestIDForQuestWatchIndex = function(index) return watched[index] end
+    saved.partyQuestSort, saved.partyNearbyOnly = "route", false
+    local route = {stop("First",{501}), stop("Dungeon",{502}), stop("Return",{503}), stop("Pickup",{505})}
+    route[1].mapID, route[2].mapID, route[3].mapID = 21, 24, 21
+    route[4].pickups = {{questID=505,title="Pickup",kind="possiblePickup",mapID=23}}
+    route[4].kind, route[4].pickupCount, route[4].possiblePickupCount = "possiblePickup", 1, 1
+    addon.Tracker.SetRouteState(true, route, 80, {[503]={mapID=24}}, {[505]=150^2})
+    flush()
+    local area, headers = tracker.locationButton, tracker.locationHeaders
+    assert(area.visible and headers[1].label.text=="West Vale" and headers[2].label.text=="The Deadmines"
+        and headers[3].label.text=="East Vale" and headers[4].label.text=="Other quests")
+    for _, areaHeader in ipairs(headers) do
+        assert(areaHeader.label.fontTemplate == "GameFontNormal")
+        local left, right = areaHeader.divider.anchors.BOTTOMLEFT, areaHeader.divider.anchors.BOTTOMRIGHT
+        assert(left[2] == areaHeader and right[2] == areaHeader and left[4] == 0 and right[4] == 0)
+        assert(areaHeader.divider.parent == areaHeader and areaHeader.divider:GetHeight() == 1)
+    end
+    assert(tracker.rows[2].header.questID==503 and tracker.rows[2].header.label.text:find("3.|r",1,true),
+        "The routed waypoint takes precedence over both the quest log category and the unmerged candidate")
+    local current = tracker.nextLabel.text
+    area.scripts.OnClick(area)
+    assert(table.concat(context.order,","):find("#Regions,East Vale,West Vale,|,#Dungeons,The Deadmines",1,true))
+    assert(not context.children["The Deadmines"].radio and not context.children["East Vale"].radio)
+    context.children["The Deadmines"].click()
+    assert(shown(502) and not shown(501) and not shown(505) and not headers[2].visible)
+    assert(headers[1].label.text=="The Deadmines" and tracker.rows[1].header.label.text:find("2.|r",1,true)
+        and tracker.nextLabel.text==current and saved.partyQuestSort=="route")
+    context.children["East Vale"].click()
+    assert(context.children["The Deadmines"].selected() and context.children["East Vale"].selected())
+    assert(shown(505) and shown(502) and not shown(501) and area.tooltip:find("2 areas", 1, true))
+    context.children["West Vale"].click()
+    context.children["The Deadmines"].click()
+    assert(shown(501) and shown(505) and not shown(502) and not context.children["The Deadmines"].selected())
+    table.remove(route)
+    addon.Tracker.SetRouteState(true, {unpack(route)}, 80, {})
+    flush()
+    area.scripts.OnClick(area)
+    assert(context.children["West Vale"].selected() and not context.children["East Vale"] and not shown(502))
+    context.children["All areas"].click()
+    assert(context.children["All areas"].selected() and not context.children["West Vale"].selected() and shown(502))
+    context.children["West Vale"].click()
+    context.children["West Vale"].click()
+    assert(context.children["All areas"].selected() and shown(502) and tracker.nextLabel.text==current)
+    C_QuestLog.IsComplete = function(id) return id == 503 or priorComplete(id) end
+    route[3].mapID, route[3].kind, route[3].turnInCount = 24, "turnIn", 1
+    addon.Tracker.SetRouteState(true, {unpack(route)}, 80, {})
+    flush()
+    area.scripts.OnClick(area)
+    context.children["The Deadmines"].click()
+    assert(shown(502) and shown(503) and not shown(501),
+        "When the route advances to a hand-in on a different map, move the quest to that section")
+
+    local priorWorldMap, priorPOIs, priorPOIMap = WorldMapFrame, C_QuestLog.GetQuestsOnMap, C_QuestLog.GetMapForQuestPOIs
+    quests, watched = {heading("West Vale"), quest(501)}, {501}
+    local loaded = 21
+    WorldMapFrame = {IsShown=function() return true end, GetMapID=function() return 22 end}
+    C_QuestLog.GetMapForQuestPOIs = function() return loaded end
+    C_QuestLog.GetQuestsOnMap = function(map)
+        assert(map == 22 and map == loaded)
+        return {{questID=501, mapID=22, isQuestStart=false}, {questID=501, mapID=21, isQuestStart=true}}
+    end
+    addon.Tracker.SetRouteState(true, {}, nil, {})
+    flush()
+    assert(headers[1].label.text == "West Vale", "Ignore POIs from an old map context")
+    loaded = 22
+    events.scripts.OnEvent(events, "QUEST_POI_UPDATE")
+    flush()
+    assert(headers[1].label.text == "East Vale" and shown(501),
+        "The active remote objective POI beats the pickup's origin without a numbered route stop")
+    area.scripts.OnClick(area)
+    assert(context.children["East Vale"] and not context.children["West Vale"])
+    WorldMapFrame, C_QuestLog.GetQuestsOnMap, C_QuestLog.GetMapForQuestPOIs = priorWorldMap, priorPOIs, priorPOIMap
+    quests, C_Map, Enum.UIMapType = priorQuests, priorMap, priorTypes
+    C_QuestLog.GetNumQuestWatches, C_QuestLog.GetQuestIDForQuestWatchIndex = watchCount, watchID
+    C_QuestLog.IsComplete = priorComplete
+    saved.partyQuestSort, saved.partyNearbyOnly = priorSort, priorNearby
+    addon.Tracker.SetRouteState(false, {}, nil, {})
+    flush()
+end
+print("Verified tracker area choices and headers, waypoint fallbacks, filtering pickups, and preserving route numbers")
 
 local config
 local rgb={0,0,0}

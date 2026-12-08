@@ -1,0 +1,93 @@
+local addon, tasks = {}, {}
+for _, file in ipairs({"GroundTiles", "GroundPaths", "Terrain"}) do
+    assert(loadfile(file .. ".lua"))("QuestLoom", addon)
+end
+local function drain()
+    local slices = 0
+    while #tasks > 0 do
+        table.remove(tasks, 1)()
+        slices = slices + 1
+        assert(slices < 500, "Terrain search failed to finish")
+    end
+    return slices
+end
+C_Timer = {After=function(_, f) tasks[#tasks + 1] = f end}
+Enum = {UIMapType={Zone=3}}
+C_Map = {GetMapInfo=function(map) return {mapType=map == 99 and 4 or 3} end}
+
+-- Real atlas, synthetic trip from the reported Desolace coordinates to a nearby point southwest.
+local function desolace(map, x, y)
+    return {mapID=map, x=x, y=y, continentID=1, worldX=452.083-y*2997.917, worldY=4233.333-x*4495.833}
+end
+local settings = {terrainLearn=false, terrainRouting=true}
+local terrain, ready = addon.Terrain, 0
+terrain.Init({}, settings, desolace, function() ready = ready + 1 end)
+local player, stop = desolace(1443, .783, .367), desolace(1443, .775, .375)
+assert(not terrain.Plan(player, stop), "Ranking unseen pairs must not launch a search")
+assert(not terrain.Plan(player, stop, true) and not terrain.Plan(player, stop, true) and #tasks == 1)
+assert(drain() > 1 and ready == 1)
+local plan = assert(terrain.Plan(player, stop))
+assert(plan.source == "Estimated outdoor terrain path" and #plan.path > 0)
+assert(plan.yards > 80 and plan.yards < 150, "The direct 43-yard line crosses a ridge")
+local moving = desolace(1443, .7832, .367)
+assert(terrain.Plan(moving, stop, true) and #tasks == 0, "Reuse a mapped route when moving near its start")
+settings.terrainRouting = false
+assert(not terrain.Plan(player, stop, true))
+print("Verified first-visit Desolace ridge detour from atlas data, bounded search and cache reuse")
+
+-- A synthetic gap provides an independent check on each rendered segment and the packed bit order.
+local function tile(open)
+    local bytes = {}
+    for y = 0, 127 do
+        for col = 0, 15 do
+            local byte = 0
+            for bit = 0, 7 do
+                if open(col * 8 + bit, y) then byte = byte + 2 ^ bit end
+            end
+            bytes[#bytes + 1] = string.format("%02x", byte)
+        end
+    end
+    local packed = {}
+    for i = 1, #bytes, 128 do packed[#packed + 1] = "7f" .. table.concat(bytes, "", i, i + 127) end
+    return table.concat(packed)
+end
+local function open(x, y) return x ~= 80 or y == 39 end
+addon.GroundTiles[1] = {[2080]=tile(open)}
+local function project(map, x, y)
+    return {mapID=map, x=x, y=y, continentID=1, worldX=-y*128*25/6, worldY=-x*128*25/6}
+end
+local function at(map, x, y) return project(map, (x+.5)/128, (y+.5)/128) end
+local function solve(a, b)
+    terrain.Plan(a, b, true)
+    drain()
+    return terrain.Plan(a, b)
+end
+settings.terrainRouting = true
+terrain.Init({}, settings, project)
+player, stop = at(11, 65, 26), at(12, 85, 26)
+plan = assert(solve(player, stop))
+local previous, crossed = player, false
+local vertices = {unpack(plan.path)}
+vertices[#vertices + 1] = stop
+for _, vertex in ipairs(vertices) do
+    local samples = math.ceil(512 * math.max(math.abs(vertex.x-previous.x), math.abs(vertex.y-previous.y)))
+    for i = 1, samples do
+        local t = i/samples
+        local x = math.floor(128 * (previous.x + t * (vertex.x-previous.x)))
+        local y = math.floor(128 * (previous.y + t * (vertex.y-previous.y)))
+        assert(open(x, y), "A displayed line traversed the blocked ridge")
+        if x == 80 then crossed = true end
+    end
+    previous = vertex
+end
+assert(crossed and #plan.path > 0)
+local straight = assert(solve(at(11, 55, 12), at(11, 62, 12)))
+assert(#straight.path == 0 and math.abs(straight.yards - 7 * 25/6) < .001)
+assert(not solve(at(11, 80, 12), stop) and not solve(at(99, 55, 12), stop))
+stop.floorNumber = 2
+assert(not solve(player, stop))
+addon.GroundTiles[1] = {[2080]=tile(function(x, y) return x == y and x < 4 end)}
+terrain.Init({}, settings, project)
+assert(not solve(at(11, 1, 1), at(11, 2, 2)) and #tasks == 0, "A single corner cannot connect two paths")
+assert(not terrain.Plan(at(11, 1, 1), at(11, 2, 2), true) and #tasks == 0, "Cache failed searches")
+print("Verified cross-zone trail through a mapped pass, straight paths, corner blocking and unsupported endpoints")

@@ -85,6 +85,33 @@ spawn = assert(locations().GetObjectives(1, 101, true)[1]).spawn
 assert(not touched and spawn.assumed and spawn.credit == 0.25)
 print("Verified optional QuestieDB, flavor/contract checks, faction, drop rates, and isolated support tables")
 
+do
+    -- A quest received in one zone can have a remote objective without a
+    -- usable waypoint. Follow that objective, then the ready hand-in.
+    local priorMap, priorObjectives = C_Map.GetMapInfo, C_QuestLog.GetQuestObjectives
+    local questDB = provider()
+    LibQuestieDB = questDB
+    mapSource = "return { [7] = 101, [8] = 102 }"
+    questDB.Quest.zoneOrSort = function() return 7 end
+    questDB.Quest.finishedBy = function() return {{21}} end
+    questDB.Npc.friendlyToFaction = function() return "AH" end
+    local ambiguous = false
+    questDB.Npc.spawns = function(id)
+        if id == 21 then return {[7]={{50, 50}}} end
+        return {[8]={{60, 50}}, [7]=ambiguous and {{40, 40}} or nil}
+    end
+    C_Map.GetMapInfo = function(id) return { mapType=3, name=id == 101 and "Origin City" or "Remote Valley" } end
+    local ready = false
+    C_QuestLog.IsComplete = function() return ready end
+    local db = locations()
+    assert(db.QuestListLocation(1, "Origin City") == 102)
+    ready = true
+    assert(db.QuestListLocation(1, "Origin City") == 101)
+    ready, ambiguous = false, true
+    assert(db.QuestListLocation(1, "Origin City") == 101, "Don't invent a single DB destination for a multi-zone objective")
+    C_Map.GetMapInfo, C_QuestLog.GetQuestObjectives, C_QuestLog.IsComplete = priorMap, priorObjectives, nil
+end
+
 -- A destination can be a different map from the player. Preserve alternate
 -- givers for hub scoring but keep one nearest marker per quest for discovery.
 mapSource = "return { [7] = 101, [8] = 102 }"
@@ -162,3 +189,94 @@ local masters = serviceLib.GetFlightMasters({ [102] = true })
 local taverns = serviceLib.GetBindInns({ [102] = true })
 assert(scans == 1 and #masters == 2 and masters[1].npcID == 1 and #taverns == 2 and taverns[1].npcID == 2)
 print("Verified flight masters and innkeepers share a faction-filtered and map-indexed NPC pass")
+
+-- Database-only starts, including a cycle, a blocked branch, and multi-step rewards.
+do
+    local rows, questIDs, tasks = {}, {}, {}
+    local active, finished = {}, {}
+    local function add(id, category, fields)
+        local row = fields or {}
+        row.zoneOrSort, row.name = category, "Quest " .. id
+        if id < 20 then row.startedBy = {{21}} end
+        rows[id], questIDs[#questIDs + 1] = row, id
+    end
+    add(1, 8)                                          -- ordinary grey
+    add(2, 8, {childQuests={21}})
+    add(21, 8, {childQuests={22}})
+    add(22, 209)                                       -- dungeon descendant
+    add(3, 8, {childQuests={23}})
+    add(23, -61)                                       -- player's class
+    add(4, 8, {childQuests={24}})
+    add(24, -62)                                       -- another class
+    add(5, 8, {childQuests={25}})
+    add(25, 8, {childQuests={5}})                      -- upgrade beyond a cyclic link
+    add(6, 8, {childQuests={26}})
+    add(26, 8)                                         -- gear downgrade
+    add(7, 8, {childQuests={27}})
+    add(27, -70, {childQuests={7}})                    -- profession alone
+    add(8, 8, {questLevel=25})                         -- still green
+    add(9, 8, {childQuests={29}})
+    add(29, 8, {childQuests={22}})
+    add(10, -61)                                       -- matching class start
+    add(11, 8, {childQuests={30}})
+    add(30, 209, {exclusiveTo={50}})
+    add(12, 8, {questLevel=0})                         -- uncertain difficulty
+    active[29], finished[50] = true, true
+
+    LibQuestieDB = provider()
+    LibQuestieDB.Enum = { raceMaskById={1}, classKeys={TEST=1, OTHER=2},
+        sortKeys={TEST=-61, OTHER=-62, TRADE=-70}, professionKeys={TRADE=1}, questFlags={}, specialFlags={} }
+    local q = LibQuestieDB.Quest
+    q.GetAllIds = function() return questIDs end
+    q.GetAll = function(id, fields)
+        local values = {}
+        for i, field in ipairs(fields) do values[i] = rows[id][field] end
+        return values
+    end
+    q.questFlags, q.specialFlags, q.requiredSourceItems = function() end, function() end, function() end
+    q.zoneOrSort = function(id) return rows[id].zoneOrSort end
+    q.name = function(id) return rows[id].name end
+    q.questLevel = function(id) return rows[id].questLevel or 6 end
+    q.exclusiveTo = function(id) return rows[id].exclusiveTo end
+    LibQuestieDB.Npc.friendlyToFaction = function() return "AH" end
+    local item = LibQuestieDB.Item
+    item.GetAllIds = function() return {101,102} end
+    item.class = function() return 4 end
+    item.questRewards = function(id) return {id == 101 and 25 or 26} end
+    local upgrade = true
+    addon.GearPlanner = {RewardUpgradeCheck=function()
+        return function(id) if id == 101 and upgrade then return "Reward boots" end end
+    end}
+    UnitLevel = function() return 30 end
+    C_QuestLog.IsQuestFlaggedCompleted = function(id) return finished[id] or false end
+    C_QuestLog.IsOnQuest = function(id) return active[id] or false end
+    C_Timer.After = function(_, f) tasks[#tasks + 1] = f end
+    lib = locations()
+    local function scan(dungeon)
+        local found = {}
+        lib.BeginPickupPass({level=30, greenRange=6}, dungeon)
+        lib.VisitPickupPoints(101, include, function() end, function(id, _, _, reason)
+            found[id] = reason or true
+        end)
+        return found
+    end
+    local function drain()
+        while #tasks > 0 do table.remove(tasks, 1)() end
+    end
+    scan(true)
+    drain()
+    local early = scan(true)
+    assert(not early[2] and early[8] and early[12])
+    drain()
+    scan(true)
+    drain()
+    local found = scan(true)
+    assert(found[2] == "Dungeon quest · Quest 22" and found[3] == "Class quest · Quest 23"
+        and found[5] == "Gear upgrade · Reward boots (Quest 25)" and found[10] == "Class quest · Quest 10")
+    assert(not found[1] and not found[4] and not found[6] and not found[7] and not found[9] and not found[11])
+    assert(found[8] and found[12] and not scan(false)[2])
+    upgrade, active[29], finished[22] = false, false, true
+    found = scan(true)
+    assert(not found[2] and not found[5] and not found[9])
+    print("Verified grey starts require a reachable dungeon, class or upgrade, and ordinary green starts stay eligible")
+end

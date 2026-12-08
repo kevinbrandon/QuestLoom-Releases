@@ -175,6 +175,7 @@ function Context:Arrivals(to)
                         queued[totalFare] = elapsed
                         push(heap, { station = station, fare = totalFare, seconds = elapsed, ticket = ticket,
                             hops = label.hops + 1, last = label.last or ticket.to,
+                            walkAfter = label.walkAfter or label.seconds,
                             estimated = ticket.estimated or label.estimated == true })
                     end
                 end
@@ -366,6 +367,8 @@ function Planner.Plan(start, route, context, home)
             if suggestion then
                 if ticket then
                     suggestion.from, suggestion.to, suggestion.finalTo = ticket.from, ticket.to, tail.last
+                    suggestion.hops, suggestion.walkAfter = tail.hops, tail.walkAfter
+                    suggestion.fare = tail.fare
                 end
                 return suggestion
             end
@@ -375,7 +378,8 @@ function Planner.Plan(start, route, context, home)
                 name = choice.hearth and choice.hearth.name or ticket.to.name,
                 from = ticket and ticket.from, to = ticket and ticket.to, fare = choice.fare,
                 estimated = tail and tail.estimated, hops = tail and tail.hops, finalTo = tail and tail.last,
-                firstFare = ticket and ticket.fare, walk = leg.walk, via = choice.seconds,
+                firstFare = ticket and ticket.fare, walkAfter = tail and tail.walkAfter,
+                walk = leg.walk, via = choice.seconds,
                 savings = leg.walk - choice.seconds }
         end
     end

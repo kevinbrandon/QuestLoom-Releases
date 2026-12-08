@@ -75,7 +75,7 @@ Locations.DungeonGroups = {
     { name = "Forever dungeons", entries = {
         { "Alcaz Prison" },
         { "Blackmaw Hold" },
-        { "City of Dalaran", {16544,16558,16559,16560,16562} },
+        { "City of Dalaran", {16544,16558,16559,16560,16562}, { "Dalaran" } },
         { "The Drowned City", {16550}, { "Drowned City" } },
         { "Excavation Site: Wetlands", {16732,16877,16878,16879,16880}, { "Excavation Site" } },
         { "Hall of Thanes", {16919}, { "The Hall of Thanes" } },
@@ -129,17 +129,27 @@ local function NameMatchesDungeon(name, key)
         or (key:match("^instance:") and normalized == NameKey(Locations.DungeonLabel(key)))
 end
 
-local function MapMatchesDungeon(mapID, key)
-    if not (C_Map and C_Map.GetMapInfo) then return false end
+local function MapDungeon(mapID, focus)
+    if not (C_Map and C_Map.GetMapInfo) then return end
+    local fallback
     for _ = 1, 4 do
         if not Readable(mapID) or type(mapID) ~= "number" or mapID <= 0 then break end
         local ok, info = pcall(C_Map.GetMapInfo, mapID)
         if not ok or not Readable(info) or type(info) ~= "table" then break end
-        if NameMatchesDungeon(info.name, key) then return true end
+        if focus then
+            if NameMatchesDungeon(info.name, focus) then return focus end
+        else
+            local key = dungeonNames[NameKey(info.name)]
+            if key then return key end
+            if not fallback and Enum and Enum.UIMapType and Enum.UIMapType.Dungeon
+                and Readable(info.mapType) and info.mapType == Enum.UIMapType.Dungeon and NameKey(info.name) then
+                fallback = "instance:" .. info.name
+            end
+        end
         if not Readable(info.parentMapID) or info.parentMapID == mapID then break end
         mapID = info.parentMapID
     end
-    return false
+    return fallback
 end
 
 local function NativeQuestMap(getter, id)
@@ -160,10 +170,10 @@ function Locations.MatchesDungeon(key, id, header, mapHint)
         local known = dungeonAreas[category]
         if known and dungeonLabels[key] then return known == key end
     end
-    if NameMatchesDungeon(header, key) or MapMatchesDungeon(mapHint, key) then return true end
+    if NameMatchesDungeon(header, key) or MapDungeon(mapHint, key) then return true end
     local log = C_QuestLog or EMPTY
-    return MapMatchesDungeon(NativeQuestMap(log.GetQuestUiMapID, id), key)
-        or MapMatchesDungeon(NativeQuestMap(log.GetNextWaypoint, id), key)
+    return (MapDungeon(NativeQuestMap(log.GetQuestUiMapID, id), key)
+        or MapDungeon(NativeQuestMap(log.GetNextWaypoint, id), key)) ~= nil
 end
 
 -- A micro map belongs to its enclosing zone. An instance has its own sharing filter.
@@ -204,14 +214,22 @@ local function HeaderRegion(header)
     return zonesByHeader and zonesByHeader[header]
 end
 
-function Locations.QuestRegionMap(id, header)
-    local region, name
+local function QuestArea(id)
     if LoadProvider() and provider.Quest.zoneOrSort then
         local area = provider.Quest.zoneOrSort(id)
-        if dungeonAreas[area] or dungeons[area] then return end
-        region, name = Locations.RegionMap(areaMaps[area])
-        if region then return region, name end
+        if Readable(area) then return area end
     end
+end
+
+local function RegionForArea(area)
+    return Locations.RegionMap(areaMaps and areaMaps[area])
+end
+
+function Locations.QuestRegionMap(id, header)
+    local area = QuestArea(id)
+    if dungeonAreas[area] or (dungeons and dungeons[area]) then return end
+    local region, name = RegionForArea(area)
+    if region then return region, name end
     if dungeonNames[NameKey(header)] then return end
     region, name = Locations.RegionMap(HeaderRegion(header))
     if region then return region, name end
@@ -219,6 +237,71 @@ function Locations.QuestRegionMap(id, header)
     region, name = Locations.RegionMap(NativeQuestMap(log.GetQuestUiMapID, id))
     if region then return region, name end
     return Locations.RegionMap(NativeQuestMap(log.GetNextWaypoint, id))
+end
+
+local function LocationForMap(mapID)
+    local dungeon = MapDungeon(mapID)
+    if dungeon then return dungeon, Locations.DungeonLabel(dungeon) end
+    return Locations.RegionMap(mapID)
+end
+
+local DatabaseDestination
+
+-- While the world map is open the client can show a local quest POI even
+-- when GetNextWaypoint returns nothing. Read its existing context only.
+function Locations.ViewedQuestMaps()
+    local frame, log = WorldMapFrame, C_QuestLog
+    local mapID = frame and frame.IsShown and frame:IsShown() and frame.GetMapID and frame:GetMapID()
+    if not log or not log.GetQuestsOnMap or not Readable(mapID) or type(mapID) ~= "number" then return EMPTY end
+    local loaded = log.GetMapForQuestPOIs and log.GetMapForQuestPOIs()
+    if not Readable(loaded) or (loaded and loaded ~= mapID) then return EMPTY end
+    local ok, rows = pcall(log.GetQuestsOnMap, mapID)
+    if not ok or not Readable(rows) or type(rows) ~= "table" then return EMPTY end
+    local maps = {}
+    for _, row in ipairs(rows) do
+        local id, start, destination = row.questID, row.isQuestStart, row.mapID
+        if Readable(id) and type(id) == "number" and id > 0 and Readable(start) and not start then
+            if not Readable(destination) or type(destination) ~= "number" or destination <= 0 then destination = mapID end
+            local previous = maps[id]
+            if previous == nil or previous == destination then maps[id] = destination else maps[id] = false end
+        end
+    end
+    return maps
+end
+
+-- Group by the next stop. Quest categories describe the chain and can point
+-- to a different region or dungeon than the current objective or hand-in.
+function Locations.QuestListLocation(id, header, mapHint, focus, spawnCache, viewedMap)
+    local location, name = LocationForMap(mapHint)
+    if location then return location, name end
+    local log = C_QuestLog or EMPTY
+    location, name = LocationForMap(NativeQuestMap(log.GetNextWaypoint, id))
+    if location then return location, name end
+
+    location, name = LocationForMap(viewedMap)
+    if location then return location, name end
+
+    location, name = DatabaseDestination(id, spawnCache)
+    if location then return location, name end
+
+    local area = QuestArea(id)
+    local dungeon = dungeonAreas[area] or dungeonNames[NameKey(header)]
+    if not dungeon and focus and NameMatchesDungeon(header, focus) then dungeon = focus end
+    if dungeon then return dungeon, Locations.DungeonLabel(dungeon) end
+    local instanceArea = dungeons and dungeons[area]
+    if not instanceArea then
+        location, name = RegionForArea(area)
+        if location then return location, name end
+        location, name = Locations.RegionMap(HeaderRegion(header))
+        if location then return location, name end
+    end
+    local questMap = NativeQuestMap(log.GetQuestUiMapID, id)
+    if instanceArea then
+        dungeon = MapDungeon(questMap)
+        if dungeon then return dungeon, Locations.DungeonLabel(dungeon) end
+    else
+        return LocationForMap(questMap)
+    end
 end
 
 local function EntityLocations(entities, supportCache, filterMap)
@@ -428,6 +511,7 @@ function Locations.KnownPrerequisites(id)
     return names
 end
 local reviewNodes, reviewEdges, reviewLineParents, reviewCallbacks
+local gearDrops, gearRewards, gearListeners
 local headerKinds = {}
 
 local function ReviewSorts(enum)
@@ -631,7 +715,11 @@ function Locations.QuestReviewRegion(id)
 end
 
 local function Started(id)
-    return id and id ~= 0 and (TurnedIn(id) or C_QuestLog.IsOnQuest(math.abs(id)))
+    if not id or id == 0 then return false end
+    local complete = TurnedIn(id)
+    if not Readable(complete) or complete then return true end
+    local active = C_QuestLog.IsOnQuest(math.abs(id))
+    return not Readable(active) or active
 end
 
 local function CarriedCount(id)
@@ -809,8 +897,82 @@ function Locations.ResetObservedGivers()
     observedGivers = {}
 end
 
-function Locations.BeginPickupPass()
+local pickupReasons, pickupDifficulty, allowDungeonGoal, rewardUpgrade
+local itemRequests, requestedThisPass = {}, 0
+
+function Locations.PickupRewardLoaded(id, success)
+    if not Readable(id) or not itemRequests[id] then return false end
+    itemRequests[id] = nil
+    if Readable(success) and success == false then itemRequests[id] = false end
+    return true
+end
+
+function Locations.BeginPickupPass(context, includeDungeons)
     watchedPickupItems = {}
+    pickupReasons, pickupDifficulty, allowDungeonGoal = {}, context, includeDungeons ~= false
+    requestedThisPass, rewardUpgrade = 0, nil
+end
+
+local function RequestReward(id)
+    if itemRequests[id] == nil and requestedThisPass < 24 and C_Item and C_Item.RequestLoadItemDataByID then
+        itemRequests[id], requestedThisPass = true, requestedThisPass + 1
+        C_Item.RequestLoadItemDataByID(id)
+    end
+end
+
+-- Follow outgoing unlocks only. A completed or already accepted branch no longer needs this pickup.
+local function ReachableGoal(id, level)
+    if Started(id) then return false end
+    local quest = provider.Quest
+    local cap = quest.requiredMaxLevel and quest.requiredMaxLevel(id)
+    if cap and cap > 0 and level and level > cap then return false end
+    local expired = quest.availableUntilCompleted and TurnedIn(quest.availableUntilCompleted(id))
+    if not Readable(expired) or expired then return false end
+    for _, alternative in ipairs(quest.exclusiveTo and quest.exclusiveTo(id) or EMPTY) do
+        if Started(alternative) then return false end
+    end
+    return true
+end
+
+local function GreyGoal(root, onReady)
+    if Locations.PrepareQuestReview(onReady) ~= "ready" then return end
+    local _, class = UnitClass("player")
+    local _, _, race = UnitRace("player")
+    local enum = provider.Enum
+    local classFlag = enum.classKeys[class] or (class == "DEATHKNIGHT" and enum.classKeys.DEATH_KNIGHT)
+    local raceFlag = enum.raceMaskById[race]
+    local queue, seen, index = {root}, {[root]=true}, 1
+    while queue[index] do
+        local id = queue[index]
+        index = index + 1
+        local node = reviewNodes[id]
+        if node and MatchesPlayer(node.classMask, classFlag) and MatchesPlayer(node.raceMask, raceFlag)
+            and (not node.classSort or node.classSort == class) and ReachableGoal(id, pickupDifficulty.level) then
+            if node.classQuest then return "Class quest · " .. node.name end
+            if allowDungeonGoal and (dungeonAreas[node.areaID] or addon.IsDungeonQuest and addon.IsDungeonQuest({questID=id}))
+                then return "Dungeon quest · " .. node.name end
+            if Locations.PrepareGear(onReady) == "ready" and gearRewards[id] then
+                rewardUpgrade = rewardUpgrade or addon.GearPlanner.RewardUpgradeCheck(pickupDifficulty.level, RequestReward)
+                for _, itemID in ipairs(gearRewards[id]) do
+                    local upgrade = rewardUpgrade(itemID)
+                    if upgrade then return "Gear upgrade · " .. upgrade .. " (" .. node.name .. ")" end
+                end
+            end
+            for child in pairs(reviewEdges[id] or EMPTY) do
+                if not seen[child] then seen[child], queue[#queue + 1] = true, child end
+            end
+        end
+    end
+end
+
+local function PossiblePickup(id, onReady)
+    if not pickupReasons then Locations.BeginPickupPass() end
+    if pickupReasons[id] == nil then
+        pickupDifficulty = pickupDifficulty or QuestLoomRouter.DifficultyContext()
+        local band = QuestLoomRouter.QuestDifficulty(id, Locations.QuestLevel(id), pickupDifficulty)
+        pickupReasons[id] = band ~= "grey" or GreyGoal(id, onReady) or false
+    end
+    return pickupReasons[id]
 end
 
 -- Also used to check quest offers at a destination in a different zone.
@@ -829,15 +991,20 @@ function Locations.VisitPickupPoints(mapID, canInclude, onReady, visit)
     local level, faction, now = UnitLevel("player"), UnitFactionGroup("player"), GetTime()
     if not Readable(level) or type(level) ~= "number" or level < 1 then return end
     local race = provider.Enum.raceMaskById[raceID]
-    local class = provider.Enum.classKeys[classFile]
+    local classKey = classFile == "DEATHKNIGHT" and "DEATH_KNIGHT" or classFile
+    local class = provider.Enum.classKeys[classKey] or provider.Enum.classKeys[classFile]
+    local sorts = provider.Enum.sortKeys or EMPTY
+    local classSort = sorts[classKey] or sorts[classFile] or (classFile == "MONK" and -1004)
     for id, location in pairs(startsByMap[mapID] or EMPTY) do
         local category = provider.Quest.zoneOrSort(id)
-        if category and category > 0 and canInclude(id, dungeons[category] ~= nil) then
+        if category and (category > 0 or category == classSort) and canInclude(id, dungeons[category] ~= nil) then
             local handIn = location.handInItem and WatchItem(watchedPickupItems, location.handInItem)
             if handIn then
                 for npc in pairs(location.handInNPCs) do handIn.givers[npc] = true end
             end
-            if CanSuggest(id, level, race, class, watchedPickupItems, handIn and handIn.carried) then
+            local reason = CanSuggest(id, level, race, class, watchedPickupItems, handIn and handIn.carried)
+                and PossiblePickup(id, onReady)
+            if reason then
                 for _, point in ipairs(location.points) do
                     local hasAccess = true
                     if handIn and point.npcID then
@@ -847,7 +1014,7 @@ function Locations.VisitPickupPoints(mapID, canInclude, onReady, visit)
                     end
                     if hasAccess and (observedGivers[point.giver] or 0) <= now
                         and GiverMatchesFaction(point, faction) then
-                        visit(id, point, dungeons[category] ~= nil)
+                        visit(id, point, dungeons[category] ~= nil, type(reason) == "string" and reason or nil)
                     end
                 end
             end
@@ -858,11 +1025,11 @@ end
 function Locations.GetPickups(start, canInclude, onReady)
     if not LoadProvider() then return EMPTY end
     local nearest, picks = {}, {}
-    Locations.VisitPickupPoints(start.mapID, canInclude, onReady, function(id, point, isDungeonQuest)
+    Locations.VisitPickupPoints(start.mapID, canInclude, onReady, function(id, point, isDungeonQuest, reason)
         local dx, dy = start.x - point.x, start.y - point.y
         local distance = dx * dx + dy * dy
         if not nearest[id] or distance < nearest[id].distance then
-            nearest[id] = { id = id, point = point, distance = distance, isDungeonQuest = isDungeonQuest }
+            nearest[id] = { id = id, point = point, distance = distance, isDungeonQuest = isDungeonQuest, reason = reason }
         end
     end)
     for id, offer in pairs(nearest) do
@@ -913,7 +1080,8 @@ function Locations.QuickHubPickups(ready, pickups, makePosition, canInclude, onR
             local entries = startsByMap[anchor.mapID] and startsByMap[anchor.mapID][id]
             if entries and not seen[id] and canInclude(id)
                 and not CanSuggest(id, level, race, class, watchedPickupItems, false)
-                and CanSuggest(id, level, race, class, watchedPickupItems, false, anchor.questID) then
+                and CanSuggest(id, level, race, class, watchedPickupItems, false, anchor.questID)
+                and PossiblePickup(id, onReady) then
                 for _, point in ipairs(entries.points) do
                     if point.npcID and GiverMatchesFaction(point, faction) then
                         Add(anchor, id, makePosition(point.mapID, point.x, point.y), true, false)
@@ -978,6 +1146,98 @@ local function ObjectiveGroups(objectives)
     return groups
 end
 
+-- Only run for an accepted quest without a usable waypoint. Search its
+-- recorded targets across all maps, not the player's current zone. Keep the
+-- nearest reachable sighting without sorting or building a remote mob sweep.
+function Locations.FindObjectiveWaypoint(id, start, makePosition, cache)
+    if not LoadProvider() or not provider.Quest.objectives then return end
+    local objectives = provider.Quest.objectives(id)
+    if not objectives then return end
+    local native = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
+    if not Readable(native) or type(native) ~= "table" then native = EMPTY end
+    local groups = ObjectiveGroups(objectives)
+    local single = #groups[1] + #groups[2] + #groups[3] == 1
+    local area = QuestArea(id)
+    local assignedMap = areaMaps[area]
+    local best, bestLabel, bestRank, bestDistance
+
+    for kind, entries in ipairs(groups) do
+        for _, group in ipairs(entries) do
+            local _, matched = ObjectiveStatus(native, objectiveTypes[kind], group, #entries == 1)
+            -- Without a live objective list, only a single recorded objective
+            -- is unambiguous. Don't route to an unconfirmed stage.
+            if matched or (#native == 0 and single) then
+                for _, point in ipairs(EntityLocations(group.sources, cache.sources)) do
+                    local mapID = point.mapID
+                    local mapped = cache.maps[mapID]
+                    if mapped == nil then
+                        mapped = C_Map.GetMapInfo(mapID) ~= nil
+                        cache.maps[mapID] = mapped
+                    end
+                    if mapped then
+                        local position = cache.positions[point]
+                        if position == nil then
+                            position = makePosition(mapID, point.x, point.y) or false
+                            cache.positions[point] = position
+                        end
+                        if position then
+                            local connected = mapID == start.mapID
+                                or (position.continentID == start.continentID and position.continentID
+                                    and position.worldX and position.worldY and start.worldX and start.worldY)
+                            local rank = connected and 0 or mapID == assignedMap and 1 or 2
+                            local distance = connected and QuestLoomRouter.Distance(start, position) or 0
+                            if not best or rank < bestRank or (rank == bestRank and
+                                (distance < bestDistance or (distance == bestDistance and mapID < best.mapID))) then
+                                best, bestLabel = point, group.name or group.text
+                                bestRank, bestDistance = rank, distance
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best and { mapID = best.mapID, x = best.x, y = best.y, label = bestLabel }
+end
+
+-- An unnumbered or remote quest may have no native waypoint. Classify it
+-- when its remaining DB objectives (or ready hand-in) agree on one area.
+DatabaseDestination = function(id, spawnCache)
+    if not LoadProvider() then return end
+    local complete = C_QuestLog.IsComplete and C_QuestLog.IsComplete(id)
+    local key, name
+    local function Check(sources, faction)
+        for _, point in ipairs(EntityLocations(sources, spawnCache)) do
+            if not faction or GiverMatchesFaction(point, faction) then
+                local location, label = LocationForMap(point.mapID)
+                if location then
+                    if key and key ~= location then return false end
+                    key, name = location, label
+                end
+            end
+        end
+        return true
+    end
+    if Readable(complete) and complete == true then
+        local faction = UnitFactionGroup and UnitFactionGroup("player")
+        if not Readable(faction) then faction = nil end
+        if provider.Quest.finishedBy and not Check(provider.Quest.finishedBy(id), faction) then return end
+    elseif provider.Quest.objectives then
+        local objectives = provider.Quest.objectives(id)
+        if not objectives then return end
+        local native = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
+        if not Readable(native) or type(native) ~= "table" then native = EMPTY end
+        for kind, groups in ipairs(ObjectiveGroups(objectives)) do
+            for _, group in ipairs(groups) do
+                if ObjectiveStatus(native, objectiveTypes[kind], group, #groups == 1) and not Check(group.sources) then
+                    return
+                end
+            end
+        end
+    end
+    return key, name
+end
+
 local pickupTargetCache = {}
 local function PickupTargets(id, unfinished)
     if not unfinished and pickupTargetCache[id] then return pickupTargetCache[id] end
@@ -1002,9 +1262,7 @@ local function PickupTargets(id, unfinished)
     return targets
 end
 
-local gearDrops, gearRewards, gearListeners
-
--- Build reverse lookups once, only when the player opens the gear planner.
+-- Share the time-sliced index between the gear planner and grey pickup discovery.
 function Locations.PrepareGear(onReady)
     if gearDrops then return "ready" end
     if not LoadProvider() then return "unavailable" end

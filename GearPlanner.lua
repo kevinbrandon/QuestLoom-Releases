@@ -136,6 +136,44 @@ local function AffordableBuyout(item)
     return price and price.affordable and price.hours < 48 and price.cost or math.huge
 end
 
+local function Wearable(item, level)
+    return positions[item.loc] and item.score and item.required and item.required <= level
+        and (item.loc ~= "WEAPONOFFHAND" or (_G.CanDualWield and _G.CanDualWield()))
+        and _G.C_PlayerInfo and _G.C_PlayerInfo.CanUseItem and Clear(_G.C_PlayerInfo.CanUseItem(item.id))
+end
+
+-- One equipment snapshot per discovery pass. Only request rewards on reachable branches.
+function Gear.RewardUpgradeCheck(level, request)
+    local checked, pending = {}, {}
+    if not (level and GetInventoryItemID and C_Item and C_Item.GetItemInfo) then return function() end end
+    local equipped = Equipped("Item level", pending)
+    for id in pairs(pending) do request(id) end
+    return function(id)
+        if checked[id] ~= nil then return checked[id] end
+        checked[id] = false
+        if C_Item.IsItemDataCachedByID and Clear(C_Item.IsItemDataCachedByID(id)) == false then
+            request(id)
+            return
+        end
+        local item = Item(id, id, "Item level")
+        if not item then
+            request(id)
+            return
+        end
+        if not Wearable(item, level) then return end
+        local count = C_Item.GetItemCount or GetItemCount
+        if count and (Clear(count(id, true)) or 0) > 0 then return end
+        for _, slot in ipairs(positions[item.loc]) do
+            local gain = Gain(item, slot, equipped, "Item level")
+            if gain and gain > 0 and Fits({item=item,slot=slot}, equipped)
+                and (slot ~= 17 or not equipped[16] or (equipped[16].loc and equipped[16].loc ~= "2HWEAPON")) then
+                checked[id] = item.name
+                return item.name
+            end
+        end
+    end
+end
+
 function Gear.Build(quests, metric, requests, overrides, suggest)
     requests = requests or {}
     local requested = 0
@@ -157,9 +195,7 @@ function Gear.Build(quests, metric, requests, overrides, suggest)
         end
         if not item then
             pending[id] = true
-        elseif positions[item.loc] and item.score and item.required and item.required <= level
-            and (item.loc ~= "WEAPONOFFHAND" or (_G.CanDualWield and _G.CanDualWield()))
-            and _G.C_PlayerInfo and _G.C_PlayerInfo.CanUseItem and Clear(_G.C_PlayerInfo.CanUseItem(id)) then
+        elseif Wearable(item, level) then
             local count = C_Item.GetItemCount or GetItemCount
             local owned = count and Clear(count(id, false))
             item.owned = type(owned) == "number" and owned > 0

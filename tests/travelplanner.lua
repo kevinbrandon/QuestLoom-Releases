@@ -28,7 +28,7 @@ local seconds, source, quotedFare = pass:TravelSeconds(start, to)
 assert(seconds == 121 and source == "Flight path" and quotedFare == 7, "Quote the fare for the timed trip")
 local first = assert(planner.Plan(start, { to }, pass))
 assert(first.kind == "flight" and first.from == a and first.to == c and first.fare == 7 and first.estimated)
-assert(first.savings == 687 and first.via == seconds)
+assert(first.savings == 687 and first.via == seconds and first.walkAfter == 10)
 assert(pass:TravelSeconds(to, start) == 808, "A purchased direction does not imply its reverse")
 assert(pass:TravelSeconds(start, point(20)) == 18, "A short walk wins")
 local noMoney = makePass(nodes, { [1] = { [3] = ticket(70, 1, true) } }, nil)
@@ -39,7 +39,7 @@ local transferPass = makePass(nodes, connecting, 11)
 local transfer = assert(planner.Plan(a, {c}, transferPass))
 assert(transferPass:TravelSeconds(a, c) == 44 and transfer.via == 44)
 assert(transfer.hops == 2 and transfer.from == a and transfer.to == b and transfer.finalTo == c
-    and transfer.firstFare == 5 and transfer.fare == 11 and transfer.estimated,
+    and transfer.firstFare == 5 and transfer.fare == 11 and transfer.estimated and transfer.walkAfter == 0,
     "Walk to the correct departure, pay and board for each separate ticket")
 local cheaperPass = makePass(nodes, connecting, 9)
 local directTicket = assert(planner.Plan(a, {c}, cheaperPass))
@@ -115,5 +115,20 @@ local onApproach = assert(planner.Plan(point(60), {c}, withDiscovery))
 assert(onApproach.kind == "discover" and onApproach.station == unknown and onApproach.detour == 4
     and onApproach.from == a and onApproach.finalTo == c,
     "An unknown master on the walk to the departure is useful before boarding")
+
+-- A recorded offer to a learned station in a neighboring zone can save
+-- time even when the closest taxi station to the quest is still locked.
+local locked = station(1050, 8, false)
+local remoteQuest = point(1060, 2)
+locked.mapID = remoteQuest.mapID
+local remotePass = makePass({ a, b, c, [8] = locked },
+    { [1] = { [3] = ticket(60, 5, true), [8] = ticket(30, 5, true) } }, 5)
+local remote = assert(planner.Plan(a, {remoteQuest}, remotePass))
+assert(remote.to == c and remote.finalTo == c and remote.walkAfter == 260 and remote.via == 328)
+local noOffer = makePass({ a, b, c, [8] = locked }, { [1] = { [8] = ticket(30, 5, true) } }, 5)
+local unlock = assert(planner.Plan(a, {remoteQuest}, noOffer))
+assert(noOffer:TravelSeconds(a, remoteQuest) == 1060 and unlock.kind == "discover"
+    and unlock.station == locked and not unlock.from,
+    "Without a confirmed ticket between learned stations, use the ground trip")
 
 print("Verified directed flight quotes, endpoint cache reuse, itinerary fare allocation, one ready Hearthstone and on-route discovery")
