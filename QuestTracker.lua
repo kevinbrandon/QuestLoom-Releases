@@ -24,6 +24,7 @@ local WIDE_SORT_WIDTH, COMPACT_SORT_WIDTH, WIDE_CONTROLS_MIN = 146, 111, 340
 local NEARBY_RANGES = { 250, 500, 750, 1000, 1500, 2000, 3000, 5000 }
 local DEFAULT_NEARBY_RANGE = 1000
 local DETAIL_RANGES_METERS, DEFAULT_DETAIL_RANGE_METERS = { 25, 50, 75, 100, 150, 200, 300, 500, 0 }, 100
+local BAG_AUCTION_MINIMUMS = { 0, 10, 20, 25, 30, 50, 75, 100, 200, 500 }
 local METERS_PER_YARD = 0.9144
 local IDLE_FADE_DELAY, IDLE_FADE_SECONDS, IDLE_FADE_ALPHA = 3, 0.5, 0.25
 local PARTY_PORTRAIT_SIZE, PARTY_ROW_GAP, PARTY_MEMBER_GAP = 15, 3, 10
@@ -505,15 +506,22 @@ local itemTooltip
 local bankBorders, hookedBank = {}, nil
 local hoveredBankItem
 
+local function ShowBankBorder(button, pulse, shown)
+    pulse:GetParent():SetShown(shown)
+    if shown then
+        if not pulse:IsPlaying() then pulse:Play() end
+    else
+        pulse:Stop()
+    end
+    if addon.BagAuctionHighlights then addon.BagAuctionHighlights.SetBankQuestBorder(button, shown) end
+end
+
 local function RefreshBankBorders()
     local bank = _G.BankFrame and _G.BankFrame.BankPanel
     local inventory = addon.QuestItems and addon.QuestItems.Get()
     if not (inventory and inventory.bankLive and bank and bank.EnumerateValidItems and bank:IsVisible()
         and Enum and Enum.BankType and bank:GetActiveBankType() == Enum.BankType.Character) then
-        for _, pulse in pairs(bankBorders) do
-            pulse:Stop()
-            pulse:GetParent():Hide()
-        end
+        for button, pulse in pairs(bankBorders) do ShowBankBorder(button, pulse, false) end
         if not (inventory and inventory.bankLive) then hoveredBankItem = nil end
         return
     end
@@ -550,14 +558,7 @@ local function RefreshBankBorders()
             fade:SetSmoothing("IN_OUT")
             bankBorders[button] = pulse
         end
-        if pulse then
-            pulse:GetParent():SetShown(match == true)
-            if match then
-                if not pulse:IsPlaying() then pulse:Play() end
-            else
-                pulse:Stop()
-            end
-        end
+        if pulse then ShowBankBorder(button, pulse, match == true) end
     end
 end
 
@@ -2951,25 +2952,35 @@ local function DescribeConfig(menu, actions)
     menu:CreatePanel("Appearance", Tracker.CreateAppearanceEditor)
 
     local mover, bagHighlights = addon.WindowMover, addon.BagAuctionHighlights
-    if mover or bagHighlights then
+    if mover then
         local windows = menu:CreateButton("Windows")
-        if mover then
-            windows:CreateTitle("Move game windows")
-            windows:CreateCheckbox("Enable movable windows",
-                function() return options.movableWindows == true end,
-                function() mover.SetEnabled(options.movableWindows ~= true) end)
-            windows:CreateTitle("Ctrl-drag the title bar to move a window.")
-            windows:CreateTitle("Positions are saved per character. Use the map in windowed mode.")
-            windows:CreateButton("Reset window positions", mover.ResetPositions)
+        windows:CreateTitle("Move game windows")
+        windows:CreateCheckbox("Enable movable windows",
+            function() return options.movableWindows == true end,
+            function() mover.SetEnabled(options.movableWindows ~= true) end)
+        windows:CreateTitle("Ctrl-drag the title bar to move a window.")
+        windows:CreateTitle("Positions are saved per character. Use the map in windowed mode.")
+        windows:CreateButton("Reset window positions", mover.ResetPositions)
+    end
+    if bagHighlights then
+        local auctions = menu:CreateButton("Auction House")
+        auctions:CreateTitle("Bags and personal bank")
+        auctions:CreateCheckbox("Sparkle when auction beats vendor",
+            function() return options.bagAuctionHighlights ~= false end,
+            function() bagHighlights.SetEnabled(options.bagAuctionHighlights == false) end)
+        local minimum = auctions:CreateButton("Minimum above vendor · " .. bagHighlights.GetMinimumPercent() .. "%")
+        for _, percent in ipairs(BAG_AUCTION_MINIMUMS) do
+            minimum:CreateRadio(percent == 0 and "0% (any higher price)" or (percent .. "%"),
+                function(value) return bagHighlights.GetMinimumPercent() == value end,
+                bagHighlights.SetMinimumPercent, percent)
         end
-        if bagHighlights then
-            if mover then windows:CreateDivider() end
-            windows:CreateTitle("Bag auction prices")
-            windows:CreateCheckbox("Sparkle when AH median beats vendor",
-                function() return options.bagAuctionHighlights ~= false end,
-                function() bagHighlights.SetEnabled(options.bagAuctionHighlights == false) end)
-            windows:CreateTitle("Uses per-item prices from AuctionDB.")
+        local duration = auctions:CreateButton("Listing duration · " .. bagHighlights.GetListingHours() .. " h")
+        for _, hours in ipairs(bagHighlights.ListingHours) do
+            duration:CreateRadio(hours .. " hours", function(value) return bagHighlights.GetListingHours() == value end,
+                bagHighlights.SetListingHours, hours)
         end
+        auctions:CreateTitle("Compares the same quantity after the sale cut and one deposit.")
+        auctions:CreateTitle("The deposit is returned if the auction sells.")
     end
 
     local travel = menu:CreateButton("Travel")

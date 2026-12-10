@@ -394,6 +394,10 @@ row.itemLines[1].scripts.OnLeave(row.itemLines[1])
 assert(not itemTip.visible)
 do
     local bank, hooks = CreateFrame("Frame"), {}
+    local questBorders = {}
+    addon.BagAuctionHighlights = {
+        SetBankQuestBorder = function(button, shown) questBorders[button] = shown end,
+    }
     local function makePulse(border)
         local pulse = CreateFrame("AnimationGroup", nil, border)
         border.pulse = pulse
@@ -429,8 +433,10 @@ do
     inventory.bankLive = true
     addon.Tracker.InventoryChanged(inventory)
     assert(a.border.pulse.playing and b.border.pulse.playing and c.border.pulse.playing and not other.border)
+    assert(questBorders[a] and questBorders[b] and questBorders[c] and not questBorders[other])
     row.itemLines[2].scripts.OnEnter(row.itemLines[2])
     assert(not a.border.visible and not b.border.pulse.playing and c.border.pulse.playing)
+    assert(questBorders[a] == false and questBorders[b] == false and questBorders[c])
     visibleQuest.items[2] = {item=feather, count=1}
     addon.Tracker.InventoryChanged(inventory)
     flush()
@@ -448,7 +454,9 @@ do
     assert(c.border.visible)
     bank:Hide()
     assert(not c.border.pulse.playing and not other.border.visible)
+    assert(questBorders[c] == false and questBorders[other] == false)
     _G.BankFrame, Enum.BankType, inventory.bankLive, hooksecurefunc = nil, nil, false, oldHook
+    addon.BagAuctionHighlights = nil
 end
 do
     local slot = CreateFrame("Button")
@@ -1067,9 +1075,8 @@ do
         SetEnabled = function(active) saved.movableWindows = active end,
         ResetPositions = function() reset = true end,
     }
-    addon.BagAuctionHighlights = {
-        SetEnabled = function(active) saved.bagAuctionHighlights = active end,
-    }
+    assert(loadfile("BagAuctionHighlights.lua"))("QuestLoom", addon)
+    addon.BagAuctionHighlights.Init(saved)
     local windows = assert(ConfigMenu().Windows).children
     local toggle = windows["Enable movable windows"]
     assert(not toggle.selected() and not context.children.Windows)
@@ -1081,13 +1088,27 @@ do
     assert(reset)
     toggle.click()
     assert(not toggle.selected())
-    local sparkles = windows["Sparkle when AH median beats vendor"]
+    local auctions = assert(ConfigMenu()["Auction House"]).children
+    assert(not windows["Sparkle when auction beats vendor"] and not windows["Minimum above vendor · 0%"])
+    local sparkles = auctions["Sparkle when auction beats vendor"]
     assert(sparkles.selected(), "Bag highlights default to on independently of the window mover")
     sparkles.click()
     assert(saved.bagAuctionHighlights == false and not sparkles.selected())
     sparkles.click()
     assert(saved.bagAuctionHighlights == true and sparkles.selected())
+    local premiums = auctions["Minimum above vendor · 0%"].children
+    assert(premiums["0% (any higher price)"].selected() and not premiums["30%"].selected())
+    premiums["30%"].click()
+    assert(saved.bagAuctionMinPercent == 30 and premiums["30%"].selected())
+    assert(ConfigMenu()["Auction House"].children["Minimum above vendor · 30%"])
+    assert(not context.children["Auction House"] and not context.children["Minimum above vendor · 30%"])
+    local durations = auctions["Listing duration · 24 h"].children
+    assert(durations["24 hours"].selected() and not durations["8 hours"].selected())
+    durations["8 hours"].click()
+    assert(saved.bagAuctionListingHours == 8 and durations["8 hours"].selected())
+    assert(ConfigMenu()["Auction House"].children["Listing duration · 8 h"])
     addon.WindowMover = nil
+    assert(ConfigMenu()["Auction House"] and not ConfigMenu().Windows)
     addon.BagAuctionHighlights = nil
 end
 local configSections = ConfigMenu()

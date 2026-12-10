@@ -30,7 +30,7 @@ flowchart LR
 | `Profiler.lua`, `ProfilerDashboard.lua` | Opt-in elapsed timings at fixed scope boundaries. Aggregates self and inclusive times, exact maxima and bounded percentile histograms. A per-scope 60-slot ring feeds average and peak series. Only the visible recording dashboard redraws its charts. Timers are measured one slice at a time, excluding time spent waiting for the next timer. |
 | `SettingsPanel.lua` | Round movable minimap launcher and native QuestLoom Config category for setup preferences and the profiler. Quick route and tracker settings use the tracker’s own Options menu. |
 | `WindowMover.lua` | The opt-in window mover uses Ctrl-only title overlays that leave native hit targets alone when idle. Out-of-combat placement verifies the requested anchor before saving per-character offsets. Pooled bag and confirmation frames have distinct identities. |
-| `BagAuctionHighlights.lua` | Compares AuctionDB's latest faction-house unit median with the native unit vendor price for unbound items in visible carried bags. Coalesces bag, item-load and auction-history events. Reuses decorative textures per slot and stops animations when no longer applicable. Keeps no price history of its own. |
+| `BagAuctionHighlights.lua` | Compares stack totals for unbound items in visible bags and personal bank slots using AuctionDB and the native vendor price. Estimates the sale cut and one listing deposit using Forever rates and the saved listing duration. Coalesces inventory, bank page, item-load and price updates, and reuses decorative textures without doubling the tracker’s quest withdrawal border. Does not read bank snapshots or store price history. |
 | `MinimapServices.lua` | Optional pins for inns, flight masters and town services. Reuses native and database locations, deduplicates matching services, and caches projected locations by map and enabled categories. |
 | `QuestLoom.lua` | Owns the event loop, coalesces route rebuilds, keeps observed offers, controls the ticker and prepares route state for the tracker and maps. The world map clips each visible leg to the map and spaces its dots by projected distance across terrain bends. |
 | `Router.lua` | Quest difficulty and turn-in urgency, route distances, turn-in weights, bounded route refinement, candidate pickup insertion, encounter sweeps and shared timing for XP and gold rates. |
@@ -89,7 +89,7 @@ Quest order, transit times, and bind advice are estimates. The fare and Hearthst
 
 | Per-character key | What is kept locally |
 | --- | --- |
-| `options`, `skipped` | Settings, tracker layout, active colors and named local theme copies, optional minimap pin groups and button position, movable window offsets, bag auction highlight preference, and skipped quest IDs. |
+| `options`, `skipped` | Settings, tracker layout, active colors and named local theme copies, optional minimap pin groups and button position, movable window offsets, auction highlight preferences including threshold and listing duration, and skipped quest IDs. |
 | `questGiverElevations`, `gatheringSpawns`, `terrainPaths` | Observed NPC height samples, gathering spots, and outdoor movement samples used for routing. |
 | `hearthstone` | Confirmed bind coordinates and up to 48 game-observed inn locations. Possible QuestieDB sites are queried in memory. |
 | `flightNetwork` | Native station coordinates, character unlock state, outgoing ticket fares and itineraries, and estimated or measured ride times. QuestieDB master candidates remain in memory. |

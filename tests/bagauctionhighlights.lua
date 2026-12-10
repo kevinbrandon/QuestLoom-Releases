@@ -50,10 +50,11 @@ local prices = { [101] = { 500, 3529, 7824, 49 }, [102] = { 500, 75, 100, 1 },
     [103] = { 500, 60, 80, 2 }, [104] = { 500, 10, 20, 2 }, [106] = { 500, 5, 10, 2 },
     [107] = { 500, 1, 2, 1 }, ["101:11"] = { 500, 2400, 5000, 1 },
     ["101:12"] = { 500, 0, 0, 1 }, ["107:12"] = { 500, 30, 50, 2 } }
+local playerHouse = "Horde"
 local provider = {
-    PlayerHouse = function() return "Horde" end,
+    PlayerHouse = function() return playerHouse end,
     LastPrice = function(_, key, house)
-        assert(house == "Horde", "Use the same auction house as the AH tooltip")
+        assert(house == playerHouse, "Use the same auction house as the AH tooltip")
         priceReads[key] = (priceReads[key] or 0) + 1
         return prices[key]
     end,
@@ -149,7 +150,7 @@ local function ExpectLit(container, ...)
 end
 
 assert(loadfile("BagAuctionHighlights.lua"))("QuestLoom", addon)
-local highlights, saved = addon.BagAuctionHighlights, {}
+local highlights, saved = addon.BagAuctionHighlights, { bagAuctionListingHours = 2 }
 highlights.Init(saved)
 assert(not events and #timers == 0 and reads == 0, "Inactive without AuctionDB")
 _G.AuctionDB = provider
@@ -227,4 +228,160 @@ separate.visible = false
 callbacks["ContainerFrame.CloseBag"](separate)
 Flush()
 ExpectLit(separate)
-print("Verified per-item auction highlights, suffix and vendor fallbacks, pooled bag slots and animation lifetime")
+
+local premiumBags = Container(true, {1, 1}, {1, 2}, {1, 3}, {1, 4}, {1, 5}, {1, 6}, {1, 7}, {1, 8})
+containers[#containers + 1] = premiumBags
+vendor[108], prices[108] = 4, { 500, 4, 5, 1517 }
+vendor[109], prices[109] = 4, { 500, 2, 3, 2 }
+vendor[110], prices[110] = 100, { 500, 120, 142, 2 }
+vendor[111], prices[111] = 100, { 500, 120, 141, 2 }
+vendor[112], prices[112] = 75, { 500, 110, 128, 2 }
+vendor[113], prices[113] = 75, { 500, 110, 126, 2 }
+Put(1, 1, 108, 20) -- 80c for the stack, but 4c vendor each and 5c AH each.
+Put(1, 2, 108, 1)
+Put(1, 3, 109, 2) -- A genuinely below-vendor AH median.
+Put(1, 4, 110, 1) -- Exactly 30% higher after the 2-hour deposit and cut.
+Put(1, 5, 111, 1) -- Just below 30% after costs.
+Put(1, 6, 104, 1) -- A known zero vendor price still allows a positive net.
+Put(1, 7, 112, 1) -- 128c less the 6c cut and 45c 24-hour deposit leaves 77c.
+Put(1, 8, 113, 1) -- 126c less the same cut and deposit ties the vendor at 75c.
+callbacks["ContainerFrame.OpenBag"](premiumBags)
+Flush()
+assert(highlights.GetMinimumPercent() == 0)
+ExpectLit(premiumBags, 1, 4, 5, 6, 7, 8) -- Single fish ties at 4c after the 1c minimum deposit.
+highlights.SetMinimumPercent(25)
+Flush()
+ExpectLit(premiumBags, 4, 5, 6, 7, 8)
+highlights.SetMinimumPercent(30)
+assert(saved.bagAuctionMinPercent == 30 and #timers == 1)
+Flush()
+ExpectLit(premiumBags, 4, 6, 7, 8)
+
+highlights.Init({ bagAuctionMinPercent = saved.bagAuctionMinPercent, bagAuctionListingHours = saved.bagAuctionListingHours })
+Flush()
+assert(highlights.GetMinimumPercent() == 30 and highlights.GetListingHours() == 2)
+ExpectLit(premiumBags, 4, 6, 7, 8)
+highlights.SetEnabled(false)
+highlights.SetMinimumPercent(0)
+assert(#timers == 0)
+ExpectLit(premiumBags)
+highlights.SetEnabled(true)
+Flush()
+ExpectLit(premiumBags, 1, 4, 5, 6, 7, 8)
+local costsSaved = {}
+highlights.Init(costsSaved)
+Flush()
+assert(highlights.GetListingHours() == 24, "Default to the 24-hour deposit when no preference is saved")
+ExpectLit(premiumBags, 6, 7)
+highlights.SetListingHours(8)
+Flush()
+assert(costsSaved.bagAuctionListingHours == 8)
+ExpectLit(premiumBags, 4, 5, 6, 7, 8) -- 20 fish would net 79c against 80c from the vendor.
+playerHouse = "Neutral"
+subscriptions.SCAN_DATA()
+Flush()
+ExpectLit(premiumBags, 6) -- Blackwater uses the higher deposit and cut.
+playerHouse = "Horde"
+highlights.SetListingHours(2)
+Flush()
+ExpectLit(premiumBags, 1, 4, 5, 6, 7, 8)
+
+local panel = Container(false, {6, 1}, {7, 2}, {7, 3}, {6, 4})
+local slots = panel.items
+local activeSlots = { [slots[1]] = true, [slots[2]] = true, [slots[3]] = true, [slots[4]] = true }
+local bankReads, bankHooks, bankScripts = 0, {}, {}
+Enum.BankType = { Character = 0, Account = 1 }
+panel.bankType = Enum.BankType.Character
+function panel:GetActiveBankType() return self.bankType end
+function panel.EnumerateValidItems()
+    bankReads = bankReads + 1
+    return pairs(activeSlots)
+end
+function panel.GenerateItemSlotsForSelectedTab() end
+function panel.RefreshAllItemsForSelectedTab() end
+function panel.HookScript(_, name, hook) assert(not bankScripts[name]); bankScripts[name] = hook end
+_G.hooksecurefunc = function(frame, name, hook)
+    assert(frame == panel and not bankHooks[name])
+    bankHooks[name] = hook
+end
+_G.BankFrame = { BankPanel = panel }
+for _, button in ipairs(slots) do
+    button.GetBankTabID, button.GetContainerSlotID = button.GetBagID, button.GetID
+end
+
+Put(6, 1, 108, 20)              -- 25% gross, but below a 30% premium even before costs.
+Put(7, 2, 107, 1, false, 12)    -- Variant-specific quote is a win, unlike its base quote.
+Put(7, 3, 110, 1, true)         -- Bound items cannot qualify.
+Put(6, 4, 110, 1)               -- Exactly 30% above vendor after the 2-hour costs.
+for _, button in ipairs(slots) do button.itemInfo = bag[button.bagID][button.slotID] end
+Fire("BANK_TABS_CHANGED")
+Flush()
+assert(bankReads == 0 and not slots[2].textures[1])
+
+panel.visible = true
+bankScripts.OnShow()
+Fire("BANKFRAME_OPENED")
+assert(#timers == 1)
+Flush()
+ExpectLit(panel, 1, 2, 4)
+highlights.SetMinimumPercent(30)
+Flush()
+ExpectLit(panel, 2, 4)
+ExpectLit(premiumBags, 4, 6, 7, 8)
+highlights.SetListingHours(24)
+Flush()
+ExpectLit(panel, 2)
+ExpectLit(premiumBags, 6)
+highlights.SetListingHours(2)
+Flush()
+ExpectLit(panel, 2, 4)
+
+-- A quest withdrawal takes over the border, but leaves the auction stars.
+local glow, star = slots[2].textures[1], slots[2].textures[2]
+highlights.SetBankQuestBorder(slots[2], true)
+assert(not glow.visible and not glow.group.playing and star.visible and star.group.playing)
+Fire("BAG_UPDATE_DELAYED")
+Flush()
+assert(not glow.visible and star.visible)
+highlights.SetBankQuestBorder(slots[2], false)
+assert(glow.visible and glow.group.playing and star.group.plays == 1)
+
+-- Changing page can recycle slots and remove others without a bag event.
+slots[2].itemInfo, slots[3].itemInfo = bag[6][1], bag[7][2]
+activeSlots[slots[4]] = nil
+bankHooks.GenerateItemSlotsForSelectedTab()
+Flush()
+ExpectLit(panel, 3)
+slots[3].itemInfo = nil
+bankHooks.RefreshAllItemsForSelectedTab()
+Flush()
+ExpectLit(panel)
+slots[3].itemInfo = bag[7][2]
+Fire("PLAYERBANKSLOTS_CHANGED")
+Flush()
+ExpectLit(panel, 3)
+
+panel.bankType = Enum.BankType.Account
+local beforeAccount = bankReads
+bankHooks.GenerateItemSlotsForSelectedTab()
+Flush()
+ExpectLit(panel)
+assert(bankReads == beforeAccount)
+panel.bankType = Enum.BankType.Character
+bankHooks.GenerateItemSlotsForSelectedTab()
+Flush()
+ExpectLit(panel, 3)
+highlights.SetEnabled(false)
+ExpectLit(panel)
+ExpectLit(premiumBags)
+highlights.SetBankQuestBorder(slots[3], true)
+highlights.SetEnabled(true)
+Flush()
+assert(not slots[3].textures[1].visible and slots[3].textures[2].group.playing)
+panel.visible = false
+bankScripts.OnHide()
+Fire("BANKFRAME_CLOSED")
+Flush()
+ExpectLit(panel)
+ExpectLit(premiumBags, 4, 6, 7, 8)
+print("Verified auction cuts, deposits, thresholds, personal bank pages, suffix quotes and quest border priority")

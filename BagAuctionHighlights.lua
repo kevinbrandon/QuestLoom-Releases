@@ -2,8 +2,15 @@ local _, addon = ...
 local Highlights = {}
 addon.BagAuctionHighlights = Highlights
 
-local options, auction, events, queued
+Highlights.ListingHours = { 2, 8, 24 }
+-- Forever faction deposit rates as a share of the vendor value of the stack.
+-- Blackwater charges five times these rates.
+local DEPOSIT_PERCENT = { [2] = 5, [8] = 20, [24] = 60 }
+local DEFAULT_LISTING_HOURS = 24
+
+local options, auction, events, queued, Queue
 local effects, active, waiting, requested = {}, {}, {}, {}
+local hookedBank, questBorders = nil, {}
 
 local function Readable(value)
     return not issecretvalue or not issecretvalue(value)
@@ -25,6 +32,19 @@ end
 
 local function Enabled()
     return auction and options.bagAuctionHighlights ~= false
+end
+
+local function MinimumPercent(value)
+    return Number(value, 0) and math.floor(value) or 0
+end
+
+function Highlights.GetMinimumPercent()
+    return MinimumPercent(options.bagAuctionMinPercent)
+end
+
+function Highlights.GetListingHours()
+    local hours = options.bagAuctionListingHours
+    return Number(hours, 1) and DEPOSIT_PERCENT[hours] and hours or DEFAULT_LISTING_HOURS
 end
 
 local function Alpha(group, order, from, to, duration)
@@ -78,16 +98,29 @@ local function MakeEffect(button, bag, slot)
     return effect
 end
 
-local function SetShown(effect, shown)
-    for _, animation in ipairs(effect) do
-        if shown then
-            animation:GetParent():Show()
-            animation:Play()
-        else
-            animation:Stop()
-            animation:GetParent():Hide()
-        end
+local function ShowAnimation(animation, shown)
+    if shown then
+        animation:GetParent():Show()
+        animation:Play()
+    else
+        animation:Stop()
+        animation:GetParent():Hide()
     end
+end
+
+local function SetShown(effect, shown, hasQuestBorder)
+    for index, animation in ipairs(effect) do
+        ShowAnimation(animation, shown and (index ~= 1 or not hasQuestBorder))
+    end
+end
+
+-- Keep the sparkles visible while the tracker's own pickup border is shown.
+function Highlights.SetBankQuestBorder(button, shown)
+    shown = shown and true or nil
+    if questBorders[button] == shown then return end
+    questBorders[button] = shown
+    local effect = active[button]
+    if effect then ShowAnimation(effect[1], not shown) end
 end
 
 local function ClearUnseen(seen)
@@ -116,7 +149,8 @@ local function WorthAuctioning(info, cache, house)
     if not PublicTable(info) or not Number(info.itemID, 1) or not Readable(info.isBound) or info.isBound ~= false then
         return false
     end
-    local id, link = info.itemID, info.hyperlink
+    local id, link, count = info.itemID, info.hyperlink, info.stackCount
+    if not Number(count, 1) then return false end
     local row
     if Readable(link) and type(link) == "string" then
         local suffix = cache.suffixes[link]
@@ -147,24 +181,68 @@ local function WorthAuctioning(info, cache, house)
         end
         return false
     end
-    return median > vendor
+    -- Compare the same quantity on both sides. Reserve one lost deposit so
+    -- an auction is worth highlighting even if the first listing expires.
+    -- A successful sale pays the cut and returns that listing's deposit.
+    local gross, vendorTotal = median * count, vendor * count
+    local deposit = math.max(1, math.floor(vendorTotal * cache.depositPercent / 100))
+    local afterCosts = gross - math.floor(gross * cache.cutPercent / 100) - deposit
+    local gain = afterCosts - vendorTotal
+    return gain > 0 and gain * 100 >= vendorTotal * cache.minPercent
 end
 
-local function Collect(container, seen, cache, house, lastBag)
+local function MarkSlot(button, info, seen, cache, house, bag, slot)
+    if not WorthAuctioning(info, cache, house) then return end
+    if not active[button] then
+        local effect = effects[button] or MakeEffect(button, bag, slot)
+        SetShown(effect, true, questBorders[button])
+        active[button] = effect
+    end
+    seen[button] = true
+end
+
+local function CollectBags(container, seen, cache, house, lastBag)
     if not container or (container.IsForbidden and container:IsForbidden()) or not container:IsVisible()
         or not container.EnumerateValidItems then return end
     for _, button in container:EnumerateValidItems() do
         if button and button:IsVisible() then
             local bag, slot = button:GetBagID(), button:GetID()
-            if Number(bag, 0) and bag <= lastBag and Number(slot, 1)
-                and WorthAuctioning(C_Container.GetContainerItemInfo(bag, slot), cache, house) then
-                if not active[button] then
-                    local effect = effects[button] or MakeEffect(button, bag, slot)
-                    SetShown(effect, true)
-                    active[button] = effect
-                end
-                seen[button] = true
+            if Number(bag, 0) and bag <= lastBag and Number(slot, 1) then
+                MarkSlot(button, C_Container.GetContainerItemInfo(bag, slot), seen, cache, house, bag, slot)
             end
+        end
+    end
+end
+
+local function CollectBank(seen, cache, house)
+    local bank = _G.BankFrame and _G.BankFrame.BankPanel
+    if not bank or (bank.IsForbidden and bank:IsForbidden())
+        or not (bank.EnumerateValidItems and bank.GetActiveBankType) then return end
+    if hookedBank ~= bank then
+        hookedBank = bank
+        -- Page changes recycle buttons without necessarily changing inventory.
+        if hooksecurefunc then
+            for _, method in ipairs({ "GenerateItemSlotsForSelectedTab", "RefreshAllItemsForSelectedTab" }) do
+                if bank[method] then hooksecurefunc(bank, method, Queue) end
+            end
+        end
+        if bank.HookScript then
+            bank:HookScript("OnShow", Queue)
+            bank:HookScript("OnHide", Queue)
+        end
+    end
+    if not bank:IsVisible() then return end
+    local personal = Enum and Enum.BankType and Enum.BankType.Character
+    local bankType = bank:GetActiveBankType()
+    if personal == nil or not Readable(bankType) or bankType ~= personal then return end
+    -- The native bank refresh stores the same container item info on each
+    -- pooled slot. Read the visible page, not the tracker's bank snapshot.
+    for button in bank:EnumerateValidItems() do
+        if button:IsVisible() then
+            local bag = button:GetBankTabID()
+            local slot = button:GetContainerSlotID()
+            MarkSlot(button, button.itemInfo, seen, cache, house,
+                Number(bag, 0) and bag or 0, Number(slot, 1) and slot or 1)
         end
     end
 end
@@ -174,36 +252,56 @@ local function Refresh()
     local house = Enabled() and not (InCombatLockdown and InCombatLockdown()) and Call(auction.PlayerHouse, auction)
     if type(house) ~= "string" or house == "" then ClearUnseen() return end
     local lastBag = _G.NUM_TOTAL_BAG_FRAMES or (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or NUM_BAG_SLOTS or 4
-    local seen, cache = {}, { auction = {}, suffixes = {}, vendor = {} }
+    local neutral = house == "Neutral"
+    local seen, cache = {}, {
+        auction = {}, suffixes = {}, vendor = {}, minPercent = Highlights.GetMinimumPercent(),
+        depositPercent = DEPOSIT_PERCENT[Highlights.GetListingHours()] * (neutral and 5 or 1),
+        cutPercent = neutral and 15 or 5,
+    }
     local enumerate = _G.ContainerFrameUtil_EnumerateContainerFrames
     if enumerate then
-        for _, container in enumerate() do Collect(container, seen, cache, house, lastBag) end
+        for _, container in enumerate() do CollectBags(container, seen, cache, house, lastBag) end
     else
-        Collect(_G.ContainerFrameCombinedBags, seen, cache, house, lastBag)
+        CollectBags(_G.ContainerFrameCombinedBags, seen, cache, house, lastBag)
         for i = 1, _G.NUM_CONTAINER_FRAMES or lastBag + 1 do
-            Collect(_G["ContainerFrame" .. i], seen, cache, house, lastBag)
+            CollectBags(_G["ContainerFrame" .. i], seen, cache, house, lastBag)
         end
     end
+    CollectBank(seen, cache, house)
     ClearUnseen(seen)
 end
 
-if addon.Profiler then Refresh = addon.Profiler.Wrap("Refresh bag auction highlights", Refresh) end
+if addon.Profiler then Refresh = addon.Profiler.Wrap("Refresh auction highlights", Refresh) end
 
 local function RunRefresh()
     queued = nil
     Refresh()
 end
 
-local function Queue()
+Queue = function()
     if queued or not Enabled() then return end
     queued = true
     C_Timer.After(0, RunRefresh)
+end
+
+function Highlights.SetMinimumPercent(value)
+    local percent = MinimumPercent(value)
+    if Highlights.GetMinimumPercent() == percent then return end
+    options.bagAuctionMinPercent = percent
+    Queue()
+end
+
+function Highlights.SetListingHours(hours)
+    if not Number(hours, 1) or not DEPOSIT_PERCENT[hours] or Highlights.GetListingHours() == hours then return end
+    options.bagAuctionListingHours = hours
+    Queue()
 end
 
 local function Listen()
     if events then return end
     events = CreateFrame("Frame")
     for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED", "USE_COMBINED_BAGS_CHANGED",
+        "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "BANK_TABS_CHANGED", "PLAYERBANKSLOTS_CHANGED",
         "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "ITEM_DATA_LOAD_RESULT", "GET_ITEM_INFO_RECEIVED" }) do
         pcall(events.RegisterEvent, events, event)
     end
