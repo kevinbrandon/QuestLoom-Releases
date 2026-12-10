@@ -194,6 +194,10 @@ local function CreatePin()
     pin.text:SetPoint("CENTER")
     pin.text:SetShadowColor(0, 0, 0, 1)
     pin.text:SetShadowOffset(1, -1)
+    pin.serviceIcon = pin:CreateTexture(nil, "ARTWORK")
+    pin.serviceIcon:SetSize(14, 14)
+    pin.serviceIcon:SetPoint("CENTER")
+    pin.serviceIcon:Hide()
     pin:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(self.point.label)
@@ -218,16 +222,18 @@ local function HasSpace(x, y, occupied)
     return true
 end
 
-function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, routedQuests, gatheringPoints, routedGathering)
-    local used, questUsed, gatheringUsed = 0, 0, 0
-    if points or gatheringPoints then
+function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, routedQuests,
+    gatheringPoints, routedGathering, servicePoints)
+    local used, questUsed, gatheringUsed, serviceUsed = 0, 0, 0, 0
+    if points or gatheringPoints or servicePoints then
         local visible = {}
         local function Add(point, style, priority)
             local x, y = Overlay.Project(point, player, radius, cosine, sine)
             local distance = x and x * x + y * y
             if distance and distance <= 0.9 ^ 2
-                and (distance > 0.025 ^ 2 or Overlay.ElevationHint(point, player)) then
-                local pinX = distance <= 0.025 ^ 2 and (x < 0 and -12 or 12) or x * hw
+                and (distance > 0.025 ^ 2 or point.serviceKind or Overlay.ElevationHint(point, player)) then
+                local clearance = point.serviceKind and 14 or 12
+                local pinX = distance <= 0.025 ^ 2 and (x < 0 and -clearance or clearance) or x * hw
                 visible[#visible + 1] = { x = pinX, y = y * hh, distance = distance,
                     point = point, style = style, priority = priority }
             end
@@ -243,24 +249,37 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
                 Add(point, addon.Gathering.Styles[point.profession], 5)
             end
         end
+        for _, point in ipairs(servicePoints or {}) do Add(point, nil, 4) end
         table.sort(visible, function(a, b)
             if a.priority ~= b.priority then return a.priority < b.priority end
             if a.distance ~= b.distance then return a.distance < b.distance end
-            return (a.point.questID or a.point.nodeKey) < (b.point.questID or b.point.nodeKey)
+            return (a.point.questID or a.point.nodeKey or a.point.serviceKey)
+                < (b.point.questID or b.point.nodeKey or b.point.serviceKey)
         end)
         for _, location in ipairs(visible) do
             local isGathering = location.point.nodeKey ~= nil
-            if (isGathering and gatheringUsed < 12 or not isGathering and questUsed < MAX_QUEST_INTERESTS)
+            local isService = location.point.serviceKind ~= nil
+            if (isGathering and gatheringUsed < 12 or isService and serviceUsed < 6
+                or not isService and not isGathering and questUsed < MAX_QUEST_INTERESTS)
                 and HasSpace(location.x, location.y, occupied) then
                 used = used + 1
-                if isGathering then gatheringUsed = gatheringUsed + 1 else questUsed = questUsed + 1 end
+                if isGathering then gatheringUsed = gatheringUsed + 1
+                elseif isService then serviceUsed = serviceUsed + 1
+                else questUsed = questUsed + 1 end
                 if not pins[used] then pins[used] = CreatePin() end
                 local pin = pins[used]
                 local style = location.style
                 if pin.point ~= location.point and GameTooltip:IsOwned(pin) then GameTooltip:Hide() end
                 pin.point = location.point
-                pin.text:SetText(style[4])
-                pin.text:SetTextColor(style[1], style[2], style[3])
+                if isService then
+                    pin.text:SetText("")
+                    pin.serviceIcon:SetTexture(location.point.serviceIcon)
+                    pin.serviceIcon:Show()
+                else
+                    pin.serviceIcon:Hide()
+                    pin.text:SetText(style[4])
+                    pin.text:SetTextColor(style[1], style[2], style[3])
+                end
                 pin:ClearAllPoints()
                 pin:SetPoint("CENTER", Minimap, "CENTER", location.x, location.y)
                 Overlay.PaintElevation(pin, location.point, player, location.x, location.y, hw, hh)

@@ -120,3 +120,41 @@ router.AddXPPickup(itinerary, {offer}, start, 1)
 router.AddRoutePickups(itinerary, {offer}, start, 1, function() return false end)
 assert(itinerary[1] == deadline, "A nearby quest offer cannot take the urgent turn-in's place")
 print("Verified native and fallback colors, scaling levels, inclusive green cutoff, zero rewards and capped characters")
+
+do
+    local near, far, follow = point(81, 350), point(82, 4460), point(83, 980)
+    local handIn = point(84, 390)
+    near.mapID, far.mapID, follow.mapID, handIn.mapID = 2, 3, 2, 2
+    near.kind, near.questID, near.logIndex, near.completionWork = "objective", 81, 1, 60
+    far.kind, far.questID, far.logIndex, far.turnInCount = "turnIn", 82, 2, 1
+    follow.kind, follow.questID, follow.logIndex, follow.turnInCount = "turnIn", 83, 3, 1
+    local reward = {[81]=1400, [82]=3000, [83]=1300}
+    C_QuestLog.GetQuestLogRewardXP = function(id) return reward[id] end
+    local express = false
+    local quotes = {[0]={[81]=60,[82]=480,[83]=525}, [81]={[84]=6,[82]=400,[83]=14},
+        [82]={[81]=400,[83]=425}, [83]={[82]=425,[81]=14}}
+    router.SetTravelContext({TravelSeconds=function(_, from, to)
+        if express and from == start and to == far then return 38, "Flight path", 5 end
+        return quotes[from.id] and quotes[from.id][to.id]
+    end})
+    local function Rate()
+        near.estimate = router.EstimateXP(near.id, start, near, handIn, false)
+        far.estimate = router.EstimateXP(far.id, start, far, nil, true)
+        follow.estimate = router.EstimateXP(follow.id, start, follow, nil, true)
+    end
+    Rate()
+    assert(near.estimate.travelSeconds == 66 and near.estimate.seconds == 141 and far.estimate.travelSeconds == 480)
+    assert(far.estimate.rate > follow.estimate.rate, "The starting position alone would draw a detour past the next zone")
+    for _, completing in ipairs({false, true}) do
+        local route = router.OrderForXP({far, near, follow}, start, completing, start)
+        assert(route[1] == near and route[2] == follow and route[3] == far,
+            "Use faster local XP first and reprice the next stop from the preceding quest")
+    end
+    express = true
+    Rate()
+    assert(far.estimate.terrain == "Includes flight travel" and far.estimate.travelSeconds == 38)
+    assert(router.OrderForXP({far, near, follow}, start, false, start)[1] == far,
+        "Allow the distant hand-in when the actual flight quote makes it the faster payout")
+    router.SetTravelContext(nil)
+end
+print("Verified travel-aware XP pacing, intermediate legs, and the effect of an available flight")

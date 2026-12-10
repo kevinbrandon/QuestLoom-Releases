@@ -4,6 +4,7 @@ local Network = {}
 addon.FlightNetwork = Network
 
 local storage, playerPosition, mapPosition, changed
+local taxiObserver
 local snapshot, candidates, scanned, dbScanned, continents, office, journey
 local version, hooked = 0, false
 local rideTicker
@@ -300,18 +301,21 @@ local function ReadOffice()
     Signal()
 end
 
-local function EndJourney()
+local function EndJourney(arrived)
+    local finished = journey
     journey = nil
     if rideTicker then rideTicker:Cancel() end
     rideTicker = nil
+    if finished and arrived ~= nil and taxiObserver then taxiObserver.finished(arrived) end
 end
 
 local function Chosen(slot)
     if not office or (office.closedAt and GetTime() - office.closedAt > 1) then return end
     local target = Number(slot) and office.slots[slot]
     if target and storage.edges[office.id][target] then
-        EndJourney()
+        EndJourney(false)
         journey = { from = office.id, to = target, selected = GetTime() }
+        if taxiObserver then taxiObserver.selected(office.id, target) end
         if C_Timer and C_Timer.NewTicker then rideTicker = C_Timer.NewTicker(1, Network.Tick) end
     end
 end
@@ -322,21 +326,27 @@ function Network.Tick()
     local riding = Call(UnitOnTaxi, "player")
     if riding then
         journey.departed = journey.departed or now
-    elseif journey.departed then
-        local seconds = now - journey.departed
+    elseif journey.departed and riding == false then
+        journey.arriving = journey.arriving or now
+        local seconds = journey.arriving - journey.departed
         local dest = Network.Snapshot().nodes[journey.to]
         local distance = Distance(playerPosition(), dest)
+        local arrived = distance ~= nil and distance <= 120
+        -- The taxi flag can clear before the position settles on the landing map.
+        if not arrived and now - journey.arriving < 5 then return end
         local edge = storage.edges[journey.from] and storage.edges[journey.from][journey.to]
-        if edge and seconds >= 3 and seconds < 3600 and distance and distance <= 120 then
+        if edge and seconds >= 3 and seconds < 3600 and arrived then
             edge.seconds, edge.measured = seconds, true
             Signal()
         end
-        EndJourney()
-    elseif now - journey.selected > 15 then EndJourney() end
+        EndJourney(arrived)
+    elseif not journey.departed and now - journey.selected > 15 then EndJourney(false)
+    elseif journey.departed and now - journey.departed > 3600 then EndJourney(false) end
 end
 
-function Network.Init(store, player, toWorld, callback)
+function Network.Init(store, player, toWorld, callback, observer)
     storage, playerPosition, mapPosition, changed = store, player, toWorld, callback
+    taxiObserver = observer
     if type(store.nodes) ~= "table" then store.nodes = {} end
     if type(store.edges) ~= "table" then store.edges = {} end
     EndJourney()
@@ -345,7 +355,7 @@ function Network.Init(store, player, toWorld, callback)
     if not hooked and hooksecurefunc and type(_G.TakeTaxiNode) == "function" then
         hooked = pcall(hooksecurefunc, "TakeTaxiNode", Chosen)
         if type(_G.TaxiRequestEarlyLanding) == "function" then
-            pcall(hooksecurefunc, "TaxiRequestEarlyLanding", EndJourney)
+            pcall(hooksecurefunc, "TaxiRequestEarlyLanding", function() EndJourney(false) end)
         end
     end
 end
@@ -360,7 +370,7 @@ function Network.OnEvent(event)
     elseif event == "TAXIMAP_CLOSED" then
         if office then office.closedAt = GetTime() end
     elseif event == "PLAYER_LEAVING_WORLD" or event == "PLAYER_ENTERING_WORLD" then
-        EndJourney()
+        EndJourney(false)
         office, scanned = nil, {}
     end
 end

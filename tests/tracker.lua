@@ -8,7 +8,8 @@ assert(loadfile("Gathering.lua"))("QuestLoom", addon)
 assert(loadfile("PartyProgress.lua"))("QuestLoom", addon)
 assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
 
-local grouped = true
+local grouped, ctrlDown = true, false
+function IsControlKeyDown() return ctrlDown end
 function IsInGroup() return grouped end
 function IsInRaid() return false end
 function IsInInstance() return false end
@@ -181,6 +182,10 @@ local function menu()
     local container = {children={},order={}}
     function container:CreateTitle(title) self.order[#self.order+1]="#"..title end
     function container:CreateDivider() self.order[#self.order+1]="|" end
+    function container:CreatePanel(label, create)
+        self.order[#self.order+1] = label
+        self.children[label] = { create = create }
+    end
     function container:CreateButton(label, action)
         self.order[#self.order+1]=label
         local child = menu()
@@ -203,6 +208,17 @@ local function menu()
     return container
 end
 local context, dungeonChanged, sortChanged, gatheringChanged, mapChanged, marked
+local describeConfig
+addon.SettingsPanel = {
+    Init = function(_, build) describeConfig = build end,
+}
+local function ConfigMenu()
+    local config = menu()
+    assert(describeConfig)(config)
+    return config.children
+end
+local function OpenSettings() addon.Tracker.OpenOptions() end
+function widget:Click() self.scripts.OnClick(self) end
 MenuUtil = {CreateContextMenu=function(owner, generator) context=menu(); generator(owner,context) end}
 addon.Terrain = {}
 local flightCalls = {changed = 0, list = 0}
@@ -212,7 +228,11 @@ local automaticFocus
 local xpChanges,xpResets=0,0
 local saved = {includeDungeonQuests=true, minimapInterests=true, gatheringPins=true,
     gatheringTypes={herb=true,ore=true,fish=true}, partyQuestSort="log", trackerLocked=true}
-addon.Tracker.Init(saved, {
+local function InitManualDetails(state, actions)
+    state.trackerDetailRangeMeters = 0
+    addon.Tracker.Init(state, actions)
+end
+InitManualDetails(saved, {
     rebuild=noop,skip=noop,
     showFlights=function() flightCalls.list=flightCalls.list+1 end,
     flightsChanged=function() flightCalls.changed=flightCalls.changed+1 end,
@@ -231,10 +251,10 @@ addon.Tracker.Init(saved, {
     markGathering=function(kind) marked=kind end,
 })
 flush()
-local optionsButton, summary, dropdown, nearby, returnButton
+local summary, dropdown, nearby, returnButton, optionsButton
 for _, frame in ipairs(created) do
     assert(frame.text ~= "Blizzard")
-    if frame.kind == "Button" and frame.text == "Options" then optionsButton=frame end
+    if frame.kind == "Button" and frame.text == "Options" then optionsButton = frame end
     if frame.kind == "Button" and frame.text == "QuestLoom" then returnButton=frame end
     if frame.kind == "FontString" and frame.visible and frame.text=="Party" then summary=frame end
     if frame.kind == "DropdownButton" then dropdown=frame end
@@ -260,9 +280,10 @@ local sorts = menu()
 dropdown.menu(dropdown,sorts)
 sorts.children["Most teammates"].click()
 assert(saved.partyQuestSort == "teammates" and sortChanged)
-optionsButton.scripts.OnClick(optionsButton)
+assert(optionsButton, "Quick options belong on the tracker header")
+optionsButton:Click()
 context.children["Route & map"].children["Include dungeon quests"].click()
-context.children["Route & map"].children["Show quest pickup and turn-in pins"].click()
+ConfigMenu().Minimap.children["Show quest pickup and turn-in pins"].click()
 assert(not saved.includeDungeonQuests and dungeonChanged and not saved.minimapInterests and mapChanged)
 local gathering = context.children.Gathering
 gathering.children["Add gathering detours"].click()
@@ -281,32 +302,39 @@ addon.Tracker.SetCollapsed(false)
 assert(not summary.visible, "solo tracker must not show stale party names")
 print("Verified compact party labels, confirmation-only names, hover, filter/sort, Options, and Blizzard slash-command return")
 
-local tracker, header, lock, gripLeft, gripRight, events
+local tracker, events
 for _, f in ipairs(created) do
     if f.name == "QuestLoomTracker" then tracker = f end
-    if f.scripts.OnDragStart then header = f end
-    if f.texture and f.texture:find("LockButton", 1, true) and f.scripts.OnClick then lock = f end
-    if f.scripts.OnMouseDown and f.anchor[1] == "BOTTOMLEFT" then gripLeft = f end
-    if f.scripts.OnMouseDown and f.anchor[1] == "BOTTOMRIGHT" then gripRight = f end
     if f.scripts.OnEvent then events = f end
+    assert(not (f.texture and f.texture:find("LockButton", 1, true) and f.scripts.OnClick), "No tracker padlock")
 end
-assert(tracker and header and lock and gripLeft and gripRight and events)
-assert(not tracker.movable and not tracker.resizable and not gripLeft.visible and not gripRight.visible)
+assert(tracker and events)
+local header = tracker.header
+local gripLeft, gripRight = unpack(tracker.resizeGrips)
+local function Control(down, key)
+    ctrlDown = down
+    events.scripts.OnEvent(events, "MODIFIER_STATE_CHANGED", key or "LCTRL", down and 1 or 0)
+end
+assert(not saved.trackerLocked and tracker.movable and tracker.resizable)
+assert(not gripLeft.visible and not gripRight.visible)
 header.scripts.OnDragStart(header)
-assert(not tracker.gesture)
-lock.scripts.OnClick(lock)
-assert(tracker.movable and tracker.resizable and gripLeft.visible and gripRight.visible)
+gripLeft.scripts.OnDragStart(gripLeft)
+assert(not tracker.gesture, "Normal dragging must not change the tracker layout")
+Control(true)
+assert(gripLeft.visible and gripRight.visible)
 header.scripts.OnDragStart(header)
 assert(tracker.gesture == "move")
 tracker.left, tracker.top = 1010, 765
-header.scripts.OnDragStop(header)
-assert(not tracker.gesture and not tracker.placed)
+Control(false)
+assert(not tracker.gesture and not tracker.placed and not gripLeft.visible)
 assert(saved.trackerPosition[1] == "TOPRIGHT" and saved.trackerPosition[3] == -104 and saved.trackerPosition[4] == -135)
-gripLeft.scripts.OnMouseDown(gripLeft, "LeftButton")
+header.scripts.OnDragStop(header) -- Release of Ctrl already committed the gesture.
+Control(true, "RCTRL")
+gripLeft.scripts.OnDragStart(gripLeft)
 assert(tracker.gesture == "BOTTOMLEFT")
 tracker.left = 866
 tracker:SetSize(430, 355)
-gripLeft.scripts.OnMouseUp(gripLeft, "LeftButton")
+gripLeft.scripts.OnDragStop(gripLeft)
 flush()
 assert(saved.trackerWidth == 430 and saved.trackerHeight == 355)
 assert(tracker.content:GetWidth() == 392 and tracker.rows[1]:GetWidth() == 392)
@@ -316,17 +344,19 @@ flush()
 assert(tracker:GetHeight() == 355, "quest refresh must not change manual height")
 addon.Tracker.SetCollapsed(true)
 assert(tracker:GetHeight() == 34 and not gripLeft.visible and not gripRight.visible)
+gripRight.scripts.OnDragStart(gripRight)
+assert(not tracker.gesture, "Collapsed tracker can move, not resize")
 addon.Tracker.SetCollapsed(false)
 assert(tracker:GetHeight() == 355 and gripRight.visible)
-gripRight.scripts.OnMouseDown(gripRight, "LeftButton")
+gripRight.scripts.OnDragStart(gripRight)
 assert(tracker.gesture == "BOTTOMRIGHT")
 tracker:SetSize(330, 260)
-gripRight.scripts.OnMouseUp(gripRight, "LeftButton")
+gripRight.scripts.OnDragStop(gripRight)
+Control(false, "RCTRL")
 flush()
 assert(saved.trackerWidth == 330 and saved.trackerHeight == 260)
-lock.scripts.OnClick(lock)
-assert(not tracker.movable and not tracker.resizable and not gripLeft.visible and not gripRight.visible)
-print("Verified locked and unlocked dragging, both resize corners, saved layout, row reflow, and exact height across refresh/collapse")
+assert(not gripLeft.visible and not gripRight.visible)
+print("Verified Ctrl-drag motion, both resize corners, saving on Ctrl release, row reflow and collapse without a padlock")
 
 local hides={id=6443,name="Deviate Hide",icon=134366,pickup=4,bags=16,bank=4,
     bagsSlots={{bag="Backpack",slot=2,count=16}},bankSlots={{bag="Bank bag 1",slot=7,count=4}},quests={}}
@@ -449,7 +479,7 @@ do
     end
     refreshInventory()
     local line = row.itemLines[1]
-    assert(not row.disclosure.visible and line.visible and line.scripts.OnUpdate)
+    assert(row.disclosure.visible and not row.collapsed and line.visible and line.scripts.OnUpdate)
     local red = line.label.textColor[2]
     line.scripts.OnUpdate(line, .9)
     assert(line.label.textColor[1] == 1 and line.label.textColor[2] > red and not row.itemLines[3].scripts.OnUpdate)
@@ -491,7 +521,7 @@ assert(tracker.empty.visible and tracker.empty.text=="No bank pickups to show.")
 assert(tracker.bankAlert.visible and tracker.bankAlert.text=="Back")
 tracker.bankAlert.scripts.OnClick(tracker.bankAlert)
 assert(not tracker.bankAlert.visible)
-optionsButton.scripts.OnClick(optionsButton)
+OpenSettings()
 assert(context.children["Quest tools"].children["Quest items in bags and bank"], "full quest inventory should still be available from Options")
 do
     inventory.items, inventory.questTitlesByItem = {update}, {[update.id]={"Shared quest"}}
@@ -513,7 +543,7 @@ do
         SetFilter=function(value) saved.partyShareFilter = value end,
     }
     addon.PartyQuestChat = {SetEnabled=function(value) enabled=value end}
-    optionsButton.scripts.OnClick(optionsButton)
+    OpenSettings()
     local sharing = context.children["Quest tools"].children["Party sharing"]
     local filter = sharing.children["Share filter · All quests"]
     assert(filter.children["All quests"].selected())
@@ -594,7 +624,7 @@ local reviewMembership = C_QuestLog.IsUnitOnQuest
 C_QuestLog.IsUnitOnQuest = function(unit,id) return id == 39 or reviewMembership(unit,id) end
 GetQuestLogRewardXP = function(id) return id == 32 and 100 or 500 end
 inventory.byQuest[38]={items={{item=feather,count=1}}}
-optionsButton.scripts.OnClick(optionsButton)
+OpenSettings()
 context.children["Quest tools"].children["Abandon advisor"].action()
 local review
 for _, frame in ipairs(created) do
@@ -722,19 +752,18 @@ assert(tracker.bankMode.visible and not nearby:GetChecked())
 nearby:SetChecked(true)
 nearby.scripts.OnClick(nearby)
 assert(not tracker.bankMode.visible and saved.partyNearbyOnly and shown(55) and shown(77) and not shown(56))
-optionsButton.scripts.OnClick(optionsButton)
+OpenSettings()
 local picker=context.children["Nearby range · 1000 yd"]
 assert(picker.children["1000 yd"].selected())
 picker.children["250 yd"].click()
 assert(saved.partyNearbyRange==250 and nearby:GetChecked() and shown(1) and not shown(55) and not shown(77))
-optionsButton.scripts.OnClick(optionsButton)
+OpenSettings()
 context.children["Nearby range · 250 yd"].children["1500 yd"].click()
 assert(saved.partyNearbyRange==1500 and shown(1) and shown(55) and shown(56))
 assert(nearby.tooltip:find("1500 yd",1,true))
 print("Verified bank-view escape, range menu, exact boundary, collapsed and unwatched quests, and waypoint-distance fallback")
 saved.terrainRouting,saved.terrainLearn=true,true
-optionsButton.scripts.OnClick(optionsButton)
-local submenu=context.children["Route & map"]
+local submenu=ConfigMenu().Travel
 assert(submenu.children["Use mapped and learned ground paths"].selected())
 assert(submenu.children["Learn from my ground travel"].selected())
 submenu.children["Learn from my ground travel"].click()
@@ -752,7 +781,7 @@ quests[#quests+1]={isHeader=true,title="Shadowfang Keep"}
 quests[#quests+1]={questID=1013,title="The Book of Ur"}
 addon.QuestItems.GetActiveQuests=function() return {[1486]={title="Deviate Hides",header="Wailing Caverns"}} end
 GetInstanceInfo=function() return "Wailing Caverns","party" end
-optionsButton.scripts.OnClick(optionsButton)
+OpenSettings()
 local dungeonMenu=context.children["Dungeon filter"]
 assert(dungeonMenu.children["All quests"].selected())
 assert(dungeonMenu.children["Current dungeon · Wailing Caverns"])
@@ -768,7 +797,7 @@ assert(saved.dungeonFocus=="shadowfangkeep" and shown(1013) and not shown(914))
 tracker.dungeonMode.scripts.OnClick(tracker.dungeonMode)
 context.children["All quests"].click()
 assert(not saved.dungeonFocus and not tracker.dungeonMode.visible and nearby:GetChecked() and dungeonChanges==3)
-optionsButton.scripts.OnClick(optionsButton)
+OpenSettings()
 context.children["Dungeon filter"].children["Current dungeon · Wailing Caverns"].action()
 assert(saved.dungeonFocus=="wailingcaverns")
 nearby:SetChecked(true)
@@ -788,7 +817,7 @@ do
     assert(automatic.selected())
     automatic.click()
     assert(saved.autoDungeonFocus == false and not tracker.dungeonMode.visible and nearby:GetChecked())
-    optionsButton.scripts.OnClick(optionsButton)
+    OpenSettings()
     context.children["Dungeon filter"].children["Automatically focus current dungeon"].click()
     assert(saved.autoDungeonFocus and tracker.dungeonMode.visible and not saved.dungeonFocus)
     saved.autoDungeonFocus, automaticFocus = nil, nil
@@ -987,12 +1016,11 @@ do
 end
 print("Verified pinned current quest, individual and group progress, grouped overrides, filters, wrapped layout, solo and pause")
 
-optionsButton.scripts.OnClick(optionsButton)
+OpenSettings()
 do
-    local choices = context.children["Route & map"].children["Flight paths"].children
-    choices["Use flight paths"].click()
+    ConfigMenu().Travel.children["Use flight paths"].click()
     assert(saved.flightRouting and flightCalls.changed == 1)
-    choices["Show learned flight paths"].action()
+    context.children["Route & map"].children["Show learned flight paths"].action()
     assert(flightCalls.list == 1)
     local details
     for _, frame in ipairs(created) do
@@ -1019,11 +1047,6 @@ do
     info = travel(plan)
     assert(tracker.routeDetail.text == "Fly to Second · then walk")
     assert(info:find("From Second, continue on foot",1,true) and info:find("~3.0 min walking",1,true))
-    plan = {kind="discover", index=2, station={name="Nearby"}, detour=7, possible=true, futureIndex=3}
-    info = travel(plan)
-    assert(info:find("After stop #1, check with Nearby",1,true) and info:find("QuestieDB",1,true))
-    plan.index, plan.possible = 1, false
-    assert(travel(plan):find("undiscovered",1,true) and tracker.routeDetail.text:find("Learn flight path",1,true))
     addon.Tracker.SetRouteState(false,{},nil,{})
 end
 local trails=context.children["Route & map"].children["Trail length · 2 legs"].children
@@ -1036,8 +1059,42 @@ trails["5 legs"].click()
 assert(saved.routeTrailLegs==5 and trails["5 legs"].selected())
 print("Verified route trail options default, all, no trail and a custom count")
 
-optionsButton.scripts.OnClick(optionsButton)
-assert(table.concat(context.order,",")=="#QuestLoom options,Nearby range · 1500 yd,Dungeon filter,|,Route & map,Gathering,|,Appearance,XP tracking,Quest tools")
+OpenSettings()
+assert(table.concat(context.order,",")=="#QuestLoom options,Auto-open quests · Manual only,Nearby range · 1500 yd,Dungeon filter,Route & map,Gathering,XP tracking,Quest tools")
+do
+    local reset
+    addon.WindowMover = {
+        SetEnabled = function(active) saved.movableWindows = active end,
+        ResetPositions = function() reset = true end,
+    }
+    addon.BagAuctionHighlights = {
+        SetEnabled = function(active) saved.bagAuctionHighlights = active end,
+    }
+    local windows = assert(ConfigMenu().Windows).children
+    local toggle = windows["Enable movable windows"]
+    assert(not toggle.selected() and not context.children.Windows)
+    toggle.click()
+    assert(toggle.selected())
+    local active = ConfigMenu().Windows.children
+    assert(not active["Show Move grips"] and not active["Hide Move grips"])
+    windows["Reset window positions"].action()
+    assert(reset)
+    toggle.click()
+    assert(not toggle.selected())
+    local sparkles = windows["Sparkle when AH median beats vendor"]
+    assert(sparkles.selected(), "Bag highlights default to on independently of the window mover")
+    sparkles.click()
+    assert(saved.bagAuctionHighlights == false and not sparkles.selected())
+    sparkles.click()
+    assert(saved.bagAuctionHighlights == true and sparkles.selected())
+    addon.WindowMover = nil
+    addon.BagAuctionHighlights = nil
+end
+local configSections = ConfigMenu()
+assert(configSections.Minimap and configSections.Appearance and configSections.Travel and configSections.Gathering)
+assert(not configSections.Tracker and not configSections["Route & map"] and not configSections["XP tracking"]
+    and not configSections["Quest tools"])
+assert(not context.children.Minimap and not context.children.Appearance and not context.children.Travel)
 local routeOptions=context.children["Route & map"]
 assert(routeOptions.children["Trail length · 5 legs"])
 assert(table.concat(routeOptions.order,","):find("#Route planning",1,true))
@@ -1053,18 +1110,18 @@ assert(table.concat(context.children.Gathering.order,","):find("#Mark this locat
 local meter=context.children["XP tracking"]
 meter.children["Pause XP timer"].click()
 assert(saved.xpPaused and xpChanges==1)
-optionsButton.scripts.OnClick(optionsButton)
-meter=context.children["XP tracking · Paused"]
+OpenSettings()
+meter=context.children["XP tracking"]
 assert(meter and meter.children["Pause XP timer"].selected())
 meter.children["Reset XP meter"].action()
 assert(xpResets==1)
 meter.children["Pause XP timer"].click()
 assert(not saved.xpPaused and xpChanges==2)
 saved.dungeonFocus="wailingcaverns"
-optionsButton.scripts.OnClick(optionsButton)
+OpenSettings()
 assert(context.children["Dungeon filter · Wailing Caverns"].children["Classic dungeons"].children["Wailing Caverns"].selected())
 saved.dungeonFocus=nil
-print("Verified compact menu order, section headings, current-value labels, XP actions and remembered selections")
+print("Verified separate config and quick settings, current-value labels, XP actions and remembered selections")
 
 grouped = true
 local priorUnitOnQuest = C_QuestLog.IsUnitOnQuest
@@ -1251,19 +1308,22 @@ ColorPickerFrame={
     GetColorRGB=function() return unpack(rgb) end,
 }
 assert(saved.trackerBackground.opacity==0 and tracker.background[4]==0)
+local configContent = CreateFrame("Frame", nil, UIParent)
 local function openAppearance()
-    optionsButton.scripts.OnClick(optionsButton)
-    context.children.Appearance.action()
-    for _,f in ipairs(created) do if f.name=="QuestLoomAppearance" then return f end end
-    error("No appearance panel")
+    local editor = ConfigMenu().Appearance.create(configContent)
+    assert(editor.parent == configContent)
+    editor:Show()
+    return editor
 end
 local appearance=openAppearance()
 assert(appearance.visible and appearance.opacityValue.text=="0% · Transparent")
+addon.Tracker.SetEnabled(false)
+assert(appearance:IsShown(), "The embedded editor belongs to Config, not the tracker")
+addon.Tracker.SetEnabled(true)
 assert(appearance.themeButton.menuArrow.texture == "Interface\\ChatFrame\\UI-ChatIcon-ScrollDown-Up")
-local choose, reset, done = appearance.colorRows.background
+local choose, reset = appearance.colorRows.background
 for _,f in ipairs(created) do
-    if f.parent==appearance and f.text=="Reset to default" then reset=f
-    elseif f.parent==appearance and f.text=="Done" then done=f end
+    if f.parent==appearance and f.text=="Reset to default" then reset=f end
 end
 appearance.slider:SetValue(47)
 assert(saved.trackerBackground.opacity==47 and tracker.background[4]==.47 and appearance.opacityValue.text=="47%")
@@ -1281,8 +1341,10 @@ appearance.slider:SetValue(0)
 assert(tracker.background[4]==0 and tracker.background[1]==.25 and appearance.colorRows.background.swatch.color[1]==.25)
 appearance.slider:SetValue(100)
 assert(tracker.background[4]==1)
-done.scripts.OnClick(done)
-assert(not appearance.visible and openAppearance()==appearance and appearance.slider:GetValue()==100)
+appearance.themeName.focused = true
+appearance:Hide()
+assert(not appearance.visible and not appearance.themeName.focused and openAppearance()==appearance
+    and appearance.slider:GetValue()==100)
 reset.scripts.OnClick(reset)
 assert(tracker.background[4]==0 and tracker.background[1]==.06 and appearance.slider:GetValue()==0)
 assert(appearance.opacityValue.text=="0% · Transparent")
@@ -1351,17 +1413,12 @@ rgb={.70,.80,.90} config.swatchFunc()
 flush()
 local before=#created
 assert(loadfile("QuestTracker.lua"))("QuestLoom",addon)
-addon.Tracker.Init(saved,{})
+InitManualDetails(saved,{})
 local restored=created[before+1]
 assert(restored.name=="QuestLoomTracker" and restored.background[1]==.25 and restored.background[4]==.65 and restored.accent.color[1]==.70)
 print("Verified theme presets, recall of custom settings, live per-role color updates, transparent default, opacity, cancellation, reset, and reload persistence")
 
-local function currentAppearance()
-    addon.Tracker.ShowAppearance()
-    for i = #created, 1, -1 do
-        if created[i].name == "QuestLoomAppearance" then return created[i] end
-    end
-end
+local currentAppearance = openAppearance
 
 appearance = currentAppearance()
 appearance.themeName:SetText("  My Twilight  ")
@@ -1398,7 +1455,7 @@ context.children["My Twilight"].click()
 assert(appearance.themeButton.text == "My Twilight" and restored.background[4] == .65)
 
 assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
-addon.Tracker.Init(saved, {})
+InitManualDetails(saved, {})
 appearance = currentAppearance()
 assert(appearance.themeButton.text == "My Twilight" and themeMenu().children["My Twilight"].selected())
 context.children["Remove saved theme"].children["My Twilight"].action()
@@ -1407,7 +1464,7 @@ assert(appearance.themeButton.text == "Custom" and themeMenu().children["Pale Da
 
 assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
 local newCharacter = {}
-addon.Tracker.Init(newCharacter, {})
+InitManualDetails(newCharacter, {})
 appearance = currentAppearance()
 assert(not next(newCharacter.trackerSavedThemes) and not themeMenu().children["Pale Dawn"])
 print("Verified named theme save, load, edits, duplicate and reserved names, removal, reload, and character separation")
@@ -1444,7 +1501,7 @@ appearance = currentAppearance()
 assert(tracker.alpha == 1 and appearance.fade:GetChecked())
 
 assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
-addon.Tracker.Init(newCharacter, {})
+InitManualDetails(newCharacter, {})
 tracker = currentTracker()
 appearance = currentAppearance()
 assert(appearance.fade:GetChecked() and tracker.scripts.OnUpdate, "Idle fade should persist on reload")
@@ -1454,7 +1511,7 @@ assert(newCharacter.trackerFadeOnIdle == false and tracker.alpha == 1 and tracke
 print("Verified idle fade delay, gradual fade, hover recovery, appearance protection, toggle and reload persistence")
 
 local controlCalls, manual, prefer = 0, false, false
-addon.Tracker.Init({}, {
+InitManualDetails({}, {
     inspectQuest = function(id)
         assert(id == 1)
         return { target = "Sample creature", location = "Tirisfal Glades · 84.1, 43.8",
@@ -1494,7 +1551,7 @@ for profile = 1, 3 do
     ObjectiveTrackerFrame = CreateFrame("Frame", "ObjectiveTrackerFrame", UIParent)
     ObjectiveTrackerFrame:Show()
     assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
-    addon.Tracker.Init({}, {})
+    InitManualDetails({}, {})
     flush()
     tracker = currentTracker()
     assert(tracker:IsShown() and not ObjectiveTrackerFrame:IsShown())
@@ -1508,22 +1565,36 @@ end
 print("Mocked Blizzard/QuestLoom tracker switching alone, with QuestieDB, and with Questie present without touching its settings")
 
 do
-    local pursuit
-    addon.Tracker.Init({}, {inspectQuest=noop, makeNext=function(id,value) if value then pursuit=id end end})
+    local pursuit, wearingSet
+    InitManualDetails({}, {inspectQuest=noop, makeNext=function(id,value) if value then pursuit=id end end})
     addon.QuestieLocations = {
         PrepareGear=function() return "ready" end,
-        VisitQuestGear=function(id,_,_,add) if id==1 then add(500,"drop","Sample creature") end end,
+        VisitQuestGear=function(id,_,_,add)
+            if id == 1 then for item = 500, 502 do add(item, "drop", "Sample creature") end end
+        end,
     }
     assert(loadfile("GearPlanner.lua"))("QuestLoom",addon)
-    GetInventoryItemID=function(_,slot) if slot==1 then return 499 end end
+    GetInventoryItemID=function(_,slot) return ({[1]=499, [3]=498})[slot] end
     local equippedLink="|cff00aa00|Hitem:499:0:0:0:0:0:17|h[Old helm]|h|r"
-    _G.GetInventoryItemLink=function() return equippedLink end
+    _G.GetInventoryItemLink=function(_, slot) if slot == 1 then return equippedLink end end
     C_Item={
         GetItemInfo=function(ref)
-            if ref==equippedLink then return "Old helm","item:499",2,5,1,"Armor","Cloth",1,"INVTYPE_HEAD" end
+            local set = wearingSet and 44 or nil
+            if ref==equippedLink then
+                return "Old helm","item:499",2,5,1,"Armor","Cloth",1,"INVTYPE_HEAD",nil,nil,nil,nil,nil,nil,set
+            end
+            if ref==498 then
+                return "Unchanged shawl","item:498",2,8,1,"Armor","Cloth",1,"INVTYPE_SHOULDER",nil,nil,nil,nil,nil,nil,set
+            end
+            if ref==501 then return "Equal helm","item:501",2,5,1,"Armor","Cloth",1,"INVTYPE_HEAD" end
+            if ref==502 then return "Worse helm","item:502",2,3,1,"Armor","Cloth",1,"INVTYPE_HEAD" end
             return "Test helm","item:500",2,20,1,"Armor","Cloth",1,"INVTYPE_HEAD"
         end,
-        GetItemStats=function(link) return {ITEM_MOD_STAMINA_SHORT=link==equippedLink and 2 or 6} end,
+        GetItemStats=function(link)
+            if link == "item:498" then return {} end
+            return {ITEM_MOD_STAMINA_SHORT=link==equippedLink and 2 or 6}
+        end,
+        GetItemSetInfo=function(id) if id==44 then return "Sample Vestments" end end,
     }
     C_PlayerInfo={CanUseItem=function() return true end}
     UnitLevel=function() return 20 end
@@ -1532,6 +1603,8 @@ do
     local planner
     for _, frame in ipairs(created) do if frame.pursue then planner=frame end end
     assert(planner and planner.text.text:find("Test helm",1,true) and planner.text.text:find("Drop from Sample creature",1,true))
+    assert(planner.status.text:find("1 upgrade",1,true) and not planner.text.text:find("Other loadout slots",1,true)
+        and not planner.text.text:find("Unchanged shawl",1,true))
     assert(planner.pursue.enabled and not pursuit, "Previewing gear alone must not change the route")
     assert(planner.text.text:find(equippedLink,1,true) and planner.text.text:find("|Hitem:500|h",1,true))
     GameTooltip.SetHyperlink=function(self,link) self.itemLink=link end
@@ -1546,6 +1619,8 @@ do
     content.scripts.OnHyperlinkLeave(content)
     assert(not GameTooltip:IsShown())
     local function loadout() planner.loadout.scripts.OnClick(planner.loadout); return context.children end
+    local choices = loadout()
+    assert(not choices.Shoulders and not choices.Head.children["Equal helm  (+0)"] and not choices.Head.children["Worse helm  (-2)"])
     planner.stats.scripts.OnClick(planner.stats)
     assert(planner.text.text:find("Stamina   2   to   6",1,true))
     loadout()["Start from equipped gear"].action()
@@ -1554,8 +1629,195 @@ do
     assert(planner.text.text:find("Stamina   2   to   6",1,true) and planner.pursue.enabled)
     planner.stats.scripts.OnClick(planner.stats)
     assert(planner.text.text:find(equippedLink,1,true))
+    loadout().Head.children["Leave empty"].click()
+    assert(not planner.text.text:find("to  Empty",1,true) and not planner.text.text:find("Test helm",1,true)
+        and planner.text.text:find("No upgrades selected",1,true) and not planner.pursue.enabled)
+    loadout().Head.children["Test helm  (+15)"].click()
     planner.pursue.scripts.OnClick(planner.pursue)
     for _, entry in pairs(context.children) do entry.action() end
     assert(pursuit==1 and not planner:IsShown())
+    wearingSet = true
+    addon.Tracker.ShowGear()
+    loadout()["Use suggested gear"].action()
+    assert(planner.text.text:find("Keeping Sample Vestments · 2 pieces",1,true)
+        and not planner.text.text:find("Test helm",1,true) and not loadout().Head and not planner.pursue.enabled)
+    loadout()["Preview set swaps (item stats only)"].action()
+    assert(planner.text.text:find("Sample Vestments · 2 to 1 pieces",1,true)
+        and planner.text.text:find("Test helm",1,true) and not planner.pursue.enabled)
+    planner.stats.scripts.OnClick(planner.stats)
+    assert(planner.text.text:find("Stamina   2   to   6",1,true)
+        and planner.text.text:find("not upgrade recommendations",1,true))
+    loadout()["Keep equipped sets"].action()
+    assert(planner.text.text:find("Stamina   2   to   2",1,true))
+    loadout()["Preview set swaps (item stats only)"].action()
+    planner:Hide()
+    addon.Tracker.ShowGear()
+    assert(planner.text.text:find("Keeping Sample Vestments",1,true) and not planner.plan.previewSetSwaps)
 end
-print("Verified the gear preview opens and Make quest next selects the matching route quest")
+print("Verified upgrade-only gear, route actions, set protection and explicit whole-loadout previews")
+
+do
+    local poll, native = nil, {}
+    Enum.UIMapType = {Zone=3, Dungeon=4, Micro=5}
+    local maps = {[21]={name="West Vale",mapType=3}, [22]={name="East Vale",mapType=3},
+        [24]={name="The Deadmines",mapType=4}}
+    C_Map = {GetMapInfo=function(id) return maps[id] end}
+    C_Timer.NewTicker = function(_, callback) poll = callback return {Cancel=noop} end
+    assert(loadfile("QuestieLocations.lua"))("QuestLoom", addon)
+    assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+    quests = {}
+    for id = 601, 605 do quests[#quests+1] = {questID=id,title="Disclosure quest "..id} end
+    C_QuestLog.GetNumQuestWatches = function() return #quests end
+    C_QuestLog.GetQuestIDForQuestWatchIndex = function(index) return quests[index].questID end
+    C_QuestLog.IsComplete = function(id) return id == 603 end
+    C_QuestLog.GetQuestObjectives = function() return {{text="0/5 Sample item"}} end
+    C_QuestLog.GetDistanceSqToQuest = function(id) return native[id], native[id] ~= nil end
+    local character = {trackerFadeOnIdle=false, partyQuestSort="log"}
+    addon.Tracker.Init(character, {})
+    tracker = currentTracker()
+    assert(character.trackerDetailRangeMeters == 100)
+    local route = {}
+    for i, destination in ipairs({21,21,22,24}) do
+        route[i] = stop("Destination "..destination, {600+i})
+        route[i].mapID = destination
+    end
+    local boundary = (100/.9144)^2
+    local distances = {[601]=boundary, [602]=400^2, [603]=110^2, [604]=900^2}
+    local routed, proximity = {}, {}
+    local function updateDistances()
+        addon.Tracker.SetRouteState(true, route, 80, {}, distances, routed, nil, proximity)
+        flush()
+    end
+    updateDistances()
+    local function find(id)
+        for _, r in ipairs(tracker.rows) do if r.visible and r.header.questID == id then return r end end
+    end
+    local function idle(elapsed)
+        assert(tracker.scripts.OnUpdate, "The disclosure timer should run even with fade off")
+        tracker.scripts.OnUpdate(tracker, elapsed)
+        flush()
+    end
+    local function toggle(id)
+        local button = find(id).disclosure
+        assert(button:IsShown())
+        button.scripts.OnClick(button)
+        flush()
+    end
+    assert(not find(601).collapsed and find(602).collapsed and find(603).collapsed and find(605).collapsed,
+        "Use the exact 100 m boundary, not the whole region, and don't open unknown distances")
+    assert(find(603).header.label.text:find("Ready", 1, true))
+    distances[602], distances[603] = 105^2, 95^2
+    updateDistances()
+    assert(not find(602).collapsed and find(603).objectives[1].text == "Ready to turn in")
+    distances[602] = 200^2
+    updateDistances()
+    idle(2)
+    tracker.mouseOver = true
+    idle(4)
+    assert(not find(602).collapsed, "Hovering prevents automatic closure")
+    tracker.mouseOver = false
+    idle(2.9)
+    assert(not find(602).collapsed)
+    idle(.2)
+    assert(find(602).collapsed and find(604).collapsed and not find(601).collapsed and find(605).collapsed)
+    assert(not find(602).objectives[1].visible and not find(602).header.label.text:find("Ready", 1, true))
+    assert(find(602).header.label.text:find("2.|r", 1, true), "Collapsing a row does not change its route number")
+    assert(tracker.alpha == 1 and not tracker.scripts.OnUpdate, "Folding should neither fade nor keep an idle handler")
+    toggle(602)
+    assert(not find(602).collapsed and find(602).objectives[1].visible)
+    idle(3.1)
+    assert(find(602).collapsed and tracker.alpha == 1, "A manually opened remote quest can fold again")
+    toggle(601)
+    updateDistances()
+    assert(find(601).collapsed, "A local manual collapse survives refreshes")
+    distances[601] = 120^2
+    updateDistances()
+    distances[601] = 95^2
+    updateDistances()
+    assert(not find(601).collapsed, "Crossing back into range should reopen the quest")
+    distances[601] = 220^2
+    updateDistances()
+    idle(3.1)
+    assert(find(601).collapsed)
+    routed[601] = 20^2
+    updateDistances()
+    assert(not find(601).collapsed, "The actual route stop can be near even if the candidate marker is far away")
+    routed[601] = 260^2
+    updateDistances()
+    idle(3.1)
+    assert(find(601).collapsed)
+    proximity[601] = 0
+    updateDistances()
+    assert(not find(601).collapsed, "Open at a later spawn in the current sweep")
+    proximity[601] = nil
+    updateDistances()
+    idle(3.1)
+    assert(find(601).collapsed)
+    native[601] = 10^2
+    updateDistances()
+    assert(not find(601).collapsed, "An in-range native objective opens the current incomplete quest")
+    native[601] = nil
+    for _, frame in ipairs(created) do
+        if frame.parent == tracker.header and frame.text == "Options" then frame:Click() end
+    end
+    local range = context.children["Auto-open quests · 100 m"].children
+    assert(range["100 m"].selected())
+    range["200 m"].click()
+    assert(character.trackerDetailRangeMeters == 200 and not find(602).collapsed and find(604).collapsed)
+    addon.Tracker.SetRouteState(false, {}, nil, {})
+    flush()
+    native[604] = 100^2
+    poll()
+    flush()
+    assert(not find(604).collapsed, "When routing is paused, poll the native objective distance")
+    assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+    addon.Tracker.Init(character, {})
+    flush()
+    tracker = currentTracker()
+    assert(tracker.detailRadiusSq == (200/.9144)^2 and not find(604).collapsed, "Preserve the chosen distance on reload")
+end
+print("Verified the saved 100 m disclosure default, exact range changes, idle folding, manual toggles, actual stop and sweep proximity, and native distance on task or when paused")
+
+do
+    local received, toggles, closes = nil, 0, 0
+    addon.QuestLootDrawer = {Attach=function(owner)
+        assert(owner.name == "QuestLoomTracker")
+        return {
+            Place=noop, IsMouseOver=function() return false end,
+            SetQuest=function(_, ...) received = {...} end,
+            Toggle=function() toggles = toggles + 1 end,
+            Close=function() closes = closes + 1 end,
+        }
+    end}
+    assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+    InitManualDetails({}, {})
+    flush()
+    local lootTracker = currentTracker()
+    local bag = assert(lootTracker.lootButton)
+    assert(bag.parent == lootTracker.header and bag.texture == "Interface\\Icons\\INV_Misc_Bag_10")
+    assert(bag:IsShown() and lootTracker.title.anchors.LEFT[2] == bag, "The bag sits before the title inside the header")
+    assert(lootTracker.title.anchors.RIGHT[2] == lootTracker.bankAlert)
+    bag.scripts.OnEnter(bag)
+    assert(GameTooltip.text == "Toggle quest and dungeon loot")
+    bag:Click()
+    assert(toggles == 1 and not GameTooltip:IsShown())
+    local first, second = stop("Sample first", {601,603}), stop("Sample second", {604})
+    addon.Tracker.SetRouteState(true, {first, second}, 80, {})
+    assert(received[1] == 601 and received[3] == "objective")
+    first.manualQuestID = 603
+    addon.Tracker.SetRouteState(true, {first, second}, 80, {})
+    assert(received[1] == 603 and received[3] == "turnIn")
+    first.pickups = {{questID=603,title="Sample pickup",kind="pickup"}}
+    addon.Tracker.SetRouteState(true, {first, second}, 80, {})
+    assert(received[1] == 603 and received[2] == "Sample pickup" and received[3] == "pickup")
+    addon.Tracker.SetRouteState(false, {}, nil, {})
+    assert(not received[1], "Pausing clears the drawer's current quest")
+    addon.Tracker.SetCollapsed(true)
+    assert(closes == 1 and not bag:IsShown() and lootTracker.title.anchors.LEFT[2] == lootTracker.header)
+    addon.Tracker.SetCollapsed(false)
+    assert(bag:IsShown() and lootTracker.title.anchors.LEFT[2] == bag)
+    addon.Tracker.SetEnabled(false)
+    assert(closes == 2)
+    flush()
+end
+print("Verified the header bag launches the drawer, follows tracker visibility, and receives only stop #1's selected quest")

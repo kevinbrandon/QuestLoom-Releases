@@ -1,0 +1,470 @@
+local _, addon = ...
+local Mover = {}
+addon.WindowMover = Mover
+
+local options, events, drag
+local bagLayoutHooked
+local windows, failures = {}, {}
+local queued, applying = false, false
+local Queue
+local TITLE_HEIGHT = 19
+
+-- Bags and several popup families are not managed by ShowUIPanel.
+local extras = {
+    "ContainerFrameCombinedBags", "BankFrame", "LootFrame", "StackSplitFrame",
+    "GossipFrame", "QuestFrame", "TaxiFrame", "MerchantFrame", "MailFrame", "OpenMailFrame",
+    "TradeFrame", "TradeSkillFrame", "ClassTrainerFrame", "AuctionFrame", "GuildBankFrame",
+    "QuestLogFrame", "WorldMapFrame", "CharacterFrame", "SpellBookFrame", "TalentFrame",
+    "FriendsFrame", "InspectFrame", "DressUpFrame", "SettingsPanel", "InterfaceOptionsFrame",
+}
+
+local function Number(value)
+    return (not issecretvalue or not issecretvalue(value)) and type(value) == "number"
+        and value > -math.huge and value < math.huge
+end
+
+local function Locked()
+    return InCombatLockdown and InCombatLockdown()
+end
+
+local function CanTouch(frame)
+    return not Locked() and not (frame.IsForbidden and frame:IsForbidden())
+end
+
+local function IsWindowed(state)
+    local frame = state.frame
+    if frame == _G.WorldMapFrame and frame.IsMaximized and frame:IsMaximized() then return false end
+    local panel = _G.UIPanelWindows and _G.UIPanelWindows[state.name]
+    return not panel or panel.area ~= "full"
+end
+
+local function Key(state)
+    local frame = state.frame
+    if state.bag then
+        local getID = frame.GetBagID or frame.GetID
+        local id = getID and getID(frame)
+        return Number(id) and ("bag:" .. id) or nil
+    elseif state.popup then
+        local which = frame.which
+        return (not issecretvalue or not issecretvalue(which)) and type(which) == "string"
+            and ("popup:" .. which) or nil
+    end
+    return state.name
+end
+
+local function Points(frame)
+    local points = {}
+    for i = 1, frame:GetNumPoints() do
+        local point, relative, anchor, x, y = frame:GetPoint(i)
+        points[i] = { point, relative, anchor, x, y }
+    end
+    return points
+end
+
+local function Apply(frame, points)
+    frame:ClearAllPoints()
+    for _, p in ipairs(points) do frame:SetPoint(unpack(p, 1, 5)) end
+end
+
+-- If a native frame rejects anchoring, put its previous points back. Run
+-- outside the native layout callback and never modify a frame in combat.
+local function ReplacePoints(frame, points, previous)
+    applying = true
+    local ok = pcall(Apply, frame, points)
+    if not ok then pcall(Apply, frame, previous) end
+    applying = false
+    return ok
+end
+
+local function AtPoint(frame, expected)
+    if frame:GetNumPoints() ~= 1 then return false end
+    local point, relative, anchor, x, y = frame:GetPoint(1)
+    return point == expected[1] and relative == expected[2] and anchor == expected[3] and Number(x) and Number(y)
+        and math.abs(expected[4] - x) < .01 and math.abs(expected[5] - y) < .01
+end
+
+local function IsOurs(state)
+    return state.placed and AtPoint(state.frame, state.placed)
+end
+
+local function Restore(state)
+    if not state.placed or not CanTouch(state.frame) then return end
+    if not IsOurs(state) or ReplacePoints(state.frame, state.original, { state.placed }) then
+        state.placed, state.original, state.key = nil, nil, nil
+    end
+end
+
+local function Ratio(frame)
+    local screenScale, frameScale = UIParent:GetEffectiveScale(), frame:GetEffectiveScale()
+    if Number(screenScale) and screenScale > 0 and Number(frameScale) and frameScale > 0 then
+        return frameScale / screenScale, screenScale
+    end
+end
+
+local function Bounds(frame)
+    local ratio, rootScale = Ratio(frame)
+    local left, top = frame:GetLeft(), frame:GetTop()
+    if (not Number(left) or not Number(top)) and frame.GetRect then
+        local x, bottom, _, height = frame:GetRect()
+        if Number(x) and Number(bottom) and Number(height) then left, top = x, bottom + height end
+    end
+    local rootLeft, rootTop = UIParent:GetLeft(), UIParent:GetTop()
+    if not Number(rootLeft) then rootLeft = 0 end
+    if not Number(rootTop) then rootTop = UIParent:GetHeight() end
+    if not ratio or not Number(left) or not Number(top) or not Number(rootTop) then return end
+    return left * ratio - rootLeft, top * ratio - rootTop, rootScale, ratio
+end
+
+local function PositionTitleGrip(state)
+    local frame, title = state.frame, state.titleGrip
+    local ratio = Ratio(frame)
+    local width = frame:GetWidth()
+    -- Keep the portrait and close/maximize controls out of the hit area.
+    local inset = frame == _G.WorldMapFrame and 72 or 40
+    if not ratio or not Number(width) or width <= 2 * inset + 4 then return false end
+    if state.titleScale ~= ratio then
+        title:SetScale(ratio)
+        state.titleScale = ratio
+    end
+    if state.titleAnchored then return true end
+    if not state.titleAnchorRejected then
+        local ok = pcall(function()
+            title:SetPoint("TOPLEFT", frame, "TOPLEFT", inset, -2)
+            title:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -inset, -2)
+        end)
+        if ok and title:GetNumPoints() == 2 then
+            state.titleAnchored = true
+            return true
+        end
+        title:ClearAllPoints()
+        state.titleAnchorRejected = true
+    end
+    local ok, left, top = pcall(Bounds, frame)
+    if not ok or not left then return false end
+    local x, y = left / ratio, top / ratio - 2
+    if state.titleX ~= x or state.titleY ~= y or state.titleWidth ~= width then
+        title:ClearAllPoints()
+        title:SetPoint("TOPLEFT", UIParent, "TOPLEFT", x + inset, y)
+        title:SetPoint("TOPRIGHT", UIParent, "TOPLEFT", x + width - inset, y)
+        state.titleX, state.titleY, state.titleWidth = x, y, width
+    end
+    return true
+end
+
+local function WatchLayout(state)
+    if not state.watchLayout and hooksecurefunc then
+        state.watchLayout = pcall(hooksecurefunc, state.frame, "SetPoint", function(frame)
+            if not applying and options.movableWindows and frame:IsVisible()
+                and (state.placed or IsControlKeyDown()) then Queue() end
+        end)
+    end
+end
+
+-- Store offsets in UIParent units measured from the upper-left. Convert to
+-- the frame's own scale for SetPoint, including Blizzard's scaled bag frames.
+local function Place(state, key, x, y)
+    local frame = state.frame
+    if not CanTouch(frame) then return end
+    local ratio = Ratio(frame)
+    local w, h = frame:GetWidth(), frame:GetHeight()
+    if not ratio or not Number(w) or not Number(h) or w <= 0 or h <= 0 then return end
+    x = math.max(0, math.min(x, UIParent:GetWidth() - w * ratio))
+    y = math.min(0, math.max(y, h * ratio - UIParent:GetHeight()))
+    local placed = state.placed
+    local ours = IsOurs(state)
+    local dx, dy = x / ratio, y / ratio
+    if not (ours and math.abs(placed[4] - dx) < .01 and math.abs(placed[5] - dy) < .01) then
+        local previous = ours and { placed } or Points(frame)
+        if #previous == 0 then return end
+        local point = { "TOPLEFT", UIParent, "TOPLEFT", dx, dy }
+        if not ReplacePoints(frame, { point }, previous) then return nil, nil, true end
+        -- Some native frames ignore addon positioning without raising a Lua
+        -- error. Only persist a move if the game actually installed our point.
+        if not AtPoint(frame, point) then
+            ReplacePoints(frame, previous, { point })
+            return nil, nil, true
+        end
+        state.placed, state.original, state.key = point, ours and state.original or previous, key
+        WatchLayout(state)
+    end
+    return x, y
+end
+
+local function StopDrag(control)
+    if not drag or (control and control ~= drag.control) then return end
+    local last = drag
+    drag = nil
+    last.control:SetScript("OnUpdate", nil)
+    if last.saved then options.windowPositions[last.key] = last.saved end
+end
+
+local function StartDrag(state, control)
+    local frame = state.frame
+    if drag or not options.movableWindows or not IsControlKeyDown() or not CanTouch(frame) or not IsWindowed(state) then return end
+    local key = Key(state)
+    local ok, left, top, rootScale = pcall(Bounds, frame)
+    local x, y = GetCursorPosition()
+    if not key or not ok or not left or not Number(x) or not Number(y) then
+        print("QuestLoom · Could not read the position of " .. state.name .. ".")
+        return
+    end
+    drag = { state = state, control = control, key = key,
+        cursorX = x, cursorY = y, scale = rootScale, x = left, y = top }
+    control:SetScript("OnUpdate", function()
+        if not CanTouch(frame) or not frame:IsVisible() or not IsWindowed(state) or drag.key ~= Key(state)
+            or not IsControlKeyDown() then
+            StopDrag(control)
+            Queue()
+            return
+        end
+        local px, py = GetCursorPosition()
+        if not Number(px) or not Number(py) or (px == drag.cursorX and py == drag.cursorY and not drag.saved) then return end
+        local newX, newY, blocked = Place(state, drag.key, drag.x + (px - drag.cursorX) / drag.scale,
+            drag.y + (py - drag.cursorY) / drag.scale)
+        if newX then
+            drag.saved = drag.saved or {}
+            drag.saved.x, drag.saved.y = newX, newY
+            PositionTitleGrip(state)
+        elseif blocked then
+            print("QuestLoom · WoW would not let " .. state.name .. " move.")
+            StopDrag(control)
+        end
+    end)
+end
+
+local function ShowTitleGrip(state, show)
+    local grip = state.titleGrip
+    if show and not grip then
+        -- The native bag title opens its menu on mouse-down. Keep this
+        -- separate hit area hidden whenever Ctrl is not held.
+        grip = CreateFrame("Button", nil, UIParent)
+        state.titleGrip = grip
+        grip:SetShown(false)
+        grip:SetFrameStrata("TOOLTIP")
+        grip:SetFrameLevel(51)
+        grip:SetHeight(TITLE_HEIGHT)
+        grip:SetHighlightTexture("Interface\\Buttons\\UI-Listbox-Highlight2")
+        grip:EnableMouse(true)
+        grip:RegisterForDrag("LeftButton")
+        grip:SetScript("OnDragStart", function(self) StartDrag(state, self) end)
+        grip:SetScript("OnDragStop", StopDrag)
+        grip:SetScript("OnMouseUp", function(self, button) if button == "LeftButton" then StopDrag(self) end end)
+        grip:SetScript("OnHide", StopDrag)
+    end
+    if not grip then return end
+    show = show and PositionTitleGrip(state)
+    if show then WatchLayout(state) else StopDrag(grip) end
+    grip:SetShown(not not show)
+end
+
+local function Refresh(label, fn, ...)
+    local ok, why = pcall(fn, ...)
+    if ok then failures[label] = nil else failures[label] = tostring(why) end
+end
+
+local function RestorePlacement(state, enabled, visible, windowed, key)
+    local moving = drag and drag.state == state
+    if not enabled or (visible and (not windowed or state.key ~= key))
+        or (state.key and not options.windowPositions[state.key] and not moving) then Restore(state) end
+    local position = enabled and key and options.windowPositions[key]
+    if type(position) == "table" and Number(position.x) and Number(position.y) and not moving then
+        Place(state, key, position.x, position.y)
+    end
+end
+
+local function RefreshWindow(state, enabled, ctrl)
+    local frame = state.frame
+    local visible = CanTouch(frame) and frame:IsVisible()
+    local windowed = visible and IsWindowed(state)
+    local key = windowed and Key(state)
+    Refresh(state.name .. " position", RestorePlacement, state, enabled, visible, windowed, key)
+    ShowTitleGrip(state, ctrl and key)
+end
+
+local function RefreshTitleGrip(state, ctrl)
+    local frame = state.frame
+    ShowTitleGrip(state, ctrl and CanTouch(frame) and frame:IsVisible() and IsWindowed(state) and Key(state) ~= nil)
+end
+
+local function Flush()
+    queued = false
+    local locked = Locked()
+    local enabled = options.movableWindows == true
+    local ctrl = enabled and not locked and IsControlKeyDown()
+    for _, state in pairs(windows) do
+        if locked then ShowTitleGrip(state, false)
+        else Refresh(state.name, RefreshWindow, state, enabled, ctrl) end
+    end
+end
+
+Queue = function()
+    if queued then return end
+    queued = true
+    C_Timer.After(0, Flush)
+end
+
+local function RegisterFrame(frame, name, isBag)
+    if type(name) ~= "string" then return end
+    if (type(frame) ~= "table" and type(frame) ~= "userdata") or windows[frame]
+        or not frame.HookScript or not CanTouch(frame) or not frame.IsObjectType
+        or not frame:IsObjectType("Frame") or frame:IsObjectType("GameTooltip") then return end
+    local state = { frame = frame, name = name, bag = (isBag or name:match("^ContainerFrame%d+$"))
+        and name ~= "ContainerFrameCombinedBags", popup = name:match("^StaticPopup%d+$") }
+    windows[frame] = state
+    local function Hook(script, callback)
+        if not frame.HasScript or frame:HasScript(script) then pcall(frame.HookScript, frame, script, callback) end
+    end
+    Hook("OnShow", function() if options.movableWindows then Queue() end end)
+    Hook("OnHide", function()
+        ShowTitleGrip(state, false)
+        if options.movableWindows then Queue() end
+    end)
+    Hook("OnSizeChanged", function() if options.movableWindows then Queue() end end)
+end
+
+local function Register(name)
+    if type(name) == "string" then Refresh(name .. " discovery", RegisterFrame, _G[name], name) end
+end
+
+local function DiscoverBags()
+    Register("ContainerFrameCombinedBags")
+    for i = 1, _G.NUM_CONTAINER_FRAMES or 16 do Register("ContainerFrame" .. i) end
+    if not bagLayoutHooked and hooksecurefunc and type(_G.UpdateContainerFrameAnchors) == "function" then
+        -- Observe Blizzard's completed layout and reapply saved anchors on
+        -- the next frame. Don't call the bag layout function from addon code.
+        bagLayoutHooked = pcall(hooksecurefunc, "UpdateContainerFrameAnchors", function()
+            if options.movableWindows and not applying and not Locked() then Queue() end
+        end)
+    end
+    -- Forever also owns a native container list. It can include bags that
+    -- were not registered under a global ContainerFrameN name.
+    local enumerate = _G.ContainerFrameUtil_EnumerateContainerFrames
+    if type(enumerate) == "function" then
+        for i, frame in enumerate() do
+            if frame and not windows[frame] and CanTouch(frame) then
+                local name = frame:GetName() or ("Bag container " .. i)
+                Refresh(name .. " discovery", RegisterFrame, frame, name, true)
+            end
+        end
+    end
+end
+
+local function RegisterDialog(child)
+    if not windows[child] and CanTouch(child) then
+        local border = child.BorderFrame
+        if type(border) ~= "table" and type(border) ~= "userdata" then border = child end
+        if border.CloseButton and (border.TitleText or border.TitleContainer) then Register(child:GetName()) end
+    end
+end
+
+local function Discover()
+    Refresh("Bag discovery", DiscoverBags)
+    for _, name in ipairs(extras) do Register(name) end
+    for i = 1, _G.STATICPOPUP_NUMDIALOGS or 4 do Register("StaticPopup" .. i) end
+    for name in pairs(_G.UIPanelWindows or {}) do Register(name) end
+    for _, name in ipairs(_G.UISpecialFrames or {}) do Register(name) end
+    for _, name in ipairs(_G.UIChildWindows or {}) do Register(name) end
+    -- Isolate third-party frames so one incompatible dialog cannot stop
+    -- grips for every other window.
+    if UIParent.GetChildren then
+        for _, child in ipairs({ UIParent:GetChildren() }) do
+            Refresh("Addon dialog discovery", RegisterDialog, child)
+        end
+    end
+end
+
+local function Listen()
+    if events then return end
+    events = CreateFrame("Frame")
+    local nativeEvents = _G.EventRegistry
+    if nativeEvents and nativeEvents.RegisterCallback then
+        Refresh("Bag open callback", nativeEvents.RegisterCallback, nativeEvents, "ContainerFrame.OpenBag", function(_, frame)
+            if not options.movableWindows or Locked() then return end
+            if frame and not windows[frame] and CanTouch(frame) then
+                local name = frame:GetName() or "Bag container"
+                Refresh(name .. " discovery", RegisterFrame, frame, name, true)
+            end
+            Queue()
+        end, events)
+    end
+    for _, event in ipairs({ "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "USE_COMBINED_BAGS_CHANGED",
+        "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "DISPLAY_SIZE_CHANGED", "UI_SCALE_CHANGED", "MODIFIER_STATE_CHANGED" }) do
+        pcall(events.RegisterEvent, events, event)
+    end
+    events:SetScript("OnEvent", function(_, event, key)
+        if event == "PLAYER_REGEN_DISABLED" then
+            StopDrag()
+            Flush()
+        elseif event == "PLAYER_REGEN_ENABLED" then
+            if options.movableWindows then Refresh("Window discovery", Discover) end
+            Queue() -- Also finish any reset or disable requested in combat.
+        elseif event == "MODIFIER_STATE_CHANGED" then
+            if not options.movableWindows or (key ~= "LCTRL" and key ~= "RCTRL") then return end
+            local ctrl = not Locked() and IsControlKeyDown()
+            if not ctrl then StopDrag() end
+            -- Arm the hit area on the key event, before the next mouse press
+            -- can reach the native title. No extra layout work is needed here.
+            for _, state in pairs(windows) do Refresh(state.name .. " title grip", RefreshTitleGrip, state, ctrl) end
+        elseif options.movableWindows and not Locked() then
+            if event == "ADDON_LOADED" or event == "PLAYER_ENTERING_WORLD" then Refresh("Window discovery", Discover)
+            elseif event == "USE_COMBINED_BAGS_CHANGED" then Refresh("Bag discovery", DiscoverBags) end
+            Queue()
+        end
+    end)
+end
+
+local function BeginWatching()
+    Listen()
+    if not Locked() then Refresh("Window discovery", Discover) end
+end
+
+function Mover.SetEnabled(active)
+    options.movableWindows = not not active
+    if active then BeginWatching() else StopDrag() end
+    Queue()
+end
+
+function Mover.Enable()
+    Mover.SetEnabled(true)
+    if Locked() then
+        print("QuestLoom · Ctrl-drag will be available after combat.")
+    else
+        print("QuestLoom · Hold Ctrl and drag a window title.")
+    end
+end
+
+function Mover.Report()
+    local mode = options.movableWindows and "Ctrl-drag enabled" or "disabled"
+    print("QuestLoom windows · " .. mode .. (Locked() and " · combat locked" or " · out of combat"))
+    if Locked() then return end
+    Refresh("Window discovery", Discover)
+    Flush()
+    local shown = 0
+    for _, state in pairs(windows) do
+        if CanTouch(state.frame) and state.frame:IsVisible() then
+            shown = shown + 1
+            local result = (state.titleGrip and state.titleGrip:IsShown()) and "Ctrl title grip shown"
+                or not IsWindowed(state) and "full-screen window" or not Key(state) and "no bag or dialog ID"
+                or (not options.movableWindows and "disabled" or IsControlKeyDown() and "no title grip" or "hold Ctrl to move")
+            print(state.name .. " · " .. result)
+        end
+    end
+    if shown == 0 then print("No supported windows are open.") end
+    for label, why in pairs(failures) do print(label .. " · " .. why) end
+end
+
+function Mover.ResetPositions()
+    StopDrag()
+    options.windowPositions = {}
+    Queue()
+end
+
+function Mover.Init(saved)
+    options = saved
+    saved.windowMoveLocked = nil -- Legacy visibility setting for permanent Move buttons.
+    if type(saved.windowPositions) ~= "table" then saved.windowPositions = {} end
+    if saved.movableWindows then
+        BeginWatching()
+        Queue()
+    end
+end

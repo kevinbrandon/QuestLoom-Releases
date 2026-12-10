@@ -111,6 +111,14 @@ function Hearthstone.CurrentBind()
     return name, data and type(data.bind) == "table" and data.bind.name == name and Expand(data.bind) or nil
 end
 
+function Hearthstone.KnownInns(maps)
+    local sites = {}
+    for _, site in ipairs(data and data.inns or {}) do
+        if UsablePoint(site) and Name(site.name) and maps[site.mapID] then sites[#sites + 1] = site end
+    end
+    return sites
+end
+
 local function HasStone()
     local count = C_Item and C_Item.GetItemCount or GetItemCount
     if count then

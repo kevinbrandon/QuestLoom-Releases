@@ -83,6 +83,28 @@ do
     assert(not drops.assumedDrops)
     for _, p in ipairs(mix) do if p.item then p.assumed=true end end
     assert(R.PlanSpawnSweep(mix,start,nil,22,1,false).assumedDrops)
+    local checked = {}
+    R.SetTerrain({ Plan = function() end, Blocks = function(a, b)
+        checked[a] = checked[a] or {}
+        assert(not checked[a][b], "Each directed sweep leg should be checked only once")
+        checked[a][b] = true
+        return false
+    end })
+    local memoized = assert(R.PlanSpawnSweep(mix,start,nil,22,1,false))
+    R.SetTerrain(nil)
+    assert(memoized.entry == drops.entry and memoized.exit == drops.exit and memoized.seconds == drops.seconds)
+    local denseGrid, barrierChecks = {}, 0
+    for x = 40, 800, 27 do
+        for y = 10, 250, 29 do denseGrid[#denseGrid+1] = make(x,y,1,14,.18,10,29) end
+    end
+    R.SetTerrain({Plan=function() end, Blocks=function(a,b)
+        barrierChecks = barrierChecks + 1
+        return (a.worldX < 400 and b.worldX > 400) or (a.worldX > 400 and b.worldX < 400)
+    end})
+    local efficient = assert(R.PlanSpawnSweep(denseGrid, start, nil, 31, 1, false, at(1200,400), 2400))
+    R.SetTerrain(nil)
+    assert(barrierChecks < 4000 and efficient.entry.worldX == 40 and efficient.exit.worldX == 175
+        and math.abs(efficient.seconds - 1822.71825) < .00001, "Prune losing legs without changing the selected sweep")
     C_QuestLog.GetQuestObjectives=function()
         return {{type="monster",numFulfilled=0,numRequired=7,finished=false},
             {type="item",numFulfilled=0,numRequired=3,finished=false},{type="event",finished=false}}

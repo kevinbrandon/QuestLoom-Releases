@@ -12,6 +12,16 @@ local river = {
     { .566, .486 }, { .553, .548 }, { .548, .604 }, { .540, .633 },
 }
 local bridge = { { .588, .378 }, { .611, .399 }, { .628, .408 }, { .652, .423 }, { .675, .430 } }
+local riverSegments = {}
+local riverMinX, riverMaxX, riverMinY, riverMaxY = 1, 0, 1, 0
+for i = 2, #river do
+    local p, q = river[i - 1], river[i]
+    local minX, maxX = math.min(p[1], q[1]), math.max(p[1], q[1])
+    local minY, maxY = math.min(p[2], q[2]), math.max(p[2], q[2])
+    riverMinX, riverMaxX = math.min(riverMinX, minX), math.max(riverMaxX, maxX)
+    riverMinY, riverMaxY = math.min(riverMinY, minY), math.max(riverMaxY, maxY)
+    riverSegments[#riverSegments + 1] = {p, q, minX, maxX, minY, maxY}
+end
 
 local saved, options, project
 local graphs, cache, snaps = {}, {}, {}
@@ -41,13 +51,18 @@ end
 
 local function CrossesRiver(a, b)
     if a.mapID ~= HILLSBRAD or b.mapID ~= HILLSBRAD then return false end
-    for index = 2, #river do
-        local p, q = river[index - 1], river[index]
-        local near = Side(a.x, a.y, b.x, b.y, p[1], p[2])
-        local far = Side(a.x, a.y, b.x, b.y, q[1], q[2])
-        if near * far <= 0 and (near ~= 0 or far ~= 0)
-            and Side(p[1], p[2], q[1], q[2], a.x, a.y) * Side(p[1], p[2], q[1], q[2], b.x, b.y) < 0 then
-            return true
+    local ax, ay, bx, by = a.x, a.y, b.x, b.y
+    local minX, maxX, minY, maxY = math.min(ax, bx), math.max(ax, bx), math.min(ay, by), math.max(ay, by)
+    if maxX < riverMinX or minX > riverMaxX or maxY < riverMinY or minY > riverMaxY then return false end
+    for _, segment in ipairs(riverSegments) do
+        if maxX >= segment[3] and minX <= segment[4] and maxY >= segment[5] and minY <= segment[6] then
+            local p, q = segment[1], segment[2]
+            local near = Side(ax, ay, bx, by, p[1], p[2])
+            local far = Side(ax, ay, bx, by, q[1], q[2])
+            if near * far <= 0 and (near ~= 0 or far ~= 0)
+                and Side(p[1], p[2], q[1], q[2], ax, ay) * Side(p[1], p[2], q[1], q[2], bx, by) < 0 then
+                return true
+            end
         end
     end
     return false

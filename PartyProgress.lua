@@ -427,3 +427,7 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
     end
     return quests, selected, currentParty
 end
+
+if addon.Profiler then
+    PartyProgress.Collect = addon.Profiler.Wrap("Collect tracker quest data", PartyProgress.Collect)
+end

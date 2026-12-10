@@ -21,7 +21,7 @@ local function Clear(value)
 end
 
 local function Item(id, ref, metric)
-    local name, link, _, level, required, _, _, _, loc, _, _, _, _, bind = C_Item.GetItemInfo(ref)
+    local name, link, _, level, required, _, _, _, loc, _, _, _, _, bind, _, setID = C_Item.GetItemInfo(ref)
     if type(Clear(name)) ~= "string" or type(Clear(loc)) ~= "string" then return end
     link = type(ref) == "string" and ref or Clear(link)
     local score, stats = Clear(level), nil
@@ -29,8 +29,9 @@ local function Item(id, ref, metric)
         stats = link and C_Item.GetItemStats and Clear(C_Item.GetItemStats(link))
         score = stats and (Clear(stats["ITEM_MOD_" .. metric:upper() .. "_SHORT"]) or 0)
     end
+    setID = Clear(setID)
     local item = {id=id, name=name, link=link, stats=stats, score=score, required=Clear(required),
-        loc=loc:match("^INVTYPE_(.+)$"), bind=Clear(bind)}
+        loc=loc:match("^INVTYPE_(.+)$"), bind=Clear(bind), setID=type(setID) == "number" and setID > 0 and setID or nil}
     if C_Item.GetItemUniquenessByID then
         local _, _, count, category = C_Item.GetItemUniquenessByID(ref)
         item.category, item.limit = Clear(category), Clear(count)
@@ -62,6 +63,13 @@ local function NativeItems(id, countItems, getItem, kind, add)
     return complete
 end
 
+function Gear.VisitNativeQuestRewards(id, add)
+    if not addon.QuestGold.RewardsReady(id) then return false end
+    local fixed = NativeItems(id, _G.GetNumQuestLogRewards, _G.GetQuestLogRewardInfo, "reward", add)
+    local choices = NativeItems(id, _G.GetNumQuestLogChoices, _G.GetQuestLogChoiceInfo, "choice", add)
+    return fixed and choices
+end
+
 local function Sources(quests, level)
     local byItem = {}
     for _, quest in ipairs(quests) do
@@ -72,11 +80,7 @@ local function Sources(quests, level)
             byItem[id] = list
             list[#list + 1] = { quest=quest, kind=kind, mob=mob }
         end
-        if quest.active and addon.QuestGold.RewardsReady(quest.id) then
-            local fixed = NativeItems(quest.id, _G.GetNumQuestLogRewards, _G.GetQuestLogRewardInfo, "reward", Add)
-            local choices = NativeItems(quest.id, _G.GetNumQuestLogChoices, _G.GetQuestLogChoiceInfo, "choice", Add)
-            verifiedRewards = fixed and choices
-        end
+        if quest.active then verifiedRewards = Gear.VisitNativeQuestRewards(quest.id, Add) end
         addon.QuestieLocations.VisitQuestGear(quest.id, quest.active, level, Add)
     end
     for _, list in pairs(byItem) do
@@ -105,6 +109,37 @@ local function Equipped(metric, pending)
         if (id or (issecretvalue and issecretvalue(raw))) and not slots[slot] then slots[slot] = {id=id, name="Equipment data pending"} end
     end
     return slots
+end
+
+local function SetCounts(items)
+    local counts = {}
+    for _, item in pairs(items) do
+        local id = item.setID
+        if id then counts[id] = (counts[id] or 0) + 1 end
+    end
+    return counts
+end
+
+local function WornSets(equipped)
+    local sets = SetCounts(equipped)
+    for id, count in pairs(sets) do if count < 2 then sets[id] = nil end end
+    return sets
+end
+
+function Gear.SetLabel(id)
+    local label = C_Item and C_Item.GetItemSetInfo and Clear(C_Item.GetItemSetInfo(id))
+    return type(label) == "string" and label ~= "" and label or ("Item set " .. id)
+end
+
+-- Keep the worn pieces of every multi-piece set together. The client exposes
+-- membership, but an item-level or primary-stat score can't value set effects.
+local function ProtectedSet(item, slot, equipped, sets)
+    local old, added = equipped[slot], item and item.setID
+    local mainSet = old and old.setID
+    local off = item and item.loc == "2HWEAPON" and equipped[17]
+    local offSet = off and off.setID
+    if mainSet and sets[mainSet] and (added ~= mainSet or offSet == mainSet) then return mainSet end
+    if offSet and sets[offSet] and added ~= offSet then return offSet end
 end
 
 local function Gain(item, slot, equipped, metric)
@@ -147,6 +182,7 @@ function Gear.RewardUpgradeCheck(level, request)
     local checked, pending = {}, {}
     if not (level and GetInventoryItemID and C_Item and C_Item.GetItemInfo) then return function() end end
     local equipped = Equipped("Item level", pending)
+    local sets = WornSets(equipped)
     for id in pairs(pending) do request(id) end
     return function(id)
         if checked[id] ~= nil then return checked[id] end
@@ -165,7 +201,7 @@ function Gear.RewardUpgradeCheck(level, request)
         if count and (Clear(count(id, true)) or 0) > 0 then return end
         for _, slot in ipairs(positions[item.loc]) do
             local gain = Gain(item, slot, equipped, "Item level")
-            if gain and gain > 0 and Fits({item=item,slot=slot}, equipped)
+            if gain and gain > 0 and not ProtectedSet(item, slot, equipped, sets) and Fits({item=item,slot=slot}, equipped)
                 and (slot ~= 17 or not equipped[16] or (equipped[16].loc and equipped[16].loc ~= "2HWEAPON")) then
                 checked[id] = item.name
                 return item.name
@@ -174,11 +210,12 @@ function Gear.RewardUpgradeCheck(level, request)
     end
 end
 
-function Gear.Build(quests, metric, requests, overrides, suggest)
+function Gear.Build(quests, metric, requests, overrides, suggest, previewSetSwaps)
     requests = requests or {}
     local requested = 0
     local pending = {}
     local equipped = Equipped(metric, pending)
+    local sets = WornSets(equipped)
     local options, bySlot = {}, {}
     local level = Clear(UnitLevel("player")) or 0
     local db = _G.AuctionDB
@@ -196,13 +233,15 @@ function Gear.Build(quests, metric, requests, overrides, suggest)
         if not item then
             pending[id] = true
         elseif Wearable(item, level) then
-            local count = C_Item.GetItemCount or GetItemCount
-            local owned = count and Clear(count(id, false))
-            item.owned = type(owned) == "number" and owned > 0
-            item.auction = not item.owned and Auction(item, house, money)
             for _, slot in ipairs(positions[item.loc]) do
                 local gain = Gain(item, slot, equipped, metric)
-                if gain then
+                if gain and gain > 0 and (previewSetSwaps or not ProtectedSet(item, slot, equipped, sets)) then
+                    if item.owned == nil then
+                        local count = C_Item.GetItemCount or GetItemCount
+                        local owned = count and Clear(count(id, false))
+                        item.owned = type(owned) == "number" and owned > 0
+                        item.auction = not item.owned and Auction(item, house, money)
+                    end
                     options[#options + 1] = {item=item, slot=slot, gain=gain, sources=sources}
                 end
             end
@@ -223,7 +262,8 @@ function Gear.Build(quests, metric, requests, overrides, suggest)
         bySlot[slot] = bySlot[slot] or {}
         table.insert(bySlot[slot], option)
     end
-    local plan = { equipped=equipped, options=options, bySlot=bySlot, pending=pending, house=house, selfFound=selfFound }
+    local plan = { equipped=equipped, options=options, bySlot=bySlot, pending=pending, house=house, selfFound=selfFound,
+        sets=sets, previewSetSwaps=previewSetSwaps }
     Gear.ApplyLoadout(plan, overrides or {}, suggest ~= false)
     return plan
 end
@@ -233,7 +273,11 @@ function Gear.ApplyLoadout(plan, overrides, suggest)
     local projected, chosen, locked, choices, blocked = {}, {}, {}, {}, {}
     for slot, item in pairs(plan.equipped) do projected[slot] = item end
     for slot, id in pairs(overrides) do
-        if id < 0 then projected[slot] = nil end
+        if id < 0 then
+            local set = not plan.previewSetSwaps and ProtectedSet(nil, slot, plan.equipped, plan.sets)
+            if set then blocked[slot] = "Keeps " .. Gear.SetLabel(set) .. " intact"
+            else projected[slot] = nil end
+        end
         locked[slot] = true
     end
 
@@ -271,10 +315,15 @@ function Gear.ApplyLoadout(plan, overrides, suggest)
     end
     if suggest then
         for _, option in ipairs(plan.options) do
-            if option.gain > 0 and not locked[option.slot] then Assign(option) end
+            if not locked[option.slot] then Assign(option) end
         end
     end
-    plan.projected, plan.chosen, plan.blocked = projected, chosen, blocked
+    local projectedSets, losses = SetCounts(projected), {}
+    for id, count in pairs(plan.sets) do
+        local remaining = projectedSets[id] or 0
+        if remaining < count then losses[id] = remaining end
+    end
+    plan.projected, plan.chosen, plan.blocked, plan.setLosses = projected, chosen, blocked, losses
     return blocked
 end
 

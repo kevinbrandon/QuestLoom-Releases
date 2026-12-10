@@ -9,13 +9,13 @@ local refreshQueued, rangeTicker, layoutGesture, QueueRefresh
 local routeStops, routePriorities = {}, {}
 local travelPlan
 local partyPortraitVersion, partyRosterVersion = {}, 0
-local waypointDistances, routedDistances
+local waypointDistances, routedDistances, objectiveProximity
 local itemsPanel, bankOnly, reviewPanel, appearancePanel
 local inspector, inspectActions
 local sharedWith, requireAll = {}, false
 local selectedLocations = {}
 local OTHER_LOCATION = "other"
-local expandedReadyQuests = {}
+local questDisclosures, bankDisclosures = {}, {}
 local WIDTH, TITLE_HEIGHT, LIST_OFFSET = 286, 34, 115
 local FOOTER = 15
 local MIN_WIDTH, MIN_HEIGHT = 268, LIST_OFFSET + 64
@@ -23,6 +23,8 @@ local QUEST_TITLE_INSET, QUEST_DETAIL_INSET = 24, 42
 local WIDE_SORT_WIDTH, COMPACT_SORT_WIDTH, WIDE_CONTROLS_MIN = 146, 111, 340
 local NEARBY_RANGES = { 250, 500, 750, 1000, 1500, 2000, 3000, 5000 }
 local DEFAULT_NEARBY_RANGE = 1000
+local DETAIL_RANGES_METERS, DEFAULT_DETAIL_RANGE_METERS = { 25, 50, 75, 100, 150, 200, 300, 500, 0 }, 100
+local METERS_PER_YARD = 0.9144
 local IDLE_FADE_DELAY, IDLE_FADE_SECONDS, IDLE_FADE_ALPHA = 3, 0.5, 0.25
 local PARTY_PORTRAIT_SIZE, PARTY_ROW_GAP, PARTY_MEMBER_GAP = 15, 3, 10
 local DEFAULT_BACKGROUND = { r = 0.06, g = 0.10, b = 0.10, opacity = 0 }
@@ -136,23 +138,125 @@ local function SetTrackerAlpha(self, alpha)
 end
 
 local function ResetIdleFade(self)
-    self.fadeElapsed = 0
+    self.fadeElapsed, self.detailsElapsed = 0, 0
     SetTrackerAlpha(self, 1)
 end
 
-local function UpdateIdleFade(self, elapsed)
-    if layoutGesture or self:IsMouseOver() or (appearancePanel and appearancePanel:IsShown()) then
+local UpdateIdleFade
+
+local function HasPendingRemoteDetails(self)
+    return not options.trackerCollapsed and not bankOnly and next(self.remoteOpen) ~= nil
+end
+
+local function SyncIdleUpdates()
+    local update = options.trackerFadeOnIdle == true or HasPendingRemoteDetails(panel) == true
+    if update ~= panel.idleUpdates then
+        panel.idleUpdates = update
+        panel:SetScript("OnUpdate", update and UpdateIdleFade or nil)
+    end
+end
+
+UpdateIdleFade = function(self, elapsed)
+    if layoutGesture or self:IsMouseOver() or (self.lootDrawer and self.lootDrawer:IsMouseOver())
+        or (appearancePanel and appearancePanel:IsShown()) then
         ResetIdleFade(self)
         return
     end
-    self.fadeElapsed = math.min(self.fadeElapsed + elapsed, IDLE_FADE_DELAY + IDLE_FADE_SECONDS)
-    local progress = math.max(0, (self.fadeElapsed - IDLE_FADE_DELAY) / IDLE_FADE_SECONDS)
-    SetTrackerAlpha(self, 1 - (1 - IDLE_FADE_ALPHA) * progress)
+    if HasPendingRemoteDetails(self) then
+        self.detailsElapsed = self.detailsElapsed + elapsed
+        if self.detailsElapsed >= IDLE_FADE_DELAY then
+            for id, state in pairs(self.remoteOpen) do
+                if questDisclosures[id] == true then questDisclosures[id] = nil end
+                state.grace, self.remoteOpen[id] = nil, nil
+            end
+            self.detailsElapsed = 0
+            QueueRefresh()
+            SyncIdleUpdates()
+        end
+    end
+    if options.trackerFadeOnIdle then
+        self.fadeElapsed = math.min(self.fadeElapsed + elapsed, IDLE_FADE_DELAY + IDLE_FADE_SECONDS)
+        local progress = math.max(0, (self.fadeElapsed - IDLE_FADE_DELAY) / IDLE_FADE_SECONDS)
+        SetTrackerAlpha(self, 1 - (1 - IDLE_FADE_ALPHA) * progress)
+    end
 end
 
 local function ConfigureIdleFade()
     ResetIdleFade(panel)
-    panel:SetScript("OnUpdate", options.trackerFadeOnIdle == true and UpdateIdleFade or nil)
+    SyncIdleUpdates()
+end
+
+local function SetDetailRadius(meters)
+    options.trackerDetailRangeMeters = meters
+    panel.detailRadiusSq = meters > 0 and (meters / METERS_PER_YARD) ^ 2 or nil
+    panel.detailStates = {}
+    panel.detailsElapsed = 0
+end
+
+local function WithinDetailRange(distanceSq)
+    return distanceSq ~= nil and distanceSq <= panel.detailRadiusSq
+end
+
+local function NearestDetailDistance(id)
+    local candidate = waypointDistances and waypointDistances[id]
+    local routed = routedDistances and routedDistances[id]
+    local sweep = objectiveProximity and objectiveProximity[id]
+    local distance = candidate and routed and math.min(candidate, routed) or candidate or routed
+    return distance and sweep and math.min(distance, sweep) or distance or sweep
+end
+
+local function DetailDistance(id, pickup, currentObjective, native, readNative)
+    local distance = NearestDetailDistance(id)
+    -- The game's objective can be near even when our chosen marker is farther
+    -- away (for example when the route targets another spawn in the same area).
+    if not pickup and (distance == nil or (currentObjective and not WithinDetailRange(distance))) then
+        if not native and readNative then native = addon.PartyProgress.QuestDistanceSq(id) end
+        if native and (not distance or native < distance) then return native end
+    end
+    return distance
+end
+
+local function QuestDetailsExpanded(id, distanceSq, complete, hasBankItems)
+    local choices = bankOnly and bankDisclosures or questDisclosures
+    local choice = choices[id]
+    if bankOnly or not panel.detailRadiusSq then
+        local automatic = bankOnly == true or not complete or not not hasBankItems
+        if choice ~= nil then return choice, automatic end
+        return automatic, automatic
+    end
+    local near = WithinDetailRange(distanceSq)
+    local state = panel.detailStates[id]
+    if not state then
+        state = {}
+        panel.detailStates[id] = state
+    end
+    if near and not state.near then
+        choices[id], choice, state.grace = nil, nil, nil
+    elseif not near and state.near and state.expanded then
+        state.grace, panel.detailsElapsed = true, 0
+    end
+    local automatic = near or state.grace == true
+    local expanded = automatic
+    if choice ~= nil then expanded = choice end
+    state.near, state.expanded = near, expanded
+    if expanded and not near then panel.remoteOpen[id] = state end
+    return expanded, automatic, near
+end
+
+-- Route updates already have fresh distances. Only reflow when a visible row
+-- crosses the threshold, rather than recollecting the tracker on every tick.
+local function DetailRangeChanged(pollNative)
+    if bankOnly or not panel.detailRadiusSq then return false end
+    for _, row in ipairs(panel.rows) do
+        if row:IsShown() then
+            local id = row.header.questID
+            if NearestDetailDistance(id) ~= nil or row.hadDetailWaypoint or pollNative or row.currentObjective then
+                local distanceSq = DetailDistance(id, row.header.pickup, row.currentObjective, nil, true)
+                if row.detailsNear ~= WithinDetailRange(distanceSq) then return true end
+            end
+        end
+    end
+    return false
 end
 
 local function ColorCode(role)
@@ -616,7 +720,9 @@ local function CreateQuestRow()
     row.header:SetPoint("TOPRIGHT", -4, 0)
     row.disclosure = IconButton(row, "Interface\\Buttons\\UI-PlusButton-UP", "Show quest details", function()
         local id = row.header.questID
-        expandedReadyQuests[id] = not expandedReadyQuests[id] or nil
+        local choices = bankOnly and bankDisclosures or questDisclosures
+        if row.collapsed == row.autoExpanded then choices[id] = nil else choices[id] = row.collapsed end
+        ResetIdleFade(panel)
         QueueRefresh()
     end)
     row.disclosure:SetSize(16, 16)
@@ -766,15 +872,24 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
     if current then title = ColorCode("accent") .. "NOW|r   " .. title end
     local complete = not pickup and C_QuestLog.IsComplete(quest.id)
     complete = Readable(complete) and complete
-    local canCollapse = complete and not (inventory and inventory.bankQuests[quest.id])
-    local collapsed = canCollapse and not expandedReadyQuests[quest.id]
-    local risk = complete and QuestLoomRouter.UrgentTurnIn(quest) and " · Near grey" or ""
-    row.disclosure:SetShown(canCollapse == true)
-    if canCollapse then
+    local detailDistance, hadWaypoint
+    local currentObjective = current and not complete and not pickup
+    if panel.detailRadiusSq and not bankOnly then
+        hadWaypoint = NearestDetailDistance(quest.id) ~= nil
+        local native = row.header.gameDistanceSq or not stopNumber and quest.distanceSq
+        detailDistance = DetailDistance(quest.id, pickup, currentObjective, native, not stopNumber)
+    end
+    local expanded, automatic, near = QuestDetailsExpanded(quest.id, detailDistance, complete,
+        inventory and inventory.bankQuests[quest.id])
+    row.detailsNear, row.hadDetailWaypoint, row.currentObjective = near, hadWaypoint, currentObjective
+    local collapsed = not expanded
+    if row.collapsed ~= collapsed then
         row.disclosure:SetNormalTexture(collapsed and "Interface\\Buttons\\UI-PlusButton-UP" or "Interface\\Buttons\\UI-MinusButton-UP")
         row.disclosure.tooltip = collapsed and "Show quest details" or "Hide quest details"
     end
-    if collapsed then
+    row.collapsed, row.autoExpanded = collapsed, automatic
+    local risk = complete and QuestLoomRouter.UrgentTurnIn(quest) and " · Near grey" or ""
+    if collapsed and complete then
         title = title .. "  " .. ColorCode("complete") .. "Ready" .. risk .. "|r"
         for _, member in ipairs(quest.sharedMembers or {}) do
             if member.state == "working" then
@@ -782,6 +897,8 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
                 break
             end
         end
+    elseif collapsed and pickup then
+        title = title .. "  " .. ColorCode(pickup.kind == "possiblePickup" and "possible" or "pickup") .. PickupAction(pickup) .. "|r"
     end
     if displayDistance then
         title = title .. string.format("  %s%.0f yd|r", ColorCode("detail"), math.sqrt(displayDistance))
@@ -1045,6 +1162,7 @@ end
 
 local function Refresh()
     if not panel or not panel:IsShown() or options.trackerCollapsed then return end
+    for id in pairs(panel.remoteOpen) do panel.remoteOpen[id] = nil end
     UpdateNearbyControl()
     local sort = panel.sortDropdown
     local sortWidth = panel:GetWidth() < WIDE_CONTROLS_MIN and COMPACT_SORT_WIDTH or WIDE_SORT_WIDTH
@@ -1113,6 +1231,7 @@ local function Refresh()
             end
         end
     end
+    SyncIdleUpdates()
     HideUnusedLines(panel.rows, usedRows)
     HideUnusedLines(panel.locationHeaders, usedHeaders)
     panel.empty:SetText(partyLabel and ("No quests confirmed with " .. partyLabel .. " in this view.")
@@ -1132,6 +1251,8 @@ local function Refresh()
     local scroll = panel.scroll
     scroll:SetVerticalScroll(math.min(scroll:GetVerticalScroll(), math.max(0, offset - bodyHeight)))
 end
+
+if addon.Profiler then Refresh = addon.Profiler.Wrap("Refresh tracker rows", Refresh) end
 
 local function RefreshPartyFilter()
     panel.scroll:SetVerticalScroll(0)
@@ -1349,6 +1470,7 @@ end
 do
     local frame, metric = nil, "Item level"
     local overrides, suggest, showStats = {}, true, false
+    local protectedLoadout
     local sourceLabels = { reward="Quest reward", choice="Reward choice", possible="Possible reward", drop="Drop" }
 
     local function GearQuests()
@@ -1411,14 +1533,34 @@ do
         return lines
     end
 
+    local function SetNotes(gear, plan)
+        local notes, sets = {}, {}
+        if plan.previewSetSwaps then
+            notes[1] = "|cffffc176Set swap preview · Item stats only|r"
+            notes[2] = "Set effects are not scored. These swaps are not upgrade recommendations."
+            for id, count in pairs(plan.setLosses) do
+                sets[#sets + 1] = gear.SetLabel(id) .. " · " .. plan.sets[id] .. " to " .. count .. " pieces"
+            end
+        else
+            for id, count in pairs(plan.sets) do
+                sets[#sets + 1] = "Keeping " .. gear.SetLabel(id) .. " · " .. count .. " pieces"
+            end
+        end
+        table.sort(sets)
+        for _, text in ipairs(sets) do notes[#notes + 1] = text end
+        if #notes > 0 then return table.concat(notes, "\n") .. "\n\n" end
+        return ""
+    end
+
     local function RenderGear()
         local plan, state = frame.plan, frame.providerState
         local gear = addon.GearPlanner
-        local lines, unchanged, routable, matches = {}, {}, false, 0
+        local lines, routable, matches = {}, false, 0
         for _, entry in ipairs(addon.GearPlanner.slots) do
             local slot, label = entry[1], entry[2]
-            local pick, old, new = plan.chosen[slot], plan.equipped[slot], plan.projected[slot]
+            local pick = plan.chosen[slot]
             if pick then
+                local old, new = plan.equipped[slot], pick.item
                 matches = matches + 1
                 local source, price = pick.source, new.auction
                 local title = source.quest.title or ("Quest " .. source.quest.id)
@@ -1433,16 +1575,16 @@ do
                         .. " · " .. age .. " ago" .. (price.affordable and " · affordable" or " · over budget")
                 end
                 routable = routable or (not new.owned and source.quest.order ~= nil)
-            elseif old and not new then
-                matches = matches + 1
-                lines[#lines + 1] = label .. "  " .. gear.ItemLink(old) .. "  to  Empty"
-            else
-                unchanged[#unchanged + 1] = label .. "  ·  " .. gear.ItemLink(new)
+                if new.loc == "2HWEAPON" and plan.equipped[17] then
+                    lines[#lines + 1] = "    Replaces both equipped hands"
+                end
             end
         end
-        if matches == 0 then lines[1] = "This loadout matches your equipped gear." end
-        lines[#lines + 1] = "\n|cff8ff1d7Other loadout slots|r"
-        lines[#lines + 1] = table.concat(unchanged, "\n")
+        if matches == 0 then
+            lines[1] = plan.previewSetSwaps and "No higher-scoring item swaps selected."
+                or #plan.options > 0 and "No upgrades selected. Check Loadout for available upgrades."
+                or "No upgrades found over your equipped gear for " .. metric:lower() .. "."
+        end
         if state == "loading" then lines[#lines + 1] = "\nIndexing QuestieDB drop sources…"
         elseif state ~= "ready" then lines[#lines + 1] = "\nEnable QuestieDB for drop sources." end
         if next(plan.pending) then lines[#lines + 1] = "Some item details are still unavailable." end
@@ -1451,19 +1593,28 @@ do
         for _, entry in ipairs(gear.slots) do
             if plan.blocked[entry[1]] then lines[#lines + 1] = entry[2] .. " · " .. plan.blocked[entry[1]] end
         end
-        local mode = (next(overrides) and "Custom loadout") or (suggest and "Suggested loadout") or "Equipped loadout"
-        frame.status:SetText(mode .. "  ·  " .. metric .. "  ·  " .. matches .. " changed slots")
-        frame.stats:SetText(showStats and "Show items" or "Show stats")
-        frame.text:SetText(table.concat(lines, "\n"))
+        local mode = plan.previewSetSwaps and "Set swap preview"
+            or (next(overrides) and "Custom loadout") or (suggest and "Suggested loadout") or "Equipped loadout"
+        local countLabel = plan.previewSetSwaps and (matches == 1 and " item change" or " item changes")
+            or (matches == 1 and " upgrade" or " upgrades")
+        frame.status:SetText(mode .. "  ·  " .. metric .. "  ·  " .. matches .. countLabel)
+        frame.stats:SetText(showStats and (plan.previewSetSwaps and "Show swaps" or "Show upgrades") or "Show stats")
+        frame.text:SetText(SetNotes(gear, plan) .. table.concat(lines, "\n"))
         frame.content:SetHeight(math.max(frame.scroll:GetHeight(), frame.text:GetStringHeight() + 4))
-        frame.pursue:SetEnabled(routable and inspectActions and inspectActions.makeNext ~= nil)
+        frame.pursue:SetEnabled(not plan.previewSetSwaps and routable and inspectActions and inspectActions.makeNext ~= nil)
     end
 
     local function RefreshGear()
         if not frame or not frame:IsShown() then return end
         frame.providerState = addon.QuestieLocations.PrepareGear(RefreshGear)
-        frame.plan = addon.GearPlanner.Build(GearQuests(), metric, frame.requests, overrides, suggest)
+        frame.plan = addon.GearPlanner.Build(GearQuests(), metric, frame.requests, overrides, suggest, protectedLoadout ~= nil)
         RenderGear()
+    end
+
+    local function RestoreGearSetProtection()
+        if not protectedLoadout then return end
+        overrides, suggest = protectedLoadout.overrides, protectedLoadout.suggest
+        protectedLoadout = nil
     end
 
     local function LoadoutMenu(button)
@@ -1476,11 +1627,22 @@ do
         MenuUtil.CreateContextMenu(button, function(_, menu)
             menu:CreateButton("Use suggested gear", function() Reset(true) end)
             menu:CreateButton("Start from equipped gear", function() Reset(false) end)
+            if protectedLoadout or next(frame.plan.sets) then
+                menu:CreateButton(protectedLoadout and "Keep equipped sets" or "Preview set swaps (item stats only)", function()
+                    if protectedLoadout then RestoreGearSetProtection()
+                    else
+                        protectedLoadout = {overrides = overrides, suggest = suggest}
+                        overrides, suggest = {}, true
+                    end
+                    frame.scroll:SetVerticalScroll(0)
+                    RefreshGear()
+                end)
+            end
             menu:CreateDivider()
             for _, entry in ipairs(gear.slots) do
                 local slot = entry[1]
                 local slotOptions = frame.plan.bySlot[slot] or {}
-                if #slotOptions > 0 or frame.plan.equipped[slot] or overrides[slot] then
+                if #slotOptions > 0 or overrides[slot] then
                     local sub = menu:CreateButton(entry[2])
                     if sub.SetScrollMode then sub:SetScrollMode(360) end
                     local function IsSelected(id) return overrides[slot] == id end
@@ -1502,7 +1664,10 @@ do
                     end
                     sub:CreateRadio("Use loadout default", IsSelected, Select)
                     sub:CreateRadio("Keep equipped", IsSelected, Select, 0)
-                    sub:CreateRadio("Leave empty", IsSelected, Select, -1)
+                    local worn = frame.plan.equipped[slot]
+                    if frame.plan.previewSetSwaps or not worn or not frame.plan.sets[worn.setID] then
+                        sub:CreateRadio("Leave empty", IsSelected, Select, -1)
+                    end
                     for _, option in ipairs(slotOptions) do
                         local item = option.item
                         local choice = sub:CreateRadio(item.name .. ("  (%+g)"):format(option.gain), IsSelected, Select, item.id)
@@ -1541,6 +1706,7 @@ do
             end)
             compare:SetPoint("TOPLEFT", 14, -66)
             frame.pursue = Button(frame, "Make quest next…", 142, function(button)
+                if protectedLoadout then return end
                 RefreshGear()
                 MenuUtil.CreateContextMenu(button, function(_, menu)
                     for _, slot in ipairs(addon.GearPlanner.slots) do
@@ -1564,6 +1730,7 @@ do
             end)
             frame.stats:SetPoint("LEFT", frame.loadout, "RIGHT", 6, 0)
             frame.pursue:SetPoint("LEFT", frame.stats, "RIGHT", 6, 0)
+            frame:HookScript("OnHide", RestoreGearSetProtection)
             for _, event in ipairs({"PLAYER_EQUIPMENT_CHANGED","PLAYER_LEVEL_UP","QUEST_LOG_UPDATE",
                 "QUEST_DATA_LOAD_RESULT","GET_ITEM_INFO_RECEIVED","ITEM_DATA_LOAD_RESULT","PLAYER_MONEY"}) do frame:RegisterEvent(event) end
             frame:SetScript("OnEvent", function(_, event, id)
@@ -1872,6 +2039,7 @@ local function FinishLayoutGesture()
         QueueRefresh()
     end
     SavePosition()
+    if panel.lootDrawer then panel.lootDrawer:Place() end
 end
 
 local function UpdateResizeBounds()
@@ -1935,6 +2103,7 @@ function Tracker.AddStopEntries(tooltip, stop)
         tooltip:AddLine(stop.pickupGiverName, 0.95, 0.83, 0.53, true)
     end
     if stop.pickupHint then tooltip:AddLine(stop.pickupHint, 0.72, 0.80, 0.80, true) end
+    if stop.greyReason then tooltip:AddLine("Kept on route · " .. stop.greyReason, 0.72, 0.80, 0.80, true) end
     if stop.floorHint and stop.floorHint ~= stop.pickupHint then
         tooltip:AddLine(stop.floorHint, 0.72, 0.80, 0.80, true)
     end
@@ -2103,9 +2272,7 @@ local function Fare(copper)
 end
 
 local function TravelDetail(plan)
-    if plan.kind == "discover" then
-        return (plan.possible and "Check flight master " or "Learn flight path at ") .. plan.station.name
-    elseif plan.kind == "flight" then
+    if plan.kind == "flight" then
         local to = plan.to.name:match("^[^,]+") or plan.to.name
         local nextStep = (plan.hops or 1) > 1 and " · then transfer"
             or (plan.walkAfter or 0) > 0 and " · then walk" or ""
@@ -2130,24 +2297,6 @@ end
 
 local function AddTravelDetails(plan)
     local when = plan.index == 1 and "Before this stop" or "After stop #" .. (plan.index - 1)
-    if plan.kind == "discover" then
-        local action = plan.possible and "check with " or "visit the flight master at "
-        GameTooltip:AddLine(when .. ", " .. action .. plan.station.name .. " · " .. HubTime(plan.detour)
-            .. " extra travel and interaction time.", 1, 0.83, 0.40, true)
-        if plan.possible then
-            GameTooltip:AddLine("QuestieDB lists a flight master here. Speak to them to check your routes.", 0.72, 0.80, 0.80, true)
-        else
-            GameTooltip:AddLine("Your taxi map shows this flight path is undiscovered.", 0.72, 0.80, 0.80, true)
-        end
-        if plan.from then
-            GameTooltip:AddLine("Then board at " .. plan.from.name .. " and select " .. plan.to.name .. ".", 0.72, 0.80, 0.80, true)
-            AddFlightExit(plan)
-        end
-        if plan.futureIndex then
-            GameTooltip:AddLine("Stop #" .. plan.futureIndex .. " brings you back near this master.", 0.72, 0.80, 0.80, true)
-        end
-        return
-    end
     if plan.kind ~= "flight" then
         GameTooltip:AddLine(when .. ", hearth to " .. plan.name .. ".", 1, 0.83, 0.40, true)
         when = "After hearthing"
@@ -2170,7 +2319,7 @@ local function FocusAtStop(stop)
     local id = stop.manualQuestID or stop.questID or stop.questIDs[1]
     for _, pickup in ipairs(stop.pickups or {}) do
         if pickup.questID == id then
-            return id, "Current stop · " .. PickupAction(pickup), pickup.title, false, pickup.difficulty
+            return id, "Current stop · " .. PickupAction(pickup), pickup.title, false, pickup.difficulty, "pickup"
         end
     end
     local title = stop.title or stop.label
@@ -2188,16 +2337,19 @@ local function FocusAtStop(stop)
     end
     local candidate = routePriorities and routePriorities[id]
     return id, action and ("Current quest · " .. action) or "Current quest", title, true,
-        candidate and candidate.difficulty or (id == stop.questID and stop.difficulty)
+        candidate and candidate.difficulty or (id == stop.questID and stop.difficulty),
+        action == "Turn in" and "turnIn" or "objective"
 end
 
-function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, numberedDistances, travel)
+function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, numberedDistances, travel, proximity)
     routePriorities, waypointDistances, routedDistances = priorities, distances, numberedDistances
-    travelPlan = enabled and travel
+    travelPlan, objectiveProximity = enabled and travel, enabled and proximity or nil
     local focus = GetDungeonFocus()
     if routeStops ~= stops or routeDungeonFocus ~= focus then
         routeStops, routeDungeonFocus = stops, focus
         RefreshInspector()
+        QueueRefresh()
+    elseif panel:IsShown() and not options.trackerCollapsed and not refreshQueued and DetailRangeChanged() then
         QueueRefresh()
     end
     local stop = enabled and stops[1] or nil
@@ -2213,13 +2365,14 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
         TextColor(panel.nextLabel, "accent")
     end
     if stop then
-        local id, kind, title, accepted, difficulty = FocusAtStop(stop)
+        local id, kind, title, accepted, difficulty, lootAction = FocusAtStop(stop)
         if difficulty then
             panel.focusDifficulty = difficulty
             QuestTitleColor(panel.nextLabel, difficulty, "accent")
         end
         if id ~= panel.focusID or accepted ~= panel.focusAccepted then UpdatePartySummary(nil) end
         panel.focusID, panel.focusAccepted = id, accepted
+        if panel.lootDrawer then panel.lootDrawer:SetQuest(id, title, lootAction) end
         panel.focusKind:SetText(kind)
         local possible = stop.possiblePickupCount
         if accepted and stop.pickupCount > 0 and stop.pickupCount < #stop.questNames then
@@ -2240,11 +2393,17 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
         end
     else
         panel.focusID, panel.focusAccepted = nil, nil
+        if panel.lootDrawer then panel.lootDrawer:SetQuest() end
         UpdatePartySummary(nil)
         panel.nextLabel:SetText(enabled and (focus and "No waypoints for this dungeon" or "No quest waypoints")
             or "Route paused")
         panel.routeDetail:SetText("")
     end
+end
+
+local function UpdateResizeGrips()
+    local show = not options.trackerCollapsed and IsControlKeyDown()
+    for _, grip in ipairs(panel.resizeGrips) do grip:SetShown(not not show) end
 end
 
 function Tracker.SetCollapsed(collapsed)
@@ -2253,8 +2412,23 @@ function Tracker.SetCollapsed(collapsed)
     panel.collapse:SetText(collapsed and "+" or "−")
     panel.collapse.tooltip = collapsed and "Expand quest tracker" or "Collapse quest tracker"
     panel.body:SetShown(not collapsed)
-    for _, grip in ipairs(panel.resizeGrips) do grip:SetShown(not collapsed and not options.trackerLocked) end
-    if collapsed then panel:SetHeight(TITLE_HEIGHT) else Refresh() end
+    if panel.lootButton then
+        panel.lootButton:SetShown(not collapsed)
+        if collapsed then
+            panel.title:SetPoint("LEFT", panel.header, "LEFT", 12, -1)
+            panel.lootDrawer:Close()
+        else
+            panel.title:SetPoint("LEFT", panel.lootButton, "RIGHT", 6, 0)
+        end
+    end
+    UpdateResizeGrips()
+    if collapsed then
+        panel:SetHeight(TITLE_HEIGHT)
+        SyncIdleUpdates()
+    else
+        ResetIdleFade(panel)
+        Refresh()
+    end
 end
 
 function Tracker.Show()
@@ -2270,17 +2444,6 @@ function Tracker.Toggle()
     end
 end
 
-local function UpdateLock(button)
-    local locked = options.trackerLocked
-    button:SetNormalTexture(locked and "Interface\\Buttons\\LockButton-Locked-Up"
-        or "Interface\\Buttons\\LockButton-Unlocked-Up")
-    button.tooltip = locked and "Unlock to move or resize QuestLoom" or "Lock tracker position and size"
-    panel.header.tooltip = locked and "Unlock QuestLoom with the padlock to move it" or "Drag to move QuestLoom"
-    panel:SetMovable(not locked)
-    panel:SetResizable(not locked)
-    for _, grip in ipairs(panel.resizeGrips) do grip:SetShown(not locked and not options.trackerCollapsed) end
-end
-
 local function CreateResizeGrip(corner, inset, flip)
     local grip = CreateFrame("Button", nil, panel)
     grip:SetSize(16, 16)
@@ -2294,16 +2457,19 @@ local function CreateResizeGrip(corner, inset, flip)
         grip:GetHighlightTexture():SetTexCoord(1, 0, 0, 1)
         grip:GetPushedTexture():SetTexCoord(1, 0, 0, 1)
     end
-    SetControlHint(grip, "Drag to resize QuestLoom")
-    grip:SetScript("OnMouseDown", function(self, button)
-        if button ~= "LeftButton" or options.trackerLocked or options.trackerCollapsed or layoutGesture then return end
+    SetControlHint(grip, "Ctrl-drag to resize QuestLoom")
+    grip:RegisterForDrag("LeftButton")
+    grip:SetScript("OnDragStart", function(self)
+        if not IsControlKeyDown() or options.trackerCollapsed or layoutGesture then return end
         HideTooltip(self)
         layoutGesture = "resize"
         panel:StartSizing(corner)
     end)
-    grip:SetScript("OnMouseUp", function(_, button)
-        if button == "LeftButton" and layoutGesture == "resize" then FinishLayoutGesture() end
-    end)
+    local function EndResize()
+        if layoutGesture == "resize" then FinishLayoutGesture() end
+    end
+    grip:SetScript("OnDragStop", EndResize)
+    grip:SetScript("OnMouseUp", function(_, button) if button == "LeftButton" then EndResize() end end)
     return grip
 end
 
@@ -2374,7 +2540,9 @@ local function CreateListControls(parent, actions)
             GameTooltip:AddLine("Right-click to clear or inspect this next-stop override.", 0.72, 0.80, 0.80, true)
         end
         if options.completionist then
-            GameTooltip:AddLine("Completionist starts with ready turn-ins and started quests, then checks whether doing nearby accepted work first saves travel.",
+            local reason = options.partyQuestSort == "xp" and "XP per minute compares travel and work even when a turn-in is ready."
+                or "Completionist starts with ready turn-ins and started quests, then checks whether doing nearby accepted work first saves travel."
+            GameTooltip:AddLine(reason,
                 0.72, 0.80, 0.80, true)
         end
         Tracker.AddStopEntries(GameTooltip, stop)
@@ -2385,6 +2553,11 @@ local function CreateListControls(parent, actions)
                 .. (following.pickupHint and (" · " .. following.pickupHint) or ""), 0.60, 0.80, 0.77, true)
         end
         if stop.estimate then
+            if stop.estimate.travelSeconds and stop.estimate.seconds then
+                GameTooltip:AddLine(HubTime(stop.estimate.travelSeconds) .. " travel · "
+                    .. HubTime(stop.estimate.seconds - stop.estimate.travelSeconds) .. " quest work and hand-in",
+                    0.72, 0.80, 0.80, true)
+            end
             local description = stop.spawnPlan and "Time includes local sweeping, combat, repeat passes and turn-in travel."
                 or "Quest reward only. Time uses running distance and typical objective pace."
             GameTooltip:AddLine(description, 0.70, 0.76, 0.74, true)
@@ -2587,22 +2760,20 @@ local function ChooseThemeColor(role)
     end
 end
 
-local function CreateAppearancePanel()
-    local frame = CreateFrame("Frame", "QuestLoomAppearance", UIParent, "BackdropTemplate")
+function Tracker.CreateAppearanceEditor(parent)
+    if appearancePanel then return appearancePanel end
+    local frame = CreateFrame("Frame", nil, parent)
     frame:Hide()
-    frame:SetSize(312, 451)
-    frame:SetFrameStrata("DIALOG")
-    frame:SetClampedToScreen(true)
-    frame:EnableMouse(true)
-    frame:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8" })
-    frame:SetBackdropColor(0.06, 0.10, 0.10, 0.97)
+    frame:SetSize(420, 451)
+    frame:SetPoint("TOPLEFT")
+    appearancePanel = frame
 
-    local title = NewText(frame, "GameFontHighlightLarge")
-    title:SetPoint("TOPLEFT", 14, -12)
+    local title = NewText(frame, "GameFontNormal")
+    title:SetPoint("TOPLEFT", 14, -4)
     title:SetText("Tracker appearance")
-    local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
-    close:SetPoint("TOPRIGHT", -1, 0)
-    close:SetScript("OnClick", function() frame:Hide() end)
+    local preview = NewText(frame, "GameFontHighlightSmall")
+    preview:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
+    preview:SetText("Changes preview immediately on your tracker.")
 
     local themeLabel = NewText(frame, "GameFontNormal")
     themeLabel:SetPoint("TOPLEFT", 14, -44)
@@ -2706,7 +2877,7 @@ local function CreateAppearancePanel()
     frame.themeName = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
     frame.themeName:SetAutoFocus(false)
     frame.themeName:SetMaxLetters(THEME_NAME_LENGTH)
-    frame.themeName:SetSize(178, 22)
+    frame.themeName:SetSize(275, 22)
     frame.themeName:SetPoint("TOPLEFT", 20, -352)
     frame.themeName:SetScript("OnEnterPressed", function() SaveTheme(frame) end)
     frame.themeName:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
@@ -2720,7 +2891,10 @@ local function CreateAppearancePanel()
     frame.themeMessage:SetPoint("TOPRIGHT", -14, -379)
     frame.themeMessage:SetTextColor(0.70, 0.80, 0.78)
     frame.themeMessage:SetText("Saved on this character only.")
-    frame:SetScript("OnHide", function() frame.themeName:ClearFocus() end)
+    frame:SetScript("OnHide", function()
+        frame.themeName:ClearFocus()
+        ResetIdleFade(panel)
+    end)
 
     local fade = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
     fade:SetSize(21, 21)
@@ -2738,155 +2912,197 @@ local function CreateAppearancePanel()
 
     local reset = Button(frame, "Reset to default", 112, function() ApplyTheme(THEMES[1]) end)
     reset:SetPoint("BOTTOMLEFT", 14, 10)
-    local done = Button(frame, "Done", 70, function() frame:Hide() end)
-    done:SetPoint("BOTTOMRIGHT", -14, 10)
+    frame:SetScript("OnShow", function()
+        ApplyAppearance()
+        fade:SetChecked(options.trackerFadeOnIdle == true)
+        ResetIdleFade(panel)
+    end)
     return frame
 end
 
-function Tracker.ShowAppearance()
-    appearancePanel = appearancePanel or CreateAppearancePanel()
-    appearancePanel:ClearAllPoints()
-    local left, right = panel:GetLeft() or 0, panel:GetRight() or UIParent:GetWidth()
-    if left >= UIParent:GetWidth() - right then
-        appearancePanel:SetPoint("TOPRIGHT", panel, "TOPLEFT", -10, 0)
-    else
-        appearancePanel:SetPoint("TOPLEFT", panel, "TOPRIGHT", 10, 0)
-    end
-    ApplyAppearance()
-    appearancePanel.fade:SetChecked(options.trackerFadeOnIdle == true)
-    ResetIdleFade(panel)
-    appearancePanel:Show()
+local function ToggleOption(parent, label, key, changed)
+    parent:CreateCheckbox(label, function() return options[key] == true end, function()
+        options[key] = not options[key]
+        if changed then changed() end
+    end)
 end
 
-local function OpenTrackerOptions(owner, actions)
-    HideTooltip(owner)
-    MenuUtil.CreateContextMenu(owner, function(_, menu)
-        local function Toggle(parent, label, key, changed)
-            parent:CreateCheckbox(label, function() return options[key] == true end, function()
-                options[key] = not options[key]
-                if changed then changed() end
-            end)
-        end
-
-        menu:CreateTitle("QuestLoom options")
-        local ranges = menu:CreateButton("Nearby range · " .. YardLabel(options.partyNearbyRange))
-        for _, range in ipairs(NEARBY_RANGES) do
-            ranges:CreateRadio(YardLabel(range), function(value) return options.partyNearbyRange == value end,
-                function(value)
-                    options.partyNearbyRange, options.partyNearbyOnly = value, true
-                    if GetDungeonFocus() then
-                        SetDungeonFocus(nil, actions)
-                    elseif bankOnly then
-                        ToggleBankView(panel.bankAlert)
-                    else
-                        UpdateNearbyControl()
-                        panel.scroll:SetVerticalScroll(0)
-                        Refresh()
-                    end
-                end, range)
-        end
-        if addon.QuestieLocations and addon.QuestieLocations.DungeonGroups then
-            local dungeon = addon.QuestieLocations.DungeonLabel(GetDungeonFocus())
-            AddDungeonChoices(menu:CreateButton("Dungeon filter" .. (dungeon and (" · " .. dungeon) or "")), actions)
-        end
-        menu:CreateDivider()
-
-        local routing = menu:CreateButton("Route & map")
-        routing:CreateTitle("Route planning")
-        Toggle(routing, "Include dungeon quests", "includeDungeonQuests", actions.dungeonsChanged)
-        if actions.suggestBind then
-            local hearth = routing:CreateButton("Hearthstone")
-            Toggle(hearth, "Suggest when to hearth", "hearthstoneRouting", actions.hearthstoneChanged)
-            hearth:CreateButton("Suggest an inn to bind at", actions.suggestBind)
-        end
-        if actions.showFlights then
-            local flights = routing:CreateButton("Flight paths")
-            Toggle(flights, "Use flight paths", "flightRouting", actions.flightsChanged)
-            flights:CreateButton("Show learned flight paths", actions.showFlights)
-        end
-        if actions.terrainChanged and addon.Terrain then
-            Toggle(routing, "Use mapped and learned ground paths", "terrainRouting", actions.terrainChanged)
-            Toggle(routing, "Learn from my ground travel", "terrainLearn", actions.terrainChanged)
-        end
-        routing:CreateDivider()
-        routing:CreateTitle("Map display")
-        Toggle(routing, "Keep quest area highlights", "keepQuestAreaHighlights")
-        Toggle(routing, "Show quest pickup and turn-in pins", "minimapInterests", actions.minimapChanged)
-
-        local function TrailLabel(limit)
-            if limit == "all" then return "All legs" end
-            if limit == 0 then return "No trail" end
-            return limit == 1 and "1 leg" or (limit .. " legs")
-        end
-        local trails = routing:CreateButton("Trail length · " .. TrailLabel(QuestLoomRouter.NormalizeTrailLegs(options.routeTrailLegs)))
-        local function IsTrailLimit(value)
-            return QuestLoomRouter.NormalizeTrailLegs(options.routeTrailLegs) == value
-        end
-        local function SetTrailLimit(value) options.routeTrailLegs = value end
-        for count = 0, 10 do
-            trails:CreateRadio(TrailLabel(count), IsTrailLimit, SetTrailLimit, count)
-        end
-        trails:CreateRadio(TrailLabel("all"), IsTrailLimit, SetTrailLimit, "all")
-
-        local gathering = menu:CreateButton("Gathering")
-        gathering:CreateTitle("Minimap & route")
-        Toggle(gathering, "Show gathering pins", "gatheringPins")
-        Toggle(gathering, "Add gathering detours", "gatheringDetours", actions.gatheringChanged)
-        gathering:CreateDivider()
-        gathering:CreateTitle("Professions")
-        for _, kind in ipairs(addon.Gathering.Types) do
-            local style = addon.Gathering.Styles[kind]
-            gathering:CreateCheckbox(style.name, function(key) return options.gatheringTypes[key] == true end,
+local function DescribeConfig(menu, actions)
+    local minimap = menu:CreateButton("Minimap")
+    minimap:CreateTitle("Minimap")
+    minimap:CreateCheckbox("Show QuestLoom minimap button",
+        function() return options.showMinimapButton ~= false end,
+        function() options.showMinimapButton = options.showMinimapButton == false end)
+    ToggleOption(minimap, "Show quest pickup and turn-in pins", "minimapInterests", actions.minimapChanged)
+    ToggleOption(minimap, "Show gathering pins", "gatheringPins")
+    minimap:CreateDivider()
+    minimap:CreateTitle("Nearby services")
+    if addon.MinimapServices then
+        for _, kind in ipairs(addon.MinimapServices.Kinds) do
+            minimap:CreateCheckbox(kind.label, function(key) return options.minimapServices[key] == true end,
                 function(key)
-                    options.gatheringTypes[key] = not options.gatheringTypes[key]
-                    actions.gatheringChanged()
-                end, kind)
+                    options.minimapServices[key] = not options.minimapServices[key]
+                    addon.MinimapServices.Invalidate()
+                end, kind.key)
         end
-        gathering:CreateDivider()
-        gathering:CreateTitle("Mark this location")
-        for _, kind in ipairs(addon.Gathering.Types) do
-            local markKind = kind
-            gathering:CreateButton(addon.Gathering.Styles[kind].mark, function() actions.markGathering(markKind) end)
-        end
+        minimap:CreateTitle("Optional QuestieDB adds inns, banks, repairs and auction houses")
+    end
 
-        menu:CreateDivider()
-        menu:CreateButton("Appearance", Tracker.ShowAppearance)
-        if actions.resetXP then
-            local xp = menu:CreateButton(options.xpPaused and "XP tracking · Paused" or "XP tracking")
-            Toggle(xp, "Pause XP timer", "xpPaused", actions.pauseXP)
-            xp:CreateButton("Reset XP meter", actions.resetXP)
+    menu:CreatePanel("Appearance", Tracker.CreateAppearanceEditor)
+
+    local mover, bagHighlights = addon.WindowMover, addon.BagAuctionHighlights
+    if mover or bagHighlights then
+        local windows = menu:CreateButton("Windows")
+        if mover then
+            windows:CreateTitle("Move game windows")
+            windows:CreateCheckbox("Enable movable windows",
+                function() return options.movableWindows == true end,
+                function() mover.SetEnabled(options.movableWindows ~= true) end)
+            windows:CreateTitle("Ctrl-drag the title bar to move a window.")
+            windows:CreateTitle("Positions are saved per character. Use the map in windowed mode.")
+            windows:CreateButton("Reset window positions", mover.ResetPositions)
         end
-        local quests = menu:CreateButton("Quest tools")
-        local share = addon.PartyShare
-        if share then
-            local count = share.Count()
-            local sharing = quests:CreateButton("Party sharing" .. (count > 0 and (" · " .. count .. " queued") or ""))
-            AddShareFilter(sharing:CreateButton("Share filter · " .. share.FilterLabel()), share)
-            Toggle(sharing, "Announce completions and reply with progress", "partyQuestChat", function()
-                addon.PartyQuestChat.SetEnabled(options.partyQuestChat)
-            end)
-            Toggle(sharing, "Auto-queue newly accepted quests", "autoQueuePartyShares")
-            sharing:CreateButton(options.partyShareFilter and "Share matching missing quests" or "Share all missing quests",
-                share.StartAll)
-            sharing:CreateButton("Resume sharing", function() share.OpenNext() end)
-            sharing:CreateButton("Clear queue", share.Clear)
+        if bagHighlights then
+            if mover then windows:CreateDivider() end
+            windows:CreateTitle("Bag auction prices")
+            windows:CreateCheckbox("Sparkle when AH median beats vendor",
+                function() return options.bagAuctionHighlights ~= false end,
+                function() bagHighlights.SetEnabled(options.bagAuctionHighlights == false) end)
+            windows:CreateTitle("Uses per-item prices from AuctionDB.")
         end
-        quests:CreateButton("Quest items in bags and bank", Tracker.ShowQuestItems)
-        if addon.QuestItems then quests:CreateButton("Abandoned quest items", ShowAbandonedItems) end
-        quests:CreateButton("Abandon advisor", Tracker.ShowQuestReview)
-        quests:CreateButton("Gear planner", Tracker.ShowGear)
-    end)
+    end
+
+    local travel = menu:CreateButton("Travel")
+    travel:CreateTitle("Travel and path learning")
+    ToggleOption(travel, "Suggest when to hearth", "hearthstoneRouting", actions.hearthstoneChanged)
+    ToggleOption(travel, "Use flight paths", "flightRouting", actions.flightsChanged)
+    if actions.terrainChanged and addon.Terrain then
+        ToggleOption(travel, "Use mapped and learned ground paths", "terrainRouting", actions.terrainChanged)
+        ToggleOption(travel, "Learn from my ground travel", "terrainLearn", actions.terrainChanged)
+    end
+
+    local gathering = menu:CreateButton("Gathering")
+    gathering:CreateTitle("Professions shown on the map and used for detours")
+    for _, kind in ipairs(addon.Gathering.Types) do
+        local style = addon.Gathering.Styles[kind]
+        gathering:CreateCheckbox(style.name, function(key) return options.gatheringTypes[key] == true end,
+            function(key)
+                options.gatheringTypes[key] = not options.gatheringTypes[key]
+                actions.gatheringChanged()
+            end, kind)
+    end
+end
+
+local function DescribeOptions(menu, actions)
+    menu:CreateTitle("QuestLoom options")
+    local function DetailRangeLabel(meters) return meters > 0 and (meters .. " m") or "Manual only" end
+    local details = menu:CreateButton("Auto-open quests · " .. DetailRangeLabel(options.trackerDetailRangeMeters))
+    for _, range in ipairs(DETAIL_RANGES_METERS) do
+        details:CreateRadio(DetailRangeLabel(range), function(value) return options.trackerDetailRangeMeters == value end,
+            function(value) SetDetailRadius(value) Refresh() end, range)
+    end
+    local ranges = menu:CreateButton("Nearby range · " .. YardLabel(options.partyNearbyRange))
+    for _, range in ipairs(NEARBY_RANGES) do
+        ranges:CreateRadio(YardLabel(range), function(value) return options.partyNearbyRange == value end,
+            function(value)
+                options.partyNearbyRange, options.partyNearbyOnly = value, true
+                if GetDungeonFocus() then
+                    SetDungeonFocus(nil, actions)
+                elseif bankOnly then
+                    ToggleBankView(panel.bankAlert)
+                else
+                    UpdateNearbyControl()
+                    panel.scroll:SetVerticalScroll(0)
+                    Refresh()
+                end
+            end, range)
+    end
+    if addon.QuestieLocations and addon.QuestieLocations.DungeonGroups then
+        local dungeon = addon.QuestieLocations.DungeonLabel(GetDungeonFocus())
+        AddDungeonChoices(menu:CreateButton("Dungeon filter" .. (dungeon and (" · " .. dungeon) or "")), actions)
+    end
+
+    local routing = menu:CreateButton("Route & map")
+    routing:CreateTitle("Route planning")
+    ToggleOption(routing, "Include dungeon quests", "includeDungeonQuests", actions.dungeonsChanged)
+    if actions.suggestBind then routing:CreateButton("Suggest an inn to bind at", actions.suggestBind) end
+    if actions.showFlights then routing:CreateButton("Show learned flight paths", actions.showFlights) end
+    routing:CreateDivider()
+    routing:CreateTitle("Map display")
+    ToggleOption(routing, "Keep quest area highlights", "keepQuestAreaHighlights")
+
+    local function TrailLabel(limit)
+        if limit == "all" then return "All legs" end
+        if limit == 0 then return "No trail" end
+        return limit == 1 and "1 leg" or (limit .. " legs")
+    end
+    local trails = routing:CreateButton("Trail length · " .. TrailLabel(QuestLoomRouter.NormalizeTrailLegs(options.routeTrailLegs)))
+    local function IsTrailLimit(value)
+        return QuestLoomRouter.NormalizeTrailLegs(options.routeTrailLegs) == value
+    end
+    local function SetTrailLimit(value) options.routeTrailLegs = value end
+    for count = 0, 10 do
+        trails:CreateRadio(TrailLabel(count), IsTrailLimit, SetTrailLimit, count)
+    end
+    trails:CreateRadio(TrailLabel("all"), IsTrailLimit, SetTrailLimit, "all")
+
+    local gathering = menu:CreateButton("Gathering")
+    ToggleOption(gathering, "Add gathering detours", "gatheringDetours", actions.gatheringChanged)
+    gathering:CreateDivider()
+    gathering:CreateTitle("Mark this location")
+    for _, kind in ipairs(addon.Gathering.Types) do
+        local markKind = kind
+        gathering:CreateButton(addon.Gathering.Styles[kind].mark, function() actions.markGathering(markKind) end)
+    end
+
+    if actions.resetXP then
+        local xp = menu:CreateButton("XP tracking")
+        ToggleOption(xp, "Pause XP timer", "xpPaused", actions.pauseXP)
+        xp:CreateButton("Reset XP meter", actions.resetXP)
+    end
+    local quests = menu:CreateButton("Quest tools")
+    local share = addon.PartyShare
+    if share then
+        local count = share.Count()
+        local sharing = quests:CreateButton("Party sharing" .. (count > 0 and (" · " .. count .. " queued") or ""))
+        AddShareFilter(sharing:CreateButton("Share filter · " .. share.FilterLabel()), share)
+        ToggleOption(sharing, "Announce completions and reply with progress", "partyQuestChat", function()
+            addon.PartyQuestChat.SetEnabled(options.partyQuestChat)
+        end)
+        ToggleOption(sharing, "Auto-queue newly accepted quests", "autoQueuePartyShares")
+        sharing:CreateButton(options.partyShareFilter and "Share matching missing quests" or "Share all missing quests",
+            share.StartAll)
+        sharing:CreateButton("Resume sharing", function() share.OpenNext() end)
+        sharing:CreateButton("Clear queue", share.Clear)
+    end
+    quests:CreateButton("Quest items in bags and bank", Tracker.ShowQuestItems)
+    if addon.QuestItems then quests:CreateButton("Abandoned quest items", ShowAbandonedItems) end
+    quests:CreateButton("Abandon advisor", Tracker.ShowQuestReview)
+    quests:CreateButton("Gear planner", Tracker.ShowGear)
+end
+
+function Tracker.OpenOptions()
+    if not panel then return end
+    if not panel:IsShown() then Tracker.Show() end
+    panel.optionsButton:Click()
 end
 
 local function CreatePanel(actions)
     panel = CreateFrame("Frame", "QuestLoomTracker", UIParent, "BackdropTemplate")
     panel.themedText = {}
+    panel.remoteOpen = {}
+    local meters = DEFAULT_DETAIL_RANGE_METERS
+    for _, range in ipairs(DETAIL_RANGES_METERS) do
+        if options.trackerDetailRangeMeters == range then meters = range break end
+    end
+    SetDetailRadius(meters)
     panel:Hide()
     if panel.SetDontSavePosition then panel:SetDontSavePosition(true) end
     local maxWidth = UpdateResizeBounds()
     panel:SetSize(math.min(options.trackerWidth or WIDTH, maxWidth), LIST_OFFSET + 32 + FOOTER)
     panel:SetClampedToScreen(true)
-    panel:SetMovable(not options.trackerLocked)
+    panel:SetMovable(true)
+    panel:SetResizable(true)
     panel:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8" })
     ApplyAppearance()
     local position = options.trackerPosition
@@ -2895,7 +3111,6 @@ local function CreatePanel(actions)
     else
         panel:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -24, -300)
     end
-
     local header = CreateFrame("Frame", nil, panel)
     panel.header = header
     header:SetPoint("TOPLEFT")
@@ -2904,16 +3119,18 @@ local function CreatePanel(actions)
     header:SetFrameLevel(panel:GetFrameLevel() + 3)
     header:EnableMouse(true)
     header:RegisterForDrag("LeftButton")
-    SetControlHint(header, "Drag to move QuestLoom")
+    SetControlHint(header, "Ctrl-drag to move QuestLoom · Ctrl-drag a bottom corner to resize")
     header:SetScript("OnDragStart", function(self)
-        if options.trackerLocked or layoutGesture then return end
+        if not IsControlKeyDown() or layoutGesture then return end
         HideTooltip(self)
         layoutGesture = "move"
         panel:StartMoving()
     end)
-    header:SetScript("OnDragStop", function()
+    local function EndMove()
         if layoutGesture == "move" then FinishLayoutGesture() end
-    end)
+    end
+    header:SetScript("OnDragStop", EndMove)
+    header:SetScript("OnMouseUp", function(_, button) if button == "LeftButton" then EndMove() end end)
     local accent = header:CreateTexture(nil, "ARTWORK")
     accent:SetPoint("TOPLEFT")
     accent:SetPoint("TOPRIGHT")
@@ -2921,28 +3138,38 @@ local function CreatePanel(actions)
     panel.accent = accent
     TextureColor(accent, "accent", 1)
     local title = NewText(header, "GameFontHighlightLarge")
-    title:SetPoint("LEFT", 12, -2)
+    panel.title = title
+    title:SetPoint("LEFT", 12, -1)
+    title:SetWordWrap(false)
     title:SetText("QuestLoom")
     ThemeText(title, "text")
+    if addon.QuestLootDrawer then
+        panel.lootDrawer = addon.QuestLootDrawer.Attach(panel, function() ResetIdleFade(panel) end)
+        local bag = IconButton(header, "Interface\\Icons\\INV_Misc_Bag_10", "Toggle quest and dungeon loot", function(self)
+            HideTooltip(self)
+            panel.lootDrawer:Toggle()
+        end)
+        bag:SetSize(19, 19)
+        bag:SetPoint("LEFT", header, "LEFT", 10, -1)
+        panel.lootButton = bag
+    end
 
-    panel.collapse = HeaderButton(header, "−", 22, function() Tracker.SetCollapsed(not options.trackerCollapsed) end)
+    panel.collapse = HeaderButton(header, "−", 18, function() Tracker.SetCollapsed(not options.trackerCollapsed) end)
     ThemeButtonText(panel.collapse, "text")
     SetControlHint(panel.collapse, "Collapse quest tracker")
-    panel.collapse:SetPoint("RIGHT", -8, -1)
-    local lock = IconButton(header, "Interface\\Buttons\\LockButton-Unlocked-Up", "Lock tracker position", function(self)
-        FinishLayoutGesture()
-        options.trackerLocked = not options.trackerLocked
-        UpdateLock(self)
-        HideTooltip(self)
+    panel.collapse:SetPoint("RIGHT", -7, -1)
+    local quick = HeaderButton(header, "Options", 45, function(owner)
+        HideTooltip(owner)
+        MenuUtil.CreateContextMenu(owner, function(_, menu) DescribeOptions(menu, actions) end)
     end)
-    lock:SetPoint("RIGHT", panel.collapse, "LEFT", -4, 0)
-    local settings = HeaderButton(header, "Options", 53, function(self) OpenTrackerOptions(self, actions) end)
-    ThemeButtonText(settings, "text")
-    settings:SetPoint("RIGHT", lock, "LEFT", -5, 0)
-    panel.bankAlert = HeaderButton(header, "", 52, ToggleBankView)
+    panel.optionsButton = quick
+    ThemeButtonText(quick, "text")
+    quick:SetPoint("RIGHT", panel.collapse, "LEFT", -3, 0)
+    panel.bankAlert = HeaderButton(header, "", 47, ToggleBankView)
     panel.bankAlert:SetNormalFontObject(GameFontNormalSmall)
     ThemeButtonText(panel.bankAlert, "pickup")
-    panel.bankAlert:SetPoint("RIGHT", settings, "LEFT", -4, 0)
+    panel.bankAlert:SetPoint("RIGHT", quick, "LEFT", -3, 0)
+    title:SetPoint("RIGHT", panel.bankAlert, "LEFT", -5, 0)
     SetControlHint(panel.bankAlert, "Show quests with bank pickups here in the tracker")
     panel.bankAlert:Hide()
 
@@ -3019,12 +3246,12 @@ local function CreatePanel(actions)
     CreateListControls(panel.body, actions)
     UpdateHeaderLayout()
     panel.resizeGrips = { CreateResizeGrip("BOTTOMLEFT", 1, true), CreateResizeGrip("BOTTOMRIGHT", -1) }
-    UpdateLock(lock)
     Tracker.SetCollapsed(options.trackerCollapsed)
 end
 
 function Tracker.Init(savedOptions, actions)
     sharedWith, requireAll, selectedLocations = {}, false, {}
+    questDisclosures, bankDisclosures = {}, {}
     inspectActions = actions.inspectQuest and actions or nil
     options = savedOptions
     GetDungeonFocus = actions.getDungeonFocus or function() return options.dungeonFocus end
@@ -3047,7 +3274,7 @@ function Tracker.Init(savedOptions, actions)
         if options.partyNearbyRange == range then validRange = true break end
     end
     if not validRange then options.partyNearbyRange = DEFAULT_NEARBY_RANGE end
-    options.sharePartyProgress = nil
+    options.sharePartyProgress, options.trackerLocked = nil, nil
     options.trackerWidth = type(options.trackerWidth) == "number" and options.trackerWidth >= MIN_WIDTH
         and options.trackerWidth or nil
     options.trackerHeight = type(options.trackerHeight) == "number" and options.trackerHeight >= MIN_HEIGHT
@@ -3059,18 +3286,23 @@ function Tracker.Init(savedOptions, actions)
     end
     if not validSort then options.partyQuestSort = "route" end
     CreatePanel(actions)
+    if addon.SettingsPanel then
+        addon.SettingsPanel.Init(options, function(menu) DescribeConfig(menu, actions) end)
+    end
     ConfigureIdleFade()
     panel:SetScript("OnShow", function()
+        UpdateResizeGrips()
         ResetIdleFade(panel)
+        if panel.lootDrawer then panel.lootDrawer:Place() end
         rangeTicker = C_Timer.NewTicker(3, function()
             if not options.trackerCollapsed and (IsInGroup() or options.partyNearbyOnly
-                or options.partyQuestSort == "distance" or #routeStops > 0) then QueueRefresh() end
+                or options.partyQuestSort == "distance" or #routeStops > 0 or DetailRangeChanged(true)) then QueueRefresh() end
         end)
     end)
     panel:SetScript("OnHide", function()
         FinishLayoutGesture()
         ResetIdleFade(panel)
-        if appearancePanel then appearancePanel:Hide() end
+        if panel.lootDrawer then panel.lootDrawer:Close() end
         if inspector then inspector:Hide() end
         if rangeTicker then rangeTicker:Cancel() end
         rangeTicker = nil
@@ -3078,8 +3310,9 @@ function Tracker.Init(savedOptions, actions)
     local events = CreateFrame("Frame")
     for _, event in ipairs({ "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED",
         "QUEST_LOG_UPDATE", "QUEST_POI_UPDATE", "QUEST_WATCH_LIST_CHANGED", "QUEST_WATCH_UPDATE",
-        "QUEST_DATA_LOAD_RESULT", "QUEST_TURNED_IN", "QUEST_REMOVED", "DISPLAY_SIZE_CHANGED", "PLAYER_LEVEL_UP",
-        "GROUP_ROSTER_UPDATE", "UNIT_PORTRAIT_UPDATE", "UNIT_MODEL_CHANGED", "ZONE_CHANGED_NEW_AREA" }) do
+        "QUEST_DATA_LOAD_RESULT", "QUEST_TURNED_IN", "QUEST_REMOVED", "DISPLAY_SIZE_CHANGED", "MODIFIER_STATE_CHANGED", "PLAYER_LEVEL_UP",
+        "GROUP_ROSTER_UPDATE", "UNIT_PORTRAIT_UPDATE", "UNIT_MODEL_CHANGED", "ZONE_CHANGED_NEW_AREA",
+        "ZONE_CHANGED_INDOORS" }) do
         pcall(events.RegisterEvent, events, event)
     end
     events:SetScript("OnEvent", function(_, event, name)
@@ -3091,6 +3324,11 @@ function Tracker.Init(savedOptions, actions)
             if event == "PLAYER_ENTERING_WORLD" then UpdatePartyRoster() end
             WatchNativeTracker()
             ApplyVisibility()
+        elseif event == "MODIFIER_STATE_CHANGED" then
+            if name == "LCTRL" or name == "RCTRL" then
+                if not IsControlKeyDown() then FinishLayoutGesture() end
+                UpdateResizeGrips()
+            end
         elseif event == "GROUP_ROSTER_UPDATE" then
             UpdatePartyRoster()
             QueueRefresh()
@@ -3102,10 +3340,12 @@ function Tracker.Init(savedOptions, actions)
         elseif event == "DISPLAY_SIZE_CHANGED" then
             FinishLayoutGesture()
             panel:SetWidth(math.min(options.trackerWidth or WIDTH, UpdateResizeBounds()))
+            if panel.lootDrawer then panel.lootDrawer:Place() end
             QueueRefresh()
         else
             if (event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED") and Readable(name) and type(name) == "number" then
-                expandedReadyQuests[name] = nil
+                questDisclosures[name], bankDisclosures[name] = nil, nil
+                panel.detailStates[name], panel.remoteOpen[name] = nil, nil
             end
             QueueRefresh()
             if event == "QUEST_LOG_UPDATE" or event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED"

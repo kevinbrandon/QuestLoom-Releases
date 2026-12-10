@@ -86,6 +86,44 @@ assert(not touched and spawn.assumed and spawn.credit == 0.25)
 print("Verified optional QuestieDB, flavor/contract checks, faction, drop rates, and isolated support tables")
 
 do
+    local db, spawnReads, projections = locations(), 0, 0
+    local priorObjectives = C_QuestLog.GetQuestObjectives
+    local finished, progress, allowProjection = false, 1, false
+    mapSource, drops = "return { [7] = 101, [8] = 102 }", "return { [55] = { [22] = 50 } }"
+    LibQuestieDB = provider()
+    LibQuestieDB.Npc.spawns = function()
+        spawnReads = spawnReads + 1
+        return {[7]={{60, 50}}, [8]={{30, 40}, {50, 45, 2}}}
+    end
+    C_QuestLog.GetQuestObjectives = function()
+        return {{type="item",text="Sample item",numFulfilled=progress,numRequired=3,finished=finished}}
+    end
+    local function project(mapID, x, y)
+        projections = projections + 1
+        if allowProjection then return point(mapID, x, y) end
+    end
+    local first = db.NewObjectivePass(101, project)
+    assert(not db.FindObjectiveWaypoint(1, start, project, first) and projections == 2 and spawnReads == 1)
+    assert(not db.FindObjectiveWaypoint(1, start, project, first) and projections == 2)
+    assert(#db.GetObjectives(1, 101, true, first) == 1 and spawnReads == 1, "Share decoded full sources with the local view")
+    allowProjection = true
+    local second = db.NewObjectivePass(101, project)
+    assert(db.FindObjectiveWaypoint(1, start, project, second).mapID == 101 and projections == 4,
+        "Retry a missing projection on the next rebuild")
+    local third = db.NewObjectivePass(101, project)
+    progress = 2
+    assert(db.GetObjectives(1, 101, true, third)[1].spawn.amount == 1, "Always read live remaining objective counts")
+    assert(db.FindObjectiveWaypoint(1, start, project, third).mapID == 101 and projections == 4 and spawnReads == 1)
+    finished = true
+    assert(not db.FindObjectiveWaypoint(1, start, project, third) and #db.GetObjectives(1, 101, true, third) == 0)
+    finished = false
+    local changedMap = db.NewObjectivePass(102, project)
+    assert(db.FindObjectiveWaypoint(1, start, project, changedMap) and projections == 6 and spawnReads == 1)
+    C_QuestLog.GetQuestObjectives = priorObjectives
+end
+print("Verified bounded static objective sources, successful projection reuse, retries and live quest progress")
+
+do
     -- A quest received in one zone can have a remote objective without a
     -- usable waypoint. Follow that objective, then the ready hand-in.
     local priorMap, priorObjectives = C_Map.GetMapInfo, C_QuestLog.GetQuestObjectives
@@ -190,6 +228,22 @@ local taverns = serviceLib.GetBindInns({ [102] = true })
 assert(scans == 1 and #masters == 2 and masters[1].npcID == 1 and #taverns == 2 and taverns[1].npcID == 2)
 print("Verified flight masters and innkeepers share a faction-filtered and map-indexed NPC pass")
 
+LibQuestieDB.Enum.npcFlags.BANKER, LibQuestieDB.Enum.npcFlags.REPAIR = 256, 16384
+LibQuestieDB.Enum.npcFlags.AUCTIONEER = 4096
+LibQuestieDB.Npc.npcFlags = function(id) return id == 1 and 16640 or 4096 end
+local mapSet = { [102] = true }
+local townsReady = 0
+local function TownReady() townsReady = townsReady + 1 end
+assert(not serviceLib.GetTownService("BANKER", mapSet, TownReady))
+assert(not serviceLib.GetTownService("REPAIR", mapSet, TownReady) and scans == 2)
+queue[#queue]()
+assert(townsReady == 1 and #serviceLib.GetTownService("BANKER", mapSet) == 2
+    and #serviceLib.GetTownService("REPAIR", mapSet) == 2)
+local auctioneers = serviceLib.GetTownService("AUCTIONEER", mapSet)
+assert(#auctioneers == 2 and auctioneers[1].npcID == 2 and auctioneers[2].npcID == 2)
+assert(#serviceLib.GetFlightMasters(mapSet) == 2 and scans == 2)
+print("Verified separate lazy town index shared by bank, repairs and auction service filters")
+
 -- Database-only starts, including a cycle, a blocked branch, and multi-step rewards.
 do
     local rows, questIDs, tasks = {}, {}, {}
@@ -201,26 +255,36 @@ do
         rows[id], questIDs[#questIDs + 1] = row, id
     end
     add(1, 8)                                          -- ordinary grey
-    add(2, 8, {childQuests={21}})
-    add(21, 8, {childQuests={22}})
-    add(22, 209)                                       -- dungeon descendant
+    add(2, 8, {nextQuestInChain=21})
+    add(21, 8, {nextQuestInChain=22})
+    add(22, 209, {questLevel=25})                      -- non-grey dungeon follow-up
     add(3, 8, {childQuests={23}})
     add(23, -61)                                       -- player's class
     add(4, 8, {childQuests={24}})
     add(24, -62)                                       -- another class
-    add(5, 8, {childQuests={25}})
-    add(25, 8, {childQuests={5}})                      -- upgrade beyond a cyclic link
+    add(5, 8)                                          -- direct gear upgrade
+    add(25, 8, {nextQuestInChain=31})
+    add(31, 8, {nextQuestInChain=25})                   -- no qualifying quest beyond a cycle
     add(6, 8, {childQuests={26}})
     add(26, 8)                                         -- gear downgrade
     add(7, 8, {childQuests={27}})
     add(27, -70, {childQuests={7}})                    -- profession alone
     add(8, 8, {questLevel=25})                         -- still green
-    add(9, 8, {childQuests={29}})
-    add(29, 8, {childQuests={22}})
+    add(9, 8, {nextQuestInChain=29})
+    add(29, 8, {nextQuestInChain=22})
     add(10, -61)                                       -- matching class start
-    add(11, 8, {childQuests={30}})
-    add(30, 209, {exclusiveTo={50}})
+    add(11, 8, {nextQuestInChain=30})
+    add(30, 209, {questLevel=25, exclusiveTo={50}})
     add(12, 8, {questLevel=0})                         -- uncertain difficulty
+    add(13, 8)
+    add(32, 8, {questLevel=25, preQuestSingle={13,50}}) -- another prereq already fulfilled
+    add(14, 8)
+    add(33, 8, {questLevel=25, preQuestSingle={-14}})   -- active-only link isn't a completion prerequisite
+    add(15, 8)
+    add(34, 8, {questLevel=25, preQuestGroup={15}})
+    add(16, 8, {nextQuestInChain=25})
+    add(17, 8, {nextQuestInChain=35})
+    add(35, 209)                                      -- grey dungeon alone
     active[29], finished[50] = true, true
 
     LibQuestieDB = provider()
@@ -242,7 +306,7 @@ do
     local item = LibQuestieDB.Item
     item.GetAllIds = function() return {101,102} end
     item.class = function() return 4 end
-    item.questRewards = function(id) return {id == 101 and 25 or 26} end
+    item.questRewards = function(id) return {id == 101 and 5 or 26} end
     local upgrade = true
     addon.GearPlanner = {RewardUpgradeCheck=function()
         return function(id) if id == 101 and upgrade then return "Reward boots" end end
@@ -271,12 +335,16 @@ do
     scan(true)
     drain()
     local found = scan(true)
-    assert(found[2] == "Dungeon quest · Quest 22" and found[3] == "Class quest · Quest 23"
-        and found[5] == "Gear upgrade · Reward boots (Quest 25)" and found[10] == "Class quest · Quest 10")
-    assert(not found[1] and not found[4] and not found[6] and not found[7] and not found[9] and not found[11])
+    assert(found[2] == "Prerequisite for Quest 22" and found[15] == "Prerequisite for Quest 34"
+        and found[5] == "Gear upgrade · Reward boots" and found[10] == "Class quest")
+    for _, id in ipairs({1,3,4,6,7,9,11,13,14,16,17}) do assert(not found[id], "Unexpected grey exception " .. id) end
     assert(found[8] and found[12] and not scan(false)[2])
+    active[2] = true
+    lib.BeginPickupPass({level=30, greenRange=6}, true)
+    assert(lib.RouteQuestReason(2, "grey", nil, true, function() end) == "Prerequisite for Quest 22",
+        "Already accepting a prerequisite doesn't invalidate the exception")
     upgrade, active[29], finished[22] = false, false, true
     found = scan(true)
     assert(not found[2] and not found[5] and not found[9])
-    print("Verified grey starts require a reachable dungeon, class or upgrade, and ordinary green starts stay eligible")
+    print("Verified grey starts require a non-grey unlock, direct class quest or upgrade")
 end

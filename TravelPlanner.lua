@@ -49,13 +49,10 @@ end
 function Planner.BuildContext(snapshot, money, groundWalk)
     local self = setmetatable({
         walk = groundWalk or addon.Router.TravelSeconds, money = finite(money) and money or 0,
-        origins = {}, incoming = {}, landings = {}, unknownByMap = {},
+        origins = {}, incoming = {}, landings = {},
         arrivals = weakKeys(), fastest = weakKeys(), exits = weakKeys(), approaches = weakKeys(),
     }, Context)
     local nodes = snapshot and snapshot.nodes or {}
-    for _, node in pairs(nodes) do
-        if node.known ~= true and node.mapID then addTo(self.unknownByMap, node.mapID, node) end
-    end
     for id, row in pairs(snapshot and snapshot.edges or {}) do
         local station = nodes[id]
         if station and station.known == true and station.continentID then
@@ -314,65 +311,14 @@ local function planLegs(start, route, context, home)
     return legs
 end
 
-local function discovery(context, legs, index, from, to, walk)
-    if not walk then return end
-    local best
-    local function check(mapID)
-        for _, station in ipairs(context.unknownByMap[mapID] or {}) do
-            local approach = context.walk(from, station)
-            local onward = approach and context.walk(station, to)
-            if onward then
-                -- Price the actual extra walk and time to talk to the master.
-                local detour = math.max(0, approach + onward - walk) + 4
-                local possible = station.known == nil
-                local future
-                if detour <= 16 then
-                    for j = index + 1, #legs do
-                        local later = legs[j].to
-                        if later.mapID == station.mapID then
-                            local nearby = context.walk(station, later)
-                            if nearby and nearby <= 28 then future = j break end
-                        end
-                    end
-                end
-                local limit = (possible and 6 or 9) + (future and 7 or 0)
-                if detour <= limit then
-                    local score = detour + approach * .005 + (possible and 4 or 0) - (future and 3 or 0)
-                    if not best or score < best.score then
-                        best = { kind = "discover", station = station, index = index, name = station.name,
-                            possible = possible, detour = detour, futureIndex = future, savings = 0,
-                            walk = walk, via = walk + detour, score = score }
-                    end
-                end
-            end
-        end
-    end
-    check(from.mapID)
-    if to.mapID ~= from.mapID then check(to.mapID) end
-    return best
-end
-
 function Planner.Plan(start, route, context, home)
     if not start or not context or #route == 0 then return end
-    if not home and not next(context.origins) and not next(context.unknownByMap) then return end
+    if not home and not next(context.origins) then return end
     local legs = planLegs(start, route, context, home)
     for i, leg in ipairs(legs) do
         local choice = leg.choice
         local tail = choice.tail
         local ticket = tail and tail.ticket
-        if not choice.hearth and next(context.unknownByMap) then
-            local walkTo = ticket and ticket.from or leg.to
-            local walk = ticket and context:Approaches(leg.from)[walkTo] or leg.walk
-            local suggestion = discovery(context, legs, i, leg.from, walkTo, walk)
-            if suggestion then
-                if ticket then
-                    suggestion.from, suggestion.to, suggestion.finalTo = ticket.from, ticket.to, tail.last
-                    suggestion.hops, suggestion.walkAfter = tail.hops, tail.walkAfter
-                    suggestion.fare = tail.fare
-                end
-                return suggestion
-            end
-        end
         if choice.tail or choice.hearth then
             return { kind = choice.hearth and "hearth" or "flight", index = i,
                 name = choice.hearth and choice.hearth.name or ticket.to.name,
@@ -383,4 +329,9 @@ function Planner.Plan(start, route, context, home)
                 savings = leg.walk - choice.seconds }
         end
     end
+end
+
+if addon.Profiler then
+    Planner.BuildContext = addon.Profiler.Wrap("Index flight network", Planner.BuildContext)
+    Planner.Plan = addon.Profiler.Wrap("Plan flight and hearth travel", Planner.Plan)
 end

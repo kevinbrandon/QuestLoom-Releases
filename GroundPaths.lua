@@ -147,6 +147,8 @@ local function Work()
     if #jobs > 0 then C_Timer.After(.01, Work) end
 end
 
+if addon.Profiler then Work = addon.Profiler.Wrap("Ground search slice", Work) end
+
 function Ground.Init(mapPosition, onReady, heapPush, heapPop)
     project, changed, push, pop = mapPosition, onReady, heapPush, heapPop
     cache, order, jobs, bounds, latestByGoal = {}, {}, {}, {}, {}

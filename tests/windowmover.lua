@@ -1,0 +1,329 @@
+local timers, frames, combat, ctrlDown, px, py = {}, {}, false, false, 0, 0
+C_Timer = { After = function(_, fn) timers[#timers + 1] = fn end }
+InCombatLockdown = function() return combat end
+IsControlKeyDown = function() return ctrlDown end
+GetCursorPosition = function() return px, py end
+local function Flush()
+    local count = 0
+    while #timers > 0 do
+        count = count + 1
+        assert(count < 10, "Mover must not loop on its own anchor writes")
+        table.remove(timers, 1)()
+    end
+end
+
+local frame = {}
+frame.__index = frame
+function frame:IsObjectType(kind) return kind == "Frame" or kind == self.kind end
+function frame:IsVisible() return self.visible end
+function frame:IsForbidden() return self.forbidden end
+function frame:GetEffectiveScale() return self.scale end
+function frame:SetScale(value) self.scale = value end
+function frame:GetWidth() return self.w end
+function frame:GetHeight() return self.h end
+function frame:SetHeight(height) self.h = height end
+function frame:SetSize(w, h) self.w, self.h = w, h end
+function frame:SetHighlightTexture(texture) self.highlight = texture end
+function frame:EnableMouse(value) self.mouse = value end
+function frame:RegisterForDrag(button) self.dragButton = button end
+function frame:SetFrameStrata(value) self.strata = value end
+function frame:SetFrameLevel(value) self.level = value end
+function frame:SetPoint(...)
+    assert(not combat or not self.protected, "Protected anchor changed in combat")
+    local _, relative, anchor = ...
+    if relative and relative.rejectGrip then error("Cannot attach to this window") end
+    if anchor == "TOPLEFT" and self.reject == "error" then error("Cannot move this window") end
+    if anchor == "TOPLEFT" and self.reject == "silent" then return end
+    self.points[#self.points + 1] = {...}
+    if self.anchorHook then self.anchorHook(self, ...) end
+end
+function frame:ClearAllPoints()
+    assert(not combat or not self.protected, "Protected anchor cleared in combat")
+    self.points = {}
+end
+function frame:GetName() return self.name end
+function frame:IsShown() return self.visible end
+function frame:GetNumPoints() return #self.points end
+function frame:GetPoint(i) return unpack(self.points[i], 1, 5) end
+function frame:GetLeft()
+    if self == UIParent then return 0 end
+    local _, _, anchor, x = self:GetPoint(1)
+    if anchor == "TOPLEFT" then return x end
+    return UIParent.w * UIParent.scale / self.scale + x - self.w
+end
+function frame:GetTop()
+    if self == UIParent then return self.h end
+    local _, _, _, _, y = self:GetPoint(1)
+    return UIParent.h * UIParent.scale / self.scale + y
+end
+function frame:HookScript(name, fn) self.hooks[name] = fn end
+function frame:SetScript(name, fn) self.scripts[name] = fn end
+function frame:RegisterEvent(event) self.events[event] = true end
+function frame:SetShown(shown)
+    if self.visible == shown then return end
+    self.visible = shown
+    local handler = self.hooks[shown and "OnShow" or "OnHide"]
+    if handler then handler(self) end
+end
+function CreateFrame(kind, name, parent)
+    local f = setmetatable({ kind = kind, name = name, parent = parent, visible = true, scale = 1,
+        w = 120, h = 220, points = {}, scripts = {}, hooks = {}, events = {} }, frame)
+    if name then _G[name] = f end
+    frames[#frames + 1] = f
+    return f
+end
+local finishBagLayout
+hooksecurefunc = function(f, method, action)
+    if f == "UpdateContainerFrameAnchors" then
+        finishBagLayout = method
+    else
+        assert(method == "SetPoint")
+        f.anchorHook = action
+    end
+end
+
+UIParent = CreateFrame("Frame", "UIParent")
+UIParent.w, UIParent.h, UIParent.scale = 1000, 800, .8
+local function Native(f, x, y)
+    f:ClearAllPoints()
+    f:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", x or -30, y or -50)
+end
+local function Make(name, scale)
+    local f = CreateFrame("Frame", name, UIParent)
+    f.scale = scale or .8
+    Native(f)
+    return f
+end
+local bag = Make("ContainerFrame1", .4)
+bag.protected, bag.bagID, bag.GetBagID = true, 0, function(self) return self.bagID end
+local combined = Make("ContainerFrameCombinedBags")
+combined:SetShown(false)
+_G.UpdateContainerFrameAnchors = function() error("The addon must not call the native bag layout") end
+local map = Make("WorldMapFrame")
+map.w, map.h, map.IsMaximized = 550, 380, function(self) return self.maximized end
+local popup = Make("StaticPopup1")
+popup.which = "FIRST"
+local forbidden = Make("QuestFrame")
+forbidden.forbidden = true
+local fullscreen = Make("GameFullscreen")
+Native(fullscreen, -400)
+local custom = Make("CustomSpecial")
+Native(custom, -210)
+local standalone = Make("StandaloneDialog")
+standalone.rejectGrip = true
+Native(standalone, -360)
+standalone.BorderFrame = { CloseButton = {}, TitleContainer = {} }
+local hud = Make("UnrelatedHUD")
+Native(hud, -520)
+Native(popup, -100)
+Native(forbidden, -475)
+local odd = Make("IncompatibleDialog")
+odd.IsForbidden = function() error("Uninspectable third-party frame") end
+UIParent.GetChildren = function() return bag, map, odd, standalone, hud end
+UIPanelWindows, _G.UISpecialFrames = { GameFullscreen = { area = "full" } }, { "CustomSpecial" }
+
+local addon, options = {}, {}
+local openBag
+_G.EventRegistry = { RegisterCallback = function(_, event, handler, owner)
+    assert(event == "ContainerFrame.OpenBag")
+    openBag = function(container) handler(owner, container) end
+end }
+assert(loadfile("WindowMover.lua"))("QuestLoom", addon)
+addon.WindowMover.Init(options)
+assert(not bag.hooks.OnShow and #timers == 0, "Off by default and idle")
+addon.WindowMover.SetEnabled(true)
+local event = frames[#frames]
+local function Fire(name, ...)
+    assert(event.events[name])
+    event.scripts.OnEvent(event, name, ...)
+    Flush()
+end
+local function TitleGrip(target)
+    for _, f in ipairs(frames) do
+        if f.highlight and f.visible and f:GetNumPoints() == 2 then
+            local _, relative, _, left, y = f:GetPoint(1)
+            local _, otherRelative, _, right = f:GetPoint(2)
+            if relative == target then
+                assert(otherRelative == target and left > 0 and right < 0 and f.dragButton == "LeftButton")
+                return f
+            end
+            if target.rejectGrip and relative == UIParent and otherRelative == UIParent then
+                local inset = 40
+                local ratio = target.scale / UIParent.scale
+                if left == target:GetLeft() + inset and right == target:GetLeft() + target.w - inset
+                    and y == target:GetTop() - UIParent.h / ratio - 2 then return f end
+            end
+        end
+    end
+end
+local function Control(down)
+    ctrlDown = down
+    Fire("MODIFIER_STATE_CHANGED", "LCTRL", down and 1 or 0)
+end
+local function AssertIdle()
+    for _, f in ipairs(frames) do
+        assert(f.kind ~= "Button" or not f.visible, "No window move controls should be visible without Ctrl")
+    end
+end
+local function Move(target, dx, dy, release)
+    local grip = assert(TitleGrip(target))
+    px, py = 400, 400
+    grip.scripts.OnDragStart(grip)
+    px, py = px + dx, py + dy
+    assert(grip.scripts.OnUpdate)(grip)
+    if release ~= false then
+        grip.scripts.OnDragStop(grip)
+        assert(not grip.scripts.OnUpdate)
+    end
+    return grip
+end
+local function Pos(f, expectedX, expectedY)
+    local point, parent, anchor, x, y = f:GetPoint(1)
+    assert(point == "TOPLEFT" and parent == UIParent and anchor == "TOPLEFT")
+    local ratio = f.scale / UIParent.scale
+    assert(math.abs(x * ratio - expectedX) < .01 and math.abs(y * ratio - expectedY) < .01)
+end
+
+Flush()
+AssertIdle()
+combined:SetShown(true)
+finishBagLayout()
+Flush()
+addon.WindowMover.Enable()
+addon.WindowMover.Enable()
+Flush()
+assert(options.movableWindows, "Repeated enable shortcuts cannot turn Ctrl-drag off")
+AssertIdle()
+Control(true)
+assert(TitleGrip(combined) and TitleGrip(map) and TitleGrip(bag) and TitleGrip(custom) and TitleGrip(standalone))
+assert(not TitleGrip(hud) and not TitleGrip(fullscreen) and not TitleGrip(forbidden))
+Move(standalone, -15, -10)
+local titleDrag = Move(combined, -120, -40, false)
+Fire("MODIFIER_STATE_CHANGED", "RCTRL", 0)
+assert(titleDrag.scripts.OnUpdate, "Releasing the other Ctrl key must not end the drag")
+Control(false)
+assert(not titleDrag.scripts.OnUpdate and options.windowPositions.ContainerFrameCombinedBags)
+AssertIdle()
+Control(true)
+local lateBag = CreateFrame("Frame", nil, UIParent)
+lateBag.scale, lateBag.GetBagID = .8, function() return 5 end
+Native(lateBag, -400, -140)
+openBag(lateBag)
+Flush()
+Move(lateBag, -25, -10)
+assert(options.windowPositions["bag:5"], "Can drag an actual opened bag without a legacy global name")
+local restoreTop = bag.GetTop
+bag.GetTop = function() return nil end
+bag.hooks.OnSizeChanged(bag)
+Flush()
+local relativeGrip = assert(TitleGrip(bag), "Show the grip before screen bounds are available")
+bag.GetTop = restoreTop
+bag.hooks.OnSizeChanged(bag)
+Flush()
+assert(TitleGrip(bag) == relativeGrip)
+Move(bag, -100, -50)
+Pos(bag, 800, -87.5)
+assert(options.windowPositions["bag:0"].x == 800 and options.windowPositions["bag:0"].y == -87.5)
+Move(combined, -160, -80)
+local combinedPosition = assert(options.windowPositions.ContainerFrameCombinedBags)
+combined:SetShown(false)
+Native(combined)
+Flush()
+assert(not TitleGrip(combined))
+combined:SetShown(true)
+finishBagLayout()
+Flush()
+assert(TitleGrip(combined))
+Pos(combined, combinedPosition.x, combinedPosition.y)
+Move(map, 2000, -2000)
+Pos(map, 450, -420)
+Move(popup, -30, -20)
+assert(options.windowPositions["popup:FIRST"])
+Native(bag, -25) -- The game's bag chain can re-anchor all open bags.
+Flush()
+Pos(bag, 800, -87.5)
+map.maximized = true
+Native(map)
+map.hooks.OnSizeChanged(map)
+Flush()
+assert(not TitleGrip(map) and map:GetPoint(1) == "TOPRIGHT")
+map.maximized = false
+map.hooks.OnSizeChanged(map)
+Flush()
+Pos(map, 450, -420)
+
+bag:SetShown(false)
+bag.bagID = 1
+bag:SetShown(true)
+Flush()
+assert(bag:GetPoint(1) == "TOPRIGHT", "A pooled frame does not carry another bag's position")
+Move(bag, -60, -20)
+assert(options.windowPositions["bag:1"])
+bag:SetShown(false)
+bag.bagID = 0
+bag:SetShown(true)
+Flush()
+Pos(bag, 800, -87.5)
+popup:SetShown(false)
+popup.which = "SECOND"
+popup:SetShown(true)
+Flush()
+assert(popup:GetPoint(1) == "TOPRIGHT" and not options.windowPositions["popup:SECOND"])
+
+local late = Make("LatePanel")
+Native(late, -150)
+UIPanelWindows.LatePanel = { area = "left" }
+Fire("ADDON_LOADED", "Blizzard_LatePanel")
+assert(TitleGrip(late))
+local messages, originalPrint = {}, print
+print = function(message) messages[#messages + 1] = message end
+for _, rejection in ipairs({ "error", "silent" }) do
+    late.reject = rejection
+    Move(late, -60, -20)
+    assert(late:GetNumPoints() == 1 and late:GetPoint(1) == "TOPRIGHT" and not options.windowPositions.LatePanel)
+end
+print = originalPrint
+assert(#messages == 2 and messages[2]:find("LatePanel", 1, true))
+messages = {}
+print = function(message) messages[#messages + 1] = message end
+addon.WindowMover.Report()
+print = originalPrint
+local status = table.concat(messages, "\n")
+assert(status:find("Ctrl-drag enabled", 1, true) and status:find("ContainerFrame1 · Ctrl title grip shown", 1, true))
+local grip = Move(bag, -20, -30, false)
+combat = true
+Fire("PLAYER_REGEN_DISABLED")
+assert(not TitleGrip(bag) and not grip.scripts.OnUpdate)
+addon.WindowMover.SetEnabled(false)
+Flush()
+assert(bag:GetPoint(1) == "TOPLEFT", "Reset must not move a protected frame during combat")
+combat = false
+Fire("PLAYER_REGEN_ENABLED")
+assert(bag:GetPoint(1) == "TOPRIGHT" and combined:GetPoint(1) == "TOPRIGHT" and map:GetPoint(1) == "TOPRIGHT")
+
+addon.WindowMover.SetEnabled(true)
+Flush()
+assert(bag:GetPoint(1) == "TOPLEFT", "Re-enabling uses the saved placement")
+addon.WindowMover.ResetPositions()
+Flush()
+assert(next(options.windowPositions) == nil and bag:GetPoint(1) == "TOPRIGHT")
+Move(bag, -100, -50)
+Control(false)
+AssertIdle()
+assert(bag:GetPoint(1) == "TOPLEFT")
+local fresh, character = {}, {movableWindows = true, windowPositions = options.windowPositions, windowMoveLocked = true}
+assert(loadfile("WindowMover.lua"))("QuestLoom", fresh)
+local reopened = Make("ContainerFrame1", .4)
+reopened.GetBagID = bag.GetBagID
+reopened.bagID = 0
+fresh.WindowMover.Init(character)
+event = frames[#frames]
+Flush()
+Pos(reopened, character.windowPositions["bag:0"].x, character.windowPositions["bag:0"].y)
+assert(character.windowMoveLocked == nil and character.movableWindows)
+AssertIdle()
+Control(true)
+assert(TitleGrip(reopened), "Ctrl-drag and placement survive reload without a permanent grip")
+Control(false)
+AssertIdle()
+print("Verified Ctrl-only movement without idle controls, saved bag and popup positions, fallback anchors, map modes and combat reset")

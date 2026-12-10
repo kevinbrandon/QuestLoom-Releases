@@ -52,7 +52,12 @@ C_Timer = {NewTicker = function(_, callback)
     return {Cancel = function() tick = nil end}
 end}
 local store = {}
-F.Init(store, here, point, refresh)
+local selected, result
+local observer = {
+    selected = function(from, to) selected = {from, to} end,
+    finished = function(arrived) result = arrived end,
+}
+F.Init(store, here, point, refresh, observer)
 F.RefreshMaps({[1421] = true})
 local initial = F.Snapshot()
 F.RefreshMaps({[1421] = true})
@@ -75,13 +80,17 @@ assert(not snap.edges[101][102].measured and not snap.edges[102] and not snap.ed
 assert(snap.edges[101][105].signature == "101,102,105" and snap.edges[101][105].seconds > snap.edges[101][102].seconds)
 F.OnEvent("TAXIMAP_CLOSED")
 hooks.TakeTaxiNode(2)
+assert(selected[1] == 101 and selected[2] == 102 and result == nil)
 flying, now = true, 101
 assert(tick)()
-flying, now, player = false, 163, point(1421, .5, .2)
+flying, now, player = false, 163, nil
 assert(tick)()
-assert(not tick)
+assert(tick and result == nil, "Don't accept or discard a landing until the map position settles")
+now, player = 165, point(1421, .5, .2)
+tick()
+assert(not tick and result == true)
 assert(store.edges[101][102].seconds == 62 and store.edges[101][102].measured)
-F.Init(store, here, point, refresh)
+F.Init(store, here, point, refresh, observer)
 assert(F.Snapshot().nodes[101].known and F.Snapshot().edges[101][102].seconds == 62)
 player = point(1421, .1, .2)
 F.OnEvent("TAXIMAP_OPENED")
@@ -89,9 +98,20 @@ hooks.TakeTaxiNode(2)
 now, flying = 200, true
 F.Tick()
 hooks.TaxiRequestEarlyLanding()
+assert(result == false and not tick, "An early landing request cancels the selected itinerary")
 now, flying = 225, false
 F.Tick()
 assert(store.edges[101][102].seconds == 62, "Early landing must not overwrite a full flight time")
+result = nil
+hooks.TakeTaxiNode(5)
+now, flying = 226, true
+F.Tick()
+now, flying, player = 291, false, point(1421, .5, .2)
+F.Tick()
+assert(tick and result == nil)
+now = 296
+F.Tick()
+assert(selected[2] == 105 and result == false and not tick, "Ending at an intermediate node does not confirm arrival")
 -- The native hop-slot API works even if the client omits route artwork coordinates.
 TaxiGetNodeSlot = function(slot, hop, source) assert(slot == 5 and hop == 1 and not source) return 2 end
 TaxiGetDestX, TaxiGetDestY = nil, nil

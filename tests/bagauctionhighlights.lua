@@ -1,0 +1,230 @@
+local addon, timers, callbacks, subscriptions = {}, {}, {}, {}
+local events, combat, reads = nil, false, 0
+local requests, priceReads = {}, {}
+
+function InCombatLockdown() return combat end
+function CreateFrame(kind)
+    assert(kind == "Frame" and not events)
+    events = { registered = {}, scripts = {} }
+    function events:RegisterEvent(event) self.registered[event] = true end
+    function events:SetScript(event, callback) self.scripts[event] = callback end
+    return events
+end
+C_Timer = { After = function(delay, callback) assert(delay == 0); timers[#timers + 1] = callback end }
+_G.EventRegistry = { RegisterCallback = function(_, name, callback, owner)
+    assert(not callbacks[name] and owner == events)
+    callbacks[name] = function(container) callback(owner, container) end
+end }
+local function Fire(event, ...)
+    assert(events.registered[event], "Missing event " .. event)
+    events.scripts.OnEvent(events, event, ...)
+end
+local function Flush()
+    local run = timers
+    timers = {}
+    for _, callback in ipairs(run) do callback() end
+    assert(#timers == 0, "Refresh must not continuously schedule itself")
+end
+
+local vendor = { [101] = 5527, [102] = 100, [103] = 100, [104] = 0, [105] = 100, [107] = 25 }
+local bag = {}
+local function Put(bagID, slotID, id, count, bound, suffix)
+    bag[bagID] = bag[bagID] or {}
+    bag[bagID][slotID] = { itemID = id, stackCount = count, isBound = bound or false,
+        hyperlink = "item:" .. id .. (suffix and ":" .. suffix or "") }
+end
+C_Container = { GetContainerItemInfo = function(bagID, slotID)
+    reads = reads + 1
+    assert(bagID >= 0 and bagID <= 5 and slotID > 0, "Never read bank or keyring items")
+    return bag[bagID] and bag[bagID][slotID]
+end }
+C_Item = {
+    GetItemInfo = function(id)
+        if vendor[id] ~= nil then return "Item", nil, 1, 1, 1, nil, nil, 20, "", 134400, vendor[id] end
+    end,
+    RequestLoadItemDataByID = function(id) requests[id] = (requests[id] or 0) + 1 end,
+}
+Enum = { BagIndex = { ReagentBag = 5 } }
+
+local prices = { [101] = { 500, 3529, 7824, 49 }, [102] = { 500, 75, 100, 1 },
+    [103] = { 500, 60, 80, 2 }, [104] = { 500, 10, 20, 2 }, [106] = { 500, 5, 10, 2 },
+    [107] = { 500, 1, 2, 1 }, ["101:11"] = { 500, 2400, 5000, 1 },
+    ["101:12"] = { 500, 0, 0, 1 }, ["107:12"] = { 500, 30, 50, 2 } }
+local provider = {
+    PlayerHouse = function() return "Horde" end,
+    LastPrice = function(_, key, house)
+        assert(house == "Horde", "Use the same auction house as the AH tooltip")
+        priceReads[key] = (priceReads[key] or 0) + 1
+        return prices[key]
+    end,
+    SuffixKey = function(_, link) return link:match("^item:(%d+:%d+)$") end,
+    Listen = function(self, name, callback)
+        assert(not subscriptions[name], "Do not repeat AuctionDB subscriptions")
+        subscriptions[name] = function(...) callback(self, ...) end
+    end,
+}
+
+local function Button(container, bagID, slotID)
+    local button = { icon = {}, visible = true, bagID = bagID, slotID = slotID, textures = {} }
+    function button:IsVisible() return container.visible and self.visible end
+    function button:GetBagID() return self.bagID end
+    function button:GetID() return self.slotID end
+    function button.CreateTexture(owner, _, layer)
+        assert(layer == "OVERLAY")
+        local texture = { visible = true }
+        owner.textures[#owner.textures + 1] = texture
+        function texture.SetPoint(_, _, relative) assert(relative == button.icon) end
+        function texture:SetTexture(path) self.path = path end
+        function texture:SetSize(w, h) self.size = { w, h } end
+        function texture:SetBlendMode(mode) self.blend = mode end
+        function texture:SetVertexColor(...) self.color = { ... } end
+        function texture:SetAlpha(value) self.alpha = value end
+        function texture:Show() self.visible = true end
+        function texture:Hide() self.visible = false end
+        function texture.CreateAnimationGroup(region)
+            assert(not region.group)
+            local group = { animations = {}, plays = 0, texture = region }
+            region.group = group
+            function group:SetLooping(loop) self.loop = loop end
+            function group.CreateAnimation(parent, kind)
+                local animation = { kind = kind }
+                parent.animations[#parent.animations + 1] = animation
+                for _, method in ipairs({ "SetOrder", "SetFromAlpha", "SetToAlpha", "SetDuration", "SetSmoothing",
+                    "SetStartDelay", "SetEndDelay", "SetOffset" }) do
+                    animation[method] = function(self, ...) self[method .. "Value"] = { ... } end
+                end
+                return animation
+            end
+            function group:GetParent() return self.texture end
+            function group:Play() self.playing = true; self.plays = self.plays + 1 end
+            function group:Stop() self.playing = false end
+            return group
+        end
+        return texture
+    end
+    return button
+end
+
+local function Container(visible, ...)
+    local container = { visible = visible, items = {} }
+    for i, address in ipairs({ ... }) do container.items[i] = Button(container, unpack(address)) end
+    function container:IsVisible() return self.visible end
+    function container:EnumerateValidItems() return ipairs(self.items) end
+    return container
+end
+
+local combined = Container(false, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {0, 5}, {0, 6}, {0, 7},
+    {0, 8}, {0, 9}, {0, 10}, {0, 11}, {0, 12}, {0, 13}, {5, 1})
+local separate = Container(false, {0, 1}, {0, 2})
+local bank = Container(true, { -1, 1 }, { 7, 1 })
+local containers = { combined, separate, bank }
+function _G.ContainerFrameUtil_EnumerateContainerFrames() return ipairs(containers) end
+
+Put(0, 1, 101, 20)              -- Median wins even though the minimum loses.
+Put(0, 2, 102, 1)               -- A tie is not a win.
+Put(0, 3, 103, 2)               -- The vendor pays more.
+Put(0, 4, 104, 2)               -- Known zero vendor price.
+Put(0, 5, 101, 1, true)         -- Soulbound item with a strong market price.
+Put(0, 6, 105, 1)               -- No auction data.
+Put(0, 7, 106, 2)               -- Missing vendor price, will load later.
+Put(0, 8, 106, 1)
+Put(0, 9, 101, 1, false, 11)    -- Exact suffix value loses against vendor.
+Put(0, 10, 101, 1, false, 12)   -- Bid-only for this suffix doesn't use the base median.
+Put(0, 11, 101, 1, false, 13)   -- Unseen suffix uses the base median.
+Put(0, 12, 107, 1, false, 12)   -- Exact suffix wins despite low base median.
+Put(5, 1, 101, 4)               -- Includes the reagent bag, but not the bank.
+
+local function Lit(button)
+    if not button.textures[1] then return false end
+    local lit = button.textures[1].visible
+    for _, texture in ipairs(button.textures) do
+        assert(texture.visible == lit and texture.group.playing == lit)
+    end
+    return lit
+end
+local function ExpectLit(container, ...)
+    local expected = {}
+    for _, index in ipairs({ ... }) do expected[index] = true end
+    for i, button in ipairs(container.items) do assert(Lit(button) == (expected[i] or false), "Slot " .. i) end
+end
+
+assert(loadfile("BagAuctionHighlights.lua"))("QuestLoom", addon)
+local highlights, saved = addon.BagAuctionHighlights, {}
+highlights.Init(saved)
+assert(not events and #timers == 0 and reads == 0, "Inactive without AuctionDB")
+_G.AuctionDB = provider
+highlights.ProviderLoaded()
+Flush()
+assert(reads == 0 and not events.scripts.OnUpdate, "Closed player bags need no slot reads or per-frame polling")
+
+combined.visible = true
+callbacks["ContainerFrame.OpenBag"](combined)
+Fire("BAG_UPDATE_DELAYED")
+assert(#timers == 1, "Open and item update should share one deferred scan")
+Flush()
+ExpectLit(combined, 1, 4, 11, 12, 14)
+assert(priceReads[101] == 1 and requests[106] == 1 and next(requests) == 106)
+local border = combined.items[1].textures
+assert(#border == 4 and border[1].blend == "ADD" and border[1].group.loop == "BOUNCE")
+assert(border[1].path:find("ActionButton-Border", 1, true) and border[1].color[2] > border[1].color[3])
+for i = 2, 4 do
+    assert(border[i].path:find("star4", 1, true) and border[i].group.loop == "REPEAT")
+    assert(border[i].group.animations[3].kind == "Translation")
+end
+Fire("ITEM_DATA_LOAD_RESULT", 999, true)
+assert(#timers == 0)
+Fire("BAG_UPDATE_DELAYED")
+Flush()
+assert(requests[106] == 1 and border[1].group.plays == 1, "Do not request or restart unchanged slots")
+vendor[106] = 8
+Fire("ITEM_DATA_LOAD_RESULT", 106, true)
+Flush()
+ExpectLit(combined, 1, 4, 7, 8, 11, 12, 14)
+
+-- Scans and suffix updates can flip matches without touching the bags.
+prices["101:13"] = { 501, 150, 250, 1 }
+subscriptions.SCAN_LINKS()
+Flush()
+ExpectLit(combined, 1, 4, 7, 8, 12, 14)
+bag[0][1] = nil
+Fire("BAG_UPDATE_DELAYED")
+Flush()
+ExpectLit(combined, 4, 7, 8, 12, 14)
+Put(0, 2, 101, 1)
+-- A pooled combined-bag button can be assigned to a different slot.
+combined.items[1].slotID, combined.items[2].slotID = 2, 1
+Fire("BAG_UPDATE_DELAYED")
+Flush()
+ExpectLit(combined, 1, 4, 7, 8, 12, 14)
+assert(#combined.items[1].textures == 4 and border[1].group.plays == 2)
+
+combined.visible, separate.visible = false, true
+callbacks["ContainerFrame.CloseBag"](combined)
+callbacks["ContainerFrame.OpenBag"](separate)
+Fire("USE_COMBINED_BAGS_CHANGED")
+Flush()
+ExpectLit(combined)
+ExpectLit(separate, 2)
+combat = true
+Fire("PLAYER_REGEN_DISABLED")
+Flush()
+ExpectLit(separate)
+combat = false
+Fire("PLAYER_REGEN_ENABLED")
+Flush()
+ExpectLit(separate, 2)
+
+highlights.SetEnabled(false)
+assert(saved.bagAuctionHighlights == false)
+ExpectLit(separate)
+subscriptions.SCAN_DATA()
+Fire("BAG_UPDATE_DELAYED")
+assert(#timers == 0)
+highlights.SetEnabled(true)
+Flush()
+ExpectLit(separate, 2)
+separate.visible = false
+callbacks["ContainerFrame.CloseBag"](separate)
+Flush()
+ExpectLit(separate)
+print("Verified per-item auction highlights, suffix and vendor fallbacks, pooled bag slots and animation lifetime")

@@ -1,0 +1,170 @@
+local addon, now, widgets = {}, 0, {}
+GetTimePreciseSec = function() return now end
+collectgarbage = function(mode)
+    assert(mode == "count")
+    return 100 + now
+end
+local widget = {}
+function widget:SetScript(name, fn) self.scripts[name] = fn end
+function widget:SetText(text) self.text = text end
+function widget:SetTexture(texture) self.texture = texture end
+function widget:SetFormattedText(fmt, ...) self:SetText(fmt:format(...)) end
+function widget:SetWidth(width) self.width = width end
+function widget:SetHeight(height) self.height = height end
+function widget:SetSize(width, height) self:SetWidth(width) self:SetHeight(height) end
+function widget:GetWidth() return rawget(self, "width") or 200 end
+function widget:GetHeight() return rawget(self, "height") or 200 end
+function widget:SetPoint(...) self.point = {...} end
+function widget:SetEnabled(value) self.enabled = value end
+function widget:SetChecked(value) self.checked = value end
+function widget:SetScrollChild(child) self.child = child end
+function widget:SetShown(shown)
+    if self.visible == not not shown then return end
+    self.visible = not not shown
+    local event = self.scripts[self.visible and "OnShow" or "OnHide"]
+    if event then event(self) end
+end
+function widget:Show() self:SetShown(true) end
+function widget:Hide() self:SetShown(false) end
+function widget:IsShown() return self.visible end
+function widget.GetCenter() return 100, 100 end
+function widget.GetEffectiveScale() return 2 end
+function widget.IsOwned() return false end
+function widget:Click() assert(self.enabled ~= false) self.scripts.OnClick(self) end
+local function Noop() end
+function CreateFrame(kind, name, parent, template)
+    local result = setmetatable({ kind = kind, name = name, parent = parent, visible = true, scripts = {} }, {
+        __index = function(_, key) return widget[key] or Noop end,
+    })
+    if template == "UICheckButtonTemplate" then result.Text = CreateFrame("FontString", nil, result) end
+    widgets[#widgets + 1] = result
+    return result
+end
+function widget:CreateTexture() return CreateFrame("Texture", nil, self) end
+function widget:CreateFontString() return CreateFrame("FontString", nil, self) end
+function widget:CreateLine() return CreateFrame("Line", nil, self) end
+UIParent, Minimap, GameTooltip = CreateFrame("Frame"), CreateFrame("Frame"), CreateFrame("Frame")
+GetCursorPosition = function() return 200, 400 end
+local canvas, registered
+Settings = {
+    RegisterCanvasLayoutCategory = function(panel, name)
+        assert(name == "QuestLoom Config" and panel.name == name)
+        canvas = panel
+        panel:Hide()
+        return { GetID = function() return 320 end }
+    end,
+    RegisterAddOnCategory = function(category) registered = category:GetID() end,
+    OpenToCategory = function(id) assert(id == registered) canvas:Show() end,
+}
+assert(loadfile("Profiler.lua"))("QuestLoom", addon)
+assert(loadfile("ProfilerDashboard.lua"))("QuestLoom", addon)
+assert(loadfile("SettingsPanel.lua"))("QuestLoom", addon)
+local saved = {}
+local nesting, insideClick, editor, editorBuilds
+MenuUtil = { CreateContextMenu = function(owner, build)
+    assert(owner and canvas:IsShown())
+    local menu = {
+        CreateRadio = function(_, label, check, action)
+            assert(label == "All" and check())
+            nesting = true
+            action()
+        end,
+    }
+    build(owner, menu)
+end }
+addon.SettingsPanel.Init(saved, function(root)
+    local minimap = root:CreateButton("Minimap")
+    minimap:CreateCheckbox("Flight masters", function() return saved.flight end, function() saved.flight = not saved.flight end)
+    minimap:CreateCheckbox("Show launcher", function() return saved.showMinimapButton ~= false end,
+        function() saved.showMinimapButton = saved.showMinimapButton == false end)
+    root:CreateButton("Tracker"):CreateButton("Range"):CreateRadio("All", function() return true end,
+        function() insideClick = true end)
+    root:CreateButton("Tools"):CreateButton("Appearance", Noop)
+    root:CreatePanel("Editor", function(parent)
+        editorBuilds = (editorBuilds or 0) + 1
+        editor = CreateFrame("Frame", nil, parent)
+        editor:SetHeight(451)
+        return editor
+    end)
+end)
+local function Find(kind, text, named)
+    for _, frame in ipairs(widgets) do
+        local label = frame.Text and type(frame.Text) == "table" and frame.Text.text or frame.text
+        if frame.kind == kind and (not text or label == text) and (not named or frame.name == named) then return frame end
+    end
+    error("Missing control " .. tostring(text or named))
+end
+local launcher = Find("Button", nil, "QuestLoomMinimapButton")
+assert(launcher.parent == Minimap and registered == 320 and not canvas:IsShown())
+local enableMoverCalls = 0
+addon.WindowMover = { Enable = function() enableMoverCalls = enableMoverCalls + 1 end }
+launcher.scripts.OnClick(launcher, "RightButton")
+assert(enableMoverCalls == 1 and not canvas:IsShown(), "Right-click is still a shortcut")
+local ctrlDown = true
+_G.IsControlKeyDown = function() return ctrlDown end
+launcher.scripts.OnClick(launcher, "LeftButton")
+assert(enableMoverCalls == 2 and not canvas:IsShown(), "Ctrl-click enables window moving without opening Config")
+ctrlDown = false
+launcher.scripts.OnClick(launcher, "LeftButton")
+assert(canvas:IsShown() and Find("FontString", "QuestLoom Config").parent == canvas)
+launcher.scripts.OnDragStart(launcher)
+launcher.scripts.OnUpdate(launcher)
+launcher.scripts.OnDragStop(launcher)
+assert(math.abs(saved.minimapButtonAngle - 90) < .001 and not launcher.scripts.OnUpdate)
+Find("CheckButton", "Flight masters"):Click()
+assert(saved.flight and Find("CheckButton", "Flight masters").checked)
+Find("CheckButton", "Show launcher"):Click()
+assert(not launcher:IsShown() and addon.SettingsPanel.Open())
+Find("Button", "Tracker"):Click()
+local range = Find("Button", "Range")
+assert(range.menuArrow:IsShown() and range.menuArrow.texture == "Interface\\ChatFrame\\UI-ChatIcon-ScrollDown-Up")
+range:Click()
+assert(nesting and insideClick)
+Find("Button", "Tools"):Click()
+assert(Find("Button", "Appearance") == range and not range.menuArrow:IsShown(), "A reused action loses the dropdown arrow")
+
+Find("Button", "Editor"):Click()
+assert(canvas:IsShown() and editor:IsShown() and editor.parent.parent.parent == canvas)
+assert(editor.parent.height == 451 and not range.parent:IsShown())
+Find("Button", "Profiler"):Click()
+assert(not editor:IsShown(), "Selecting the profiler hides the embedded editor")
+local start, stop = Find("Button", "Start capture"), Find("Button", "Stop")
+local dashboard = start.parent
+assert(not stop.enabled)
+start:Click()
+assert(addon.Profiler.Snapshot().running and dashboard.scripts.OnUpdate)
+local measured = addon.Profiler.Wrap("Redraw", function() now = now + .002 end)
+measured()
+now = 1
+measured()
+dashboard.scripts.OnUpdate(dashboard, .5)
+assert(Find("FontString", "Redraw"))
+assert(Find("FontString", "p100") and Find("FontString", "~p95"))
+assert(Find("Line"):IsShown())
+stop:Click()
+assert(not addon.Profiler.Snapshot().running and not dashboard.scripts.OnUpdate)
+Find("Button", "Copy report"):Click()
+assert(Find("EditBox").text:find("Redraw", 1, true))
+start:Click()
+canvas:Hide()
+assert(addon.Profiler.Snapshot().running and not dashboard.scripts.OnUpdate)
+assert(addon.SettingsPanel.Open() and dashboard.scripts.OnUpdate)
+Find("Button", "Reset"):Click()
+assert(addon.Profiler.Snapshot().running and #addon.Profiler.Snapshot().rows == 0)
+stop:Click()
+Find("Button", "Memory view"):Click()
+assert(Find("FontString", "Growth") and Find("FontString", "Drop calls"))
+start:Click()
+measured()
+now = now + 1
+measured()
+dashboard.scripts.OnUpdate(dashboard, .5)
+assert(addon.Profiler.Snapshot().memory and Find("FontString", "1 KiB"))
+Find("Button", "Timing view"):Click()
+assert(Find("FontString", "p100") and addon.Profiler.Snapshot().memory)
+Find("Button", "Editor"):Click()
+assert(editor:IsShown() and editorBuilds == 1 and not dashboard.scripts.OnUpdate)
+canvas:Hide()
+assert(not editor:IsShown())
+assert(addon.SettingsPanel.Open() and editor:IsShown() and editorBuilds == 1)
+print("Verified native Settings, movable launcher, embedded panels, and live profiler dashboard")

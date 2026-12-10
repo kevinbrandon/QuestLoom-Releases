@@ -1,6 +1,11 @@
 -- Load the real addon in manifest order. The core route test substitutes a
 -- tracker adapter; tracker.lua exercises the actual UI callbacks separately.
 local QL, manifest = {}, {}
+local profilingClock = 0
+GetTimePreciseSec = function()
+    profilingClock = profilingClock + .001
+    return profilingClock
+end
 for row in io.lines("QuestLoom.toc") do
     local filename = row:match("^([%w_]+%.lua)$")
     if filename then manifest[#manifest+1] = filename end
@@ -9,6 +14,10 @@ assert(manifest[#manifest] == "QuestLoom.lua")
 for i=1,#manifest-1 do assert(loadfile(manifest[i]))("QuestLoom", QL) end
 assert(not rawget(_G, "QuestLoomRouter"), "the router must use the addon namespace, not _G")
 C_Map, C_QuestLog, C_Timer = {}, {}, {}
+local taxiHooks = {}
+_G.TakeTaxiNode = function() error("The addon must never board a taxi") end
+_G.TaxiRequestEarlyLanding = function() error("The addon must never end a taxi trip") end
+hooksecurefunc = function(name, fn) taxiHooks[name] = fn end
 local function flush(timers)
     local i = 1
     while timers[i] do
@@ -141,6 +150,40 @@ TerrainFrames[1]:OnUpdate(.2)
 bridgeDot, miniBridgeDot, miniPins, worldPins=TrailStats()
 assert(not bridgeDot and not miniBridgeDot and miniPins==1 and worldPins==1)
 print("Verified installed-style route tick records ground, bridge bends appear on both maps without extra pins, and toggle restores direct ETA and trail")
+
+do
+    assert(profilingClock == 0, "Addon startup and redraws do not sample the disabled profiler")
+    local chat, originalPrint = {}, print
+    print = function(message) chat[#chat + 1] = message end
+    SlashCmdList.QUESTLOOM("profile")
+    SlashCmdList.QUESTLOOM("profile  start")
+    SlashCmdList.QUESTLOOM("rebuild")
+    flush(Timers)
+    TerrainFrames[1]:OnUpdate(.2)
+    TerrainTick()
+    SlashCmdList.QUESTLOOM("profile stop")
+    print = originalPrint
+    assert(chat[1]:find("profiler off", 1, true) and chat[2]:find("profiler recording", 1, true))
+    local report = QL.Profiler.Report()
+    for _, label in ipairs({"Rebuild route", "Collect accepted quest stops", "Rank route stops",
+        "Read quest pins from game", "Scan accepted quest log", "Read native quest waypoint",
+        "XP route ordering", "Route update tick", "Minimap redraw", "World map redraw"}) do
+        assert(report:find(label, 1, true), label .. " missing from the live callback capture")
+    end
+    assert(report:find("stopped", 1, true))
+    assert(not QuestLoomDB.profiler and not QuestLoomDB.options.profiler)
+end
+
+do
+    local opened, openConfig = nil, QL.SettingsPanel.Open
+    QL.Tracker.OpenOptions = function() opened = "quick options" end
+    QL.SettingsPanel.Open = function() opened = "config" return true end
+    SlashCmdList.QUESTLOOM("options")
+    assert(opened == "quick options")
+    SlashCmdList.QUESTLOOM("config")
+    assert(opened == "config")
+    QL.SettingsPanel.Open, QL.Tracker.OpenOptions = openConfig, nil
+end
 
 local O=QL.MinimapOverlay
 local player={mapID=1420,elevationMap=0,elevation=100,worldX=190,worldY=196,continentID=0}
@@ -331,12 +374,21 @@ for _, sort in ipairs({ "xp", "route" }) do
 end
 C_QuestLog.GetInfo = function() return { questID = 99156, title = "Rear Guard Patrol", suggestedGroup = 2 } end
 LibQuestieDB.Npc.rank = function() return 0 end
+local spawnReads = 0
+local originalSpawns = LibQuestieDB.Npc.spawns
+LibQuestieDB.Npc.spawns = function(...)
+    spawnReads = spawnReads + 1
+    return originalSpawns(...)
+end
 rebuild()
-assert(TerrainRoute[1].x == gameX and not TerrainRoute[1].spawnPlan, "Group quests also keep a valid game waypoint")
+assert(TerrainRoute[1].x == gameX and not TerrainRoute[1].spawnPlan and spawnReads == 0,
+    "A valid group waypoint needs no database spawn scan")
 LibQuestieDB.Npc.rank = function() return 1 end
 C_QuestLog.GetQuestsOnMap = function() return {} end
 rebuild()
-assert(math.abs(TerrainRoute[1].x - oldX) < 1e-6 and TerrainRoute[1].targetLabel:find("Riptear"))
+assert(math.abs(TerrainRoute[1].x - oldX) < 1e-6 and TerrainRoute[1].targetLabel:find("Riptear") and spawnReads == 0,
+    "When the native pin disappears, a local fallback should reuse the recorded location")
+LibQuestieDB.Npc.spawns = originalSpawns
 print("Verified Rear Guard Patrol follows the native elite objective on both maps, with a DB fallback for missing pins")
 
 C_QuestLog.GetInfo = function(index)
@@ -582,9 +634,9 @@ do
     QL.QuestieLocations.FindTurnIn = function() return {mapID=1420, x=.44, y=.5} end
     QuestLoomDB.options.partyQuestSort = "xp"
     rebuild()
-    assert(#TerrainRoute == 5 and TerrainRoute[1].questID == 92005 and TerrainRoute[1].onWaySaving > 5)
-    assert(TerrainRoute[1].estimate.rate < TerrainRoute[2].estimate.rate and TerrainRoute[2].questID == 92001)
-    assert(TerrainActions.inspectQuest(92005).reason == "Nearby objective · avoids backtracking")
+    assert(#TerrainRoute == 5 and TerrainRoute[1].questID == 92001
+        and TerrainRoute[1].estimate.rate > 320 * 60 / 180,
+        "A small detour saving doesn't justify delaying XP for a slow nearby objective")
     TerrainActions.makeNext(92001, true)
     assert(TerrainRoute[1].questID == 92001 and TerrainRoute[1].manualNext)
     TerrainActions.makeNext(92001, false)
@@ -859,11 +911,11 @@ do
     events:OnEvent("PLAYER_LEVEL_UP", level)
     flush(Timers)
     for _, entry in ipairs(TerrainRoute) do
-        if entry.questID == 92104 then
-            assert(entry.difficulty == "grey" and not QL.Router.UrgentTurnIn(entry))
-        end
+        assert(entry.questID ~= 92104, "A ready turn-in without an exception drops out after it goes grey")
         if entry.questID == 92101 then assert(entry.difficulty == "orange") end
     end
+    local grey = TerrainActions.inspectQuest(92104)
+    assert(grey.reason == "Grey quest left off the route" and not grey.canMakeNext)
     C_QuestLog.GetInfo, UnitLevel, C_QuestLog.GetTrivialRange = logInfo, oldLevel, oldRange
     C_QuestLog.GetMaxNumQuestsCanAccept, C_QuestLog.GetQuestLogRewardXP = oldCapacity, oldReward
     IsInGroup = oldGroup
@@ -896,7 +948,12 @@ assert(TerrainRoute[1].questID == 92104)
 for _, sort in ipairs({ "xp", "route" }) do
     QuestLoomDB.options.partyQuestSort = sort
     TerrainActions.sortChanged()
-    assert(#TerrainRoute == 4 and TerrainRoute[1].questID == 92104 and TerrainRoute[4].questID == 92101)
+    assert(#TerrainRoute == 4 and TerrainRoute[1].questID == 92104)
+    if sort == "route" then
+        assert(TerrainRoute[4].questID == 92101)
+    else
+        assert(TerrainRoute[2].questID == 92101, "For unknown rates, use travel from the prior stop")
+    end
     assert(not TerrainRoute[1].xpQuick and not TerrainRoute[1].xpBatch and detourCalls == 1,
         "Completionist keeps XP batches and gathering from displacing accepted work")
 end
@@ -1181,8 +1238,8 @@ assert(#TerrainRoute == 2 and TerrainRoute[1].questID == 92501 and TerrainRoute[
 assert(TerrainActions.inspectQuest(92501).source == "Game map · quest start")
 print("Verified opportunistic pickups as numbered stops, all Completionist sorts, movement refresh, capacity and native precedence")
 
--- A character with one delivery approaches a discoverable station, unlocks
--- it in the taxi UI, and can then board an affordable flight to the delivery.
+-- An undiscovered station is never a travel instruction. After unlocking it,
+-- the character can use a ticket that the taxi UI actually offers.
 do
     assert(events.registered.TAXIMAP_OPENED and events.registered.TAXIMAP_CLOSED
         and events.registered.TAXI_NODE_STATUS_CHANGED and events.registered.PLAYER_MONEY)
@@ -1257,13 +1314,16 @@ do
         if title then assert(mini and board and land == landing, "Station guidance on both maps") end
         if landing then assert(not overflight, "The flight must not be drawn as a walk between the two masters") end
     end
+    events:OnEvent("QUEST_LOG_UPDATE")
     events:OnEvent("TAXI_NODE_STATUS_CHANGED")
     flush(Timers)
-    assert(hearthHint and hearthHint.kind == "discover" and hearthHint.station.id == 141)
-    checkMarkers("Learn flight path · West Post, Silverpine Forest", false)
+    assert(not hearthHint, "An undiscovered station must not become a planned stop")
+    checkMarkers(nil, false)
     unlockedStation = true
     position.x = .15
     events:OnEvent("TAXI_NODE_STATUS_CHANGED")
+    flush(Timers)
+    assert(not hearthHint, "Two learned stations do not establish an offered ticket")
     events:OnEvent("TAXIMAP_OPENED", 1)
     flush(Timers)
     assert(hearthHint and hearthHint.kind == "flight" and hearthHint.from.id == 141
@@ -1307,15 +1367,21 @@ do
     viewedMap = 1421
     rebuild()
     events:OnEvent("TAXIMAP_CLOSED")
+    local reads, originalLogCount = 0, C_QuestLog.GetNumQuestLogEntries
+    C_QuestLog.GetNumQuestLogEntries = function() reads = reads + 1 return originalLogCount() end
     wallet = 50
     events:OnEvent("PLAYER_MONEY")
     flush(Timers)
-    assert(not hearthHint, "A fare over the player's remaining copper must clear the prior flight")
+    assert(not hearthHint and reads == 0, "Requote fares without scanning accepted quests")
     checkMarkers(nil, false)
     wallet = 200
     events:OnEvent("PLAYER_MONEY")
+    events:OnEvent("QUEST_LOG_UPDATE")
+    local beforeFlush = reads
     flush(Timers)
-    assert(hearthHint and hearthHint.kind == "flight")
+    assert(hearthHint and hearthHint.kind == "flight" and reads == beforeFlush + 2,
+        "Quest changes take precedence over a queued rerank")
+    C_QuestLog.GetNumQuestLogEntries = originalLogCount
     opt.flightRouting = false
     TerrainActions.flightsChanged()
     flush(Timers)
@@ -1327,9 +1393,91 @@ do
     local output = table.concat(chat, " ")
     assert(output:find("West Post", 1, true) and output:find("East Post", 1, true))
     C_QuestLog.GetQuestsOnMap = function() return {} end
+
+    do
+        local delivery, localHandIn = 92104, 92105
+        local oldInfo, oldCount = C_QuestLog.GetInfo, C_QuestLog.GetNumQuestLogEntries
+        local oldWaypoint, oldComplete = C_QuestLog.GetNextWaypoint, C_QuestLog.IsComplete
+        local oldReward, oldOnQuest = C_QuestLog.GetQuestLogRewardXP, C_QuestLog.IsOnQuest
+        local mainTick, taxiTick, previousTicker = TerrainTick, nil, C_Timer.NewTicker
+        C_Timer.NewTicker = function(_, tick)
+            taxiTick = tick
+            return { Cancel = function() taxiTick = nil end }
+        end
+        local flying, dropDelivery = false, false
+        UnitOnTaxi = function() return flying end
+        opt.flightRouting, opt.partyQuestSort = true, "xp"
+        C_QuestLog.GetInfo = function(i)
+            local id = not dropDelivery and i == 1 and delivery or localHandIn
+            return { questID = id, title = id == delivery and "Distant delivery" or "Local hand-in" }
+        end
+        C_QuestLog.GetNumQuestLogEntries = function()
+            local count = dropDelivery and 1 or 2
+            return count, count
+        end
+        C_QuestLog.GetNextWaypoint = function(id) return 1421, id == delivery and .95 or .85, .5 end
+        C_QuestLog.GetQuestLogRewardXP = function(id) return id == delivery and 18000 or 100 end
+        C_QuestLog.IsComplete = function() return true end
+        C_QuestLog.IsOnQuest = function(id) return id == localHandIn or id == delivery and not dropDelivery end
+        local function board()
+            position.x, position.y = .15, .5
+            TerrainActions.sortChanged()
+            events:OnEvent("TAXIMAP_OPENED", 1)
+            flush(Timers)
+            assert(TerrainRoute[1].questID == delivery and hearthHint and hearthHint.index == 1
+                and hearthHint.to.id == 142, "XP mode must start with the farther delivery and a bookable flight")
+            events:OnEvent("TAXIMAP_CLOSED")
+            taxiHooks.TakeTaxiNode(2)
+            flying, time = true, time + 1
+            assert(taxiTick)()
+            mainTick()
+        end
+        local function land()
+            flying, position.x, time = false, .85, time + 80
+            mainTick()
+            flush(Timers)
+        end
+        board()
+        events:OnEvent("PLAYER_MONEY")
+        flush(Timers)
+        assert(TerrainRoute[1].questID == delivery, "A rebuild during flight must not retarget the journey")
+        land()
+        assert(TerrainRoute[1].questID == delivery, "The route ticker may detect landing before the taxi ticker")
+        assert(taxiTick)()
+        flush(Timers)
+        assert(TerrainRoute[1].questID == delivery and TerrainRoute[1].taxiContinuation and not hearthHint)
+        time = time + 4
+        mainTick()
+        flush(Timers)
+        assert(TerrainRoute[1].questID == delivery, "Normal movement reevaluation keeps the confirmed flight's quest")
+        assert(QL.Router.StopReason(TerrainRoute[1], "xp"):find("flew here", 1, true))
+        TerrainActions.rebuild()
+        flush(Timers)
+        assert(TerrainRoute[1].questID == localHandIn and not TerrainRoute[1].taxiContinuation,
+            "A fresh XP route ranks the now-adjacent hand-in first without flight intent")
+
+        board()
+        taxiHooks.TaxiRequestEarlyLanding()
+        land()
+        assert(not taxiTick and TerrainRoute[1].questID == localHandIn and not TerrainRoute[1].taxiContinuation)
+
+        board()
+        land()
+        assert(taxiTick)()
+        flush(Timers)
+        dropDelivery = true
+        events:OnEvent("QUEST_TURNED_IN", delivery)
+        flush(Timers)
+        assert(TerrainRoute[1].questID == localHandIn and not TerrainRoute[1].taxiContinuation)
+        C_QuestLog.GetInfo, C_QuestLog.GetNumQuestLogEntries = oldInfo, oldCount
+        C_QuestLog.GetNextWaypoint, C_QuestLog.IsComplete = oldWaypoint, oldComplete
+        C_QuestLog.GetQuestLogRewardXP, C_QuestLog.IsOnQuest = oldReward, oldOnQuest
+        C_Timer.NewTicker, UnitOnTaxi = previousTicker, nil
+    end
     opt.routeTrailLegs = trailLegs
 end
 print("Verified bookable flight pin destinations, separate cross-zone walking guidance, fare changes, and /ql flights")
+print("Verified a followed XP flight preserves its quest at landing, while rebuilding, early landing and turn-in release it")
 
 do
     -- A ready reward and several DB-only starts in one hub. The game's quest
@@ -1382,8 +1530,8 @@ do
         "Completionist counts objective time before delaying the next XP payout")
     items = 1
     TerrainActions.sortChanged()
-    assert(TerrainRoute[1].questID == 92602 and TerrainRoute[1].completionTravel,
-        "Quick objectives can still go first when doing so avoids backtracking")
+    assert(TerrainRoute[1].questID == 92602 and TerrainRoute[1].estimate.rate > TerrainRoute[2].estimate.rate,
+        "Quick objectives can beat a ready delivery when they pay out faster")
 end
 print("Verified waypoint-based Nearest first, pickups after a hub hand-in, and work-aware Completionist ordering")
 
@@ -1521,3 +1669,68 @@ do
     end
 end
 print("Verified remote quest objectives and collapsed log entries extend the numbered trail in both route and distance order")
+
+do
+    LibQuestieDB = nil
+    assert(loadfile("QuestieLocations.lua"))("QuestLoom", QL)
+    local plain, readyGrey, class, gear, green, offer = 92901, 92902, 92903, 92904, 92905, 92906
+    local ids = {plain, readyGrey, class, gear, green}
+    UnitLevel = function() return 30 end
+    C_QuestLog.GetTrivialRange = function() return 6 end
+    C_QuestLog.GetNumQuestLogEntries = function() return #ids, #ids end
+    C_QuestLog.GetMaxNumQuestsCanAccept = function() return 40 end
+    C_QuestLog.GetInfo = function(index)
+        return { questID=ids[index], level=index < 5 and 12 or 26, title="Quest " .. index }
+    end
+    C_QuestLog.IsOnQuest = function(id) return id >= plain and id <= green end
+    C_QuestLog.IsComplete = function(id) return id == readyGrey end
+    C_QuestLog.GetQuestTagInfo = function(id) if id == class then return {tagID=21} end end
+    C_QuestLog.GetNextWaypoint = function(id) return 1421, .1 * (id - 92900), .5 end
+    C_QuestLog.GetQuestsOnMap = function()
+        return {{questID=offer, title="Old offer", x=.25, y=.5, isQuestStart=true, level=10}}
+    end
+    _G.GetNumQuestLogRewards = function(id) return id == gear and 1 or 0 end
+    _G.GetQuestLogRewardInfo = function(_, id)
+        assert(id == gear)
+        return "Armguards", nil, 1, nil, true, 91
+    end
+    local isUpgrade = true
+    QL.GearPlanner.RewardUpgradeCheck = function()
+        return function(id) if id == 91 and isUpgrade then return "Armguards" end end
+    end
+    local function Check(skippedGear)
+        local routed = {}
+        for _, entry in ipairs(TerrainRoute) do
+            for _, id in ipairs(entry.questIDs) do routed[id] = true end
+        end
+        assert(not routed[plain] and not routed[readyGrey] and not routed[offer])
+        assert(routed[class] and routed[green] and (not not routed[gear]) ~= skippedGear)
+    end
+    for _, sort in ipairs({"route", "xp", "distance", "log"}) do
+        QuestLoomDB.options.partyQuestSort = sort
+        rebuild()
+        Check(false)
+        assert(TerrainActions.inspectQuest(class).selection == "Kept on route · Class quest")
+        assert(TerrainActions.inspectQuest(gear).selection == "Kept on route · Gear upgrade · Armguards")
+    end
+    isUpgrade = false
+    events:OnEvent("PLAYER_EQUIPMENT_CHANGED")
+    flush(Timers)
+    Check(true)
+end
+print("Verified grey objectives, ready hand-ins and game offers are filtered while class quests and wearable rewards remain")
+
+
+do
+    local mover, actions = QL.WindowMover, {}
+    QL.WindowMover = {
+        Enable = function() actions[#actions + 1] = "on" end,
+        SetEnabled = function(value) assert(value == false) actions[#actions + 1] = "off" end,
+        Report = function() actions[#actions + 1] = "status" end,
+    }
+    for _, suffix in ipairs({ "", " on", " off", " status" }) do
+        SlashCmdList.QUESTLOOM("windows" .. suffix)
+    end
+    assert(table.concat(actions, ",") == "on,on,off,status")
+    QL.WindowMover = mover
+end

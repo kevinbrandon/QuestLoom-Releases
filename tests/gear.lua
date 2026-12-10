@@ -8,6 +8,7 @@ local records = {
     [10]={"Helm","HEAD",15,5}, [11]={"Boots","FEET",9,2}, [12]={"Staff","2HWEAPON",16,9},
     [13]={"Plain ring","FINGER",5,3}, [14]={"Unusable","CHEST",100,10}, [15]={"Future","LEGS",100,10,99},
     [16]={"Heavy band","FINGER",5,4}, [17]={"Bargain band","FINGER",5,3}, [18]={"Bound necklace","NECK",5,5},
+    [19]={"Equal-level helm","HEAD",5,8}, [20]={"Weaker shield","SHIELD",9,6},
 }
 GetInventoryItemID=function(_,slot) return ({[1]=1,[16]=3,[17]=2})[slot] end
 C_Item={
@@ -27,12 +28,13 @@ _G.GetQuestLogChoiceInfo=function(i) return "Choice",0,1,2,true,({10,11})[i] end
 C_QuestLog={}
 addon.QuestieLocations={VisitQuestGear=function(id,_,_,add)
     if id==20 then add(10,"possible"); add(11,"possible"); return end
-    for i=12,18 do add(i,"drop","River beast") end
+    for i=12,20 do add(i,"drop","River beast") end
 end}
-local quotes=0
+local quotes, quoted = 0, {}
 _G.AuctionDB={sv={}, PlayerHouse=function() return "Horde" end, LastPrice=function(_,id,house)
     assert(id~=18 and house=="Horde")
     quotes=quotes+1
+    quoted[id] = true
     if id==17 then return {999500,90,95,1} end
     if id==16 then return {999500,0,20,1} end
 end}
@@ -43,12 +45,16 @@ assert(plan.projected[16].id==12 and not plan.projected[17], "Two-hander replace
 assert(plan.projected[11].id==17 and plan.projected[12].id==13, "Affordable recent quote breaks ties; unique category respected")
 assert(plan.chosen[11].source.quest.id==21 and plan.chosen[11].source.mob=="River beast")
 assert(plan.projected[11].auction.cost==90 and quotes>0 and not plan.projected[2].auction)
+assert(#plan.bySlot[1] == 1 and not plan.bySlot[17] and not quoted[19] and not quoted[20],
+    "Ties and downgrades are not options or auction lookups")
 C_Item.GetItemCount=function(id) return id==16 and 1 or 0 end
 assert(gear.Build(log,"Item level").projected[11].owned, "Already owned upgrades come before a purchase")
 C_Item.GetItemCount=nil
 do
     gear.ApplyLoadout(plan, {}, false)
     assert(plan.projected[1].id==1 and not next(plan.chosen))
+    assert(gear.ApplyLoadout(plan, {[1]=19}, false)[1] and plan.projected[1].id == 1,
+        "A stale selection cannot apply a sidegrade")
     local before, complete=gear.LoadoutStats(plan.equipped)
     assert(complete and before.ITEM_MOD_STRENGTH_SHORT==11)
     gear.ApplyLoadout(plan, {[8]=11,[16]=12}, false)
@@ -68,8 +74,45 @@ do
 end
 local stat=gear.Build(log,"Strength")
 assert(stat.projected[16].id==3 and stat.projected[17].id==2, "A staff must beat the combined hand stats")
+assert(stat.projected[1].id == 19 and not stat.bySlot[16] and not stat.bySlot[17],
+    "An item can be an upgrade on one metric but not another")
 _G.AuctionDB=nil
 assert(gear.Build(log,"Item level").projected[11].id==13)
+do
+    local originalInfo, originalInventory = C_Item.GetItemInfo, GetInventoryItemID
+    local originalSources = addon.QuestieLocations.VisitQuestGear
+    local setByItem = {[1]=44, [2]=44, [30]=44}
+    records[30] = {"Set cap", "HEAD", 20, 6}
+    C_Item.GetItemSetInfo = function(id) if id == 44 then return "Sample Vestments" end end
+    C_Item.GetItemInfo = function(id)
+        local info = {originalInfo(id)}
+        info[16] = setByItem[id]
+        return unpack(info, 1, 16)
+    end
+    addon.QuestieLocations.VisitQuestGear = function(id, active, level, add)
+        originalSources(id, active, level, add)
+        if id == 21 then add(30, "drop", "Set keeper") end
+    end
+    local protected = gear.Build(log, "Item level")
+    assert(protected.sets[44] == 2 and gear.SetLabel(44) == "Sample Vestments")
+    assert(#protected.bySlot[1] == 1 and protected.projected[1].id == 30, "Same-set upgrades stay available")
+    assert(not protected.bySlot[16] and protected.projected[17].id == 2 and not next(protected.setLosses),
+        "A two-hander that would remove a set offhand is not an upgrade")
+    assert(gear.ApplyLoadout(protected, {[17]=-1}, true)[17] and protected.projected[17].id == 2,
+        "Manual empty slots also respect set protection")
+    local upgrade = gear.RewardUpgradeCheck(10, function() end)
+    assert(not upgrade(10) and not upgrade(12) and upgrade(30) == "Set cap",
+        "Do not route a grey quest just to break a set")
+    local swaps = gear.Build(log, "Item level", {}, {[1]=10}, true, true)
+    assert(swaps.previewSetSwaps and swaps.projected[1].id == 10 and swaps.projected[16].id == 12)
+    assert(swaps.setLosses[44] == 0, "Calculate the loss from the whole preview, including the offhand")
+    GetInventoryItemID = function(unit, slot) if slot ~= 17 then return originalInventory(unit, slot) end end
+    local lone = gear.Build(log, "Item level")
+    assert(not next(lone.sets) and #lone.bySlot[1] == 2, "One worn piece does not protect a set")
+    C_Item.GetItemInfo, C_Item.GetItemSetInfo, GetInventoryItemID = originalInfo, nil, originalInventory
+    addon.QuestieLocations.VisitQuestGear = originalSources
+    print("Verified worn-set protection, same-set gains, grey rewards, two-handed swaps and full preview losses")
+end
 C_Item.IsItemDataCachedByID=function() return false end
 local requested=0
 C_Item.RequestLoadItemDataByID=function() requested=requested+1 end

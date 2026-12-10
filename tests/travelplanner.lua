@@ -93,28 +93,18 @@ local sweep = point(200)
 sweep.spawnPlan = { exit = c }
 assert(not planner.Plan(sweep, {sweep, point(820)}, walking, home))
 
--- Discovery is priced as added effort. No database master can become a
--- usable flight without a directed, game-confirmed ticket and known endpoints.
+-- Undiscovered native markers and database-only markers cannot redirect
+-- ground advice, even with a stale cached ticket touching a locked station.
 local unknown = station(45, 6, false)
 local possible = station(75, 7, nil)
-local scouting = makePass({ [6] = unknown, [7] = possible, [3] = c },
-    { [6] = { [3] = ticket(7, 0, true) } }, 100)
-local scout = assert(planner.Plan(a, {point(120)}, scouting))
-assert(scout.kind == "discover" and scout.station == unknown and scout.detour == 4 and scout.savings == 0)
-assert(scouting:TravelSeconds(a, c) == 800)
-local detour = makePass({ [6] = station(-9, 6, false) }, {}, 100)
-assert(not planner.Plan(a, {point(120)}, detour))
-local reported = makePass({ [7] = possible }, {}, 100)
-assert(planner.Plan(a, {point(120)}, reported).possible)
--- The same journey is cheaper and faster by taxi, so a master beyond the
--- walking departure point must not replace the instantaneous advice.
-local withDiscovery = makePass({ a, b, c, d, [6] = unknown },
+local lockedOrigin = makePass({ [6] = unknown, [7] = possible, [3] = c },
+    { [6] = { [3] = ticket(7, 0, true) }, [7] = { [3] = ticket(7, 0, true) } }, 100)
+assert(not planner.Plan(a, {point(120)}, lockedOrigin) and lockedOrigin:TravelSeconds(a, c) == 800)
+local byTaxi = makePass({ a, b, c, d, [6] = unknown },
     { [1] = { [3] = ticket(50, 0, true) } }, 0)
-assert(planner.Plan(a, {c}, withDiscovery).kind == "flight")
-local onApproach = assert(planner.Plan(point(60), {c}, withDiscovery))
-assert(onApproach.kind == "discover" and onApproach.station == unknown and onApproach.detour == 4
-    and onApproach.from == a and onApproach.finalTo == c,
-    "An unknown master on the walk to the departure is useful before boarding")
+local onApproach = assert(planner.Plan(point(60), {c}, byTaxi))
+assert(onApproach.kind == "flight" and onApproach.from == a and onApproach.to == c,
+    "An undiscovered master on the way must not replace the actual departure")
 
 -- A recorded offer to a learned station in a neighboring zone can save
 -- time even when the closest taxi station to the quest is still locked.
@@ -126,9 +116,7 @@ local remotePass = makePass({ a, b, c, [8] = locked },
 local remote = assert(planner.Plan(a, {remoteQuest}, remotePass))
 assert(remote.to == c and remote.finalTo == c and remote.walkAfter == 260 and remote.via == 328)
 local noOffer = makePass({ a, b, c, [8] = locked }, { [1] = { [8] = ticket(30, 5, true) } }, 5)
-local unlock = assert(planner.Plan(a, {remoteQuest}, noOffer))
-assert(noOffer:TravelSeconds(a, remoteQuest) == 1060 and unlock.kind == "discover"
-    and unlock.station == locked and not unlock.from,
+assert(noOffer:TravelSeconds(a, remoteQuest) == 1060 and not planner.Plan(a, {remoteQuest}, noOffer),
     "Without a confirmed ticket between learned stations, use the ground trip")
 
-print("Verified directed flight quotes, endpoint cache reuse, itinerary fare allocation, one ready Hearthstone and on-route discovery")
+print("Verified directed flight quotes, endpoint cache reuse, itinerary fare allocation, one ready Hearthstone and rejection of locked stations")
