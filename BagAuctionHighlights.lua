@@ -10,7 +10,7 @@ local DEFAULT_LISTING_HOURS = 24
 
 local options, auction, events, queued, Queue
 local effects, active, waiting, requested = {}, {}, {}, {}
-local hookedBank, questBorders = nil, {}
+local questBorders = {}
 
 local function Readable(value)
     return not issecretvalue or not issecretvalue(value)
@@ -217,21 +217,7 @@ end
 local function CollectBank(seen, cache, house)
     local bank = _G.BankFrame and _G.BankFrame.BankPanel
     if not bank or (bank.IsForbidden and bank:IsForbidden())
-        or not (bank.EnumerateValidItems and bank.GetActiveBankType) then return end
-    if hookedBank ~= bank then
-        hookedBank = bank
-        -- Page changes recycle buttons without necessarily changing inventory.
-        if hooksecurefunc then
-            for _, method in ipairs({ "GenerateItemSlotsForSelectedTab", "RefreshAllItemsForSelectedTab" }) do
-                if bank[method] then hooksecurefunc(bank, method, Queue) end
-            end
-        end
-        if bank.HookScript then
-            bank:HookScript("OnShow", Queue)
-            bank:HookScript("OnHide", Queue)
-        end
-    end
-    if not bank:IsVisible() then return end
+        or not (bank.EnumerateValidItems and bank.GetActiveBankType) or not bank:IsVisible() then return end
     local personal = Enum and Enum.BankType and Enum.BankType.Character
     local bankType = bank:GetActiveBankType()
     if personal == nil or not Readable(bankType) or bankType ~= personal then return end
@@ -316,6 +302,9 @@ local function Listen()
     if registry and registry.RegisterCallback then
         registry:RegisterCallback("ContainerFrame.OpenBag", Queue, events)
         registry:RegisterCallback("ContainerFrame.CloseBag", Queue, events)
+        -- Defer until Blizzard has populated the recycled bank slots.
+        registry:RegisterCallback("BankPanelMixin.PageInfoChanged", Queue, events)
+        registry:RegisterCallback("BankPanelMixin.TriggerSetTabEffects", Queue, events)
     elseif hooksecurefunc and _G.UpdateContainerFrameAnchors then
         hooksecurefunc("UpdateContainerFrameAnchors", Queue)
     end

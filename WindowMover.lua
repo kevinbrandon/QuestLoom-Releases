@@ -152,7 +152,7 @@ local function PositionTitleGrip(state)
 end
 
 local function WatchLayout(state)
-    if not state.watchLayout and hooksecurefunc then
+    if not state.inventory and not state.watchLayout and hooksecurefunc then
         state.watchLayout = pcall(hooksecurefunc, state.frame, "SetPoint", function(frame)
             if not applying and options.movableWindows and frame:IsVisible()
                 and (state.placed or IsControlKeyDown()) then Queue() end
@@ -308,9 +308,14 @@ local function RegisterFrame(frame, name, isBag)
     if (type(frame) ~= "table" and type(frame) ~= "userdata") or windows[frame]
         or not frame.HookScript or not CanTouch(frame) or not frame.IsObjectType
         or not frame:IsObjectType("Frame") or frame:IsObjectType("GameTooltip") then return end
-    local state = { frame = frame, name = name, bag = (isBag or name:match("^ContainerFrame%d+$"))
-        and name ~= "ContainerFrameCombinedBags", popup = name:match("^StaticPopup%d+$") }
+    local bag = isBag or name:match("^ContainerFrame%d+$")
+    local state = { frame = frame, name = name, bag = bag and name ~= "ContainerFrameCombinedBags",
+        inventory = bag or name == "ContainerFrameCombinedBags" or name == "BankFrame",
+        popup = name:match("^StaticPopup%d+$") }
     windows[frame] = state
+    -- Stock inventory frames refresh from their own events. Don't attach
+    -- script or per-frame method hooks to their protected interaction path.
+    if state.inventory then return end
     local function Hook(script, callback)
         if not frame.HasScript or frame:HasScript(script) then pcall(frame.HookScript, frame, script, callback) end
     end
@@ -386,8 +391,17 @@ local function Listen()
             end
             Queue()
         end, events)
+        Refresh("Bag close callback", nativeEvents.RegisterCallback, nativeEvents, "ContainerFrame.CloseBag", function(_, frame)
+            local state = windows[frame]
+            if state then ShowTitleGrip(state, false) end
+            if options.movableWindows then Queue() end
+        end, events)
+        Refresh("Bank page callback", nativeEvents.RegisterCallback, nativeEvents, "BankPanelMixin.PageInfoChanged", function()
+            if options.movableWindows and not Locked() then Queue() end
+        end, events)
     end
     for _, event in ipairs({ "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "USE_COMBINED_BAGS_CHANGED",
+        "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "BANK_TABS_CHANGED",
         "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "DISPLAY_SIZE_CHANGED", "UI_SCALE_CHANGED", "MODIFIER_STATE_CHANGED" }) do
         pcall(events.RegisterEvent, events, event)
     end
@@ -407,7 +421,12 @@ local function Listen()
             for _, state in pairs(windows) do Refresh(state.name .. " title grip", RefreshTitleGrip, state, ctrl) end
         elseif options.movableWindows and not Locked() then
             if event == "ADDON_LOADED" or event == "PLAYER_ENTERING_WORLD" then Refresh("Window discovery", Discover)
-            elseif event == "USE_COMBINED_BAGS_CHANGED" then Refresh("Bag discovery", DiscoverBags) end
+            elseif event == "USE_COMBINED_BAGS_CHANGED" then Refresh("Bag discovery", DiscoverBags)
+            elseif event == "BANKFRAME_OPENED" then Register("BankFrame")
+            elseif event == "BANKFRAME_CLOSED" then
+                local state = windows[_G.BankFrame]
+                if state then ShowTitleGrip(state, false) end
+            end
             Queue()
         end
     end)

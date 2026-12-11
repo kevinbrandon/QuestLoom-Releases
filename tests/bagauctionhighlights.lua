@@ -289,7 +289,7 @@ ExpectLit(premiumBags, 1, 4, 5, 6, 7, 8)
 local panel = Container(false, {6, 1}, {7, 2}, {7, 3}, {6, 4})
 local slots = panel.items
 local activeSlots = { [slots[1]] = true, [slots[2]] = true, [slots[3]] = true, [slots[4]] = true }
-local bankReads, bankHooks, bankScripts = 0, {}, {}
+local bankReads = 0
 Enum.BankType = { Character = 0, Account = 1 }
 panel.bankType = Enum.BankType.Character
 function panel:GetActiveBankType() return self.bankType end
@@ -299,11 +299,8 @@ function panel.EnumerateValidItems()
 end
 function panel.GenerateItemSlotsForSelectedTab() end
 function panel.RefreshAllItemsForSelectedTab() end
-function panel.HookScript(_, name, hook) assert(not bankScripts[name]); bankScripts[name] = hook end
-_G.hooksecurefunc = function(frame, name, hook)
-    assert(frame == panel and not bankHooks[name])
-    bankHooks[name] = hook
-end
+function panel.HookScript() error("Auction highlights must not hook native bank scripts") end
+_G.hooksecurefunc = function() error("Auction highlights must not hook native bank methods") end
 _G.BankFrame = { BankPanel = panel }
 for _, button in ipairs(slots) do
     button.GetBankTabID, button.GetContainerSlotID = button.GetBagID, button.GetID
@@ -319,8 +316,8 @@ Flush()
 assert(bankReads == 0 and not slots[2].textures[1])
 
 panel.visible = true
-bankScripts.OnShow()
 Fire("BANKFRAME_OPENED")
+callbacks["BankPanelMixin.PageInfoChanged"]()
 assert(#timers == 1)
 Flush()
 ExpectLit(panel, 1, 2, 4)
@@ -349,11 +346,11 @@ assert(glow.visible and glow.group.playing and star.group.plays == 1)
 -- Changing page can recycle slots and remove others without a bag event.
 slots[2].itemInfo, slots[3].itemInfo = bag[6][1], bag[7][2]
 activeSlots[slots[4]] = nil
-bankHooks.GenerateItemSlotsForSelectedTab()
+callbacks["BankPanelMixin.PageInfoChanged"]()
 Flush()
 ExpectLit(panel, 3)
 slots[3].itemInfo = nil
-bankHooks.RefreshAllItemsForSelectedTab()
+Fire("BAG_UPDATE_DELAYED")
 Flush()
 ExpectLit(panel)
 slots[3].itemInfo = bag[7][2]
@@ -363,12 +360,12 @@ ExpectLit(panel, 3)
 
 panel.bankType = Enum.BankType.Account
 local beforeAccount = bankReads
-bankHooks.GenerateItemSlotsForSelectedTab()
+callbacks["BankPanelMixin.TriggerSetTabEffects"]()
 Flush()
 ExpectLit(panel)
 assert(bankReads == beforeAccount)
 panel.bankType = Enum.BankType.Character
-bankHooks.GenerateItemSlotsForSelectedTab()
+callbacks["BankPanelMixin.PageInfoChanged"]()
 Flush()
 ExpectLit(panel, 3)
 highlights.SetEnabled(false)
@@ -379,7 +376,6 @@ highlights.SetEnabled(true)
 Flush()
 assert(not slots[3].textures[1].visible and slots[3].textures[2].group.playing)
 panel.visible = false
-bankScripts.OnHide()
 Fire("BANKFRAME_CLOSED")
 Flush()
 ExpectLit(panel)

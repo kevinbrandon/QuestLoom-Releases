@@ -56,7 +56,10 @@ function frame:GetTop()
     local _, _, _, _, y = self:GetPoint(1)
     return UIParent.h * UIParent.scale / self.scale + y
 end
-function frame:HookScript(name, fn) self.hooks[name] = fn end
+function frame:HookScript(name, fn)
+    assert(not self.inventory, "Do not hook inventory-frame scripts")
+    self.hooks[name] = fn
+end
 function frame:SetScript(name, fn) self.scripts[name] = fn end
 function frame:RegisterEvent(event) self.events[event] = true end
 function frame:SetShown(shown)
@@ -77,7 +80,7 @@ hooksecurefunc = function(f, method, action)
     if f == "UpdateContainerFrameAnchors" then
         finishBagLayout = method
     else
-        assert(method == "SetPoint")
+        assert(method == "SetPoint" and not f.inventory, "Only hook individual non-inventory anchors")
         f.anchorHook = action
     end
 end
@@ -97,7 +100,11 @@ end
 local bag = Make("ContainerFrame1", .4)
 bag.protected, bag.bagID, bag.GetBagID = true, 0, function(self) return self.bagID end
 local combined = Make("ContainerFrameCombinedBags")
+local bank = Make("BankFrame")
+bag.inventory, combined.inventory, bank.inventory = true, true, true
+Native(bank, -560, -160)
 combined:SetShown(false)
+bank:SetShown(false)
 _G.UpdateContainerFrameAnchors = function() error("The addon must not call the native bag layout") end
 local map = Make("WorldMapFrame")
 map.w, map.h, map.IsMaximized = 550, 380, function(self) return self.maximized end
@@ -123,11 +130,20 @@ UIParent.GetChildren = function() return bag, map, odd, standalone, hud end
 UIPanelWindows, _G.UISpecialFrames = { GameFullscreen = { area = "full" } }, { "CustomSpecial" }
 
 local addon, options = {}, {}
-local openBag
+local uiCallbacks = {}
 _G.EventRegistry = { RegisterCallback = function(_, event, handler, owner)
-    assert(event == "ContainerFrame.OpenBag")
-    openBag = function(container) handler(owner, container) end
+    uiCallbacks[event] = function(...) handler(owner, ...) end
 end }
+local function OpenBag(container)
+    container:SetShown(true)
+    uiCallbacks["ContainerFrame.OpenBag"](container)
+    Flush()
+end
+local function CloseBag(container)
+    uiCallbacks["ContainerFrame.CloseBag"](container)
+    container:SetShown(false)
+    Flush()
+end
 assert(loadfile("WindowMover.lua"))("QuestLoom", addon)
 addon.WindowMover.Init(options)
 assert(not bag.hooks.OnShow and #timers == 0, "Off by default and idle")
@@ -186,7 +202,7 @@ end
 
 Flush()
 AssertIdle()
-combined:SetShown(true)
+OpenBag(combined)
 finishBagLayout()
 Flush()
 addon.WindowMover.Enable()
@@ -207,18 +223,18 @@ AssertIdle()
 Control(true)
 local lateBag = CreateFrame("Frame", nil, UIParent)
 lateBag.scale, lateBag.GetBagID = .8, function() return 5 end
+lateBag.inventory = true
 Native(lateBag, -400, -140)
-openBag(lateBag)
-Flush()
+OpenBag(lateBag)
 Move(lateBag, -25, -10)
 assert(options.windowPositions["bag:5"], "Can drag an actual opened bag without a legacy global name")
 local restoreTop = bag.GetTop
 bag.GetTop = function() return nil end
-bag.hooks.OnSizeChanged(bag)
+finishBagLayout()
 Flush()
 local relativeGrip = assert(TitleGrip(bag), "Show the grip before screen bounds are available")
 bag.GetTop = restoreTop
-bag.hooks.OnSizeChanged(bag)
+finishBagLayout()
 Flush()
 assert(TitleGrip(bag) == relativeGrip)
 Move(bag, -100, -50)
@@ -226,11 +242,11 @@ Pos(bag, 800, -87.5)
 assert(options.windowPositions["bag:0"].x == 800 and options.windowPositions["bag:0"].y == -87.5)
 Move(combined, -160, -80)
 local combinedPosition = assert(options.windowPositions.ContainerFrameCombinedBags)
-combined:SetShown(false)
+CloseBag(combined)
 Native(combined)
 Flush()
 assert(not TitleGrip(combined))
-combined:SetShown(true)
+OpenBag(combined)
 finishBagLayout()
 Flush()
 assert(TitleGrip(combined))
@@ -240,8 +256,22 @@ Pos(map, 450, -420)
 Move(popup, -30, -20)
 assert(options.windowPositions["popup:FIRST"])
 Native(bag, -25) -- The game's bag chain can re-anchor all open bags.
+finishBagLayout()
 Flush()
 Pos(bag, 800, -87.5)
+bank:SetShown(true)
+Fire("BANKFRAME_OPENED")
+Move(bank, -80, -30)
+local bankPosition = assert(options.windowPositions.BankFrame)
+Native(bank, -560, -160)
+uiCallbacks["BankPanelMixin.PageInfoChanged"]()
+Flush()
+Pos(bank, bankPosition.x, bankPosition.y)
+bank:SetShown(false)
+Fire("BANKFRAME_CLOSED")
+assert(not TitleGrip(bank))
+assert(next(bank.hooks) == nil and next(combined.hooks) == nil and next(bag.hooks) == nil)
+assert(not bank.anchorHook and not combined.anchorHook and not bag.anchorHook)
 map.maximized = true
 Native(map)
 map.hooks.OnSizeChanged(map)
@@ -252,17 +282,15 @@ map.hooks.OnSizeChanged(map)
 Flush()
 Pos(map, 450, -420)
 
-bag:SetShown(false)
+CloseBag(bag)
 bag.bagID = 1
-bag:SetShown(true)
-Flush()
+OpenBag(bag)
 assert(bag:GetPoint(1) == "TOPRIGHT", "A pooled frame does not carry another bag's position")
 Move(bag, -60, -20)
 assert(options.windowPositions["bag:1"])
-bag:SetShown(false)
+CloseBag(bag)
 bag.bagID = 0
-bag:SetShown(true)
-Flush()
+OpenBag(bag)
 Pos(bag, 800, -87.5)
 popup:SetShown(false)
 popup.which = "SECOND"
@@ -316,6 +344,7 @@ assert(loadfile("WindowMover.lua"))("QuestLoom", fresh)
 local reopened = Make("ContainerFrame1", .4)
 reopened.GetBagID = bag.GetBagID
 reopened.bagID = 0
+reopened.inventory = true
 fresh.WindowMover.Init(character)
 event = frames[#frames]
 Flush()
@@ -326,4 +355,4 @@ Control(true)
 assert(TitleGrip(reopened), "Ctrl-drag and placement survive reload without a permanent grip")
 Control(false)
 AssertIdle()
-print("Verified Ctrl-only movement without idle controls, saved bag and popup positions, fallback anchors, map modes and combat reset")
+print("Verified saved bag and bank positions from native events, no inventory frame hooks, Ctrl drags and combat reset")

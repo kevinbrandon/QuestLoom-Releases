@@ -393,7 +393,7 @@ assert(itemTip.icon.anchor[1]=="TOPLEFT" and itemTip.icon.anchor[2]==itemTip and
 row.itemLines[1].scripts.OnLeave(row.itemLines[1])
 assert(not itemTip.visible)
 do
-    local bank, hooks = CreateFrame("Frame"), {}
+    local bank, bankEvents = CreateFrame("Frame"), {}
     local questBorders = {}
     addon.BagAuctionHighlights = {
         SetBankQuestBorder = function(button, shown) questBorders[button] = shown end,
@@ -424,10 +424,15 @@ do
     function bank.EnumerateValidItems() return pairs(active) end
     function bank:IsVisible() return self.visible end
     function bank:GetActiveBankType() return self.bankType end
+    local oldRegistry = _G.EventRegistry
+    _G.EventRegistry = { RegisterCallback = function(_, event, callback, owner)
+        assert(not bankEvents[event])
+        bankEvents[event] = function() callback(owner) end
+    end }
+    function bank.HookScript() error("Quest withdrawal highlights must not hook native bank scripts") end
     local oldHook = hooksecurefunc
-    hooksecurefunc = function(target, method, callback)
-        assert(target == bank and not hooks[method])
-        hooks[method] = callback
+    hooksecurefunc = function()
+        error("Quest withdrawal highlights must not hook native bank methods")
     end
     _G.BankFrame, Enum.BankType, bank.bankType = {BankPanel=bank}, {Character=0, Account=1}, 0
     inventory.bankLive = true
@@ -444,18 +449,22 @@ do
     row.itemLines[2].scripts.OnLeave(row.itemLines[2])
     assert(a.border.visible and b.border.pulse.playing)
     a.itemInfo, b.itemInfo, other.itemInfo = nil, {itemID=update.id}, {itemID=hides.id}
-    hooks.RefreshAllItemsForSelectedTab()
+    addon.Tracker.InventoryChanged(inventory)
     assert(not a.border.visible and not b.border.visible and other.border.pulse.playing)
     bank.bankType = 1
-    hooks.GenerateItemSlotsForSelectedTab()
+    bankEvents["BankPanelMixin.TriggerSetTabEffects"]()
+    flush()
     assert(not c.border.visible and not other.border.visible)
     bank.bankType = 0
-    hooks.GenerateItemSlotsForSelectedTab()
+    bankEvents["BankPanelMixin.PageInfoChanged"]()
+    flush()
     assert(c.border.visible)
     bank:Hide()
+    inventory.bankLive = false
+    addon.Tracker.InventoryChanged(inventory)
     assert(not c.border.pulse.playing and not other.border.visible)
     assert(questBorders[c] == false and questBorders[other] == false)
-    _G.BankFrame, Enum.BankType, inventory.bankLive, hooksecurefunc = nil, nil, false, oldHook
+    _G.BankFrame, Enum.BankType, _G.EventRegistry, hooksecurefunc = nil, nil, oldRegistry, oldHook
     addon.BagAuctionHighlights = nil
 end
 do

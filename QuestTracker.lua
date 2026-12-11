@@ -503,7 +503,7 @@ local function InventoryItemName(item)
 end
 
 local itemTooltip
-local bankBorders, hookedBank = {}, nil
+local bankBorders, listeningForBankPages, bankBordersQueued = {}
 local hoveredBankItem
 
 local function ShowBankBorder(button, pulse, shown)
@@ -525,11 +525,19 @@ local function RefreshBankBorders()
         if not (inventory and inventory.bankLive) then hoveredBankItem = nil end
         return
     end
-    if hookedBank ~= bank then
-        hookedBank = bank
-        hooksecurefunc(bank, "GenerateItemSlotsForSelectedTab", RefreshBankBorders)
-        hooksecurefunc(bank, "RefreshAllItemsForSelectedTab", RefreshBankBorders)
-        bank:HookScript("OnHide", RefreshBankBorders)
+    local registry = _G.EventRegistry
+    if not listeningForBankPages and registry and registry.RegisterCallback then
+        listeningForBankPages = true
+        local function PageChanged()
+            if bankBordersQueued then return end
+            bankBordersQueued = true
+            C_Timer.After(0, function()
+                bankBordersQueued = nil
+                RefreshBankBorders()
+            end)
+        end
+        registry:RegisterCallback("BankPanelMixin.PageInfoChanged", PageChanged, Tracker)
+        registry:RegisterCallback("BankPanelMixin.TriggerSetTabEffects", PageChanged, Tracker)
     end
     local wanted = {}
     if hoveredBankItem then
