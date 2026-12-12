@@ -384,4 +384,29 @@ Fire("BANKFRAME_CLOSED")
 Flush()
 ExpectLit(panel)
 ExpectLit(premiumBags, 4, 6, 7, 8)
-print("Verified auction cuts, deposits, thresholds, personal bank pages, suffix quotes and quest border priority")
+
+local variantBags = Container(true, {2, 1}, {2, 2})
+containers[#containers + 1] = variantBags
+local market = { 500, 2050, 2500, 54 }
+local expensiveVariant = { 500, 12000, 12000, 1 }
+vendor[114], prices[114] = 1969, market
+prices["114:15"], prices["114:16"] = expensiveVariant, { 500, 1400, 1400, 1 }
+Put(2, 1, 114, 1, false, 15)
+Put(2, 2, 114, 1, false, 16)
+highlights.Init({})
+Flush()
+ExpectLit(variantBags) -- One costly suffix listing should not beat the broader market.
+market[3] = 5000
+subscriptions.SCAN_DATA()
+Flush()
+ExpectLit(variantBags, 1) -- A profitable base median cannot raise a cheaper variant's quote.
+prices[114] = nil
+subscriptions.SCAN_DATA()
+Flush()
+ExpectLit(variantBags) -- A lone variant with no other market quote is insufficient.
+market[3], expensiveVariant[4], prices[114] = 2500, 2, market
+subscriptions.SCAN_LINKS()
+Flush()
+ExpectLit(variantBags, 1) -- A variant with multiple listings uses its own median.
+
+print("Verified auction cuts, deposits, thresholds, personal bank pages, sparse suffix quotes and quest border priority")

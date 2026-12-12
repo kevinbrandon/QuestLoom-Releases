@@ -13,7 +13,7 @@ Run the four commands in [Contributing](../CONTRIBUTING.md) from the project roo
 | `tests/hearthstone.lua` | Observed binding and arrival, cooldown and possession, one use per route, inn detour cost, and a return flight that removes a rebind's benefit. |
 | `tests/partychat.lua` | Completion transitions, matching linked and typed quests, party channels, unfinished counts, duplicate suppression and chat length. |
 | `tests/inventory.lua` | Bag and bank slot counts, last-good snapshots, reloads, active and abandoned quests, no-database matching, bag icons and native bag tooltip titles for shared items. |
-| `tests/bagauctionhighlights.lua` | Matching quantities, sale cut and deposit including the copper minimum, threshold and duration settings, optional suffix prices, delayed item data, bank page reuse and account-bank exclusion, quest border priority, and animation cleanup. |
+| `tests/bagauctionhighlights.lua` | Matching quantities, sale cut and deposit including the copper minimum, threshold and duration settings, suffix prices and single-listing outliers, delayed item data, bank page reuse and account-bank exclusion, quest border priority, and animation cleanup. |
 | `tests/questiedb.lua` | Absent/incompatible dependencies, map lookup, faction filtering, drop rates, grey pickup chain exceptions, cyclic and unavailable branches, and invalid support tables. |
 | `tests/routing.lua` | Spawn deduplication, expected sweep volume, terrain-aware XP estimates, turn-in sequencing, and gathering route detours. |
 | `tests/tracker.lua` | Tracker and party UI, menus, nearby and dungeon filters, inventory rows, native quest-use icons, quest review, route numbering, theme persistence, and reversible masking of Blizzard's tracker during combat. |

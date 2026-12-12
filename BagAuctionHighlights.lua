@@ -152,7 +152,7 @@ local function WorthAuctioning(info, cache, house)
     end
     local id, link, count = info.itemID, info.hyperlink, info.stackCount
     if not Number(count, 1) then return false end
-    local row
+    local variant
     if Readable(link) and type(link) == "string" then
         local suffix = cache.suffixes[link]
         if suffix == nil then
@@ -160,13 +160,19 @@ local function WorthAuctioning(info, cache, house)
             suffix = type(suffix) == "string" and suffix or false
             cache.suffixes[link] = suffix
         end
-        if suffix then row = CachedPrice(cache.auction, suffix, house) end
+        if suffix then variant = CachedPrice(cache.auction, suffix, house) end
     end
-    -- Match AuctionDB's AH tooltip. Only fall back to the base item if this
-    -- exact variant wasn't seen. A bid-only sample is not a buyout price.
-    if not row then row = CachedPrice(cache.auction, id, house) end
+    -- A variant with bids only has no usable buyout quote.
+    local row = variant or CachedPrice(cache.auction, id, house)
     local median = row and row[3]
     if not Number(median, 1) then return false end
+    if variant and not Number(variant[4], 2) then
+        -- A single asking price can overstate what this suffix will sell for.
+        local market = CachedPrice(cache.auction, id, house)
+        local marketMedian = market and market[3]
+        if not Number(marketMedian, 1) then return false end
+        median = math.min(median, marketMedian)
+    end
 
     local vendor = cache.vendor[id]
     if vendor == nil then
