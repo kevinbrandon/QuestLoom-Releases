@@ -1,19 +1,21 @@
 -- UI scenarios share a fake frame tree and drive actual tracker callbacks.
 local inventory = {items={},pickups={},byQuest={},bankQuests={},bagsKnown=true}
-local addon = {QuestItems = {Get=function() return inventory end}}
+local addon = {}
 date = os.date
+assert(loadfile("QuestItems.lua"))("QuestLoom", addon)
+addon.QuestItems.Get = function() return inventory end
 assert(loadfile("Router.lua"))("QuestLoom", addon)
 assert(loadfile("QuestGold.lua"))("QuestLoom", addon)
 assert(loadfile("Gathering.lua"))("QuestLoom", addon)
 assert(loadfile("PartyProgress.lua"))("QuestLoom", addon)
 assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
 
-local grouped, ctrlDown = true, false
+local grouped, ctrlDown, inCombat = true, false, false
 function IsControlKeyDown() return ctrlDown end
 function IsInGroup() return grouped end
 function IsInRaid() return false end
 function IsInInstance() return false end
-function InCombatLockdown() return false end
+function InCombatLockdown() return inCombat end
 local roster = {party1 = "TestHunter", party2 = "TestMage", party3 = "TestRogue", party4 = "TestShaman"}
 function UnitName(unit) return roster[unit] end
 function UnitFullName(unit) return roster[unit] end
@@ -71,6 +73,7 @@ function widget:CreateTexture() return CreateFrame("Texture", nil, self) end
 
 function widget:SetBackdropColor(...) self.background={...} end
 function widget:SetAlpha(alpha) self.alpha = alpha end
+function widget:GetAlpha() return self.alpha or 1 end
 function widget.IsMouseOver(self) return self.mouseOver == true end
 function widget:SetColorTexture(...) self.color={...} end
 function widget:SetTextColor(...) self.textColor={...} end
@@ -147,7 +150,10 @@ function SetPortraitTexture(texture,unit)
 end
 function widget:SetupMenu(cb) self.menu = cb end
 function widget:SetSelectionText(callback) self.selectionText = callback end
-function widget:Update() self.text = self.selectionText and self.selectionText() or self.text end
+function widget:Update()
+    self.text = self.selectionText and self.selectionText() or self.text
+    if self.Text then self.Text:SetText(self.text) end
+end
 function widget:GenerateMenu() self.menuGenerations = (self.menuGenerations or 0) + 1 end
 function widget:SetOwner(owner) self.owner = owner end
 function widget:IsOwned(owner) return self.owner == owner end
@@ -163,6 +169,10 @@ function CreateFrame(kind, name, parent)
         end,
     })
     created[#created+1] = frame
+    if kind == "DropdownButton" then
+        frame.Arrow = frame:CreateTexture()
+        frame.Text = frame:CreateFontString()
+    end
     return frame
 end
 UIParent = CreateFrame("Frame")
@@ -714,10 +724,23 @@ do
         addon.Tracker.SetRouteState(true, {sample}, 100, {[1]={estimate=estimate}})
         flush()
     end
-    SetWidth(286)
-    assert(dropdown.selectionText() == "XP/min")
+    local originalWidth = dropdown.GetWidth
+    function dropdown:GetWidth() return originalWidth(self) + 0.001 end
     SetWidth(380)
-    assert(dropdown.selectionText() == "XP per minute")
+    assert(dropdown.text == "XP per minute")
+    SetWidth(268)
+    assert(dropdown.text == "XP/min", "Show the short label even when WoW rounds the actual dropdown width")
+    local right = dropdown.Text.anchors.TOPRIGHT
+    assert(right[2] == dropdown.Arrow and right[3] == "LEFT" and right[4] <= -4,
+        "Reserve a gap between the sort label and the dropdown arrow")
+    local area = tracker.locationButton.anchors
+    local sortLeft = dropdown.anchors.LEFT[4]
+    local areaWidth = 268 + area.RIGHT[4] - (sortLeft + dropdown:GetWidth() + area.LEFT[4])
+    assert(area.LEFT[2] == dropdown and area.LEFT[4] >= 10 and areaWidth > 52,
+        "Keep the area label clear of the dropdown art at minimum tracker width")
+    SetWidth(380)
+    assert(dropdown.text == "XP per minute", "Restore the full label when expanding the tracker")
+    dropdown.GetWidth = nil
     SetWidth(width)
     local sampleRow = tracker.rows[1]
     assert(sampleRow.objectives[1].fontObject == "GameFontHighlight"
@@ -1059,7 +1082,7 @@ do
     assert(info:find("select Second (12 copper)",1,true) and info:find("2 tickets, 24 copper total",1,true))
     plan.kind, plan.name = "hearth", "Home"
     assert(travel(plan):find("After hearthing, visit the flight master at First",1,true))
-    assert(tracker.routeDetail.text:find("Hearth to Home",1,true))
+    assert(tracker.routeDetail.text == "Hearth to Home · fly to Second")
     plan.kind, plan.hops, plan.finalTo, plan.walkAfter = "flight", 1, plan.to, 180
     info = travel(plan)
     assert(tracker.routeDetail.text == "Fly to Second · then walk")
@@ -1098,15 +1121,15 @@ do
     toggle.click()
     assert(not toggle.selected())
     local auctions = assert(ConfigMenu()["Auction House"]).children
-    assert(not windows["Sparkle when auction beats vendor"] and not windows["Minimum above vendor · 0%"])
+    assert(not windows["Sparkle when auction beats vendor"] and not windows["Minimum above vendor · 50%"])
     local sparkles = auctions["Sparkle when auction beats vendor"]
     assert(sparkles.selected(), "Bag highlights default to on independently of the window mover")
     sparkles.click()
     assert(saved.bagAuctionHighlights == false and not sparkles.selected())
     sparkles.click()
     assert(saved.bagAuctionHighlights == true and sparkles.selected())
-    local premiums = auctions["Minimum above vendor · 0%"].children
-    assert(premiums["0% (any higher price)"].selected() and not premiums["30%"].selected())
+    local premiums = auctions["Minimum above vendor · 50%"].children
+    assert(premiums["50%"].selected() and not premiums["0% (any higher price)"].selected())
     premiums["30%"].click()
     assert(saved.bagAuctionMinPercent == 30 and premiums["30%"].selected())
     assert(ConfigMenu()["Auction House"].children["Minimum above vendor · 30%"])
@@ -1595,6 +1618,161 @@ end
 print("Mocked Blizzard/QuestLoom tracker switching alone, with QuestieDB, and with Questie present without touching its settings")
 
 do
+    local native = CreateFrame("Frame", "ObjectiveTrackerFrame", UIParent)
+    native:SetAlpha(.65)
+    local nativeWrites = 0
+    function native:SetShown(value)
+        nativeWrites = nativeWrites + 1
+        assert(not InCombatLockdown(), "QuestLoom tried to change Blizzard's tracker during combat")
+        widget.SetShown(self, value)
+    end
+    ObjectiveTrackerFrame = native
+    assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+    local position = {"TOPRIGHT", "TOPRIGHT", -16, -260}
+    local state = {trackerPosition=position, trackerHeight=300}
+    InitManualDetails(state, {})
+    for i = #created, 1, -1 do
+        if created[i].scripts.OnEvent then events = created[i]; break end
+    end
+    flush()
+    tracker = currentTracker()
+    assert(tracker:IsShown() and not native:IsShown() and native:GetAlpha() == 0,
+        "Mask in advance so a native Show during combat won't flash")
+    local trackerHides = 0
+    tracker:HookScript("OnHide", function() trackerHides = trackerHides + 1 end)
+    local initialWrites = nativeWrites
+    local function EnterCombat()
+        inCombat = true
+        events.scripts.OnEvent(events, "PLAYER_REGEN_DISABLED")
+    end
+    local function EndCombat()
+        inCombat = false
+        events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
+        flush()
+    end
+    EnterCombat()
+    widget.SetAlpha(native, .7) -- Blizzard recalculates its display before showing it.
+    widget.SetShown(native, true)
+    assert(native:GetAlpha() == 0, "A protected native Show must remain visually hidden")
+    flush()
+    assert(tracker:IsShown() and native:IsShown() and tracker:GetAlpha() == 1,
+        "Only the stock tracker should be masked")
+    assert(nativeWrites == initialWrites)
+    assert(tracker.anchor[1] == "TOPRIGHT" and tracker.anchor[4] == -16 and tracker.anchor[5] == -260
+        and state.trackerPosition == position, "Never displace QuestLoom when the stock tracker reappears")
+    widget.SetAlpha(native, .55)
+    events.scripts.OnEvent(events, "QUEST_WATCH_UPDATE")
+    flush()
+    assert(native:GetAlpha() == 0 and trackerHides == 0, "Refresh the mask without toggling QuestLoom")
+    addon.Tracker.SetEnabled(false)
+    flush()
+    assert(not tracker:IsShown() and native:IsShown() and native:GetAlpha() == .55,
+        "An explicit switch to the game tracker restores its last native opacity")
+    addon.Tracker.SetEnabled(true)
+    flush()
+    assert(tracker:IsShown() and native:IsShown() and native:GetAlpha() == 0 and nativeWrites == initialWrites)
+    EndCombat()
+    assert(tracker:IsShown() and not native:IsShown() and nativeWrites == initialWrites + 1)
+
+    EnterCombat()
+    addon.Tracker.SetEnabled(false)
+    flush()
+    assert(tracker:IsShown() and not native:IsShown(), "Keep a tracker usable while an explicit switch is pending")
+    widget.SetShown(native, true)
+    flush()
+    assert(not tracker:IsShown() and native:IsShown() and native:GetAlpha() == .55,
+        "Finish the requested switch if Blizzard shows its tracker")
+    EndCombat()
+    assert(not tracker:IsShown() and native:IsShown())
+
+    native:SetAlpha(0) -- An alpha QuestLoom did not set.
+    addon.Tracker.SetEnabled(true)
+    flush()
+    addon.Tracker.SetEnabled(false)
+    flush()
+    assert(native:IsShown() and native:GetAlpha() == 0, "Don't override another addon's existing alpha")
+
+    native:SetAlpha(.65)
+    addon.Tracker.SetEnabled(true)
+    flush()
+    native:SetAlpha(.4) -- A later Edit Mode or addon change.
+    addon.Tracker.SetEnabled(false)
+    flush()
+    assert(native:IsShown() and native:GetAlpha() == .4, "Release the mask without overriding a later alpha")
+end
+print("Verified stock tracker masking, stable placement and reversible tracker selection without in-combat Show/Hide")
+
+do
+    local savedQuests, savedInventory, savedGroup = quests, inventory, grouped
+    local savedComplete, savedSpecialItem = C_QuestLog.IsComplete, GetQuestLogSpecialItemInfo
+    local savedWatchCount = C_QuestLog.GetNumQuestWatches
+    local savedHyperlink = GameTooltip.SetHyperlink
+    local tool = {id=99001, name="Practice Tool", icon=123456, bags=1, bank=0}
+    local drop = {id=99002, name="Quest Drop", icon=123457, bags=2, bank=0}
+    local complete, showWhenComplete = false, false
+    grouped = false
+    quests = {{questID=1, title="Tool quest", level=6}, {questID=2, title="Drop quest", level=6}}
+    inventory = {
+        items={tool, drop}, pickups={}, bagsKnown=true, bankQuests={},
+        byQuest={[1]={title=quests[1].title, items={{item=tool, count=0}}},
+            [2]={title=quests[2].title, items={{item=drop, count=0}}}},
+    }
+    C_QuestLog.IsComplete = function(id) return id == 1 and complete end
+    C_QuestLog.GetNumQuestWatches = function() return #quests end
+    local link = "|Hitem:99001|h[Practice Tool]|h"
+    GetQuestLogSpecialItemInfo = function(index)
+        if quests[index] and quests[index].questID == 1 then return link, 123456, 3, showWhenComplete end
+    end
+    GameTooltip.SetHyperlink = function(self, value) self.itemLink = value; self.lines = {} end
+    assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+    InitManualDetails({partyQuestSort="log"}, {})
+    flush()
+    tracker = currentTracker()
+    for i = #created, 1, -1 do
+        if created[i].scripts.OnEvent then events = created[i]; break end
+    end
+    local toolRow, dropRow = tracker.rows[1], tracker.rows[2]
+    local icon = assert(toolRow.useIcon, "Show the use-item icon for the native special item")
+    assert(icon:IsShown() and icon:GetWidth() == 32 and icon:GetHeight() == 32)
+    assert(icon.icon.texture == tool.icon and icon.charges.text == "3" and icon.anchor[1] == "TOPRIGHT")
+    assert(toolRow.header.anchors.TOPRIGHT[2] == -41 and toolRow.objectives[1].anchors.TOPRIGHT[2] == -41,
+        "Reserve room beside the quest text")
+    assert(not toolRow.itemLines[1].label.text:find("|T", 1, true)
+        and toolRow.itemLines[1].label.text:find("1 in bags", 1, true), "Don't repeat the small icon or lose bag counts")
+    assert(not dropRow.useIcon and dropRow.itemLines[1].label.text:find("|T", 1, true),
+        "Keep regular quest drops compact")
+    icon.scripts.OnEnter(icon)
+    assert(GameTooltip:IsOwned(icon) and GameTooltip.itemLink == link and GameTooltip.lines[1] == "Quest · Tool quest")
+    icon.scripts.OnLeave(icon)
+    assert(not GameTooltip:IsShown())
+
+    toolRow.disclosure.scripts.OnClick(toolRow.disclosure)
+    flush()
+    assert(toolRow.collapsed and icon:IsShown() and toolRow:GetHeight() >= 34,
+        "The full-size icon fits beside a folded quest")
+    complete = true
+    events.scripts.OnEvent(events, "QUEST_LOG_UPDATE")
+    flush()
+    assert(not icon:IsShown() and toolRow.header.anchors.TOPRIGHT[2] == -4)
+    showWhenComplete = true
+    events.scripts.OnEvent(events, "QUEST_LOG_UPDATE")
+    flush()
+    assert(icon:IsShown(), "Respect the game's flag for keeping certain items after quest completion")
+    icon.scripts.OnEnter(icon)
+    table.remove(quests, 1)
+    events.scripts.OnEvent(events, "QUEST_LOG_UPDATE")
+    flush()
+    assert(toolRow.header.questID == 2 and not icon:IsShown() and icon.itemLink == nil and not GameTooltip:IsShown(),
+        "Clear the old item and tooltip when a row gets reused")
+
+    quests, inventory, grouped = savedQuests, savedInventory, savedGroup
+    C_QuestLog.IsComplete, GetQuestLogSpecialItemInfo = savedComplete, savedSpecialItem
+    C_QuestLog.GetNumQuestWatches = savedWatchCount
+    GameTooltip.SetHyperlink = savedHyperlink
+end
+print("Verified full-size native quest-use icons, compact drops, folded rows, tooltips and row reuse")
+
+do
     local pursuit, wearingSet
     InitManualDetails({}, {inspectQuest=noop, makeNext=function(id,value) if value then pursuit=id end end})
     addon.QuestieLocations = {
@@ -1851,3 +2029,82 @@ do
     flush()
 end
 print("Verified the header bag launches the drawer, follows tracker visibility, and receives only stop #1's selected quest")
+
+do
+    local previousXP = addon.XPMonitor
+    addon.XPMonitor = {Rate=function() return 119 end}
+    assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+    InitManualDetails({partyQuestSort="xp", trackerWidth=268}, {sortChanged=noop})
+    flush()
+    local xpTracker = currentTracker()
+    addon.Tracker.SetXPState({seconds=5}, "tracking", nil, nil, {level=6, remaining=617})
+    local xpDisplay, sort = xpTracker.xpMeter, xpTracker.sortDropdown
+    assert(xpDisplay:IsShown() and xpDisplay.levelLabel.text:find("617 XP to go", 1, true))
+    sort:SetHeight(24) -- Native dropdown height.
+    local levelBottom = xpDisplay.anchors.TOPLEFT[5] + xpDisplay.levelLabel.anchors.TOPLEFT[5]
+        - xpDisplay.levelLabel:GetStringHeight()
+    local dropTop = xpTracker.listControls.anchors.TOPLEFT[5] + sort.anchors.LEFT[5] + sort:GetHeight() / 2
+    assert(levelBottom - dropTop >= 8, "Leave clear vertical space above the controls")
+
+    local xpControlsY, xpListY = xpTracker.listControls.anchors.TOPLEFT[5], xpTracker.scroll.anchors.TOPLEFT[5]
+    local sortMenu = menu()
+    sort.menu(sort, sortMenu)
+    sortMenu.children["Route order"].click()
+    assert(not xpDisplay:IsShown())
+    local controlsDelta = xpTracker.listControls.anchors.TOPLEFT[5] - xpControlsY
+    assert(controlsDelta == 41 and xpTracker.scroll.anchors.TOPLEFT[5] - xpListY == controlsDelta,
+        "Move controls and the list together without keeping the XP gap in other sorts")
+    addon.XPMonitor = previousXP
+end
+print("Verified spacing below the level readout and unchanged control alignment when switching sorts")
+
+do
+    local previousQuests, previousInventory, previousGroup = quests, inventory, grouped
+    local previousObjectives, previousComplete = C_QuestLog.GetQuestObjectives, C_QuestLog.IsComplete
+    grouped = false
+    quests = {{questID=701, title="Collect samples", level=7}}
+    local eye = {id=99030, name="Crab Eye", icon=234560, bags=4, bank=0, bagsSlots={}, bankSlots={}}
+    local mucus = {id=99031, name="Crawler Mucus", icon=234561, bags=4, bank=2,
+        bagsSlots={{bag="Backpack", slot=4, count=4}}, bankSlots={{bag="Main bank", slot=8, count=2}}}
+    local letter = {id=99032, name="Courier Letter", icon=234562, bags=1, bank=0, bagsSlots={}, bankSlots={}}
+    local group = {title=quests[1].title, items={{item=mucus,count=2}, {item=eye,count=0}, {item=letter,count=0}}}
+    inventory = {items={eye,mucus,letter}, pickups={mucus}, byQuest={[701]=group}, bankQuests={[701]=group},
+        bagsKnown=true, at=1764520000}
+    C_QuestLog.IsComplete = function() return false end
+    C_QuestLog.GetQuestObjectives = function()
+        return {{type="item", itemID=eye.id, text="4/4 Intact Crab Eye", finished=true},
+            {type="item", text="4/8 Crawler Mucus", finished=false}}
+    end
+    assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+    InitManualDetails({partyQuestSort="log"}, {})
+    flush()
+    local objectiveRow = currentTracker().rows[1]
+    local eyeLabel, mucusLabel = objectiveRow.objectives[1], objectiveRow.objectives[2]
+    assert(eyeLabel.text == "4/4 Intact Crab Eye" and eyeLabel.itemIcon
+        and eyeLabel.itemIcon.texture.texture == eye.icon, "Put the item icon beside the existing counted objective")
+    local mucusIcon = assert(mucusLabel.itemIcon)
+    assert(mucusIcon.texture.texture == mucus.icon and mucusIcon.anchors.TOPRIGHT[2] == mucusLabel,
+        "Match by exact objective name if the game doesn't provide an item ID")
+    assert(mucusLabel.text:find("4/8 Crawler Mucus", 1, true) and mucusLabel.text:find("Withdraw 2", 1, true))
+    assert(objectiveRow.itemLines[1].entry.item == letter and not objectiveRow.itemLines[2],
+        "Only inventory items without a displayed objective get a separate line")
+
+    mucusIcon.scripts.OnEnter(mucusIcon)
+    local tip
+    for i = #created, 1, -1 do
+        if created[i].name == "QuestLoomItemTooltip" then tip = created[i]; break end
+    end
+    assert(tip and tip:IsShown() and tip:IsOwned(mucusIcon) and tip.text == "Crawler Mucus")
+    assert(tip.lines[2] == "Withdraw 2 for this quest" and tip.lines[4]:find("Bank last seen (2)", 1, true))
+    objectiveRow.disclosure.scripts.OnClick(objectiveRow.disclosure)
+    flush()
+    assert(not eyeLabel.itemIcon:IsShown() and not mucusIcon:IsShown() and not tip:IsShown(),
+        "Collapsing an objective also clears its icon and tooltip")
+    objectiveRow.disclosure.scripts.OnClick(objectiveRow.disclosure)
+    flush()
+    assert(mucusIcon:IsShown() and not objectiveRow.itemLines[2])
+
+    quests, inventory, grouped = previousQuests, previousInventory, previousGroup
+    C_QuestLog.GetQuestObjectives, C_QuestLog.IsComplete = previousObjectives, previousComplete
+end
+print("Verified item icons on counted objectives, no repeated names, and preserved bank hover and withdrawal hints")

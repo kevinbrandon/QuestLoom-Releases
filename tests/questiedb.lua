@@ -348,3 +348,91 @@ do
     assert(not found[2] and not found[5] and not found[9])
     print("Verified grey starts require a non-grey unlock, direct class quest or upgrade")
 end
+
+do
+    local outdoors, cookingIntro, engineering, cooking, material, other, spec = 82001, 82002, 82003, 82004,
+        82005, 82006, 82007
+    local eng, cook, recipe, goblin = 202, 185, 82010, 82011
+    local rows = {
+        [outdoors] = { zoneOrSort=-666, questLevel=6 },
+        [cookingIntro] = { zoneOrSort=-666, questLevel=6, preQuestSingle={outdoors} },
+        [engineering] = { zoneOrSort=-666, questLevel=6, preQuestSingle={outdoors},
+            requiredSkill={eng, 1}, requiredSpell=-recipe },
+        [cooking] = { zoneOrSort=-304, questLevel=23, requiredSkill={cook, 15} },
+        [material] = { zoneOrSort=7, questLevel=23, requiredSkill={cook, 25}, requiredSpell=recipe },
+        [other] = { zoneOrSort=-89, questLevel=23 },
+        [spec] = { zoneOrSort=-201, questLevel=23, requiredSkill={eng, 20}, requiredSpecialization=eng },
+    }
+    local learned, spells, finished, tasks = {}, {}, {}, {}
+    local level, reads = 6, 0
+    _G.C_SkillInfo = { GetSkillLineInfoByID=function(id)
+        reads = reads + 1
+        return learned[id] and { rank=learned[id] }
+    end }
+    _G.C_SpellBook = { IsSpellKnown=function(id) return spells[id] == true end }
+    UnitLevel = function() return level end
+    GetTime = function() return 10 end
+    C_QuestLog.IsQuestFlaggedCompleted = function(id) return finished[id] == true end
+    C_QuestLog.IsOnQuest = function() return false end
+    C_Timer.After = function(_, f) tasks[#tasks + 1] = f end
+    LibQuestieDB = provider()
+    LibQuestieDB.Enum = {
+        raceMaskById={1}, classKeys={TEST=1}, questFlags={}, specialFlags={},
+        sortKeys={CAMPING=-666, COOKING=-304, ENGINEERING=-201, unrelated=-89},
+        professionKeys={ENGINEERING=eng, COOKING=cook},
+        specializationKeys={ENGINEERING=eng, ENGINEERING_GOBLIN=goblin},
+    }
+    LibQuestieDB.Npc.friendlyToFaction = function() return "AH" end
+    local q = LibQuestieDB.Quest
+    q.GetAllIds = function() return {outdoors,cookingIntro,engineering,cooking,material,other,spec} end
+    q.GetAll = function(id, fields)
+        local result = {}
+        for i, key in ipairs(fields) do
+            result[i] = key == "startedBy" and {{21}} or rows[id][key]
+        end
+        return result
+    end
+    q.zoneOrSort = function(id) return rows[id].zoneOrSort end
+    q.questLevel = function(id) return rows[id].questLevel end
+    q.requiredSkill = function(id) return rows[id].requiredSkill end
+    q.questFlags, q.specialFlags, q.requiredSourceItems = function() end, function() end, function() end
+    lib = locations()
+    local function scan()
+        local found = {}
+        lib.BeginPickupPass({level=level, greenRange=6})
+        lib.VisitPickupPoints(101, function(id) return not finished[id] end, function() end, function(id, _, _, reason)
+            found[id] = reason or true
+        end)
+        return found
+    end
+    scan()
+    while #tasks > 0 do table.remove(tasks, 1)() end
+    local picks = scan()
+    assert(picks[outdoors] and not picks[cookingIntro] and not picks[engineering], "Don't skip The Great Outdoors prerequisite")
+    finished[outdoors] = true
+    picks = scan()
+    assert(picks[cookingIntro] and not picks[engineering], "The Cooking intro teaches Cooking, Engineering must be learned")
+    assert(lib.ObserveGiver("Creature-0-0-0-0-21-1", 60))
+    learned[eng] = 1
+    assert(lib.PickupTrainingChanged("SKILL_LINES_CHANGED") and not lib.PickupTrainingChanged("SKILL_LINES_CHANGED"))
+    local before = reads
+    picks = scan()
+    assert(picks[engineering] and picks[cookingIntro] and reads - before == 2, "Learning can reopen a previously checked offer")
+    spells[recipe] = true
+    assert(lib.PickupTrainingChanged("SPELLS_CHANGED") and not scan()[engineering])
+    level, learned[cook], learned[eng] = 32, 14, 20
+    assert(lib.PickupTrainingChanged("SKILL_LINES_CHANGED"))
+    picks = scan()
+    assert(not picks[cooking] and not picks[material] and not picks[other] and picks[spec] == "Profession quest")
+    learned[cook], spells[goblin] = 25, true
+    assert(lib.PickupTrainingChanged("CHAT_MSG_SKILL"))
+    picks = scan()
+    assert(picks[cooking] == "Profession quest" and picks[material] == "Profession quest" and not picks[spec])
+    learned[cook] = 26
+    assert(not lib.PickupTrainingChanged("SKILL_LINES_CHANGED"), "Skip skill gains that don't change eligibility")
+    learned[cook], spells[recipe] = nil, false
+    assert(lib.PickupTrainingChanged("CHAT_MSG_SKILL"))
+    picks = scan()
+    assert(not picks[cooking] and not picks[material] and picks[engineering] == "Profession quest")
+    print("Verified Camping unlocks, live learning, rank and recipe gates, specialization and unlearning")
+end

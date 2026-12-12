@@ -7,6 +7,7 @@ Highlights.ListingHours = { 2, 8, 24 }
 -- Blackwater charges five times these rates.
 local DEPOSIT_PERCENT = { [2] = 5, [8] = 20, [24] = 60 }
 local DEFAULT_LISTING_HOURS = 24
+local DEFAULT_MINIMUM_PERCENT = 50
 
 local options, auction, events, queued, Queue
 local effects, active, waiting, requested = {}, {}, {}, {}
@@ -35,7 +36,7 @@ local function Enabled()
 end
 
 local function MinimumPercent(value)
-    return Number(value, 0) and math.floor(value) or 0
+    return Number(value, 0) and math.floor(value) or DEFAULT_MINIMUM_PERCENT
 end
 
 function Highlights.GetMinimumPercent()

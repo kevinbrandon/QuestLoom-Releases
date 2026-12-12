@@ -658,13 +658,20 @@ local function WorldTrailOn(id)
         if frame.visible and frame.parent == canvas then
             if type(frame.stop) == "table" then
                 pins[frame.index] = frame
-            elseif type(frame.x) == "number" then
+            elseif type(frame.info) ~= "table" and type(frame.x) == "number" then
                 assert(math.abs(frame.x) <= 400 and math.abs(frame.y) <= 270, "No dots beyond the canvas")
                 dots[#dots + 1] = frame
             end
         end
     end
     return dots, pins
+end
+local function HearthPin(parent)
+    for _, frame in ipairs(TerrainFrames) do
+        if frame.visible and frame.parent == parent and type(frame.info) == "table" and frame.info.atPlayer then
+            return frame
+        end
+    end
 end
 local cityDots, cityPins = WorldTrailOn(1458)
 assert(#cityDots > 0, "The second leg must enter the city map from the earlier outdoor stop")
@@ -1166,10 +1173,30 @@ QuestLoomDB.options.completionist = false
 QuestLoomDB.options.partyQuestSort = "log"
 flush(Timers)
 assert(TerrainRoute[1].questID == 92104 and hearthHint and hearthHint.index == 1 and hearthHint.savings > 200)
+do
+    local options = QuestLoomDB.options
+    local trailLegs, mapBefore = options.routeTrailLegs, viewedMap
+    local originMap = C_Map.GetBestMapForUnit("player")
+    options.routeTrailLegs = 1
+    assert(#WorldTrailOn(originMap) == 0, "The ground trail starts at the bind point")
+    local world, mini = assert(HearthPin(canvas)), assert(HearthPin(Minimap))
+    assert(world.travelText.text == "Hearth to Test Inn" and mini.texture.path == "Interface\\Icons\\INV_Misc_Rune_01")
+    assert(math.abs(world.x - position.x * 800) < .01 and math.abs(world.y + position.y * 540 + 18) < .01)
+    assert(mini.x == 18 and mini.y == 0 and mini.info.detail == "Use your Hearthstone here.")
+    position.x = .10
+    assert(#WorldTrailOn(originMap) == 0 and math.abs(world.x - position.x * 800) < .01,
+        "Move the Hearthstone marker with the player between route refreshes")
+    assert(#WorldTrailOn(1421) > 0 and not HearthPin(canvas), "Show the post-Hearthstone walk on the destination map")
+    options.routeTrailLegs = 0
+    assert(#WorldTrailOn(originMap) == 0 and world.visible and mini.visible, "Travel markers also work with dots off")
+    position.x, viewedMap, options.routeTrailLegs = .05, mapBefore, trailLegs
+end
 QuestLoomDB.options.hearthstoneRouting = false
 TerrainActions.hearthstoneChanged()
 assert(not hearthHint and TerrainRoute[1].questID == 92104, "Hearth advice doesn't alter the walkable route or its indices")
-print("Verified learned Hearthstone advice reaches the tracker without changing route indices")
+update(nil, .2)
+assert(not HearthPin(canvas) and not HearthPin(Minimap))
+print("Verified the live Hearthstone marker, the trail from the bind point and removal when advice clears")
 
 -- Before any turn-in, a nearby possible quest should enter the actual route
 -- even with extra minimap interests off. Use the walking geometry of a
@@ -1331,6 +1358,30 @@ do
     assert(#TerrainRoute == 1 and TerrainRoute[1].questID == 92104 and TerrainRoute[1].x == .86,
         "The accepted quest routes to its destination, not a POI marking where it started")
     checkMarkers("Board flight to East Post, Silverpine Forest", true)
+    do
+        local oldBind, oldCooldown = GetBindLocation, C_Container.GetItemCooldown
+        GetBindLocation = function() return "West Post" end
+        opt.hearthstoneRouting = true
+        events:OnEvent("CONFIRM_BINDER", "West Post")
+        events:OnEvent("HEARTHSTONE_BOUND")
+        position.y = .005
+        rebuild()
+        assert(hearthHint and hearthHint.kind == "hearth" and hearthHint.from.id == 141 and hearthHint.to.id == 142)
+        local dots = WorldTrailOn(1421)
+        local hearthMarker = HearthPin(Minimap)
+        assert(HearthPin(canvas) and hearthMarker
+            and hearthMarker.info.detail == "Use your Hearthstone here. Then fly to East Post, Silverpine Forest.")
+        assert(#dots > 0, "Show the walk to the quest after the flight")
+        for _, dot in ipairs(dots) do assert(dot.x >= 280, "Resume the trail at the flight landing") end
+        position.y = .5
+        C_Container.GetItemCooldown = function() return GetTime(), 3600, 1 end
+        events:OnEvent("PLAYER_ENTERING_WORLD")
+        flush(Timers)
+        assert(hearthHint and hearthHint.kind == "flight")
+        checkMarkers("Board flight to East Post, Silverpine Forest", true)
+        opt.hearthstoneRouting = false
+        GetBindLocation, C_Container.GetItemCooldown = oldBind, oldCooldown
+    end
     C_QuestLog.GetNextWaypoint = function() return remoteMap, .55, .5 end
     viewedMap = remoteMap
     rebuild()
@@ -1351,7 +1402,7 @@ do
                 assert(GameTooltip.detail == "Board here at West Post, Silverpine Forest. After landing, walk to East Fen.")
                 boardTooltip = true
             elseif marker.parent == canvas then
-                assert(GameTooltip.title == "Walk to East Fen" and marker.walkText.text == GameTooltip.title)
+                assert(GameTooltip.title == "Walk to East Fen" and marker.travelText.text == GameTooltip.title)
                 assert(GameTooltip.detail == "Start walking here after landing at East Post, Silverpine Forest.")
                 assert(marker.texture.path == "Interface\\Icons\\INV_Boots_05")
                 walkTooltip = true
@@ -1720,6 +1771,27 @@ do
 end
 print("Verified grey objectives, ready hand-ins and game offers are filtered while class quests and wearable rewards remain")
 
+do
+    local locations = QL.QuestieLocations
+    local previous = locations.PickupTrainingChanged
+    local received, changed = {}, false
+    locations.PickupTrainingChanged = function(event)
+        received[#received + 1] = event
+        return changed
+    end
+    flush(Timers)
+    for _, event in ipairs({"SKILL_LINES_CHANGED", "CHAT_MSG_SKILL", "SPELLS_CHANGED"}) do
+        assert(events.registered[event])
+        events:OnEvent(event)
+    end
+    assert(#received == 3 and #Timers == 0, "Unchanged training does not rebuild the route")
+    changed = true
+    events:OnEvent("SKILL_LINES_CHANGED")
+    events:OnEvent("SPELLS_CHANGED")
+    assert(#received == 5 and #Timers == 1, "Training refreshes the route through the existing event debounce")
+    locations.PickupTrainingChanged = previous
+    flush(Timers)
+end
 
 do
     local mover, actions = QL.WindowMover, {}

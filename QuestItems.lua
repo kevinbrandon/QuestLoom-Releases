@@ -208,6 +208,29 @@ local function ObjectiveName(text)
     return Plain(name)
 end
 
+local function ObjectiveKey(text)
+    local name = ObjectiveName(text)
+    return name and name:lower()
+end
+
+function QuestItems.EntryForObjective(group, objective)
+    if not (group and group.items and PublicTable(objective)) or not Readable(objective.type)
+        or objective.type ~= "item" then return end
+    local id = ItemID(objective.itemID)
+    local name = not id and ObjectiveKey(objective.text)
+    if not id and not name then return end
+    local match
+    for _, entry in ipairs(group.items) do
+        if id then
+            if id == entry.item.id then return entry end
+        elseif name and ((entry.objectiveNames and entry.objectiveNames[name]) or entry.item.name:lower() == name) then
+            if match then return nil end -- Don't merge an ambiguous name.
+            match = entry
+        end
+    end
+    return match
+end
+
 local function ActiveQuests()
     local active = {}
     if not (C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo) then return active end
@@ -277,13 +300,17 @@ local function MatchQuestItems(all, names)
         and db.RequireContract and db.RequireContract(4) and db.Quest or nil
     for id, entry in pairs(ActiveQuests()) do
         local title = entry.title or ("Quest " .. id)
-        local function Link(itemID, required, collection)
+        local function Link(itemID, required, collection, objectiveName)
             local item = all[itemID]
             if not item then return end
             item.questItem = true
             local quest = item.quests[id] or { title = title, required = 0, collect = 0 }
             quest.required = math.max(quest.required, required or 0)
             if collection then quest.collect = math.max(quest.collect, required or 0) end
+            if objectiveName and (not item.name or item.name:lower() ~= objectiveName) then
+                quest.objectiveNames = quest.objectiveNames or {}
+                quest.objectiveNames[objectiveName] = true
+            end
             item.quests[id] = quest
         end
         local dbNames = {}
@@ -311,14 +338,13 @@ local function MatchQuestItems(all, names)
         if IsTable(objectives) then
             for _, objective in ipairs(objectives) do
                 if IsTable(objective) and Readable(objective.type) and objective.type == "item" then
-                    local name = ObjectiveName(objective.text)
-                    name = name and name:lower()
+                    local name = ObjectiveKey(objective.text)
                     local itemID = ItemID(objective.itemID) or (name and
                         (dbNames[name] == nil and names[name] or dbNames[name]))
                     if itemID and IsNumber(objective.numRequired, 1) then
-                        Link(itemID, objective.numRequired, true)
+                        Link(itemID, objective.numRequired, true, name)
                     elseif itemID then
-                        Link(itemID)
+                        Link(itemID, nil, nil, name)
                     end
                 end
             end
@@ -412,7 +438,9 @@ local function BuildResult()
                 -- The same turn-in material can be shared by two active quests
                 -- even when the bags hold enough for either quest on its own.
                 local shared = take < item.pickup and quest.collect > 0
-                group.items[#group.items + 1] = { item = item, count = take, shared = shared }
+                group.items[#group.items + 1] = {
+                    item = item, count = take, shared = shared, objectiveNames = quest.objectiveNames,
+                }
                 nextResult.byQuest[id] = group
                 if take > 0 or shared then nextResult.bankQuests[id] = group end
             end

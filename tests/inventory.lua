@@ -132,6 +132,32 @@ assert(state.byQuest[1486].items[1].count==10 and state.byQuest[999001].items[1]
 assert(find(state,ids.book).pickup==0, "unaccepted book quests must not cause warnings")
 assert(not find(state,ids.normal), "unrelated materials must not show")
 do
+    local entryFor = addon.QuestItems.EntryForObjective
+    local hideGroup = state.byQuest[1486]
+    local entry = hideGroup.items[1]
+    assert(entryFor(hideGroup, {type="item", text="Deviate Hide: 14/20"}) == entry)
+    assert(not entryFor(hideGroup, {type="monster", text="10/20 Deviate Hide"}))
+    assert(not entryFor(hideGroup, {type="item", itemID=ids.normal, text="10/20 Deviate Hide"}),
+        "A conflicting native ID must not fall back to the displayed name")
+    local ambiguous = {items={entry, {item={id=ids.normal, name="Deviate Hide"}}}}
+    assert(not entryFor(ambiguous, {type="item", text="10/20 Deviate Hide"}))
+    assert(entryFor(ambiguous, {type="item", itemID=ids.hide}) == entry)
+
+    local sourceObjectives = C_QuestLog.GetQuestObjectives
+    C_QuestLog.GetQuestObjectives = function(id)
+        if id == 1486 then
+            return {{type="item", itemID=ids.hide, text="10/20 Intact Hides", numRequired=20}}
+        end
+        return sourceObjectives(id)
+    end
+    fire("QUEST_LOG_UPDATE")
+    hideGroup = state.byQuest[1486]
+    assert(entryFor(hideGroup, {type="item", text="12/20 Intact Hides"}) == hideGroup.items[1],
+        "Keep the native objective alias independently of its progress count")
+    C_QuestLog.GetQuestObjectives = sourceObjectives
+    fire("QUEST_LOG_UPDATE")
+end
+do
     local oldProvider, oldComplete = LibQuestieDB, C_QuestLog.IsComplete
     local deliveryID = 999005
     local instruction = "Bring the Unrelated item to the courier on the road to town."

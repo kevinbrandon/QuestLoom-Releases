@@ -4,6 +4,7 @@ local Tracker = {}
 addon.Tracker = Tracker
 
 local options, panel, returnButton, nativeTracker, hidNative
+local nativeAlphaBeforeMask, visibilityQueued
 local GetDungeonFocus, routeDungeonFocus
 local refreshQueued, rangeTicker, layoutGesture, QueueRefresh
 local routeStops, routePriorities = {}, {}
@@ -20,7 +21,10 @@ local WIDTH, TITLE_HEIGHT, LIST_OFFSET = 286, 34, 115
 local FOOTER = 15
 local MIN_WIDTH, MIN_HEIGHT = 268, LIST_OFFSET + 64
 local QUEST_TITLE_INSET, QUEST_DETAIL_INSET = 24, 42
-local WIDE_SORT_WIDTH, COMPACT_SORT_WIDTH, WIDE_CONTROLS_MIN = 146, 111, 340
+local QUEST_USE_ICON_SIZE, QUEST_RIGHT_INSET = 32, 4
+local WIDE_SORT_WIDTH, COMPACT_SORT_WIDTH, WIDE_CONTROLS_MIN = 146, 100, 345
+local SORT_AREA_GAP = 10 -- The native dropdown artwork extends beyond the button's right edge.
+local XP_CONTROL_GAP = 10
 local NEARBY_RANGES = { 250, 500, 750, 1000, 1500, 2000, 3000, 5000 }
 local DEFAULT_NEARBY_RANGE = 1000
 local DETAIL_RANGES_METERS, DEFAULT_DETAIL_RANGE_METERS = { 25, 50, 75, 100, 150, 200, 300, 500, 0 }, 100
@@ -55,7 +59,7 @@ local THEMES = {
 }
 local SORT_CHOICES = {
     { id = "log", label = "Quest log order", short = "Quest log" },
-    { id = "route", label = "Route order" },
+    { id = "route", label = "Route order", short = "Route" },
     { id = "distance", label = "Nearest first", short = "Nearest" },
     { id = "xp", label = "XP per minute", short = "XP/min" },
     { id = "gold", label = "Gold per hour", short = "Gold/hr" },
@@ -471,7 +475,8 @@ local function UpdateHeaderLayout()
         panel.xpMeter:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 12, -bottom - 7)
         panel.xpMeter:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -12, -bottom - 7)
     end
-    local shift = bottom + 7 + xpHeight - 47
+    local xpGap = xpHeight > 0 and XP_CONTROL_GAP or 0
+    local shift = bottom + 7 + xpHeight + xpGap - 47
     if panel.listShift == shift then return end
     panel.listShift = shift
     panel.listControls:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 0, -shift)
@@ -502,6 +507,7 @@ local function InventoryItemName(item)
     return item.icon and ("|T" .. item.icon .. ":12:12|t " .. item.name) or item.name
 end
 
+local ItemRows = {objectiveIconSize = 14}
 local itemTooltip
 local bankBorders, listeningForBankPages, bankBordersQueued = {}
 local hoveredBankItem
@@ -583,14 +589,12 @@ local function HideItemTooltip(owner)
     if itemTooltip and itemTooltip:IsOwned(owner) then itemTooltip:Hide() end
 end
 
-local function CreateQuestItemLine(row)
-    local line = CreateFrame("Frame", nil, row)
+function ItemRows.AttachTooltip(line)
     if line.EnableMouseMotion then line:EnableMouseMotion(true) else line:EnableMouse(true) end
-    line.label = NewText(line, "GameFontHighlightSmall")
-    line.label:SetPoint("TOPLEFT")
-    line.label:SetPoint("TOPRIGHT")
     line:SetScript("OnEnter", function(self)
-        local item, entry, inventory = self.entry.item, self.entry, self.inventory
+        local entry, inventory = self.entry, self.inventory
+        if not entry or not inventory then return end
+        local item = entry.item
         if not itemTooltip then
             itemTooltip = CreateFrame("GameTooltip", "QuestLoomItemTooltip", UIParent, "GameTooltipTemplate")
             itemTooltip:SetFrameStrata("TOOLTIP")
@@ -647,6 +651,14 @@ local function CreateQuestItemLine(row)
     end)
     line:SetScript("OnLeave", HideItemTooltip)
     line:SetScript("OnHide", HideItemTooltip)
+end
+
+function ItemRows.CreateInventoryLine(row)
+    local line = CreateFrame("Frame", nil, row)
+    line.label = NewText(line, "GameFontHighlightSmall")
+    line.label:SetPoint("TOPLEFT")
+    line.label:SetPoint("TOPRIGHT")
+    ItemRows.AttachTooltip(line)
     return line
 end
 
@@ -656,18 +668,23 @@ local function PulseBankItem(line, elapsed)
     line.label:SetTextColor(1, shade, shade)
 end
 
-local function LayoutInventoryLine(owner, entry, inventory, index, height, indent, questTitle)
-    local line = owner.itemLines[index] or CreateQuestItemLine(owner)
-    owner.itemLines[index] = line
+function ItemRows.BindTooltip(line, entry, inventory, questTitle)
     local refreshTooltip = false
-    if (line.entry ~= entry or line.questTitle ~= questTitle) and itemTooltip
+    if (line.entry ~= entry or line.inventory ~= inventory or line.questTitle ~= questTitle) and itemTooltip
         and itemTooltip:IsShown() and itemTooltip:IsOwned(line) then
         refreshTooltip = line.entry and line.entry.item.id == entry.item.id and line.questTitle == questTitle
         if not refreshTooltip then HideItemTooltip(line) end
     end
     line.entry, line.inventory, line.questTitle = entry, inventory, questTitle
+    return refreshTooltip
+end
+
+function ItemRows.LayoutInventory(owner, entry, inventory, index, height, indent, questTitle)
+    local line = owner.itemLines[index] or ItemRows.CreateInventoryLine(owner)
+    owner.itemLines[index] = line
+    local refreshTooltip = ItemRows.BindTooltip(line, entry, inventory, questTitle)
     local item = entry.item
-    local name = InventoryItemName(item)
+    local name = item.id == owner.useItemID and item.name or InventoryItemName(item)
     if entry.count > 0 or entry.shared then
         name = entry.count > 0 and ("Withdraw " .. entry.count .. " × " .. name) or ("Shared bank pickup · " .. name)
         if not line.pulseTime then
@@ -688,7 +705,7 @@ local function LayoutInventoryLine(owner, entry, inventory, index, height, inden
     line.label:SetText(name .. "  " .. ColorCode("detail") .. "· " .. counts .. "|r")
     line:ClearAllPoints()
     line:SetPoint("TOPLEFT", indent, -height)
-    line:SetPoint("TOPRIGHT", -4, -height)
+    line:SetPoint("TOPRIGHT", -(owner.detailRightInset or QUEST_RIGHT_INSET), -height)
     local lineHeight = line.label:GetStringHeight() + 2
     line:SetHeight(lineHeight)
     line:Show()
@@ -698,6 +715,112 @@ end
 
 local function HideUnusedLines(lines, used)
     for index = used + 1, #lines do lines[index]:Hide() end
+end
+
+function ItemRows.HideObjectiveIcon(label)
+    local icon = label.itemIcon
+    if icon then
+        icon:Hide()
+        icon.entry, icon.inventory, icon.questTitle = nil, nil, nil
+    end
+end
+
+function ItemRows.HideUnusedObjectives(row, used)
+    for index = used + 1, #row.objectives do
+        local label = row.objectives[index]
+        ItemRows.HideObjectiveIcon(label)
+        label:Hide()
+    end
+end
+
+function ItemRows.LayoutObjectiveIcon(row, label, entry, inventory, questTitle)
+    if not entry then
+        ItemRows.HideObjectiveIcon(label)
+        return 0
+    end
+    local icon = label.itemIcon
+    if not icon then
+        icon = CreateFrame("Frame", nil, row)
+        icon:SetSize(ItemRows.objectiveIconSize, ItemRows.objectiveIconSize)
+        icon:SetPoint("TOPRIGHT", label, "TOPLEFT", -4, -1)
+        icon.texture = icon:CreateTexture(nil, "ARTWORK")
+        icon.texture:SetAllPoints(icon)
+        ItemRows.AttachTooltip(icon)
+        label.itemIcon = icon
+    end
+    local refreshTooltip = ItemRows.BindTooltip(icon, entry, inventory, questTitle)
+    local texture = entry.item.icon or "Interface\\Icons\\INV_Misc_QuestionMark"
+    if texture ~= icon.itemTexture then
+        icon.itemTexture = texture
+        icon.texture:SetTexture(texture)
+    end
+    icon:Show()
+    if refreshTooltip then icon:GetScript("OnEnter")(icon) end
+    return ItemRows.objectiveIconSize + 1
+end
+
+local function ReadQuestUseItem(quest, complete)
+    local index = quest.logIndex
+    if bankOnly or quest.pickup or not GetQuestLogSpecialItemInfo or not Readable(index)
+        or type(index) ~= "number" or not (index >= 1 and index < math.huge) then return end
+    local ok, link, texture, charges, showWhenComplete = pcall(GetQuestLogSpecialItemInfo, index)
+    if not ok or not Readable(link) or type(link) ~= "string" or not Readable(texture)
+        or type(texture) ~= "number" or not (texture >= 1 and texture < math.huge)
+        or (complete and (not Readable(showWhenComplete) or showWhenComplete ~= true)) then return end
+    local id = tonumber(link:match("item:(%d+)"))
+    if id then return id, link, texture, Readable(charges) and type(charges) == "number" and charges end
+end
+
+local function CreateQuestUseIcon(row)
+    local frame = CreateFrame("Frame", nil, row)
+    frame:SetSize(QUEST_USE_ICON_SIZE, QUEST_USE_ICON_SIZE)
+    frame:SetPoint("TOPRIGHT", -QUEST_RIGHT_INSET, -1)
+    if frame.EnableMouseMotion then frame:EnableMouseMotion(true) else frame:EnableMouse(true) end
+    local edge = frame:CreateTexture(nil, "BACKGROUND")
+    edge:SetAllPoints()
+    edge:SetColorTexture(0.68, 0.50, 0.24, 1)
+    local icon = frame:CreateTexture(nil, "ARTWORK")
+    icon:SetPoint("TOPLEFT", 1, -1)
+    icon:SetPoint("BOTTOMRIGHT", -1, 1)
+    icon:SetTexCoord(.06, .94, .06, .94)
+    frame.icon = icon
+    frame.charges = NewText(frame, "GameFontHighlightSmall")
+    frame.charges:SetPoint("BOTTOMRIGHT", -2, 2)
+    frame:SetScript("OnEnter", function(self)
+        if not self.itemLink then return end
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        if GameTooltip.SetHyperlink then GameTooltip:SetHyperlink(self.itemLink) else GameTooltip:SetText("Quest item") end
+        GameTooltip:AddLine("Quest · " .. self.questTitle, 1, 0.82, 0, true)
+        GameTooltip:Show()
+    end)
+    frame:SetScript("OnLeave", HideTooltip)
+    frame:SetScript("OnHide", HideTooltip)
+    return frame
+end
+
+local function LayoutQuestUseIcon(row, quest, complete)
+    local id, link, texture, charges = ReadQuestUseItem(quest, complete)
+    local frame = row.useIcon
+    if id and not frame then
+        frame = CreateQuestUseIcon(row)
+        row.useIcon = frame
+    end
+    if frame then
+        if frame.itemLink ~= link or frame.questTitle ~= quest.title then HideTooltip(frame) end
+        frame.itemLink, frame.questTitle = link, quest.title
+        if id then
+            frame.icon:SetTexture(texture)
+            frame.charges:SetText(charges and charges > 1 and charges < math.huge and tostring(charges) or "")
+        end
+        frame:SetShown(id ~= nil)
+    end
+    local inset = QUEST_RIGHT_INSET + (id and (QUEST_USE_ICON_SIZE + 5) or 0)
+    if row.detailRightInset ~= inset then
+        row.header:SetPoint("TOPRIGHT", -inset, 0)
+        row.detailRightInset = inset
+    end
+    row.useItemID = id
+    return id and QUEST_USE_ICON_SIZE + 2 or 0
 end
 
 local function PickupAction(pickup)
@@ -726,7 +849,8 @@ local function CreateQuestRow()
     row.rule:SetWidth(2)
     row.header = CreateFrame("Button", nil, row)
     row.header:SetPoint("TOPLEFT", QUEST_TITLE_INSET, 0)
-    row.header:SetPoint("TOPRIGHT", -4, 0)
+    row.header:SetPoint("TOPRIGHT", -QUEST_RIGHT_INSET, 0)
+    row.detailRightInset = QUEST_RIGHT_INSET
     row.disclosure = IconButton(row, "Interface\\Buttons\\UI-PlusButton-UP", "Show quest details", function()
         local id = row.header.questID
         local choices = bankOnly and bankDisclosures or questDisclosures
@@ -881,6 +1005,7 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
     if current then title = ColorCode("accent") .. "NOW|r   " .. title end
     local complete = not pickup and C_QuestLog.IsComplete(quest.id)
     complete = Readable(complete) and complete
+    local iconHeight = LayoutQuestUseIcon(row, quest, complete)
     local detailDistance, hadWaypoint
     local currentObjective = current and not complete and not pickup
     if panel.detailRadiusSq and not bankOnly then
@@ -931,14 +1056,27 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
 
     local used, height = 0, headerHeight + 3
     if collapsed then
-        HideUnusedLines(row.objectives, 0)
+        ItemRows.HideUnusedObjectives(row, 0)
         HideUnusedLines(row.itemLines, 0)
+        height = math.max(height, iconHeight)
         row.rule:SetHeight(height)
         row:SetHeight(height)
         return height
     end
     local owner = quest.sharedMembers and "You · " or ""
-    local function AddObjective(text, role)
+    local group = inventory and inventory.byQuest[quest.id]
+    local entryForObjective = addon.QuestItems and addon.QuestItems.EntryForObjective
+    local mergedEntries
+    local function AddObjective(text, role, entry)
+        if entry then
+            if entry.count > 0 then
+                text = text .. "  " .. ColorCode("pickup") .. "· Withdraw " .. entry.count .. "|r"
+            elseif entry.shared then
+                text = text .. "  " .. ColorCode("pickup") .. "· Shared bank pickup|r"
+            end
+            mergedEntries = mergedEntries or {}
+            mergedEntries[entry] = true
+        end
         used = used + 1
         local label = row.objectives[used]
         if not label then
@@ -952,11 +1090,12 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
         end
         label:ClearAllPoints()
         label:SetPoint("TOPLEFT", QUEST_DETAIL_INSET, -height)
-        label:SetPoint("TOPRIGHT", -4, -height)
+        label:SetPoint("TOPRIGHT", -row.detailRightInset, -height)
         label:SetText(text)
         TextColor(label, role or "text")
         label:Show()
-        height = height + label:GetStringHeight() + 2
+        local itemHeight = ItemRows.LayoutObjectiveIcon(row, label, entry, inventory, group and group.title or quest.title)
+        height = height + math.max(label:GetStringHeight(), itemHeight) + 2
     end
 
     if pickup then
@@ -973,7 +1112,9 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
             for _, objective in ipairs(objectives) do
                 local text, finished = objective.text, objective.finished
                 if Readable(text) and type(text) == "string" and text ~= "" then
-                    AddObjective((used == 0 and owner or "") .. text, Readable(finished) and finished and "complete" or nil)
+                    local entry = group and entryForObjective and entryForObjective(group, objective)
+                    local role = Readable(finished) and finished and "complete" or nil
+                    AddObjective((used == 0 and owner or "") .. text, role, entry)
                 end
             end
         end
@@ -982,17 +1123,21 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
     if quest.estimate then
         AddObjective(QuestLoomRouter.EstimateLabel(quest.estimate), "detail")
     end
-    for index = used + 1, #row.objectives do row.objectives[index]:Hide() end
+    ItemRows.HideUnusedObjectives(row, used)
 
-    local group = inventory and inventory.byQuest[quest.id]
+    local usedItems = 0
     local entries = group and group.items
-    if entries and #entries > 0 then
-        height = height + 2
-        for index, entry in ipairs(entries) do
-            height = LayoutInventoryLine(row, entry, inventory, index, height, QUEST_DETAIL_INSET, group.title)
+    if entries then
+        for _, entry in ipairs(entries) do
+            if not mergedEntries or not mergedEntries[entry] then
+                if usedItems == 0 then height = height + 2 end
+                usedItems = usedItems + 1
+                height = ItemRows.LayoutInventory(row, entry, inventory, usedItems, height, QUEST_DETAIL_INSET, group.title)
+            end
         end
     end
-    HideUnusedLines(row.itemLines, entries and #entries or 0)
+    HideUnusedLines(row.itemLines, usedItems)
+    height = math.max(height, iconHeight)
     row.rule:SetHeight(height)
     row:SetHeight(height)
     return height
@@ -1034,7 +1179,7 @@ local function LayoutAbandoned(inventory, offset, width, partyFiltered)
             height = height + title:GetStringHeight() + 3
             for _, entry in ipairs(group.items) do
                 usedItems = usedItems + 1
-                height = LayoutInventoryLine(section, entry, inventory, usedItems, height, 14, group.title)
+                height = ItemRows.LayoutInventory(section, entry, inventory, usedItems, height, 14, group.title)
             end
             height = height + 5
         end
@@ -1107,7 +1252,7 @@ local function GroupQuestLocations(quests, routePositions, focus)
     local button = panel.locationButton
     button.groups = grouped
     local name = selectedCount == 0 and "All areas" or selectedCount == 1 and selectedName or selectedCount .. " areas"
-    button:SetText(panel:GetWidth() < 345 and "Area" or name)
+    button:SetText(panel:GetWidth() < WIDE_CONTROLS_MIN and "Area" or name)
     button.tooltip = "Filter tracker by area · " .. name
     ThemeButtonText(button, selectedCount > 0 and "accent" or "text")
     button:SetShown(showLocations)
@@ -1169,16 +1314,21 @@ local function UpdatePartySummary(statuses)
     panel.partyProgress:SetText(you .. "    " .. party)
 end
 
+local function LayoutSortControl()
+    local sort = panel.sortDropdown
+    local compact = panel:GetWidth() < WIDE_CONTROLS_MIN
+    if sort.questLoomCompact == compact then return end
+    -- The frame's measured width can be rounded by UI scale.
+    sort.questLoomCompact = compact
+    sort:SetWidth(compact and COMPACT_SORT_WIDTH or WIDE_SORT_WIDTH)
+    if sort.Update then sort:Update() else sort:GenerateMenu() end
+end
+
 local function Refresh()
     if not panel or not panel:IsShown() or options.trackerCollapsed then return end
     for id in pairs(panel.remoteOpen) do panel.remoteOpen[id] = nil end
     UpdateNearbyControl()
-    local sort = panel.sortDropdown
-    local sortWidth = panel:GetWidth() < WIDE_CONTROLS_MIN and COMPACT_SORT_WIDTH or WIDE_SORT_WIDTH
-    if sort:GetWidth() ~= sortWidth then
-        sort:SetWidth(sortWidth)
-        if sort.Update then sort:Update() end
-    end
+    LayoutSortControl()
     local routePositions = {}
     for index, stop in ipairs(routeStops) do
         for _, id in ipairs(stop.questIDs) do routePositions[id] = routePositions[id] or index end
@@ -2058,34 +2208,88 @@ local function UpdateResizeBounds()
     return maxWidth
 end
 
+local function NativeTrackerAvailable()
+    return nativeTracker and not (nativeTracker.IsForbidden and nativeTracker:IsForbidden())
+end
+
+local function NativeIsShown()
+    if not NativeTrackerAvailable() then return false end
+    local shown = nativeTracker:IsShown()
+    return Readable(shown) and shown == true
+end
+
+local function ReadNativeAlpha()
+    if not NativeTrackerAvailable() or not nativeTracker.GetAlpha or not nativeTracker.SetAlpha then return end
+    local ok, alpha = pcall(nativeTracker.GetAlpha, nativeTracker)
+    if ok and Readable(alpha) and type(alpha) == "number" and alpha >= 0 and alpha <= 1 then return alpha end
+end
+
+-- Opacity can be changed in combat even when the native frame cannot be
+-- hidden. Arm the mask before combat so a Blizzard Show need not flash it.
+local function MaskNativeTracker()
+    local alpha = ReadNativeAlpha()
+    if alpha and alpha > 0 and pcall(nativeTracker.SetAlpha, nativeTracker, 0) then
+        nativeAlphaBeforeMask = alpha
+    end
+end
+
+local function RestoreNativeAlpha()
+    if nativeAlphaBeforeMask == nil then return end
+    local alpha = ReadNativeAlpha()
+    if alpha == nil then return end
+    -- Only undo our mask. If Blizzard or another addon already supplied an
+    -- opacity after we masked it, leave that result alone.
+    if alpha ~= 0 or pcall(nativeTracker.SetAlpha, nativeTracker, nativeAlphaBeforeMask) then
+        nativeAlphaBeforeMask = nil
+    end
+end
+
 local function ApplyVisibility()
     if not panel then return end
     local enabled = options.trackerEnabled
     local inCombat = InCombatLockdown()
-    if enabled and nativeTracker and nativeTracker:IsShown() and not inCombat then
-        local ok = pcall(nativeTracker.Hide, nativeTracker)
-        hidNative = hidNative or (ok and not nativeTracker:IsShown())
-    elseif not enabled and nativeTracker and hidNative and not inCombat then
-        local ok = pcall(nativeTracker.Show, nativeTracker)
-        if ok then hidNative = false end
+    if enabled then
+        MaskNativeTracker()
+        if not inCombat and NativeIsShown() then
+            local ok = pcall(nativeTracker.Hide, nativeTracker)
+            hidNative = hidNative or (ok and not NativeIsShown())
+        end
+    else
+        RestoreNativeAlpha()
+        if not inCombat and hidNative and NativeTrackerAvailable() then
+            local ok = NativeIsShown() or pcall(nativeTracker.Show, nativeTracker)
+            if ok then hidNative = false end
+        end
     end
-    -- If Blizzard shows its protected tracker in combat, let it take over
-    -- until lockdown ends and the visibility switch can be applied safely.
-    local waitingForNative = not enabled and inCombat and hidNative
-    panel:SetShown((enabled or waitingForNative) and (not nativeTracker or not nativeTracker:IsShown()))
+    -- Keep an available tracker if the player requests Blizzard's while
+    -- it still needs a protected Show after combat.
+    local waitingForNative = not enabled and (nativeAlphaBeforeMask ~= nil
+        or (inCombat and hidNative and not NativeIsShown()))
+    panel:SetShown(enabled or waitingForNative)
     returnButton:SetShown(not enabled and not panel:IsShown())
     QueueRefresh()
+end
+
+local function QueueVisibility()
+    if visibilityQueued then return end
+    visibilityQueued = true
+    C_Timer.After(0, function()
+        visibilityQueued = nil
+        ApplyVisibility()
+    end)
 end
 
 local function WatchNativeTracker()
     if nativeTracker or not ObjectiveTrackerFrame then return end
     nativeTracker = ObjectiveTrackerFrame
+    local function NativeVisibilityChanged()
+        if options.trackerEnabled or hidNative or nativeAlphaBeforeMask ~= nil then QueueVisibility() end
+    end
     nativeTracker:HookScript("OnShow", function()
-        if options.trackerEnabled then C_Timer.After(0, ApplyVisibility) end
+        if options.trackerEnabled then MaskNativeTracker() end
+        NativeVisibilityChanged()
     end)
-    nativeTracker:HookScript("OnHide", function()
-        if options.trackerEnabled then C_Timer.After(0, ApplyVisibility) end
-    end)
+    nativeTracker:HookScript("OnHide", NativeVisibilityChanged)
 end
 
 function Tracker.SetEnabled(enabled)
@@ -2281,12 +2485,13 @@ local function Fare(copper)
 end
 
 local function TravelDetail(plan)
+    local to = plan.to and (plan.to.name:match("^[^,]+") or plan.to.name)
     if plan.kind == "flight" then
-        local to = plan.to.name:match("^[^,]+") or plan.to.name
         local nextStep = (plan.hops or 1) > 1 and " · then transfer"
             or (plan.walkAfter or 0) > 0 and " · then walk" or ""
         return "Fly to " .. to .. nextStep
     end
+    if to then return "Hearth to " .. plan.name .. " · fly to " .. to end
     return "Hearth to " .. plan.name .. " · saves " .. HubTime(plan.savings)
 end
 
@@ -2616,16 +2821,21 @@ local function CreateListControls(parent, actions)
     local sort = CreateFrame("DropdownButton", nil, controls, "WowStyle1DropdownTemplate")
     panel.sortDropdown = sort
     sort:SetPoint("LEFT", controls, "TOPLEFT", 12, -53)
-    sort:SetWidth(panel:GetWidth() < WIDE_CONTROLS_MIN and COMPACT_SORT_WIDTH or WIDE_SORT_WIDTH)
-    if sort.SetSelectionText then
-        sort:SetSelectionText(function()
-            for _, choice in ipairs(SORT_CHOICES) do
-                if choice.id == options.partyQuestSort then
-                    return (sort:GetWidth() == COMPACT_SORT_WIDTH and choice.short) or choice.label
-                end
-            end
-        end)
+    if sort.Text and sort.Arrow then
+        sort.Text:SetPoint("TOPRIGHT", sort.Arrow, "LEFT", -4, 0)
+        sort.Text:SetJustifyH("LEFT")
     end
+    local function SortSelectionLabel()
+        for _, choice in ipairs(SORT_CHOICES) do
+            if choice.id == options.partyQuestSort then return (sort.questLoomCompact and choice.short) or choice.label end
+        end
+    end
+    if sort.SetSelectionText then
+        sort:SetSelectionText(SortSelectionLabel)
+    elseif sort.SetSelectionTranslator then
+        sort:SetSelectionTranslator(SortSelectionLabel)
+    end
+    LayoutSortControl()
     sort:SetupMenu(function(_, menu)
         local function IsSelected(choice) return options.partyQuestSort == choice end
         local function Select(choice)
@@ -2713,7 +2923,7 @@ local function CreateListControls(parent, actions)
     end)
     panel.locationButton = area
     area.groups = {}
-    area:SetPoint("LEFT", sort, "RIGHT", 5, 0)
+    area:SetPoint("LEFT", sort, "RIGHT", SORT_AREA_GAP, 0)
     area:SetPoint("RIGHT", controls, "TOPRIGHT", -92, -53)
     AddMenuArrow(area)
     local label = area.GetFontString and area:GetFontString()
@@ -3163,7 +3373,7 @@ local function CreatePanel(actions)
     title:SetText("QuestLoom")
     ThemeText(title, "text")
     if addon.QuestLootDrawer then
-        panel.lootDrawer = addon.QuestLootDrawer.Attach(panel, function() ResetIdleFade(panel) end)
+        panel.lootDrawer = addon.QuestLootDrawer.Attach(panel, function() ResetIdleFade(panel) end, options)
         local bag = IconButton(header, "Interface\\Icons\\INV_Misc_Bag_10", "Toggle quest and dungeon loot", function(self)
             HideTooltip(self)
             panel.lootDrawer:Toggle()
@@ -3327,7 +3537,7 @@ function Tracker.Init(savedOptions, actions)
         rangeTicker = nil
     end)
     local events = CreateFrame("Frame")
-    for _, event in ipairs({ "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED",
+    for _, event in ipairs({ "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
         "QUEST_LOG_UPDATE", "QUEST_POI_UPDATE", "QUEST_WATCH_LIST_CHANGED", "QUEST_WATCH_UPDATE",
         "QUEST_DATA_LOAD_RESULT", "QUEST_TURNED_IN", "QUEST_REMOVED", "DISPLAY_SIZE_CHANGED", "MODIFIER_STATE_CHANGED", "PLAYER_LEVEL_UP",
         "GROUP_ROSTER_UPDATE", "UNIT_PORTRAIT_UPDATE", "UNIT_MODEL_CHANGED", "ZONE_CHANGED_NEW_AREA",
@@ -3343,6 +3553,8 @@ function Tracker.Init(savedOptions, actions)
             if event == "PLAYER_ENTERING_WORLD" then UpdatePartyRoster() end
             WatchNativeTracker()
             ApplyVisibility()
+        elseif event == "PLAYER_REGEN_DISABLED" then
+            if options.trackerEnabled then MaskNativeTracker() end
         elseif event == "MODIFIER_STATE_CHANGED" then
             if name == "LCTRL" or name == "RCTRL" then
                 if not IsControlKeyDown() then FinishLayoutGesture() end
@@ -3362,6 +3574,8 @@ function Tracker.Init(savedOptions, actions)
             if panel.lootDrawer then panel.lootDrawer:Place() end
             QueueRefresh()
         else
+            if options.trackerEnabled and (event == "QUEST_WATCH_LIST_CHANGED" or event == "QUEST_WATCH_UPDATE"
+                or event == "PLAYER_LEVEL_UP") then QueueVisibility() end
             if (event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED") and Readable(name) and type(name) == "number" then
                 questDisclosures[name], bankDisclosures[name] = nil, nil
                 panel.detailStates[name], panel.remoteOpen[name] = nil, nil

@@ -881,6 +881,101 @@ function Locations.PickupInventoryChanged()
     return changed
 end
 
+local skillRequirements, spellStates = {}, {}
+local professionSorts, professionSpecs, specializationSpells
+
+local function PreparePickupProfessions()
+    if professionSorts then return end
+    local enum = provider.Enum
+    professionSorts, professionSpecs, specializationSpells = {}, {}, {}
+    for name, skill in pairs(enum.professionKeys or EMPTY) do
+        local sort = enum.sortKeys and enum.sortKeys[name]
+        if sort then professionSorts[sort] = skill end
+        professionSpecs[skill] = {}
+    end
+    for name, spell in pairs(enum.specializationKeys or EMPTY) do
+        local base = name:match("^([^_]+)_")
+        local skill = base and enum.professionKeys and enum.professionKeys[base]
+        if skill then
+            local spells = professionSpecs[skill]
+            spells[#spells + 1], specializationSpells[spell] = spell, true
+        end
+    end
+end
+
+local function ReadSkillRank(id)
+    local api = _G.C_SkillInfo
+    -- Query by ID so a collapsed header in the Skills panel doesn't hide a profession.
+    local row = api and api.GetSkillLineInfoByID and api.GetSkillLineInfoByID(id)
+    if not Readable(row) or type(row) ~= "table" then return 0 end
+    local rank = row.rank
+    return Readable(rank) and type(rank) == "number" and rank > 0 and rank or 0
+end
+
+local function HasSkill(id, minimum)
+    local watch = skillRequirements[id]
+    if not watch then
+        watch = { rank = ReadSkillRank(id), met = 0, nextRank = math.huge }
+        skillRequirements[id] = watch
+    end
+    if watch.rank < minimum then
+        watch.nextRank = math.min(watch.nextRank, minimum)
+        return false
+    end
+    watch.met = math.max(watch.met, minimum)
+    return true
+end
+
+local function ReadSpellState(id)
+    local api = _G.C_SpellBook
+    local check = api and api.IsSpellKnown or _G.IsPlayerSpell
+    if not check then return 0 end
+    local known = check(id)
+    if not Readable(known) or type(known) ~= "boolean" then return 0 end
+    return known and 1 or -1
+end
+
+local function SpellState(id)
+    if spellStates[id] == nil then spellStates[id] = ReadSpellState(id) end
+    return spellStates[id]
+end
+
+function Locations.PickupTrainingChanged(event)
+    local changed = false
+    if event ~= "SPELLS_CHANGED" then
+        for id, watch in pairs(skillRequirements) do
+            local rank = ReadSkillRank(id)
+            if rank ~= watch.rank and (rank < watch.met or rank >= watch.nextRank) then changed = true end
+            watch.rank = rank
+        end
+    end
+    if event ~= "SKILL_LINES_CHANGED" then
+        for id, before in pairs(spellStates) do
+            local state = ReadSpellState(id)
+            if state ~= before then spellStates[id], changed = state, true end
+        end
+    end
+    -- A giver we've already checked may now have a different offer.
+    if changed then Locations.ResetObservedGivers() end
+    return changed
+end
+
+local function MeetsSpecialization(id)
+    PreparePickupProfessions()
+    local spells = professionSpecs[id]
+    if not spells then return specializationSpells[id] and SpellState(id) == 1 end
+    if not HasSkill(id, 1) then return false end
+    -- A base profession in this field means the character has not specialized.
+    for _, spell in ipairs(spells) do
+        if SpellState(spell) ~= -1 then return false end
+    end
+    return true
+end
+
+local function UncheckedGate(value)
+    return (type(value) == "table" and next(value) ~= nil) or (type(value) == "number" and value ~= 0)
+end
+
 local function CanSuggest(id, level, race, class, items, hasHandIn, afterTurnIn)
     if LIVE_OFFER_ONLY[id] then return false end
     local quest, enum = provider.Quest, provider.Enum
@@ -892,12 +987,19 @@ local function CanSuggest(id, level, race, class, items, hasHandIn, afterTurnIn)
     local flags = quest.questFlags(id)
     if HasBit(quest.specialFlags(id), enum.specialFlags.REPEATABLE) or HasBit(flags, enum.questFlags.DAILY)
         or HasBit(flags, enum.questFlags.WEEKLY) or HasBit(flags, enum.questFlags.MONTHLY) then return false end
-    -- QuestieDB describes special gates but does not evaluate their current player state.
     local special = quest.GetAll(id, SPECIAL_REQUIREMENTS)
-    for i = 1, #SPECIAL_REQUIREMENTS do
-        local value = special[i]
-        if (type(value) == "table" and next(value)) or (type(value) == "number" and value ~= 0) then return false end
+    if not special then return false end
+    local skill, minRep, maxRep, spell, spec, ranks, parent = unpack(special, 1, 7)
+    -- Leave reputation, training tiers, and parent-specific offers for the live game to confirm.
+    if UncheckedGate(minRep) or UncheckedGate(maxRep) or UncheckedGate(ranks) or UncheckedGate(parent) then return false end
+    if UncheckedGate(skill) then
+        if type(skill) ~= "table" or type(skill[1]) ~= "number" or skill[1] <= 0
+            or (skill[2] ~= nil and type(skill[2]) ~= "number")
+            or not HasSkill(skill[1], math.max(1, skill[2] or 0)) then return false end
     end
+    -- A negative spell ID means a recipe or spell the character must not already know.
+    if spell and spell ~= 0 and SpellState(math.abs(spell)) ~= (spell > 0 and 1 or -1) then return false end
+    if spec and spec > 0 and not MeetsSpecialization(spec) then return false end
     for _, itemID in ipairs(quest.requiredSourceItems(id) or EMPTY) do
         if not WatchItem(items, itemID).carried then return false end
     end
@@ -993,6 +1095,7 @@ end
 
 function Locations.BeginPickupPass(context, includeDungeons)
     watchedPickupItems = {}
+    skillRequirements, spellStates = {}, {}
     pickupReasons, pickupDifficulty, allowDungeonGoal = {}, context, includeDungeons ~= false
     requestedThisPass, rewardUpgrade = 0, nil
 end
@@ -1070,6 +1173,11 @@ local function GreyQuestReason(id, header, active, onReady)
         if (sort and category == sort) or (reviewNodes and reviewNodes[id] and reviewNodes[id].classQuest) then
             return "Class quest"
         end
+        PreparePickupProfessions()
+        if category and (category == (enum.sortKeys or EMPTY).CAMPING or professionSorts[category])
+            or (provider.Quest.requiredSkill and UncheckedGate(provider.Quest.requiredSkill(id))) then
+            return "Profession quest"
+        end
     end
     local gear = addon.GearPlanner
     if gear then
@@ -1124,9 +1232,12 @@ function Locations.VisitPickupPoints(mapID, canInclude, onReady, visit)
     local class = provider.Enum.classKeys[classKey] or provider.Enum.classKeys[classFile]
     local sorts = provider.Enum.sortKeys or EMPTY
     local classSort = sorts[classKey] or sorts[classFile] or (classFile == "MONK" and -1004)
+    PreparePickupProfessions()
     for id, location in pairs(startsByMap[mapID] or EMPTY) do
         local category = provider.Quest.zoneOrSort(id)
-        if category and (category > 0 or category == classSort) and canInclude(id, dungeons[category] ~= nil) then
+        local skill = professionSorts[category]
+        if category and (category > 0 or category == classSort or category == sorts.CAMPING
+            or (skill and HasSkill(skill, 1))) and canInclude(id, dungeons[category] ~= nil) then
             local handIn = location.handInItem and WatchItem(watchedPickupItems, location.handInItem)
             if handIn then
                 for npc in pairs(location.handInNPCs) do handIn.givers[npc] = true end
@@ -1404,6 +1515,25 @@ function Locations.ScanDungeonLootUnits(key, uiMapID, current, done)
     return true
 end
 
+local dropRates, dropCorrections
+local function DropChance(item, npc)
+    dropCorrections = dropCorrections or provider.Support.Get("QuestieItemDropCorrections") or EMPTY
+    local forever = dropCorrections.Forever and dropCorrections.Forever[item]
+    local era = dropCorrections.Era and dropCorrections.Era[item]
+    local rate = forever and forever[npc]
+    local classic = not rate
+    if not rate then rate = era and era[npc] end
+    local keys = provider.Enum and provider.Enum.dropCorrectionKeys
+    if not rate or (keys and rate == keys.WOWHEAD) then
+        if not dropRates then
+            local source = provider.Support.Get("QuestieClassicItemDrops")
+            dropRates = ReadSupportTable(source and source.wowheadData) or EMPTY
+        end
+        rate, classic = dropRates[item] and dropRates[item][npc], true
+    end
+    if type(rate) == "number" and rate >= 0 then return math.min(1, rate / 100), classic end
+end
+
 function Locations.ScanUnitDrops(units, current, done)
     if not LoadProvider() then return false end
     local item = provider.Item
@@ -1422,7 +1552,13 @@ function Locations.ScanUnitDrops(units, current, done)
         for kind, lookup in ipairs(wanted) do
             if getters[kind] and next(lookup) then
                 for _, source in ipairs(getters[kind](itemID) or EMPTY) do
-                    if lookup[source] then lookup[source][itemID] = true end
+                    local drops = lookup[source]
+                    if drops then
+                        local chance, classic
+                        -- The provider's rates are item-to-NPC, not item-to-object.
+                        if kind == 1 then chance, classic = DropChance(itemID, source) end
+                        drops[itemID] = chance and { chance = chance, classic = classic } or true
+                    end
                 end
             end
         end
@@ -1637,23 +1773,6 @@ local function MobInfo(npcID, cache)
     end
     cache[npcID] = mob or false
     return mob
-end
-
-local dropRates
-local function DropChance(item, npc)
-    if not dropRates then
-        local source = provider.Support.Get("QuestieClassicItemDrops")
-        dropRates = ReadSupportTable(source and source.wowheadData) or EMPTY
-    end
-    local corrections = provider.Support.Get("QuestieItemDropCorrections")
-    local forever = corrections and corrections.Forever and corrections.Forever[item]
-    local era = corrections and corrections.Era and corrections.Era[item]
-    local rate = (forever and forever[npc]) or (era and era[npc])
-    local keys = provider.Enum.dropCorrectionKeys
-    if not rate or (keys and rate == keys.WOWHEAD) then
-        rate = dropRates[item] and dropRates[item][npc]
-    end
-    if type(rate) == "number" and rate >= 0 then return math.min(1, rate / 100) end
 end
 
 function Locations.GetObjectives(questID, mapID, wantSpawns, objectivePass)

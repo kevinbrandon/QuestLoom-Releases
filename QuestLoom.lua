@@ -231,7 +231,7 @@ local function SetTravelPin(pins, index, parent, anchor, x, y, scale, info)
     if not pin then
         pin = CreateFrame("Frame", nil, parent)
         pins[index] = pin
-        pin.info, pin.walkText = false, false
+        pin.info, pin.travelText = false, false
         pin:SetSize(16, 16)
         if parent == Minimap then pin:SetFrameStrata("HIGH")
         else SetWorldLayer(pin, parent, false) end
@@ -250,29 +250,34 @@ local function SetTravelPin(pins, index, parent, anchor, x, y, scale, info)
         pin:SetScript("OnLeave", Clear)
         pin:SetScript("OnHide", Clear)
     end
+    local label = parent ~= Minimap and info.label
     if pin.info ~= info then
-        if not pin.info or pin.info.walkLabel ~= info.walkLabel then
-            pin.texture:SetTexture(info.walkLabel and "Interface\\Icons\\INV_Boots_05" or "Interface\\Minimap\\Tracking\\FlightMaster")
+        if GameTooltip:IsOwned(pin) then GameTooltip:Hide() end
+        if not pin.info or pin.info.icon ~= info.icon then
+            pin.texture:SetTexture(info.icon)
         end
-        if info.walkLabel and not pin.walkText then
-            pin.walkText = pin:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-            local font = pin.walkText:GetFont()
-            if font then pin.walkText:SetFont(font, 12, "OUTLINE") end
-            pin.walkText:SetTextColor(0.74, 1, 0.94)
+        if label and not pin.travelText then
+            pin.travelText = pin:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            local font = pin.travelText:GetFont()
+            if font then pin.travelText:SetFont(font, 12, "OUTLINE") end
         end
-        if pin.walkText then pin.walkText:SetText(info.walkLabel or "") end
+        if pin.travelText then
+            pin.travelText:SetText(label or "")
+            if info.atPlayer then pin.travelText:SetTextColor(1, 0.83, 0.40)
+            else pin.travelText:SetTextColor(0.74, 1, 0.94) end
+        end
         pin.info = info
     end
     if pin:GetParent() ~= parent then
         pin:SetParent(parent)
         if parent ~= Minimap then SetWorldLayer(pin, parent, false) end
     end
-    if info.walkLabel then
+    if label then
         local left = x > parent:GetWidth() / 2
-        if pin.walkTextLeft ~= left then
-            pin.walkTextLeft = left
-            pin.walkText:ClearAllPoints()
-            pin.walkText:SetPoint(left and "RIGHT" or "LEFT", pin, left and "LEFT" or "RIGHT", left and -4 or 4, 0)
+        if pin.travelTextLeft ~= left then
+            pin.travelTextLeft = left
+            pin.travelText:ClearAllPoints()
+            pin.travelText:SetPoint(left and "RIGHT" or "LEFT", pin, left and "LEFT" or "RIGHT", left and -4 or 4, 0)
         end
     end
     pin:SetScale(scale)
@@ -284,8 +289,16 @@ end
 local function BuildTravelPins(plan, stop)
     if not plan then return end
     local pins = {}
-    local function Add(station, title, detail, walkLabel)
-        pins[#pins + 1] = { station = station, title = title, detail = detail, walkLabel = walkLabel }
+    local function Add(station, title, detail, label)
+        local icon = label and "Interface\\Icons\\INV_Boots_05" or "Interface\\Minimap\\Tracking\\FlightMaster"
+        pins[#pins + 1] = { station = station, title = title, detail = detail, label = label, icon = icon }
+    end
+    if plan.index == 1 and plan.kind ~= "flight" then
+        local title = "Hearth to " .. plan.name
+        local detail = "Use your Hearthstone here."
+        if plan.to then detail = detail .. " Then fly to " .. plan.to.name .. "." end
+        pins[1] = { atPlayer = true, title = title, detail = detail, label = title,
+            icon = "Interface\\Icons\\INV_Misc_Rune_01" }
     end
     if not (plan.from and plan.to) then return pins end
     local last = plan.finalTo or plan.to
@@ -300,7 +313,7 @@ local function BuildTravelPins(plan, stop)
         end
         walk = walkZone and "Walk to " .. walkZone or "Continue on foot"
     end
-    local board = "Board here at " .. plan.from.name .. "."
+    local board = (plan.kind == "hearth" and "After hearthing, board here at " or "Board here at ") .. plan.from.name .. "."
     if walk and last == plan.to then
         board = board .. (walkZone and " After landing, walk to " .. walkZone .. "." or " After landing, continue on foot.")
     end
@@ -349,15 +362,20 @@ local function UpdateMinimapRoute(pulse)
     local trailLegs = VisibleTrailLegs()
     local occupied = {}
     local info = travelPins and travelPins[1]
-    local station = info and info.station
-    local lead = station and travelAdvice.index == 1 and travelAdvice.kind ~= "hearth"
+    local lead = info and travelAdvice.index == 1
     local sx, sy
-    if station then sx, sy = overlay.Project(station, player, radius, cosine, sine) end
-    local stationRadius = sx and math.sqrt(sx * sx + sy * sy)
-    if stationRadius and (lead or stationRadius <= .89) then
-        local scale = stationRadius > .89 and .89 / stationRadius or 1
-        sx, sy = sx * hw * scale, sy * hh * scale
-        if sx * sx + sy * sy < 64 then sx = sx + 12 end
+    if info and info.atPlayer then
+        sx, sy = 18, 0
+    elseif info then
+        local x, y = overlay.Project(info.station, player, radius, cosine, sine)
+        local stationRadius = x and math.sqrt(x * x + y * y)
+        if stationRadius and (lead or stationRadius <= .89) then
+            local scale = stationRadius > .89 and .89 / stationRadius or 1
+            sx, sy = x * hw * scale, y * hh * scale
+            if sx * sx + sy * sy < 64 then sx = sx + 12 end
+        end
+    end
+    if sx then
         SetTravelPin(minimapTravelPin, 1, Minimap, "CENTER", sx, sy, 1, info)
         occupied[#occupied + 1] = { x = sx, y = sy }
     else SetTravelPin(minimapTravelPin, 1) end
@@ -563,12 +581,18 @@ local function UpdateWorldMapRoute(pulse)
     if not Finite(zoom) or zoom <= 0 then zoom = 1 end
     local markerScale = 1 / zoom
     local pinCount = travelPins and #travelPins or 0
+    local trailLegs = routeEnabled and VisibleTrailLegs() or 0
+    local firstTravelPin = travelPins and travelPins[1]
+    local player = (trailLegs > 0 or (firstTravelPin and firstTravelPin.atPlayer)) and PlayerPosition()
     for index = 1, pinCount do
         local info = travelPins[index]
-        local x, y = CoordinatesOnMap(info.station, mapID)
+        local point = info.atPlayer and player or info.station
+        local x, y
+        if point then x, y = CoordinatesOnMap(point, mapID) end
         if OnCanvas(x, y) then
+            local offset = info.atPlayer and (y < .5 and -18 or 18) * markerScale or 0
             SetTravelPin(worldTravelPins, index, canvas, "TOPLEFT", canvas:GetWidth() * x,
-                -canvas:GetHeight() * y, markerScale, info)
+                -canvas:GetHeight() * y + offset, markerScale, info)
         elseif worldTravelPins[index] then worldTravelPins[index]:Hide() end
     end
     -- A map can show a landing without the departure, so the pool may have gaps.
@@ -590,9 +614,7 @@ local function UpdateWorldMapRoute(pulse)
     -- Yield the actual mouse hit to Forever's map so its pins and quest blobs
     -- share their normal hover, leave and tooltip lifecycle.
     local nativeHover = DB and DB.options.keepQuestAreaHighlights and not (_G.IsShiftKeyDown and _G.IsShiftKeyDown())
-    local trailLegs = routeEnabled and VisibleTrailLegs() or 0
-    local player = trailLegs > 0 and PlayerPosition()
-    if player then
+    if trailLegs > 0 and player then
         points[0] = TrailPoint(player, CoordinatesOnMap(player, mapID))
     end
     for index, stop in ipairs(route) do
@@ -2150,6 +2172,7 @@ for _, event in ipairs({
     "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "QUEST_LOG_UPDATE", "QUEST_ACCEPTED",
     "QUEST_TURNED_IN", "QUEST_REMOVED", "QUEST_DATA_LOAD_RESULT", "QUEST_WATCH_LIST_CHANGED",
     "PLAYER_LEVEL_UP", "PLAYER_EQUIPMENT_CHANGED", "ITEM_DATA_LOAD_RESULT", "BAG_UPDATE_DELAYED",
+    "SKILL_LINES_CHANGED", "CHAT_MSG_SKILL", "SPELLS_CHANGED",
     "ZONE_CHANGED_NEW_AREA", "GOSSIP_SHOW", "GOSSIP_OPTIONS_REFRESHED",
     "QUEST_GREETING", "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE", "UNIT_SPELLCAST_START",
     "UNIT_SPELLCAST_SUCCEEDED", "LOOT_READY", "LOOT_OPENED", "PLAYER_XP_UPDATE", "PLAYER_FLAGS_CHANGED",
@@ -2282,6 +2305,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     elseif DB and event ~= "ADDON_LOADED" then
         if event == "ITEM_DATA_LOAD_RESULT" then
             if addon.QuestieLocations.PickupRewardLoaded(arg1, arg2) and routeEnabled then QueueRebuild() end
+            return
+        end
+        if event == "SKILL_LINES_CHANGED" or event == "CHAT_MSG_SKILL" or event == "SPELLS_CHANGED" then
+            if routeEnabled and addon.QuestieLocations.PickupTrainingChanged(event) then QueueRebuild() end
             return
         end
         FlightNetwork.OnEvent(event)

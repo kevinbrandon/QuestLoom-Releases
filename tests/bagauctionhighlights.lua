@@ -150,7 +150,7 @@ local function ExpectLit(container, ...)
 end
 
 assert(loadfile("BagAuctionHighlights.lua"))("QuestLoom", addon)
-local highlights, saved = addon.BagAuctionHighlights, { bagAuctionListingHours = 2 }
+local highlights, saved = addon.BagAuctionHighlights, { bagAuctionListingHours = 2, bagAuctionMinPercent = 0 }
 highlights.Init(saved)
 assert(not events and #timers == 0 and reads == 0, "Inactive without AuctionDB")
 _G.AuctionDB = provider
@@ -272,6 +272,10 @@ local costsSaved = {}
 highlights.Init(costsSaved)
 Flush()
 assert(highlights.GetListingHours() == 24, "Default to the 24-hour deposit when no preference is saved")
+assert(highlights.GetMinimumPercent() == 50 and costsSaved.bagAuctionMinPercent == nil)
+ExpectLit(premiumBags, 6)
+highlights.SetMinimumPercent(0)
+Flush()
 ExpectLit(premiumBags, 6, 7)
 highlights.SetListingHours(8)
 Flush()

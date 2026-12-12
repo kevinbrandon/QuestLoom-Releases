@@ -47,7 +47,8 @@ function widget:GetVerticalScroll() return rawget(self, "scroll") or 0 end
 function widget:IsMouseOver() return rawget(self, "hover") == true end
 function widget:SetOwner(owner) self.owner = owner end
 function widget:IsOwned(owner) return self.owner == owner end
-function widget:SetHyperlink(link) self.link = link end
+function widget:SetHyperlink(link) self.link, self.lines = link, {} end
+function widget:AddLine(text) self.lines[#self.lines + 1] = text end
 local function noop() end
 local function New(kind, name, parent)
     local new = setmetatable({kind=kind, name=name or false, parent=parent or false, text=false, scripts={}, shown=true},
@@ -99,7 +100,7 @@ assert(find("Creature and drop details require QuestieDB") and #tasks == 0)
 frame.scripts.OnUpdate(frame, .2)
 assert(not frame.scripts.OnUpdate and frame.anchor[4] == -4)
 
-local itemIDs, itemReads, npcReads = {55, 56, 57, 66, 67, 68}, 0, 0
+local itemIDs, itemReads, npcReads, dropRateReads = {55, 56, 57, 66, 67, 68}, 0, 0, 0
 for id = 1000, 1450 do itemIDs[#itemIDs + 1] = id end
 local npcNames = { [11]="Test captain", [12]="Dungeon guard", [13]="Remote rare", [21]="Quest contact" }
 local itemNames = {[55]="Sample keepsake",[56]="Captain's belt",[57]="Guard's tabard",
@@ -114,7 +115,17 @@ C_Item = {
 }
 LibQuestieDB = {
     RequireContract=function() return true end, flavor={name="Forever"},
-    Support={Get=function() return {private={areaIdToUiMapId="return { [1581] = 201, [10029] = 201, [7] = 101 }"}} end},
+    Enum={dropCorrectionKeys={WOWHEAD=-1}},
+    Support={Get=function(key)
+        if key == "ZoneDB" then
+            return {private={areaIdToUiMapId="return { [1581] = 201, [10029] = 201, [7] = 101 }"}}
+        elseif key == "QuestieClassicItemDrops" then
+            dropRateReads = dropRateReads + 1
+            return {wowheadData="return { [55]={[11]=60}, [56]={[11]=2.5,[12]=5}, [57]={[12]=.0049}, [66]={[91]=100} }"}
+        elseif key == "QuestieItemDropCorrections" then
+            return {Forever={[55]={[11]=41.25}}, Era={[55]={[11]=70},[56]={[11]=-1}}}
+        end
+    end},
     Quest={
         objectives=function(id) return id == 101 and {{{11}},nil,{{55}}} or nil end,
         startedBy=function() return {{21},nil,{55}} end,
@@ -136,7 +147,8 @@ LibQuestieDB = {
         name=function(id) return itemNames[id] end,
         npcDrops=function(id)
             itemReads = itemReads + 1
-            if id == 55 or id == 56 then return {11} end
+            if id == 55 then return {11} end
+            if id == 56 then return {11,12} end
             if id == 57 then return {12} end
             if id == 67 then return {13} end
         end,
@@ -146,10 +158,16 @@ LibQuestieDB = {
 frame.scripts.OnEvent(frame, "ADDON_LOADED", "QuestieDB")
 assert(find("[Quest] Sample keepsake") and not find("Captain's belt") and itemReads == 1,
     "Show the one known quest item before the general item scan starts")
+assert(dropRateReads == 0, "Don't decode the drop rate data during the initial draw")
 assert(find("[Quest] Sample keepsake").text == "|cff91f5bf[Quest]|r |cff1eff00Sample keepsake|r",
     "The quest badge keeps its own color, and the name uses the native quality palette")
 assert(drain() >= 3 and find("Captain's belt") and not find("Guard's tabard"))
 local belt = find("Captain's belt")
+local keepsake = find("[Quest] Sample keepsake").parent
+assert(find("Test captain") and not find("From Test captain"), "Show the source in the heading only")
+assert(keepsake.rate.text == "41.25%", "Prefer the Forever rate over the Classic reference")
+assert(belt.parent.rate.text == "2.5%" and keepsake:GetHeight() == 20 and keepsake.rate.anchor[1] == "RIGHT",
+    "Keep the chance on the same line as the item name")
 assert(belt.text == "Captain's belt" and requests[56] == 1 and not requests[57],
     "Unknown colors stay neutral, and hidden drops aren't requested")
 frame.scroll:SetVerticalScroll(71)
@@ -161,6 +179,7 @@ assert(belt.text == "|cff0070ddCaptain's belt|r" and frame.scroll:GetVerticalScr
 local row = belt.parent
 row.scripts.OnEnter(row)
 assert(GameTooltip.link == "item:56" and GameTooltip.shown)
+assert(GameTooltip.lines[1] == "From Test captain" and GameTooltip.lines[2] == "Classic reference · 2.5%")
 row.scripts.OnLeave(row)
 assert(not GameTooltip.shown)
 local search = frame.search
@@ -174,6 +193,12 @@ search:SetText("chest contents")
 search.scripts.OnTextChanged(search, true)
 assert(find("Sample chest") and find("Chest contents") and not find("Captain's belt"))
 assert(find("Chest contents").text == "|cffa335eeChest contents|r")
+local contents = find("Chest contents").parent
+assert(not find("From Sample chest") and contents.rate.text == "—",
+    "An object with the same numeric ID as an NPC does not inherit its drop rate")
+contents.scripts.OnEnter(contents)
+assert(GameTooltip.lines[1] == "From Sample chest" and GameTooltip.lines[2] == "Drop chance not recorded")
+contents.scripts.OnLeave(contents)
 search:SetText("")
 search.scripts.OnTextChanged(search, true)
 assert(rarity("Item quality", "All item qualities").selected())
@@ -220,7 +245,11 @@ controller:Toggle()
 assert(find("The Deadmines") and npcReads == 0)
 assert(drain() >= 4 and find("Test captain") and find("Dungeon guard") and not find("Remote rare"))
 find("Dungeon guard").parent.scripts.OnClick()
-assert(find("Guard's tabard") and not find("Captain's belt"))
+assert(find("Guard's tabard") and not find("Sample keepsake"))
+local tabard = find("Guard's tabard").parent
+assert(not find("From Dungeon guard") and tabard.rate.text == "<0.01%" and tabard:GetHeight() == 20)
+assert(find("Captain's belt").parent.rate.text == "5%", "One item can have different rates on different creatures")
+assert(dropRateReads == 1, "Quest and dungeon loot share one decoded rate table")
 drain()
 assert(requests[57] == 1)
 qualities[57] = 0
@@ -237,6 +266,9 @@ controller:SetQuest(101, "First quest", "objective")
 assert(search.text == "guard", "Changing the route does not disturb a dungeon search")
 frame.quest.scripts.OnClick()
 assert(find("First quest"))
+local heading = find("Test captain").parent
+assert(not heading.lootLayout and (type(heading.rate) ~= "table" or not heading.rate.shown),
+    "Reused heading rows do not show a previous item's drop rate")
 drain()
 frame.dungeon.scripts.OnClick()
 assert(#tasks == 0 and find("The Deadmines"), "Return to the already-scanned dungeon")
@@ -248,4 +280,104 @@ controller:Place()
 assert(frame.anchor[3] == "TOPRIGHT")
 controller:Close()
 assert(not frame.shown)
-print("Verified quest and dungeon loot, combined rarity and search filters, async quality, tooltips, cancellation and docking")
+print("Verified source-specific quest and dungeon drop rates, missing rates, filters, async quality, tooltips and docking")
+
+do
+    local save = {}
+    local playerName, playerToken = "Hunter", "HUNTER"
+    _G.UnitClass = function() return playerName, playerToken end
+    _G.LOCALIZED_CLASS_NAMES_MALE = { MAGE="Magicien" }
+    _G.LOCALIZED_CLASS_NAMES_FEMALE = { MAGE="Magicienne" }
+    _G.ITEM_CLASSES_ALLOWED = "Classes: %s"
+    local extra = {
+        {69,"Mail hauberk",4,3,"INVTYPE_CHEST"},
+        {70,"Steel breastplate",4,4,"INVTYPE_CHEST"},
+        {71,"Woven gloves",4,1,"INVTYPE_HAND"},
+        {72,"Ash wand",2,19,"INVTYPE_RANGEDRIGHT"},
+        {73,"Hunting bow",2,2,"INVTYPE_RANGED"},
+        {74,"Field cloak",4,1,"INVTYPE_CLOAK"},
+        {75,"Locked ring",4,0,"INVTYPE_FINGER"},
+        {76,"Uncached shield"},
+        {77,"Crafting stone",7,0,""},
+    }
+    local metadata = {[55]={4,4,"INVTYPE_CHEST"},[56]={4,2,"INVTYPE_WAIST"},[57]={4,1,"INVTYPE_TABARD"}}
+    for _, entry in ipairs(extra) do
+        local id, name, kind, sub, slot = unpack(entry)
+        itemIDs[#itemIDs + 1], itemNames[id], qualities[id] = id, name, id == 77 and 2 or 3
+        if kind then metadata[id] = {kind, sub, slot} end
+    end
+    local nativeDrops = LibQuestieDB.Item.npcDrops
+    LibQuestieDB.Item.npcDrops = function(id)
+        if id >= 69 and id <= 77 then return {11} end
+        return nativeDrops(id)
+    end
+    C_Item.GetItemInfoInstant = function(id)
+        local item = metadata[id] or (id ~= 76 and {7,0,""})
+        if item then return id, nil, nil, item[3], nil, item[1], item[2] end
+    end
+    _G.C_TooltipInfo = { GetItemByID=function(id)
+        if id == 75 then return {
+            lines={{args={{field="leftText",stringVal="Classes: |cffffffffPriest, Magicienne|r"}}}},
+        } end
+        return {lines={{leftText="Item name"}}}
+    end }
+    questFinished = false
+    controller = addon.QuestLootDrawer.Attach(owner, noop, save)
+    controller:SetQuest(101, "First quest", "objective")
+    controller:Toggle()
+    frame = assert(find(nil, "QuestLoomLootDrawer"))
+    local function class(label)
+        frame.classPicker.scripts.OnClick(frame.classPicker)
+        return assert(rarityMenu["Loot class"][label])
+    end
+    local function searchFor(text)
+        frame.search:SetText(text)
+        frame.search.scripts.OnTextChanged(frame.search, true)
+    end
+    assert(class("My class (Hunter)").selected() and frame.classPicker.text == "Class · Hunter")
+    assert(class("All classes") and class("Warrior") and class("Magicien"))
+    drain()
+    assert(find("Captain's belt") and find("Mail hauberk") and find("Hunting bow")
+        and find("Field cloak") and find("Crafting stone") and find("[Quest] Sample keepsake"))
+    assert(not find("Steel breastplate") and not find("Woven gloves") and not find("Ash wand") and not find("Locked ring"),
+        "Default Hunter armor and weapon matches, with explicit class restrictions")
+    assert(find("Uncached shield") and requests[76] == 1, "Don't guess an unknown item's class and don't double-request it")
+    metadata[76] = {4,6,"INVTYPE_SHIELD"}
+    frame.scripts.OnEvent(frame, "ITEM_DATA_LOAD_RESULT", 76, true)
+    drain()
+    assert(not find("Uncached shield"), "Resolve the delayed gear type")
+
+    chooseQuality("Rare")
+    searchFor("steel")
+    assert(find("No matching creatures or drops.") and not find("Steel breastplate"))
+    class("All classes").pick()
+    assert(frame.classPicker.text == "All classes" and save.lootClassFilter == "all" and find("Steel breastplate"))
+    searchFor("")
+    assert(find("Woven gloves") and not find("Crafting stone"), "All classes doesn't clear rarity")
+    class("Magicien").pick()
+    assert(save.lootClassFilter == "MAGE" and find("Woven gloves") and find("Ash wand")
+        and find("Locked ring") and not find("Hunting bow") and not find("Steel breastplate"))
+    instance = "The Deadmines"
+    frame.scripts.OnEvent(frame, "PLAYER_ENTERING_WORLD")
+    drain()
+    assert(find("The Deadmines") and find("Ash wand") and not find("Hunting bow"), "Same filter in the dungeon")
+    controller:Close()
+
+    instance = nil
+    controller = addon.QuestLootDrawer.Attach(owner, noop, save)
+    controller:Toggle()
+    frame = assert(find(nil, "QuestLoomLootDrawer"))
+    assert(frame.classPicker.text == "Class · Magicien" and class("Magicien").selected())
+    class("My class (Hunter)").pick()
+    assert(save.lootClassFilter == nil and frame.classPicker.text == "Class · Hunter")
+    controller:Close()
+
+    playerName, playerToken = "Warrior", "WARRIOR"
+    controller = addon.QuestLootDrawer.Attach(owner, noop, {})
+    controller:Toggle()
+    frame = assert(find(nil, "QuestLoomLootDrawer"))
+    assert(frame.classPicker.text == "Class · Warrior" and class("My class (Warrior)").selected())
+    controller:Close()
+    drain()
+    print("Verified class defaults per character, switchable loot filters, class restrictions, delayed item data, and dungeon parity")
+end

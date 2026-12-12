@@ -3,13 +3,104 @@ local Drawer = {}
 addon.QuestLootDrawer = Drawer
 
 local WIDTH, HEIGHT, ROW = 342, 440, 20
+local RATE_WIDTH = 66
 local EMPTY = {}
 local ranks = {[1] = "Elite", [2] = "Rare elite", [3] = "Boss", [4] = "Rare"}
 local qualities = {[0] = "Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary"}
 local rankOrder = {0, 1, 4, 2, 3}
 
+local function Set(...)
+    local result = {}
+    for index = 1, select("#", ...) do result[select(index, ...)] = true end
+    return result
+end
+
+-- Show the armor a class normally wears, including the higher armor
+-- proficiency it can train later. Weapon choices use Forever's proficiencies.
+-- https://forevermastery.com/en/guides/wow-forever-weapon-masters
+local classOrder = {"WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "SHAMAN", "MAGE", "WARLOCK", "DRUID"}
+local classRules = {
+    WARRIOR = {name="Warrior", armor=Set(3,4,6), weapons=Set(0,1,2,3,4,5,6,7,8,10,13,15,16,18)},
+    PALADIN = {name="Paladin", armor=Set(3,4,6,7), weapons=Set(0,1,4,5,6,7,8)},
+    HUNTER = {name="Hunter", armor=Set(2,3), weapons=Set(0,1,2,3,6,7,8,10,13,15,16,18)},
+    ROGUE = {name="Rogue", armor=Set(2), weapons=Set(0,2,3,4,7,13,15,16,18)},
+    PRIEST = {name="Priest", armor=Set(1), weapons=Set(4,10,15,19)},
+    SHAMAN = {name="Shaman", armor=Set(2,3,6,9), weapons=Set(0,1,4,5,10,13,15)},
+    MAGE = {name="Mage", armor=Set(1), weapons=Set(7,10,15,19)},
+    WARLOCK = {name="Warlock", armor=Set(1), weapons=Set(7,10,15,19)},
+    DRUID = {name="Druid", armor=Set(2,8), weapons=Set(4,5,6,10,13,15)},
+}
+local weaponTypes = Set(0,1,2,3,4,5,6,7,8,10,13,15,16,18,19)
+local armorTypes = Set(1,2,3,4,6,7,8,9)
+
 local function Readable(value)
     return not issecretvalue or not issecretvalue(value)
+end
+
+local function ClassName(token)
+    return (_G.LOCALIZED_CLASS_NAMES_MALE or EMPTY)[token] or classRules[token].name
+end
+
+-- 0 = non-gear, 1 = universal gear, 10+ = weapon, 40+ = armor.
+-- Unknown item data stays visible until the client identifies the item.
+local function ReadGearType(id)
+    if not C_Item then return end
+    local slot, kind, subtype
+    if C_Item.GetItemInfoInstant then
+        local _, _, _, equip, _, category, subcategory = C_Item.GetItemInfoInstant(id)
+        slot, kind, subtype = equip, category, subcategory
+    elseif C_Item.GetItemInfo then
+        local _, _, _, _, _, _, _, _, equip, _, _, category, subcategory = C_Item.GetItemInfo(id)
+        slot, kind, subtype = equip, category, subcategory
+    end
+    if not Readable(kind) or type(kind) ~= "number" then return end
+    if (kind == 2 or kind == 4) and (not Readable(subtype) or type(subtype) ~= "number") then return end
+    if kind == 2 then return weaponTypes[subtype] and 10 + subtype or 1 end
+    if kind == 4 then
+        if not Readable(slot) or type(slot) ~= "string" then return end
+        if slot == "INVTYPE_CLOAK" or slot == "INVTYPE_BODY" or slot == "INVTYPE_TABARD" then return 1 end
+        return armorTypes[subtype] and 40 + subtype or 1
+    end
+    return 0
+end
+
+local function ReadClassLimit(id)
+    local format = _G.ITEM_CLASSES_ALLOWED
+    if type(format) ~= "string" or not (C_TooltipInfo and C_TooltipInfo.GetItemByID) then return true end
+    local prefix, suffix = format:match("^(.-)%%s(.*)$")
+    if not prefix then prefix, suffix = format:match("^(.-)%%1%$s(.*)$") end
+    if not prefix then return true end
+    local ok, data = pcall(C_TooltipInfo.GetItemByID, id)
+    local lines = ok and Readable(data) and type(data) == "table" and data.lines
+    if not Readable(lines) or type(lines) ~= "table" or #lines == 0 then return end
+    local femaleNames = _G.LOCALIZED_CLASS_NAMES_FEMALE or EMPTY
+    for _, line in ipairs(lines) do
+        local value, args
+        if Readable(line) and type(line) == "table" then value, args = line.leftText, line.args end
+        if Readable(value) and value == nil and Readable(args) and type(args) == "table" then
+            for _, arg in ipairs(args) do
+                if Readable(arg) and type(arg) == "table" and Readable(arg.field) and arg.field == "leftText" then
+                    value = arg.stringVal
+                    break
+                end
+            end
+        end
+        if Readable(value) and type(value) == "string" then
+            value = value:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+            if value:sub(1, #prefix) == prefix and (suffix == "" or value:sub(-#suffix) == suffix) then
+                local names = {}
+                local list = value:sub(#prefix + 1, #value - #suffix):gsub("、", ","):gsub("，", ",")
+                for name in list:gmatch("[^,]+") do names[name:match("^%s*(.-)%s*$")] = true end
+                local allowed = {}
+                for _, token in ipairs(classOrder) do
+                    if names[ClassName(token)] or names[femaleNames[token]] then allowed[token] = true end
+                end
+                -- Leave unknown formats alone instead of hiding a valid drop.
+                if next(allowed) then return allowed end
+            end
+        end
+    end
+    return true
 end
 
 local function ReadQuality(id)
@@ -74,10 +165,22 @@ local function UnitSignature(units)
     return table.concat(parts, "/")
 end
 
+local function ChanceText(chance)
+    if chance == nil then return end
+    local percent = chance * 100
+    if percent > 0 and percent < .01 then return "<0.01%" end
+    if percent < 100 and percent > 99.99 then return ">99.99%" end
+    return (string.format("%.2f", percent):gsub("%.?0+$", "")) .. "%"
+end
+
 local function UnitItems(locations, unit, loot)
     local items = {}
-    for id in pairs(loot or unit.questItems) do
-        items[#items + 1] = { id = id, name = locations.LootItemName(id), required = unit.questItems[id] == true }
+    local source = "From " .. unit.name
+    for id, rate in pairs(loot or unit.questItems) do
+        local item = type(rate) == "table" and rate or {}
+        item.id, item.name, item.source = id, locations.LootItemName(id), source
+        item.required, item.chanceLabel = unit.questItems[id] == true, ChanceText(item.chance)
+        items[#items + 1] = item
     end
     table.sort(items, function(a, b)
         if a.required ~= b.required then return a.required end
@@ -104,13 +207,19 @@ local function CreateRow(content)
     label:SetPoint("RIGHT", -3, 0)
     label:SetWordWrap(false)
     row.label = label
+    row.lootLayout, row.rate = false, false
     local hover = row:CreateTexture(nil, "HIGHLIGHT")
     hover:SetAllPoints()
     hover:SetColorTexture(.43, .70, .66, .12)
     row:SetScript("OnEnter", function(self)
-        if not self.itemID then return end
+        local item = self.lootItem
+        if not item then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:SetHyperlink("item:" .. self.itemID)
+        GameTooltip:SetHyperlink("item:" .. item.id)
+        GameTooltip:AddLine(item.source, .68, .77, .78, true)
+        local rate = item.chanceLabel and ((item.classic and "Classic reference · " or "Recorded chance · ") .. item.chanceLabel)
+            or "Drop chance not recorded"
+        GameTooltip:AddLine(rate, .68, .77, .78, true)
         GameTooltip:Show()
     end)
     local function HideTip(self)
@@ -121,7 +230,33 @@ local function CreateRow(content)
     return row
 end
 
-function Drawer.Attach(owner, keepVisible)
+local function LayoutLootRow(row, item)
+    if item then
+        if not row.rate then
+            row.rate = Label(row, "GameFontHighlightSmall")
+            row.rate:SetJustifyH("RIGHT")
+            row.rate:SetPoint("RIGHT", -3, 0)
+        end
+        if not row.lootLayout then
+            row.label:ClearAllPoints()
+            row.label:SetPoint("LEFT", 3, 0)
+            row.label:SetPoint("RIGHT", -RATE_WIDTH, 0)
+            row.rate:Show()
+            row.lootLayout = true
+        end
+        row.rate:SetText(item.chanceLabel or "—")
+        if item.chanceLabel then row.rate:SetTextColor(.93, .95, .95)
+        else row.rate:SetTextColor(.68, .77, .78) end
+    elseif row.lootLayout then
+        row.label:ClearAllPoints()
+        row.label:SetPoint("LEFT", 3, 0)
+        row.label:SetPoint("RIGHT", -3, 0)
+        row.rate:Hide()
+        row.lootLayout = false
+    end
+end
+
+function Drawer.Attach(owner, keepVisible, options)
     local locations = addon.QuestieLocations
     local controller = {}
     local frame, model, dungeon, dungeonName, dungeonMap
@@ -129,35 +264,63 @@ function Drawer.Attach(owner, keepVisible)
     local models, rows = {}, {}
     local mode, left = "quest", true
     local Refresh, Render
-    local itemQualities, pendingQualities, qualityColors = {}, {}, {}
-    local qualityRequests, qualityRefreshQueued
+    local itemQualities, pendingData, qualityColors = {}, {}, {}
+    local gearTypes, classLimits = {}, {}
+    local dataQueue, filterRefreshQueued
     local qualityFilter, rankFilter
+    local classChoice = options and options.lootClassFilter
+    if classChoice ~= "all" and not classRules[classChoice] then classChoice = "player" end
+    local playerClass, playerClassName, classFilter
 
-    local function QueueItemQuality(id)
-        if not (C_Item and C_Item.RequestLoadItemDataByID) then return end
-        if not qualityRequests then
+    local function RefreshFilteredSoon()
+        if filterRefreshQueued then return end
+        filterRefreshQueued = true
+        C_Timer.After(.05, function()
+            filterRefreshQueued = nil
+            if qualityFilter or classFilter then Render() end
+        end)
+    end
+
+    local function ResolveClassLimit(id)
+        if classLimits[id] ~= false then return end
+        local limit = ReadClassLimit(id)
+        if limit then classLimits[id] = limit end
+        return type(limit) == "table"
+    end
+
+    local function QueueItemData(id)
+        if pendingData[id] then return end
+        if not dataQueue then
             local queue, cursor = {}, 1
-            qualityRequests = queue
+            dataQueue = queue
             local function Batch()
-                if qualityRequests ~= queue then return end
+                if dataQueue ~= queue then return end
                 local last = math.min(cursor + 11, #queue)
                 for index = cursor, last do
                     local itemID = queue[index]
-                    if pendingQualities[itemID] then C_Item.RequestLoadItemDataByID(itemID) end
+                    if pendingData[itemID] then
+                        if ResolveClassLimit(itemID) and classFilter then RefreshFilteredSoon() end
+                        if (itemQualities[itemID] == false or gearTypes[itemID] == false or classLimits[itemID] == false)
+                            and C_Item and C_Item.RequestLoadItemDataByID then
+                            C_Item.RequestLoadItemDataByID(itemID)
+                        else
+                            pendingData[itemID] = nil
+                        end
+                    end
                 end
                 cursor = last + 1
-                if cursor <= #queue then C_Timer.After(.05, Batch) else qualityRequests = nil end
+                if cursor <= #queue then C_Timer.After(.05, Batch) else dataQueue = nil end
             end
             C_Timer.After(0, Batch)
         end
-        pendingQualities[id] = true
-        qualityRequests[#qualityRequests + 1] = id
+        pendingData[id] = true
+        dataQueue[#dataQueue + 1] = id
     end
 
     local function ItemQuality(id)
         if itemQualities[id] == nil then
             itemQualities[id] = ReadQuality(id) or false
-            if itemQualities[id] == false then QueueItemQuality(id) end
+            if itemQualities[id] == false and C_Item and C_Item.RequestLoadItemDataByID then QueueItemData(id) end
         end
         return itemQualities[id]
     end
@@ -173,20 +336,47 @@ function Drawer.Attach(owner, keepVisible)
         return qualityFilter == quality
     end
 
-    local function ItemQualityReady(id, success)
-        if not Readable(id) or type(id) ~= "number" or not Readable(success)
-            or itemQualities[id] ~= false then return end
-        local wasPending = pendingQualities[id]
-        local quality = success ~= false and ReadQuality(id)
-        pendingQualities[id], itemQualities[id] = nil, quality or false
-        if qualityFilter and (quality or wasPending) then
-            if not qualityRefreshQueued then
-                qualityRefreshQueued = true
-                C_Timer.After(.05, function()
-                    qualityRefreshQueued = nil
-                    if qualityFilter then Render() end
-                end)
+    local function MatchesClass(item)
+        if not classFilter or item.required then return true end
+        local id, rule = item.id, classRules[classFilter]
+        local kind = gearTypes[id]
+        if kind == nil then
+            kind = ReadGearType(id) or false
+            gearTypes[id] = kind
+            if not kind and C_Item and C_Item.RequestLoadItemDataByID then QueueItemData(id) end
+        end
+        if not kind or kind == 0 then return true end
+        if (kind >= 40 and not rule.armor[kind - 40]) or (kind >= 10 and kind < 40 and not rule.weapons[kind - 10]) then
+            return false
+        end
+        local limits = classLimits[id]
+        if limits == nil and _G.ITEM_CLASSES_ALLOWED and C_TooltipInfo and C_TooltipInfo.GetItemByID then
+            classLimits[id] = false
+            QueueItemData(id)
+        end
+        return type(limits) ~= "table" or limits[classFilter] == true
+    end
+
+    local function ItemDataReady(id, success)
+        if not Readable(id) or type(id) ~= "number" or not Readable(success) then return end
+        local needsQuality, needsType = itemQualities[id] == false, gearTypes[id] == false
+        if not (needsQuality or needsType or classLimits[id] == false) then return end
+        local wasPending = pendingData[id]
+        pendingData[id] = nil
+        local quality, kind, restricted
+        if success ~= false then
+            if needsQuality then
+                quality = ReadQuality(id)
+                itemQualities[id] = quality or false
             end
+            if needsType then
+                kind = ReadGearType(id)
+                gearTypes[id] = kind or false
+            end
+            restricted = ResolveClassLimit(id)
+        end
+        if (qualityFilter and needsQuality and (quality or wasPending)) or (classFilter and (kind or restricted)) then
+            RefreshFilteredSoon()
             return
         end
         if not quality then return end
@@ -196,15 +386,51 @@ function Drawer.Attach(owner, keepVisible)
         end
     end
 
+    local function FilterChanged()
+        for _, entry in pairs(models) do entry.filteredExpanded = nil end
+        frame.scroll:SetVerticalScroll(0)
+        Render()
+    end
+
+    local function UpdateClassFilter()
+        if UnitClass then
+            local name, token = UnitClass("player")
+            playerClassName = Readable(name) and type(name) == "string" and name or nil
+            playerClass = Readable(token) and type(token) == "string" and token or nil
+        end
+        local selected = classChoice == "player" and playerClass or classChoice
+        classFilter = classRules[selected] and selected or nil
+        local name = classFilter and (classChoice == "player" and playerClassName or ClassName(classFilter))
+        frame.classPicker:SetText(name and ("Class · " .. name) or "All classes")
+    end
+
+    local function ClassMenu(button)
+        MenuUtil.CreateContextMenu(button, function(_, menu)
+            local function Choose(label, value)
+                menu:CreateRadio(label, function() return classChoice == value end, function()
+                    classChoice = value
+                    if options then options.lootClassFilter = value ~= "player" and value or nil end
+                    UpdateClassFilter()
+                    FilterChanged()
+                end)
+            end
+            menu:CreateTitle("Loot class")
+            Choose(playerClassName and ("My class (" .. playerClassName .. ")") or "My class", "player")
+            Choose("All classes", "all")
+            menu:CreateDivider()
+            for _, token in ipairs(classOrder) do
+                if token ~= playerClass then Choose(ClassName(token), token) end
+            end
+        end)
+    end
+
     local function RarityMenu(button)
         MenuUtil.CreateContextMenu(button, function(_, menu)
             local function Apply(key, value)
                 if key == "quality" then qualityFilter = value else rankFilter = value end
                 frame.rarity:SetText(qualityFilter and rankFilter and "Rarity · 2"
                     or (qualityFilter or rankFilter) and "Rarity · 1" or "Rarity")
-                for _, entry in pairs(models) do entry.filteredExpanded = nil end
-                frame.scroll:SetVerticalScroll(0)
-                Render()
+                FilterChanged()
             end
             local function Quality(label, value)
                 menu:CreateRadio(label, function() return qualityFilter == value end, function() Apply("quality", value) end)
@@ -260,7 +486,7 @@ function Drawer.Attach(owner, keepVisible)
         frame.quest:SetEnabled(mode ~= "quest")
         frame.dungeon:SetEnabled(mode ~= "dungeon")
         frame.dungeon:SetShown(dungeon ~= nil)
-        frame.footer:SetText(model.available and "Recorded loot · not a guaranteed or complete loot table" or "")
+        frame.footer:SetText(model.available and "Estimated drop rates · — means unrecorded" or "")
         local query = (frame.search:GetText() or ""):lower():match("^%s*(.-)%s*$")
         frame.hint:SetShown(query == "")
         local used, height = 0, 2
@@ -269,13 +495,14 @@ function Drawer.Attach(owner, keepVisible)
             local row = rows[used]
             if not row then row = CreateRow(frame.content) rows[used] = row end
             local itemID = item and item.id
-            if GameTooltip:IsOwned(row) and row.itemID ~= itemID then GameTooltip:Hide() end
+            if GameTooltip:IsOwned(row) and row.lootItem ~= item then GameTooltip:Hide() end
             row.itemID, row.lootItem = itemID, item
             row:SetScript("OnClick", action)
             row:EnableMouse(action ~= nil or itemID ~= nil)
             row:ClearAllPoints()
             row:SetPoint("TOPLEFT", frame.content, "TOPLEFT", inset or 0, -height)
             row:SetPoint("TOPRIGHT", frame.content, "TOPRIGHT", 0, -height)
+            LayoutLootRow(row, item)
             row.label:SetWordWrap(wrap == true)
             row.label:SetText(item and ItemText(item) or text)
             if style == "heading" then row.label:SetTextColor(.96, .80, .45)
@@ -295,6 +522,11 @@ function Drawer.Attach(owner, keepVisible)
         if notice then Line(notice, "muted", 0, nil, nil, true) end
         local hits, waiting = 0, false
         local expansion = (qualityFilter or rankFilter) and "filteredExpanded" or "expanded"
+        local function Match(item, nameMatch)
+            if (not nameMatch and not item.name:lower():find(query, 1, true)) or not MatchesClass(item) then return false end
+            if not qualityFilter or MatchesQuality(ItemQuality(item.id)) then return true end
+            if pendingData[item.id] then waiting = true end
+        end
         for _, unit in ipairs(model.units or EMPTY) do
             if rankFilter == nil or (unit.kind == 1 and unit.rank == rankFilter) then
                 local items = unit.items or EMPTY
@@ -302,9 +534,8 @@ function Drawer.Attach(owner, keepVisible)
                 local matches = 0
                 if qualityFilter or not nameMatch then
                     for _, item in ipairs(items) do
-                        if nameMatch or item.name:lower():find(query, 1, true) then
-                            if not qualityFilter or MatchesQuality(ItemQuality(item.id)) then matches = matches + 1
-                            elseif pendingQualities[item.id] then waiting = true end
+                        if Match(item, nameMatch) then
+                            matches = matches + 1
                             if not qualityFilter then break end
                         end
                     end
@@ -331,11 +562,12 @@ function Drawer.Attach(owner, keepVisible)
                                     or "No drops recorded for this unit.", "muted", 16)
                             end
                         else
+                            local before = used
                             for _, item in ipairs(items) do
-                                if (nameMatch or item.name:lower():find(query, 1, true))
-                                    and (not qualityFilter or MatchesQuality(itemQualities[item.id])) then
-                                    Line(nil, nil, 16, nil, item)
-                                end
+                                if Match(item, nameMatch) then Line(nil, nil, 16, nil, item) end
+                            end
+                            if used == before and classFilter then
+                                Line("No recorded drops match this class.", "muted", 16)
                             end
                         end
                     end
@@ -455,12 +687,14 @@ function Drawer.Attach(owner, keepVisible)
         frame.quest:SetPoint("TOPLEFT", 10, -39)
         frame.dungeon = Button(frame, "Dungeon", 78, function() SelectMode("dungeon") end)
         frame.dungeon:SetPoint("LEFT", frame.quest, "RIGHT", 5, 0)
-        frame.rarity = Button(frame, "Rarity", 105, RarityMenu)
-        frame.rarity:SetPoint("TOPRIGHT", -12, -39)
+        frame.classPicker = Button(frame, "Class", 124, ClassMenu)
+        frame.classPicker:SetPoint("TOPRIGHT", -12, -39)
+        frame.rarity = Button(frame, "Rarity", 80, RarityMenu)
+        frame.rarity:SetPoint("TOPRIGHT", -12, -69)
         local search = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
         frame.search = search
         search:SetPoint("TOPLEFT", 13, -69)
-        search:SetPoint("TOPRIGHT", -13, -69)
+        search:SetPoint("TOPRIGHT", -100, -69)
         search:SetHeight(23)
         search:SetAutoFocus(false)
         search:SetMaxLetters(80)
@@ -490,16 +724,18 @@ function Drawer.Attach(owner, keepVisible)
             self:UnregisterAllEvents()
             if model and model.loading then models[model.mode] = nil end
             model = nil
-            qualityRequests, pendingQualities = nil, {}
+            dataQueue, pendingData = nil, {}
+            gearTypes, classLimits = {}, {}
             for id, quality in pairs(itemQualities) do if quality == false then itemQualities[id] = nil end end
         end)
         frame:SetScript("OnEvent", function(_, event, name, success)
             if event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED" then
-                ItemQualityReady(name, success)
+                ItemDataReady(name, success)
                 return
             end
             if event == "ADDON_LOADED" and name ~= "QuestieDB" then return end
             if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+                UpdateClassFilter()
                 UpdateDungeon()
                 if mode == "dungeon" and model and model.key == dungeon and models.dungeon == model then return end
             elseif event == "ADDON_LOADED" then
@@ -527,6 +763,7 @@ function Drawer.Attach(owner, keepVisible)
     function controller:Toggle()
         if frame and frame:IsShown() then self:Close() return end
         if not frame then Build() end
+        UpdateClassFilter()
         UpdateDungeon(true)
         controller:Place()
         frame:Show()
