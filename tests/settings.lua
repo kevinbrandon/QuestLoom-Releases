@@ -86,6 +86,7 @@ addon.SettingsPanel.Init(saved, function(root)
         editor:SetHeight(451)
         return editor
     end)
+    for _, label in ipairs({ "Travel", "Gathering", "Social" }) do root:CreateButton(label) end
 end)
 local function Find(kind, text, named)
     for _, frame in ipairs(widgets) do
@@ -105,8 +106,16 @@ _G.IsControlKeyDown = function() return ctrlDown end
 launcher.scripts.OnClick(launcher, "LeftButton")
 assert(enableMoverCalls == 2 and not canvas:IsShown(), "Ctrl-click enables window moving without opening Config")
 ctrlDown = false
+canvas:SetWidth(640)
 launcher.scripts.OnClick(launcher, "LeftButton")
 assert(canvas:IsShown() and Find("FontString", "QuestLoom Config").parent == canvas)
+local social, profiler = Find("Button", "Social"), Find("Button", "Profiler")
+assert(social.point[3] == -77 and profiler.point[3] == social.point[3]
+    and profiler.point[2] + profiler:GetWidth() <= canvas:GetWidth(), "Keep the added tabs inside Config")
+assert(Find("ScrollFrame").point[3] == -117, "Move the settings below both tab rows")
+canvas:SetWidth(800)
+canvas.scripts.OnSizeChanged(canvas)
+assert(profiler.point[3] == -48 and Find("ScrollFrame").point[3] == -88, "Use one row when it fits")
 launcher.scripts.OnDragStart(launcher)
 launcher.scripts.OnUpdate(launcher)
 launcher.scripts.OnDragStop(launcher)

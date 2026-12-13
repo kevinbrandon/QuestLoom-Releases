@@ -723,6 +723,7 @@ local function EnsureDB()
     if type(DB.gatheringSpawns) ~= "table" then DB.gatheringSpawns = {} end
     Gathering.SetRecordedSpawns(DB.gatheringSpawns)
     if type(DB.options) ~= "table" then DB.options = {} end
+    DB.options.danceOnLevelUp = DB.options.danceOnLevelUp == true
     if type(DB.options.minimapServices) ~= "table" then DB.options.minimapServices = {} end
     if type(DB.options.preferGameWaypoints) ~= "table" then DB.options.preferGameWaypoints = {} end
     DB.options.routeTrailLegs = QuestLoomRouter.NormalizeTrailLegs(DB.options.routeTrailLegs)
@@ -1666,10 +1667,10 @@ local function PrioritizeManualStop()
     end
     stop.manualNext, stop.manualQuestID = true, manualNext.id
     if index ~= 1 then table.insert(route, 1, table.remove(route, index)) end
-    for _, entry in ipairs(route) do entry.xpBatch, entry.xpQuick = nil, nil end
+    for _, entry in ipairs(route) do entry.xpRoutePlan, entry.xpQuick = nil, nil end
 end
 
--- Plan each difficulty tier from the preceding tier's exit. Merging and hub
+-- Plan each difficulty tier from the preceding tier's exit. Merging and XP
 -- lookahead stay inside the tier so they cannot promote a difficult objective.
 local function OrderTier(stops, origin, sort, completing, estimateOrigin)
     if sort == "route" then
@@ -1684,21 +1685,24 @@ local function OrderTier(stops, origin, sort, completing, estimateOrigin)
     else
         table.sort(stops, function(a, b) return QuestLoomRouter.QuestLess(a, b, sort) end)
     end
-    local batch, quick
-    if sort == "xp" and not completing and not DungeonFocus() and not QuestLoomRouter.UrgentTurnIn(stops[1]) then
-        stops, batch, quick = QuestLoomRouter.PlanXPHub(stops, origin, function(ready)
-            return addon.QuestieLocations.QuickHubPickups(ready, pickupCandidates, MapPosition, CanPickUp, QueueRebuild)
-        end)
-    end
-    local merged = MergeNearbyStops(stops, true)
-    if quick then merged[1].xpQuick = quick end
-    if batch then
-        for _, stop in ipairs(merged) do
-            for _, id in ipairs(stop.questIDs) do
-                if batch.members[id] then stop.xpBatch = batch break end
+    local plan, quick
+    if sort == "xp" and not DungeonFocus() and not QuestLoomRouter.UrgentTurnIn(stops[1]) then
+        local quickPickups
+        if not completing then
+            quickPickups = function(ready)
+                return addon.QuestieLocations.QuickHubPickups(ready, pickupCandidates, MapPosition, CanPickUp, QueueRebuild)
+            end
+        end
+        stops, plan, quick = QuestLoomRouter.PlanXPRoute(stops, origin, quickPickups)
+        if plan or quick then
+            for _, stop in ipairs(stops) do
+                stop.nearbyTurnIn, stop.completionTravel, stop.completionBeforeHub = nil, nil, nil
             end
         end
     end
+    local merged = MergeNearbyStops(stops, true)
+    if quick then merged[1].xpQuick = quick end
+    if plan then merged[1].xpRoutePlan = plan end
     return merged
 end
 
@@ -1753,9 +1757,9 @@ local function ApplyRouteOrder(start)
                 origin = QuestLoomRouter.Exit(route[#route])
             end
         end
-        if not manualNext and not continuation and not DungeonFocus() and #route > 1
-            and ((sort == "xp" or sort == "gold") and not completing or completing and route[1].kind == "objective") then
-            QuestLoomRouter.PromoteNearbyObjective(route, start, addon.MinimapOverlay.DifferentFloors, sort == "xp")
+        if not manualNext and not continuation and not DungeonFocus() and sort ~= "xp" and #route > 1
+            and (sort == "gold" and not completing or completing and route[1].kind == "objective") then
+            QuestLoomRouter.PromoteNearbyObjective(route, start, addon.MinimapOverlay.DifferentFloors)
         end
         if sort == "route" and not completing and hasQuestRoom and #pickupCandidates > 0 then AddSmartRoutePickups(route, start) end
     end
@@ -2068,7 +2072,7 @@ local function InspectQuest(id)
 end
 
 local function PrintHelp()
-    print("QuestLoom: /ql options, /ql config, /ql windows [on|off|status], /ql show, /ql hide, /ql start, /ql stop, /ql rebuild, /ql next, /ql party, /ql share [all], /ql items, /ql gear, /ql abandon, /ql review, /ql hearth, /ql flights, /ql tracker [on|off], /ql xp reset, /ql reset-skips, /ql profile, /ql debug")
+    print("QuestLoom: /ql options, /ql config, /ql windows [on|off|status], /ql show, /ql hide, /ql start, /ql stop, /ql rebuild, /ql next, /ql party, /ql share [all], /ql say, /ql items, /ql gear, /ql abandon, /ql review, /ql hearth, /ql flights, /ql tracker [on|off], /ql xp reset, /ql reset-skips, /ql profile, /ql debug")
 end
 
 local function DescribeTable(value)
@@ -2138,6 +2142,7 @@ SlashCmdList.QUESTLOOM = function(message)
     elseif command == "party" then addon.Tracker.Show()
     elseif command == "share" and PartyShare then PartyShare.OpenNext()
     elseif command == "share all" and PartyShare then PartyShare.StartAll()
+    elseif command == "say" and addon.QuestCompletionVoice then addon.QuestCompletionVoice.SayNext()
     elseif command == "items" then addon.Tracker.ShowQuestItems()
     elseif command == "gear" then addon.Tracker.ShowGear()
     elseif command == "review" or command == "abandon" then addon.Tracker.ShowQuestReview()
@@ -2167,6 +2172,15 @@ SlashCmdList.QUESTLOOM = function(message)
     else PrintHelp() end
 end
 
+local function DanceOnLevelUp()
+    local chat = _G.C_ChatInfo
+    if not chat or not chat.PerformEmote then return end
+    local locked = chat.InChatMessagingLockdown and chat.InChatMessagingLockdown()
+    local _, instanceType = IsInInstance()
+    if (issecretvalue and issecretvalue(locked)) or locked or instanceType == "pvp" or instanceType == "arena" then return end
+    pcall(chat.PerformEmote, "DANCE", nil, true)
+end
+
 local events = CreateFrame("Frame")
 for _, event in ipairs({
     "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "QUEST_LOG_UPDATE", "QUEST_ACCEPTED",
@@ -2186,6 +2200,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     if event == "ADDON_LOADED" and arg1 == ADDON then
         EnsureDB()
         if addon.WindowMover then addon.WindowMover.Init(DB.options) end
+        if addon.InventoryFavorites then addon.InventoryFavorites.Init(DB) end
         if addon.BagAuctionHighlights then addon.BagAuctionHighlights.Init(DB.options) end
         UpdateCurrentDungeon()
         if PartyShare then PartyShare.Init(DB.options) end
@@ -2282,6 +2297,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             addon.QuestItems.Init(DB.questInventory, addon.Tracker.InventoryChanged)
         end
         addon.PartyQuestChat.SetEnabled(DB.options.partyQuestChat)
+        if addon.QuestCompletionVoice then addon.QuestCompletionVoice.Init(DB.options) end
         if DB.options.routePaused then
             if XPMonitor then XPMonitor.Tick() end
     if Unavailable(UnitOnTaxi) then
@@ -2348,6 +2364,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             if event == "QUEST_ACCEPTED" then questOffers[arg1] = nil end
             if event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED" then knownTurnIns[arg1] = nil end
         end
+        if event == "PLAYER_LEVEL_UP" and DB.options.danceOnLevelUp then DanceOnLevelUp() end
         if event == "QUEST_TURNED_IN" or event == "PLAYER_LEVEL_UP" then
             addon.QuestieLocations.ResetObservedGivers()
         end

@@ -8,6 +8,9 @@ Highlights.ListingHours = { 2, 8, 24 }
 local DEPOSIT_PERCENT = { [2] = 5, [8] = 20, [24] = 60 }
 local DEFAULT_LISTING_HOURS = 24
 local DEFAULT_MINIMUM_PERCENT = 50
+local SECONDS_PER_DAY = 86400
+local HISTORY_DAYS, MIN_PRICED_DAYS = 30, 3
+local THIN_SCAN_UNITS, SPIKE_MULTIPLE = 20, 10
 
 local options, auction, events, queued, Queue
 local effects, active, waiting, requested = {}, {}, {}, {}
@@ -146,15 +149,55 @@ local function CachedPrice(cache, key, house)
     return row
 end
 
+local function PriceSpiked(key, house, row, now)
+    -- AHDB's quantity counts units, so even a stack of 20 can be one listing.
+    local timestamp, minimum, quantity = row[1], row[2], row[4]
+    if not Number(now, 1) or not Number(timestamp, 1) or timestamp > now
+        or not Number(quantity, 1) or quantity > THIN_SCAN_UNITS or not Number(minimum, 1) then return false end
+    local history = Call(auction.DailyHistory, auction, key, house)
+    if not PublicTable(history) then return false end
+
+    -- Daily rollups can contain the quote being checked. Use earlier days only.
+    local earliest = now - HISTORY_DAYS * SECONDS_PER_DAY
+    local quoteDay = timestamp - timestamp % SECONDS_PER_DAY
+    local minimums, medians, seenDays = {}, {}, {}
+    for _, point in ipairs(history) do
+        if PublicTable(point) and Number(point[1], earliest) and point[1] < quoteDay
+            and Number(point[2], 1) and Number(point[3], point[2]) then
+            local day = math.floor(point[1] / SECONDS_PER_DAY)
+            if not seenDays[day] then
+                seenDays[day] = true
+                minimums[#minimums + 1], medians[#medians + 1] = point[2], point[3]
+            end
+        end
+    end
+    if #medians < MIN_PRICED_DAYS then return false end
+
+    table.sort(minimums)
+    table.sort(medians)
+    -- Use the higher middle value when there are an even number of priced days.
+    local middle = math.floor(#medians / 2) + 1
+    return minimum > minimums[middle] * SPIKE_MULTIPLE and row[3] > medians[middle] * SPIKE_MULTIPLE
+end
+
+local function QuotePassesHistory(cache, key, house, row)
+    local passes = cache.historyChecks[key]
+    if passes == nil then
+        passes = not PriceSpiked(key, house, row, cache.now)
+        cache.historyChecks[key] = passes
+    end
+    return passes
+end
+
 local function WorthAuctioning(info, cache, house)
     if not PublicTable(info) or not Number(info.itemID, 1) or not Readable(info.isBound) or info.isBound ~= false then
         return false
     end
     local id, link, count = info.itemID, info.hyperlink, info.stackCount
     if not Number(count, 1) then return false end
-    local variant
+    local variant, suffix
     if Readable(link) and type(link) == "string" then
-        local suffix = cache.suffixes[link]
+        suffix = cache.suffixes[link]
         if suffix == nil then
             suffix = Call(auction.SuffixKey, auction, link)
             suffix = type(suffix) == "string" and suffix or false
@@ -163,12 +206,14 @@ local function WorthAuctioning(info, cache, house)
         if suffix then variant = CachedPrice(cache.auction, suffix, house) end
     end
     -- A variant with bids only has no usable buyout quote.
-    local row = variant or CachedPrice(cache.auction, id, house)
+    local key = variant and suffix or id
+    local row = variant or CachedPrice(cache.auction, key, house)
     local median = row and row[3]
     if not Number(median, 1) then return false end
+    local market
     if variant and not Number(variant[4], 2) then
         -- A single asking price can overstate what this suffix will sell for.
-        local market = CachedPrice(cache.auction, id, house)
+        market = CachedPrice(cache.auction, id, house)
         local marketMedian = market and market[3]
         if not Number(marketMedian, 1) then return false end
         median = math.min(median, marketMedian)
@@ -196,6 +241,8 @@ local function WorthAuctioning(info, cache, house)
     local afterCosts = gross - math.floor(gross * cache.cutPercent / 100) - deposit
     local gain = afterCosts - vendorTotal
     return gain > 0 and gain * 100 >= vendorTotal * cache.minPercent
+        and QuotePassesHistory(cache, key, house, row)
+        and (not market or QuotePassesHistory(cache, id, house, market))
 end
 
 local function MarkSlot(button, info, seen, cache, house, bag, slot)
@@ -214,7 +261,8 @@ local function CollectBags(container, seen, cache, house, lastBag)
     for _, button in container:EnumerateValidItems() do
         if button and button:IsVisible() then
             local bag, slot = button:GetBagID(), button:GetID()
-            if Number(bag, 0) and bag <= lastBag and Number(slot, 1) then
+            if Number(bag, 0) and bag <= lastBag and Number(slot, 1)
+                and not (addon.InventoryFavorites and addon.InventoryFavorites.IsFavorite(bag, slot)) then
                 MarkSlot(button, C_Container.GetContainerItemInfo(bag, slot), seen, cache, house, bag, slot)
             end
         end
@@ -247,7 +295,8 @@ local function Refresh()
     local lastBag = _G.NUM_TOTAL_BAG_FRAMES or (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or NUM_BAG_SLOTS or 4
     local neutral = house == "Neutral"
     local seen, cache = {}, {
-        auction = {}, suffixes = {}, vendor = {}, minPercent = Highlights.GetMinimumPercent(),
+        auction = {}, suffixes = {}, vendor = {}, historyChecks = {}, now = Call(GetServerTime),
+        minPercent = Highlights.GetMinimumPercent(),
         depositPercent = DEPOSIT_PERCENT[Highlights.GetListingHours()] * (neutral and 5 or 1),
         cutPercent = neutral and 15 or 5,
     }
@@ -276,6 +325,8 @@ Queue = function()
     queued = true
     C_Timer.After(0, RunRefresh)
 end
+
+Highlights.FavoritesChanged = Queue
 
 function Highlights.SetMinimumPercent(value)
     local percent = MinimumPercent(value)

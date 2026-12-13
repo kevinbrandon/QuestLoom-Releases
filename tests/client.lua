@@ -185,6 +185,15 @@ do
     QL.SettingsPanel.Open, QL.Tracker.OpenOptions = openConfig, nil
 end
 
+do
+    local voice, requested = QL.QuestCompletionVoice, false
+    local sayNext = voice.SayNext
+    voice.SayNext = function() requested = true end
+    SlashCmdList.QUESTLOOM("say")
+    assert(requested, "The slash command dispatches the pending Say line")
+    voice.SayNext = sayNext
+end
+
 local O=QL.MinimapOverlay
 local player={mapID=1420,elevationMap=0,elevation=100,worldX=190,worldY=196,continentID=0}
 local stop={mapID=1420,elevationMap=0,elevation=107,worldX=191,worldY=196,continentID=0,
@@ -961,7 +970,7 @@ for _, sort in ipairs({ "xp", "route" }) do
     else
         assert(TerrainRoute[2].questID == 92101, "For unknown rates, use travel from the prior stop")
     end
-    assert(not TerrainRoute[1].xpQuick and not TerrainRoute[1].xpBatch and detourCalls == 1,
+    assert(not TerrainRoute[1].xpQuick and not TerrainRoute[1].xpRoutePlan and detourCalls == 1,
         "Completionist keeps XP batches and gathering from displacing accepted work")
 end
 table.remove(completionLog, 4)
@@ -1466,7 +1475,9 @@ do
             local count = dropDelivery and 1 or 2
             return count, count
         end
-        C_QuestLog.GetNextWaypoint = function(id) return 1421, id == delivery and .95 or .85, .5 end
+        -- Land beside the small turn-in, with the much larger payout a few
+        -- steps away. Either order uses the flight and their travel is comparable.
+        C_QuestLog.GetNextWaypoint = function(id) return 1421, id == delivery and .845 or .85, .5 end
         C_QuestLog.GetQuestLogRewardXP = function(id) return id == delivery and 18000 or 100 end
         C_QuestLog.IsComplete = function() return true end
         C_QuestLog.IsOnQuest = function(id) return id == localHandIn or id == delivery and not dropDelivery end
@@ -1772,6 +1783,70 @@ end
 print("Verified grey objectives, ready hand-ins and game offers are filtered while class quests and wearable rewards remain")
 
 do
+    -- A pair of starter-area objectives followed by ready deliveries and
+    -- possible pickups at the next hub. The best individual rate is north.
+    local town, nextTown, collect, chief, offer = 93201, 93202, 93203, 93204, 93205
+    local ids = { town, nextTown, collect, chief }
+    local function Point(x, y)
+        return { mapID = 1421, x = .5 + x / 4000, y = .5 + y / 4000 }
+    end
+    local targets = { Point(-210, 454), Point(-183, 600), Point(18, 35), Point(618, 85) }
+    local handIns = { [collect] = Point(-293, 5), [chief] = Point(-306, 26) }
+    local complete = { [town] = true, [nextTown] = true }
+    local rewards = { 410, 450, 440, 747 }
+    local sweepExit = Point(118, -75)
+    mapBounds[1421] = { 0, 0, 4000, 4000, 1 }
+    position.x, position.y = .5, .5
+    C_Map.GetBestMapForUnit = function() return 1421 end
+    C_QuestLog.GetQuestsOnMap = function() return {} end
+    C_QuestLog.GetNumQuestLogEntries = function() return #ids, #ids end
+    C_QuestLog.GetInfo = function(index) return { questID = ids[index], title = "Quest " .. index } end
+    C_QuestLog.IsComplete = function(id) return complete[id] == true end
+    C_QuestLog.IsOnQuest = function(id) return id >= town and id <= chief end
+    C_QuestLog.GetNextWaypoint = function(id)
+        local at = complete[id] and handIns[id] or targets[id - town + 1]
+        return at.mapID, at.x, at.y
+    end
+    C_QuestLog.GetQuestLogRewardXP = function(id) return rewards[id - town + 1] end
+    C_QuestLog.GetQuestObjectives = function(id)
+        return { { type = "item", numFulfilled = 0, numRequired = id == collect and 15 or 4 } }
+    end
+    QL.QuestieLocations.FindTurnIn = function(id) return handIns[id] end
+    QL.QuestieLocations.GetObjectives = function(id) return id == collect and { targets[3] } or {} end
+    QL.QuestieLocations.SpawnPlan = function(_, _, entry, _, project)
+        local exit = project(sweepExit.mapID, sweepExit.x, sweepExit.y)
+        return { entry = entry, exit = exit, path = { exit }, label = "Collection area",
+            seconds = 440, killXP = 875, covered = { true } }
+    end
+    QL.QuestieLocations.GetPickups = function()
+        return { { id = offer, title = "Village offer", point = Point(-202, 470) } }
+    end
+    local options = QuestLoomDB.options
+    options.partyQuestSort, options.completionist = "xp", false
+    options.flightRouting, options.hearthstoneRouting, options.gatheringDetours = false, false, false
+    rebuild()
+    assert(TerrainRoute[1].questID == collect and TerrainRoute[2].questID == chief
+        and TerrainRoute[1].xpRoutePlan.travelSaved > 60, "Route local quests before the trip to the next hub")
+    local townRate
+    for _, entry in ipairs(TerrainRoute) do if entry.questID == town then townRate = entry.estimate.rate end end
+    assert(townRate and TerrainRoute[1].estimate.rate < townRate, "The combined route can beat the best individual rate")
+    assert(TerrainRoute[1].turnInCount == 0 and TerrainRoute[2].turnInCount == 0 and #TerrainRoute == 5)
+
+    complete[collect] = true
+    position.x, position.y = sweepExit.x, sweepExit.y
+    events:OnEvent("QUEST_LOG_UPDATE")
+    flush(Timers)
+    assert(TerrainRoute[1].questID == chief, "Finish the adjacent work before collecting both local rewards")
+    complete[chief] = true
+    position.x, position.y = targets[4].x, targets[4].y
+    events:OnEvent("QUEST_LOG_UPDATE")
+    flush(Timers)
+    assert(TerrainRoute[1].turnInCount > 0 and (TerrainRoute[1].questID == collect or TerrainRoute[1].questID == chief),
+        "The planned hand-in becomes an active waypoint after quest completion")
+end
+print("Verified starter-area XP route, possible pickups and promotion of live hand-ins after progress")
+
+do
     local locations = QL.QuestieLocations
     local previous = locations.PickupTrainingChanged
     local received, changed = {}, false
@@ -1806,3 +1881,41 @@ do
     assert(table.concat(actions, ",") == "on,on,off,status")
     QL.WindowMover = mover
 end
+
+do
+    local options = QuestLoomDB.options
+    local dances, locked, instance = 0, false, "none"
+    _G.IsInInstance = function() return instance ~= "none", instance end
+    _G.C_ChatInfo = {
+        InChatMessagingLockdown = function() return locked end,
+        PerformEmote = function(token, target, suppressMoveError)
+            assert(token == "DANCE" and target == nil and suppressMoveError)
+            dances = dances + 1
+            return true
+        end,
+    }
+    assert(options.danceOnLevelUp == false and events.registered.PLAYER_LEVEL_UP)
+    SlashCmdList.QUESTLOOM("stop")
+    events:OnEvent("PLAYER_LEVEL_UP", 31)
+    assert(dances == 0)
+    options.danceOnLevelUp = true
+    events:OnEvent("QUEST_LOG_UPDATE")
+    assert(dances == 0)
+    events:OnEvent("PLAYER_LEVEL_UP", 32)
+    assert(dances == 1, "Dance on an actual level-up while routing is paused")
+    for _, kind in ipairs({ "pvp", "arena" }) do
+        instance = kind
+        events:OnEvent("PLAYER_LEVEL_UP", 33)
+        assert(dances == 1)
+    end
+    instance, locked = "none", true
+    events:OnEvent("PLAYER_LEVEL_UP", 34)
+    assert(dances == 1, "Respect chat lockdown")
+    locked = false
+    events:OnEvent("PLAYER_LEVEL_UP", 35)
+    assert(dances == 2)
+    options.danceOnLevelUp = false
+    events:OnEvent("PLAYER_LEVEL_UP", 36)
+    assert(dances == 2)
+end
+print("Verified opt-in level-up dancing, paused routes, PvP and chat lockdown")

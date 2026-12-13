@@ -8,6 +8,11 @@ local EMPTY = {}
 local ranks = {[1] = "Elite", [2] = "Rare elite", [3] = "Boss", [4] = "Rare"}
 local qualities = {[0] = "Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary"}
 local rankOrder = {0, 1, 4, 2, 3}
+local liveRanks = {elite = 1, rareelite = 2, worldboss = 3, rare = 4}
+local nearbyEvents = {
+    NAME_PLATE_UNIT_ADDED = true, NAME_PLATE_UNIT_REMOVED = true,
+    PLAYER_TARGET_CHANGED = true, UPDATE_MOUSEOVER_UNIT = true, PLAYER_REGEN_ENABLED = true,
+}
 
 local function Set(...)
     local result = {}
@@ -165,6 +170,56 @@ local function UnitSignature(units)
     return table.concat(parts, "/")
 end
 
+local function NearbyUnits(locations, catalog)
+    if not (UnitClassification and (UnitCreatureID or UnitGUID)) then return EMPTY, EMPTY end
+    local units, seen = {}, {}
+    local function Add(token)
+        if not Readable(token) or type(token) ~= "string" then return end
+        local classification = UnitClassification(token)
+        local rank = Readable(classification) and liveRanks[classification]
+        if not rank then return end
+        local id = UnitCreatureID and UnitCreatureID(token)
+        if not Readable(id) then return end
+        if (not id or id == 0) and UnitGUID then
+            local guid = UnitGUID(token)
+            if not Readable(guid) or type(guid) ~= "string" or guid:sub(1, 9) ~= "Creature-" then return end
+            local giver = locations.GiverKey(guid)
+            id = giver and tonumber(giver:match("^1:(%d+)$"))
+        end
+        if type(id) ~= "number" or id <= 0 then return end
+        local key = "npc:" .. id
+        if seen[key] then return end
+        local visible = not UnitIsVisible or UnitIsVisible(token)
+        local reaction = UnitReaction and UnitReaction(token, "player")
+        if not Readable(visible) or not visible or not Readable(reaction)
+            or (type(reaction) == "number" and reaction > 4) then return end
+        local unit = catalog[id]
+        if not unit then
+            local name = UnitName and UnitName(token)
+            local level = UnitLevel and UnitLevel(token)
+            name = Readable(name) and type(name) == "string" and name ~= "" and name or nil
+            level = Readable(level) and type(level) == "number" and level > 0 and level or nil
+            unit = locations.ObservedLootUnit(id, name, rank, level)
+            catalog[id] = unit
+        end
+        seen[key], units[#units + 1] = true, unit
+    end
+    Add("target")
+    Add("mouseover")
+    local plates = C_NamePlate and C_NamePlate.GetNamePlates and C_NamePlate.GetNamePlates()
+    if Readable(plates) and type(plates) == "table" then
+        for _, plate in ipairs(plates) do
+            if Readable(plate) and (not plate.IsForbidden or not plate:IsForbidden()) then
+                local token = plate.GetUnit and plate:GetUnit()
+                if Readable(token) and not token then token = plate.namePlateUnitToken end
+                if Readable(token) and not token then token = plate.unitToken end
+                Add(token)
+            end
+        end
+    end
+    return units, seen
+end
+
 local function ChanceText(chance)
     if chance == nil then return end
     local percent = chance * 100
@@ -262,6 +317,8 @@ function Drawer.Attach(owner, keepVisible, options)
     local frame, model, dungeon, dungeonName, dungeonMap
     local questID, questName, questAction
     local models, rows = {}, {}
+    local nearby, nearbyCatalog = {units = EMPTY}, {}
+    local nearbyScan, nearbyRefresh
     local mode, left = "quest", true
     local Refresh, Render
     local itemQualities, pendingData, qualityColors = {}, {}, {}
@@ -388,6 +445,7 @@ function Drawer.Attach(owner, keepVisible, options)
 
     local function FilterChanged()
         for _, entry in pairs(models) do entry.filteredExpanded = nil end
+        nearby.filteredExpanded = nil
         frame.scroll:SetVerticalScroll(0)
         Render()
     end
@@ -486,7 +544,8 @@ function Drawer.Attach(owner, keepVisible, options)
         frame.quest:SetEnabled(mode ~= "quest")
         frame.dungeon:SetEnabled(mode ~= "dungeon")
         frame.dungeon:SetShown(dungeon ~= nil)
-        frame.footer:SetText(model.available and "Estimated drop rates · — means unrecorded" or "")
+        local showNearby = mode == "quest" and #nearby.units > 0
+        frame.footer:SetText((model.available or showNearby) and "Estimated drop rates · — means unrecorded" or "")
         local query = (frame.search:GetText() or ""):lower():match("^%s*(.-)%s*$")
         frame.hint:SetShown(query == "")
         local used, height = 0, 2
@@ -518,7 +577,8 @@ function Drawer.Attach(owner, keepVisible, options)
             for _, line in ipairs(model.lines) do Line(line, "muted", 5, nil, nil, true) end
             height = height + 5
         end
-        local notice = model.notice or (model.loading and "Looking up recorded drops…")
+        local loading = model.loading or (showNearby and nearbyScan ~= nil)
+        local notice = model.notice or (loading and "Looking up recorded drops…")
         if notice then Line(notice, "muted", 0, nil, nil, true) end
         local hits, waiting = 0, false
         local expansion = (qualityFilter or rankFilter) and "filteredExpanded" or "expanded"
@@ -527,55 +587,68 @@ function Drawer.Attach(owner, keepVisible, options)
             if not qualityFilter or MatchesQuality(ItemQuality(item.id)) then return true end
             if pendingData[item.id] then waiting = true end
         end
-        for _, unit in ipairs(model.units or EMPTY) do
-            if rankFilter == nil or (unit.kind == 1 and unit.rank == rankFilter) then
-                local items = unit.items or EMPTY
-                local nameMatch = query == "" or unit.name:lower():find(query, 1, true)
-                local matches = 0
-                if qualityFilter or not nameMatch then
-                    for _, item in ipairs(items) do
-                        if Match(item, nameMatch) then
-                            matches = matches + 1
-                            if not qualityFilter then break end
+        local function UnitLines(entry, section, exclude)
+            for _, unit in ipairs(entry.units or EMPTY) do
+                if (not exclude or not exclude[unit.key])
+                    and (rankFilter == nil or (unit.kind == 1 and unit.rank == rankFilter)) then
+                    local items = unit.items or EMPTY
+                    local nameMatch = query == "" or unit.name:lower():find(query, 1, true)
+                    local matches = 0
+                    if qualityFilter or not nameMatch then
+                        for _, item in ipairs(items) do
+                            if Match(item, nameMatch) then
+                                matches = matches + 1
+                                if not qualityFilter then break end
+                            end
                         end
                     end
-                end
-                if matches > 0 or (not qualityFilter and nameMatch) then
-                    hits = hits + 1
-                    if expansion == "filteredExpanded" and model[expansion] == nil and unit.searchLoot then
-                        model[expansion] = unit.key
-                    end
-                    local expanded = model[expansion] == unit.key or (not nameMatch and matches > 0)
-                    local switch
-                    if unit.searchLoot then
-                        switch = function()
-                            model[expansion] = model[expansion] ~= unit.key and unit.key or false
-                            Render()
+                    if matches > 0 or (not qualityFilter and nameMatch) then
+                        if section then
+                            Line(section, "heading")
+                            section = nil
                         end
-                    end
-                    local count = qualityFilter and ("  ·  " .. matches .. (matches == 1 and " drop" or " drops")) or ""
-                    Line((switch and (expanded and "-  " or "+  ") or "") .. UnitLabel(unit) .. count, "heading", 0, switch)
-                    if expanded and unit.searchLoot then
-                        if #items == 0 then
-                            if not model.loading then
-                                Line(model.lootAvailable == false and "Loot data unavailable."
-                                    or "No drops recorded for this unit.", "muted", 16)
+                        hits = hits + 1
+                        if (entry == nearby or expansion == "filteredExpanded") and entry[expansion] == nil
+                            and unit.searchLoot then
+                            entry[expansion] = unit.key
+                        end
+                        local expanded = entry[expansion] == unit.key or (not nameMatch and matches > 0)
+                        local switch
+                        if unit.searchLoot then
+                            switch = function()
+                                entry[expansion] = entry[expansion] ~= unit.key and unit.key or false
+                                Render()
                             end
-                        else
-                            local before = used
-                            for _, item in ipairs(items) do
-                                if Match(item, nameMatch) then Line(nil, nil, 16, nil, item) end
-                            end
-                            if used == before and classFilter then
-                                Line("No recorded drops match this class.", "muted", 16)
+                        end
+                        local count = qualityFilter and ("  ·  " .. matches .. (matches == 1 and " drop" or " drops")) or ""
+                        local prefix = switch and (expanded and "-  " or "+  ") or ""
+                        Line(prefix .. UnitLabel(unit) .. count, "heading", 0, switch)
+                        if expanded and unit.searchLoot then
+                            if #items == 0 then
+                                if not entry.loading and (entry ~= nearby or unit.items) then
+                                    local unavailable = entry.lootAvailable == false or unit.lootAvailable == false
+                                    Line(unavailable and "Loot data unavailable." or "No drops recorded for this unit.", "muted", 16)
+                                end
+                            else
+                                local before = used
+                                for _, item in ipairs(items) do
+                                    if Match(item, nameMatch) then Line(nil, nil, 16, nil, item) end
+                                end
+                                if used == before and classFilter then
+                                    Line("No recorded drops match this class.", "muted", 16)
+                                end
                             end
                         end
                     end
                 end
             end
         end
+        if showNearby then
+            UnitLines(nearby, "Nearby rares and elites", model.unitKeys)
+        end
+        UnitLines(model, hits > 0 and "Quest sources")
         if waiting then frame.footer:SetText("Checking item quality…") end
-        if hits == 0 and (qualityFilter or rankFilter or query ~= "") and not model.loading and not model.notice then
+        if hits == 0 and (qualityFilter or rankFilter or query ~= "") and not loading and not model.notice then
             Line(waiting and "Checking item quality…" or "No matching creatures or drops.", "muted")
         end
         local viewHeight = frame.scroll:GetHeight()
@@ -586,7 +659,11 @@ function Drawer.Attach(owner, keepVisible, options)
 
     local function StartDrops(entry)
         if not entry.units or #entry.units == 0 then return end
-        for _, unit in ipairs(entry.units) do unit.items = UnitItems(locations, unit) end
+        entry.unitKeys = {}
+        for _, unit in ipairs(entry.units) do
+            entry.unitKeys[unit.key] = true
+            unit.items = UnitItems(locations, unit)
+        end
         if entry.expanded == nil then
             for _, unit in ipairs(entry.units) do
                 if unit.searchLoot then entry.expanded = unit.key break end
@@ -602,6 +679,66 @@ function Drawer.Attach(owner, keepVisible, options)
         end) then
             entry.loading, entry.lootAvailable = false, false
         end
+    end
+
+    local function LoadNearbyDrops()
+        if nearbyScan or #nearby.units == 0 then return end
+        local questSources = model and model.unitKeys or EMPTY
+        local missing = {}
+        for _, unit in ipairs(nearby.units) do
+            if not unit.items and not questSources[unit.key] then missing[#missing + 1] = unit end
+        end
+        if #missing == 0 then return end
+        nearbyScan = missing
+        local function Active()
+            return nearbyScan == missing and mode == "quest" and not dungeon and frame:IsShown()
+        end
+        if not locations.ScanUnitDrops(missing, Active, function(loot)
+            if not Active() then return end
+            nearbyScan = nil
+            for _, unit in ipairs(missing) do unit.items = UnitItems(locations, unit, loot[unit.key]) end
+            LoadNearbyDrops()
+            Render()
+        end) then
+            nearbyScan = nil
+            for _, unit in ipairs(missing) do unit.items, unit.lootAvailable = EMPTY, false end
+        end
+    end
+
+    local function UpdateNearby()
+        if mode ~= "quest" or dungeon or not frame:IsShown() then return end
+        local units, seen = NearbyUnits(locations, nearbyCatalog)
+        local changed = #units ~= #nearby.units
+        if not changed then
+            for index, unit in ipairs(units) do
+                if unit ~= nearby.units[index] then changed = true break end
+            end
+        end
+        if not changed then return end
+        nearby.units = units
+        if #units == 0 or (nearby.expanded and not seen[nearby.expanded]) then nearby.expanded = nil end
+        if #units == 0 or (nearby.filteredExpanded and not seen[nearby.filteredExpanded]) then
+            nearby.filteredExpanded = nil
+        end
+        LoadNearbyDrops()
+        Render()
+    end
+
+    local function QueueNearbyUpdate()
+        if nearbyRefresh or mode ~= "quest" or dungeon then return end
+        -- Let Blizzard finish attaching or removing the nameplate's unit token.
+        local function Update()
+            if nearbyRefresh ~= Update then return end
+            nearbyRefresh = nil
+            UpdateNearby()
+        end
+        nearbyRefresh = Update
+        C_Timer.After(0, Update)
+    end
+
+    local function ClearNearby()
+        nearby, nearbyCatalog = {units = EMPTY}, {}
+        nearbyScan, nearbyRefresh = nil, nil
     end
 
     local function Use(entry)
@@ -646,6 +783,7 @@ function Drawer.Attach(owner, keepVisible, options)
                 cached.title, cached.lines = questName or "No current quest", lines
                 Use(cached)
             end
+            LoadNearbyDrops()
         end
         Render()
     end
@@ -704,6 +842,7 @@ function Drawer.Attach(owner, keepVisible, options)
         search:SetScript("OnTextChanged", function(_, user)
             if user then
                 if model then model.filteredExpanded = nil end
+                nearby.filteredExpanded = nil
                 frame.scroll:SetVerticalScroll(0)
                 Render()
             end
@@ -724,6 +863,7 @@ function Drawer.Attach(owner, keepVisible, options)
             self:UnregisterAllEvents()
             if model and model.loading then models[model.mode] = nil end
             model = nil
+            ClearNearby()
             dataQueue, pendingData = nil, {}
             gearTypes, classLimits = {}, {}
             for id, quality in pairs(itemQualities) do if quality == false then itemQualities[id] = nil end end
@@ -733,15 +873,20 @@ function Drawer.Attach(owner, keepVisible, options)
                 ItemDataReady(name, success)
                 return
             end
+            if nearbyEvents[event] then QueueNearbyUpdate() return end
             if event == "ADDON_LOADED" and name ~= "QuestieDB" then return end
-            if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+            local zoneChanged = event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA"
+            if zoneChanged then
+                ClearNearby()
                 UpdateClassFilter()
                 UpdateDungeon()
                 if mode == "dungeon" and model and model.key == dungeon and models.dungeon == model then return end
             elseif event == "ADDON_LOADED" then
                 models = {}
+                ClearNearby()
             elseif mode == "dungeon" then return end
             Refresh()
+            if zoneChanged or event == "ADDON_LOADED" then UpdateNearby() end
         end)
     end
 
@@ -781,7 +926,9 @@ function Drawer.Attach(owner, keepVisible, options)
             "ITEM_DATA_LOAD_RESULT", "GET_ITEM_INFO_RECEIVED"}) do
             pcall(frame.RegisterEvent, frame, event)
         end
+        for event in pairs(nearbyEvents) do pcall(frame.RegisterEvent, frame, event) end
         Refresh()
+        UpdateNearby()
     end
     return controller
 end

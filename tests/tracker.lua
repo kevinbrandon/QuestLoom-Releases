@@ -165,7 +165,7 @@ function CreateFrame(kind, name, parent)
     local frame = setmetatable({kind=kind, name=name, parent=parent, scripts={}, visible=true}, {
         __index = function(_, key)
             return widget[key] or (key:find("^Set") or key == "EnableMouse" or key == "RegisterForDrag"
-                or key == "RegisterEvent" or key == "ClearAllPoints") and noop or nil
+                or key == "RegisterEvent" or key == "UnregisterAllEvents" or key == "ClearAllPoints") and noop or nil
         end,
     })
     created[#created+1] = frame
@@ -1143,8 +1143,42 @@ do
     assert(ConfigMenu()["Auction House"] and not ConfigMenu().Windows)
     addon.BagAuctionHighlights = nil
 end
+do
+    assert(loadfile("QuestCompletionVoice.lua"))("QuestLoom", addon)
+    local voice = addon.QuestCompletionVoice
+    voice.Init(saved)
+    local function Modes(label)
+        OpenSettings()
+        return context.children["Quest tools"].children["Completion voice · " .. label].children
+    end
+    local social = assert(ConfigMenu().Social).children
+    local dance = social["Dance on level up"]
+    assert(not dance.selected())
+    dance.click()
+    assert(saved.danceOnLevelUp == true and ConfigMenu().Social.children["Dance on level up"].selected())
+    dance.click()
+    assert(saved.danceOnLevelUp == false and not dance.selected())
+    local modes = Modes("Off")
+    assert(modes.Off.selected() and not modes["Say a sample"])
+    social["Completion voice · Off"].children.Funny.click()
+    modes = Modes("Funny")
+    assert(modes.Funny.selected() and modes["Say a sample"].action)
+    modes.Standard.click()
+    assert(Modes("Standard").Standard.selected())
+    assert(not context.children["Say quest completion"])
+    local active, sayNext, requested = voice.PendingCount, voice.SayNext, false
+    voice.PendingCount = function() return 1 end
+    voice.SayNext = function() requested = true end
+    OpenSettings()
+    context.children["Say quest completion"].action()
+    assert(requested)
+    voice.PendingCount, voice.SayNext = active, sayNext
+    Modes("Standard").Off.click()
+    assert(saved.questCompletionVoice == "off")
+end
 local configSections = ConfigMenu()
-assert(configSections.Minimap and configSections.Appearance and configSections.Travel and configSections.Gathering)
+assert(configSections.Minimap and configSections.Appearance and configSections.Travel and configSections.Gathering
+    and configSections.Social)
 assert(not configSections.Tracker and not configSections["Route & map"] and not configSections["XP tracking"]
     and not configSections["Quest tools"])
 assert(not context.children.Minimap and not context.children.Appearance and not context.children.Travel)
@@ -1369,7 +1403,14 @@ local function openAppearance()
     return editor
 end
 local appearance=openAppearance()
-assert(appearance.visible and appearance.opacityValue.text=="0% · Transparent")
+assert(appearance.visible and appearance.themeButton.text=="QuestLoom"
+    and appearance.opacityValue.text=="0% · Transparent" and appearance.fade:GetChecked())
+do
+    local accent = appearance.colorRows.accent.swatch.color
+    local complete = appearance.colorRows.complete.swatch.color
+    assert(accent[1]==1 and accent[2]==206/255 and accent[3]==56/255)
+    assert(complete[1]==0 and complete[2]==227/255 and complete[3]==5/255)
+end
 addon.Tracker.SetEnabled(false)
 assert(appearance:IsShown(), "The embedded editor belongs to Config, not the tracker")
 addon.Tracker.SetEnabled(true)
@@ -1398,9 +1439,13 @@ appearance.themeName.focused = true
 appearance:Hide()
 assert(not appearance.visible and not appearance.themeName.focused and openAppearance()==appearance
     and appearance.slider:GetValue()==100)
+appearance.fade:SetChecked(false)
+appearance.fade.scripts.OnClick(appearance.fade)
+assert(saved.trackerFadeOnIdle==false)
 reset.scripts.OnClick(reset)
 assert(tracker.background[4]==0 and tracker.background[1]==.06 and appearance.slider:GetValue()==0)
-assert(appearance.opacityValue.text=="0% · Transparent")
+assert(appearance.opacityValue.text=="0% · Transparent" and appearance.fade:GetChecked()
+    and saved.trackerFadeOnIdle and tracker.scripts.OnUpdate)
 choose.scripts.OnClick(choose)
 config.swatchFunc()
 appearance.slider:SetValue(65)
@@ -1418,6 +1463,8 @@ assert(saved.trackerCustomTheme.background.opacity==65)
 assert(themeMenu().children.Hearthlight.selected())
 context.children["Restore custom theme"].action()
 assert(appearance.themeButton.text=="Custom" and tracker.background[1]==.25 and tracker.background[4]==.65)
+themeMenu().children.QuestLoom.click()
+assert(appearance.themeButton.text=="QuestLoom" and tracker.background[4]==0)
 themeMenu().children.Moonlit.click()
 assert(tracker.background[4]==.76 and tracker.accent.color[3]==1)
 C_QuestLog.IsComplete=function(id) return id==2 end
@@ -1457,7 +1504,8 @@ assert(tracker.nextLabel.textColor[1]==.68)
 local alphaBefore=tracker.background[4]
 reset.scripts.OnClick(reset)
 flush()
-assert(alphaBefore==.76 and tracker.background[4]==0 and tracker.nextLabel.textColor[1]==.60)
+assert(alphaBefore==.76 and tracker.background[4]==0 and tracker.nextLabel.textColor[2]==206/255)
+assert(finished.objectives[1].textColor[2]==227/255)
 assert(appearance.themeButton.text=="QuestLoom")
 themeMenu().children["Restore custom theme"].action()
 assert(tracker.background[4]==.65 and tracker.background[1]==.25)
@@ -1469,7 +1517,7 @@ assert(loadfile("QuestTracker.lua"))("QuestLoom",addon)
 InitManualDetails(saved,{})
 local restored=created[before+1]
 assert(restored.name=="QuestLoomTracker" and restored.background[1]==.25 and restored.background[4]==.65 and restored.accent.color[1]==.70)
-print("Verified theme presets, recall of custom settings, live per-role color updates, transparent default, opacity, cancellation, reset, and reload persistence")
+print("Verified theme presets, recall of custom settings, live per-role color updates, transparent gold and green defaults, cancellation, reset, and reload persistence")
 
 local currentAppearance = openAppearance
 
@@ -1529,10 +1577,8 @@ local function currentTracker()
 end
 
 tracker = currentTracker()
-assert(tracker.alpha == 1 and tracker.scripts.OnUpdate == nil and not appearance.fade:GetChecked())
-appearance.fade:SetChecked(true)
-appearance.fade.scripts.OnClick(appearance.fade)
-assert(newCharacter.trackerFadeOnIdle and tracker.scripts.OnUpdate)
+assert(tracker.alpha == 1 and tracker.background[4] == 0 and appearance.fade:GetChecked()
+    and newCharacter.trackerFadeOnIdle and tracker.scripts.OnUpdate, "New characters use the new appearance defaults")
 local function tick(elapsed) tracker.scripts.OnUpdate(tracker, elapsed) end
 tick(5)
 assert(tracker.alpha == 1, "The appearance panel should keep the tracker visible")
@@ -1561,7 +1607,85 @@ assert(appearance.fade:GetChecked() and tracker.scripts.OnUpdate, "Idle fade sho
 appearance.fade:SetChecked(false)
 appearance.fade.scripts.OnClick(appearance.fade)
 assert(newCharacter.trackerFadeOnIdle == false and tracker.alpha == 1 and tracker.scripts.OnUpdate == nil)
+assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+InitManualDetails(newCharacter, {})
+tracker = currentTracker()
+appearance = currentAppearance()
+assert(not appearance.fade:GetChecked() and not tracker.scripts.OnUpdate, "Preserve an explicit fade opt-out")
 print("Verified idle fade delay, gradual fade, hover recovery, appearance protection, toggle and reload persistence")
+
+do
+    local previousQuests, previousComplete, previousGroup = quests, C_QuestLog.IsComplete, grouped
+    grouped = false
+    quests = {}
+    for id = 701, 703 do quests[#quests + 1] = {questID=id, title="Ready cue quest " .. id} end
+    local ready = {[703]=true}
+    C_QuestLog.IsComplete = function(id) return ready[id] == true end
+    local character = {partyQuestSort="log"}
+    local function startTracker()
+        assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+        InitManualDetails(character, {})
+        tracker = currentTracker()
+        for i = #created, 1, -1 do
+            if created[i].scripts.OnEvent then events = created[i]; break end
+        end
+        flush()
+    end
+    local function tickReady(elapsed)
+        tracker.scripts.OnUpdate(tracker, elapsed)
+        flush()
+    end
+    local function questLogUpdate()
+        events.scripts.OnEvent(events, "QUEST_LOG_UPDATE")
+        flush()
+    end
+    local function findReady(id)
+        for _, questRow in ipairs(tracker.rows) do
+            if questRow:IsShown() and questRow.header.questID == id then return questRow end
+        end
+    end
+    local steadyReady = "|cff00e305Ready|r"
+    startTracker()
+    local first, second, alreadyReady = findReady(701), findReady(702), findReady(703)
+    local previousLabel = alreadyReady.header.label.text
+    tickReady(3.5)
+    assert(tracker.alpha == .25 and previousLabel:find(steadyReady, 1, true), "Ready quests on login stay quiet")
+    ready[701] = true
+    questLogUpdate()
+    assert(tracker.alpha == 1 and first.collapsed and character.trackerFadeOnIdle)
+    local firstLabel = first.header.label.text
+    tickReady(.5)
+    assert(first.header.label.text ~= firstLabel and alreadyReady.header.label.text == previousLabel,
+        "Only the newly ready label pulses")
+    ready[702] = true
+    questLogUpdate()
+    second.disclosure:Click()
+    flush()
+    tickReady(.5)
+    assert(second.objectives[1].text == "Ready to turn in" and second.objectives[1].textColor[1] > 0)
+    questLogUpdate()
+    tickReady(2)
+    assert(tracker.alpha == 1 and first.header.label.text == firstLabel and second.objectives[1].textColor[1] > 0,
+        "Each pulse ends on its own schedule while the tracker stays visible")
+    tickReady(.5)
+    assert(tracker.alpha == 1 and second.objectives[1].textColor[1] == 0)
+    tickReady(.25)
+    assert(tracker.alpha == .625 and character.trackerFadeOnIdle, "Fade resumes after the final three-second pulse")
+
+    character.trackerFadeOnIdle, ready[701] = false, false
+    startTracker()
+    assert(not tracker.scripts.OnUpdate)
+    ready[701] = true
+    questLogUpdate()
+    tickReady(.5)
+    assert(tracker.alpha == 1 and not findReady(701).header.label.text:find(steadyReady, 1, true))
+    tickReady(2.5)
+    assert(tracker.alpha == 1 and not tracker.scripts.OnUpdate and character.trackerFadeOnIdle == false,
+        "A ready pulse works with fade disabled and releases its update handler")
+
+    quests, C_QuestLog.IsComplete, grouped = previousQuests, previousComplete, previousGroup
+end
+print("Verified instant completion visibility, individual Ready pulses, overlapping completions, and fade preferences")
 
 local controlCalls, manual, prefer = 0, false, false
 InitManualDetails({}, {
@@ -1877,12 +2001,16 @@ do
     for id = 601, 605 do quests[#quests+1] = {questID=id,title="Disclosure quest "..id} end
     C_QuestLog.GetNumQuestWatches = function() return #quests end
     C_QuestLog.GetQuestIDForQuestWatchIndex = function(index) return quests[index].questID end
-    C_QuestLog.IsComplete = function(id) return id == 603 end
+    local completed = {[603]=true}
+    C_QuestLog.IsComplete = function(id) return completed[id] == true end
     C_QuestLog.GetQuestObjectives = function() return {{text="0/5 Sample item"}} end
     C_QuestLog.GetDistanceSqToQuest = function(id) return native[id], native[id] ~= nil end
     local character = {trackerFadeOnIdle=false, partyQuestSort="log"}
     addon.Tracker.Init(character, {})
     tracker = currentTracker()
+    for i = #created, 1, -1 do
+        if created[i].scripts.OnEvent then events = created[i]; break end
+    end
     assert(character.trackerDetailRangeMeters == 100)
     local route = {}
     for i, destination in ipairs({21,21,22,24}) do
@@ -1916,7 +2044,8 @@ do
     assert(find(603).header.label.text:find("Ready", 1, true))
     distances[602], distances[603] = 105^2, 95^2
     updateDistances()
-    assert(not find(602).collapsed and find(603).objectives[1].text == "Ready to turn in")
+    assert(not find(602).collapsed and find(603).collapsed,
+        "Coming into range opens unfinished quests and keeps ready quests folded")
     distances[602] = 200^2
     updateDistances()
     idle(2)
@@ -1931,10 +2060,68 @@ do
     assert(not find(602).objectives[1].visible and not find(602).header.label.text:find("Ready", 1, true))
     assert(find(602).header.label.text:find("2.|r", 1, true), "Collapsing a row does not change its route number")
     assert(tracker.alpha == 1 and not tracker.scripts.OnUpdate, "Folding should neither fade nor keep an idle handler")
+    local remote = find(602)
+    local function hover(frame)
+        tracker.mouseOver, tracker.scroll.mouseOver, remote.mouseOver = true, true, true
+        frame.scripts.OnEnter(frame)
+        flush()
+    end
+    hover(remote.header)
+    assert(not remote.collapsed and remote.objectives[1].visible and remote.disclosure.texture:find("Plus", 1, true),
+        "Hover shows the quest details and keeps the expand toggle available")
+    remote.header.scripts.OnLeave(remote.header)
+    idle(0)
+    assert(remote.objectives[1].visible, "Moving from the title into the details keeps the preview open")
+    remote.mouseOver = false
+    idle(0)
+    assert(remote.collapsed and not remote.objectives[1].visible and not tracker.scripts.OnUpdate,
+        "Leaving the row folds the preview even while the pointer remains on the tracker")
+    hover(remote.disclosure)
+    assert(remote.objectives[1].visible, "Hovering the expand toggle also previews the details")
+    tracker.scroll.mouseOver = false
+    idle(0)
+    assert(remote.collapsed, "A scrolled-out part of the row does not keep the preview open")
+    hover(remote.header)
     toggle(602)
-    assert(not find(602).collapsed and find(602).objectives[1].visible)
+    assert(remote.objectives[1].visible and remote.disclosure.texture:find("Minus", 1, true),
+        "Clicking the plus during a preview keeps the details open")
+    tracker.mouseOver, tracker.scroll.mouseOver, remote.mouseOver = false, false, false
     idle(3.1)
-    assert(find(602).collapsed and tracker.alpha == 1, "A manually opened remote quest can fold again")
+    assert(remote.objectives[1].visible and tracker.alpha == 1 and not tracker.scripts.OnUpdate,
+        "An explicitly opened row stays open when the pointer leaves")
+    hover(remote.disclosure)
+    toggle(602)
+    assert(remote.collapsed, "Clicking the minus closes the details even with the pointer still on the row")
+    hover(remote.header)
+    assert(remote.collapsed, "Moving across a manually closed row does not immediately reopen it")
+    remote.mouseOver = false
+    idle(0)
+    hover(remote)
+    assert(remote.objectives[1].visible, "Reentering a folded row starts a new preview")
+    tracker.mouseOver, tracker.scroll.mouseOver, remote.mouseOver = false, false, false
+    idle(0)
+    assert(remote.collapsed)
+    local readyRow = find(605)
+    toggle(605)
+    assert(readyRow.objectives[1].visible)
+    tracker.mouseOver, tracker.scroll.mouseOver, readyRow.mouseOver = true, true, true
+    readyRow.header.scripts.OnEnter(readyRow.header)
+    completed[605] = true
+    events.scripts.OnEvent(events, "QUEST_LOG_UPDATE")
+    flush()
+    assert(readyRow.collapsed and readyRow.header.label.text:find("Ready", 1, true),
+        "A newly ready quest folds even when pinned open or under the pointer")
+    readyRow.mouseOver = false
+    idle(0)
+    readyRow.mouseOver = true
+    readyRow.header.scripts.OnEnter(readyRow.header)
+    flush()
+    assert(readyRow.objectives[1].visible and readyRow.objectives[1].text == "Ready to turn in",
+        "Ready quests can still be previewed on hover")
+    toggle(605)
+    tracker.mouseOver, tracker.scroll.mouseOver, readyRow.mouseOver = false, false, false
+    idle(0)
+    assert(readyRow.objectives[1].visible, "The plus can keep a ready quest open again")
     toggle(601)
     updateDistances()
     assert(find(601).collapsed, "A local manual collapse survives refreshes")
@@ -1972,6 +2159,7 @@ do
     assert(range["100 m"].selected())
     range["200 m"].click()
     assert(character.trackerDetailRangeMeters == 200 and not find(602).collapsed and find(604).collapsed)
+    assert(not find(605).collapsed, "Changing the distance preserves the new pin on a ready quest")
     addon.Tracker.SetRouteState(false, {}, nil, {})
     flush()
     native[604] = 100^2
@@ -1984,7 +2172,7 @@ do
     tracker = currentTracker()
     assert(tracker.detailRadiusSq == (200/.9144)^2 and not find(604).collapsed, "Preserve the chosen distance on reload")
 end
-print("Verified the saved 100 m disclosure default, exact range changes, idle folding, manual toggles, actual stop and sweep proximity, and native distance on task or when paused")
+print("Verified hover previews, manual toggles, folding ready turn-ins, the saved 100 m disclosure default, exact range changes, idle folding, actual stop and sweep proximity, and native distance on task or when paused")
 
 do
     local received, toggles, closes = nil, 0, 0

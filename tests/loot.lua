@@ -381,3 +381,101 @@ do
     drain()
     print("Verified class defaults per character, switchable loot filters, class restrictions, delayed item data, and dungeon parity")
 end
+
+do
+    -- The rare elite and its recorded drop from the Zephras Isle report.
+    local snapbeak, slippers = 259394, 285264
+    itemIDs[#itemIDs + 1], itemNames[slippers], qualities[slippers] = slippers, "Skyseer's Slippers", 2
+    local providerDrops = LibQuestieDB.Item.npcDrops
+    LibQuestieDB.Item.npcDrops = function(id)
+        if id == slippers then return {snapbeak} end
+        return providerDrops(id)
+    end
+    local rare = {id=snapbeak, name="Snapbeak the Quick", rank="rareelite", level=9}
+    local secret = {}
+    local units = {
+        target=rare, nameplate1=rare, nameplate2={id=11, name="Test captain", rank="worldboss"},
+        nameplate3={id=14, name="Common hippogryph", rank="normal"},
+        nameplate4={id=15, name="Friendly trainer", rank="elite", reaction=5},
+        nameplate5={id=16, name="Restricted creature", rank="rare", secret=true},
+    }
+    local plates = {{GetUnit=function() return "nameplate1" end}, {namePlateUnitToken="nameplate2"},
+        {unitToken="nameplate3"}, {unitToken="nameplate4"}, {unitToken="nameplate5"}}
+    C_NamePlate = {GetNamePlates=function() return plates end}
+    issecretvalue = function(value) return value == secret end
+    UnitClassification = function(token) return units[token] and units[token].rank end
+    UnitCreatureID = function(token) return token == "target" and units.target and units.target.id end
+    UnitGUID = function(token)
+        local unit = units[token]
+        if unit and token ~= "target" then
+            return unit.secret and secret or ("Creature-0-0-0-0-" .. unit.id .. "-00001")
+        end
+    end
+    UnitName = function(token) return units[token].name end
+    UnitLevel = function(token) return units[token].level end
+    UnitReaction = function(token) return units[token].reaction or 2 end
+    UnitIsVisible = function(token) return units[token].hidden ~= true end
+
+    questFinished = false
+    controller = addon.QuestLootDrawer.Attach(owner, noop, {lootClassFilter="all"})
+    controller:SetQuest(101, "First quest", "objective")
+    controller:Toggle()
+    frame = assert(find(nil, "QuestLoomLootDrawer"))
+    assert(find("Nearby rares and elites") and find("Snapbeak the Quick  ·  Rare elite  ·  Lv 9") and find("Quest sources"))
+    assert(not find("Common hippogryph") and not find("Friendly trainer") and not find("Restricted creature"))
+    drain()
+    local function count(text)
+        local result = 0
+        for _, field in ipairs(widgets) do
+            if visible(field) and field.text and field.text:find(text, 1, true) then result = result + 1 end
+        end
+        return result
+    end
+    assert(count("Snapbeak the Quick") == 1 and count("Test captain  ·  Boss") == 1,
+        "Deduplicate target, nameplates and quest sources")
+    local drop = assert(find("Skyseer's Slippers")).parent
+    assert(drop.rate.text == "—")
+    drop.scripts.OnEnter(drop)
+    assert(GameTooltip.link == "item:285264" and GameTooltip.lines[1] == "From Snapbeak the Quick")
+    drop.scripts.OnLeave(drop)
+    frame.search:SetText("skyseer's")
+    frame.search.scripts.OnTextChanged(frame.search, true)
+    assert(find("Snapbeak the Quick") and find("Skyseer's Slippers") and not find("Test captain"))
+
+    local reads = itemReads
+    units.nameplate1 = nil
+    frame.scripts.OnEvent(frame, "NAME_PLATE_UNIT_REMOVED")
+    drain()
+    assert(find("Skyseer's Slippers"), "The targeted creature remains after its nameplate goes away")
+    units.target = nil
+    frame.scripts.OnEvent(frame, "PLAYER_TARGET_CHANGED")
+    drain()
+    assert(not find("Skyseer's Slippers") and not find("Nearby rares and elites"))
+    units.nameplate1 = rare
+    frame.scripts.OnEvent(frame, "NAME_PLATE_UNIT_ADDED", "nameplate1")
+    drain()
+    assert(find("Skyseer's Slippers") and itemReads == reads, "A nameplate can show the rare again without another loot scan")
+
+    units.nameplate1, units.nameplate2 = nil, nil
+    frame.scripts.OnEvent(frame, "ZONE_CHANGED_NEW_AREA")
+    drain()
+    assert(not find("Nearby rares and elites"))
+    units.mouseover = {id=13, name="Remote rare", rank="rare"}
+    frame.scripts.OnEvent(frame, "UPDATE_MOUSEOVER_UNIT")
+    table.remove(tasks, 1)()
+    assert(#tasks > 0)
+    reads = itemReads
+    controller:Close()
+    drain()
+    assert(itemReads == reads, "Closing the drawer cancels pending nearby loot reads")
+
+    LibQuestieDB = nil
+    assert(loadfile("QuestieLocations.lua"))("QuestLoom", addon)
+    units.target, units.mouseover = rare, nil
+    controller = addon.QuestLootDrawer.Attach(owner, noop)
+    controller:Toggle()
+    assert(find("Snapbeak the Quick") and find("Loot data unavailable.") and not find("Skyseer's Slippers"),
+        "A live sighting is available without a quest or a loot database")
+    controller:Close()
+    print("Verified live nearby rares and elites, unique sources, drop filters, cached lookups, and cancellation")
+end

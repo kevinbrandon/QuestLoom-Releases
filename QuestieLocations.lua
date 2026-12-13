@@ -1409,6 +1409,14 @@ local function LootUnit(kind, id)
         maxLevel = npc and entity.maxLevel and entity.maxLevel(id) or nil}
 end
 
+function Locations.ObservedLootUnit(id, name, rank, level)
+    local unit = LoadProvider() and LootUnit(1, id)
+        or {key = "npc:" .. id, kind = 1, id = id, name = "Creature " .. id, questItems = {}}
+    unit.name, unit.rank, unit.searchLoot = name or unit.name, rank, true
+    if level then unit.minLevel, unit.maxLevel = level, level end
+    return unit
+end
+
 function Locations.LootItemName(id)
     return LoadProvider() and provider.Item and provider.Item.name and provider.Item.name(id) or ("Item " .. id)
 end

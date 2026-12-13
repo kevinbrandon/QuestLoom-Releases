@@ -222,58 +222,89 @@ do
     assert(planned() == first)
     near.xpGroup, near.difficultyTier = false, 5
     assert(planned() == first)
-    near.difficultyTier, first.xpBatch = 3, {}
+    near.difficultyTier, first.xpRoutePlan = 3, {}
     assert(planned() == first, "Retain an already priced hub batch")
-    first.xpBatch, first.kind, first.turnInCount, first.worldX = nil, "turnIn", 1, 20
+    first.xpRoutePlan, first.kind, first.turnInCount, first.worldX = nil, "turnIn", 1, 20
     assert(planned() == first, "Hand in when already within reach")
 end
 
--- XP hub route order and quick delivery alternatives
+-- Compare several quests together, with objective work and reward collection
+-- modeled as separate visits. The opening resembles the Camp Narache loop.
 do
-    local router=QuestLoomRouter
+    local router = QuestLoomRouter
     router.SetTerrain(nil)
-    local function point(x,y,map)
-        return {worldX=x,worldY=y,x=x/1000,y=y/1000,mapID=map or 1420,continentID=1}
+    local function point(x, y, map)
+        return { worldX = x, worldY = y, mapID = map or 1, continentID = 1, turnInCount = 0 }
     end
-    local function ready(id,x,y)
-        local s=point(x,y)
-        s.kind,s.turnInCount,s.questID,s.estimate="turnIn",1,id,{xp=850,rate=850}
-        return s
+    local function ready(id, x, y, xp, map)
+        local stop = point(x, y, map)
+        stop.kind, stop.turnInCount, stop.questID, stop.estimate = "turnIn", 1, id, { xp = xp }
+        return stop
     end
-    local function work(id,x,y,turnIn)
-        local s=point(x,y)
-        s.kind,s.turnInCount,s.questID,s.xpTurnIn,s.estimate="objective",0,id,turnIn,{xp=900,rate=180,workSeconds=250}
-        return s
+    local function work(id, x, y, xp, killXP, seconds, handIn, exit)
+        local stop = point(x, y)
+        stop.kind, stop.questID, stop.xpTurnIn = "objective", id, handIn
+        stop.estimate = { xp = xp, killXP = killXP, workSeconds = seconds }
+        if exit then stop.spawnPlan = { exit = exit } end
+        return stop
     end
-    local start=point(0,0)
-    local maggot=ready(398,0,260)
-    local graverobbers=ready(358,40,262)
-    local plague=work(367,-20,48,point(-48,257))
-    local chill=work(375,35,94,point(65,273))
-    local elsewhere=work(1234,0,50,point(900,500))
-    local unranked=work(1235,0,33,point(10,266)); unranked.estimate.workSeconds=nil
-    local route={maggot,graverobbers,plague,chill,elsewhere,unranked}
-    local actual,batch=router.PlanXPHub(route,start)
-    assert(actual[1]==plague and actual[2]==chill and batch.count==4 and batch.saving>45)
-    assert(batch.members[398] and batch.members[358] and batch.members[367] and batch.members[375])
-    assert(actual[5]==elsewhere and actual[6]==unranked and #actual==#route)
-    assert(batch.xp==3500 and math.abs(batch.workFirst+batch.saving-batch.readyFirst)<0.001)
-    assert(router.PlanXPHub(route,point(0,242))==route,"Ready turn-in in interaction range should still go first")
-    assert(router.PlanXPHub({maggot,elsewhere,unranked},start)[1]==maggot)
-    local beyond=work(437,0,249,point(0,275))
-    assert(router.PlanXPHub({maggot,beyond},start)[1]==maggot,
-        "The extra trip only a few yards back is not a meaningful improvement")
-    local anotherMap=work(403,14,50,point(14,260,1421))
-    assert(router.PlanXPHub({maggot,anotherMap},start)[1]==maggot)
-    local group=work(446,0,40,point(0,260)); group.xpGroup=true
-    assert(router.PlanXPHub({maggot,group},start)[1]==maggot)
-    local trail={Plan=function(from,to)
-        if from==start and (to==chill or to==plague) then return {seconds=500} end
-    end}
-    router.SetTerrain(trail)
-    assert(router.PlanXPHub(route,start)==route,"Cannot promote a sweep if the known ground path costs more")
+    local start = point(0, 0)
+    local village = ready(1, -210, 454, 410)
+    local delivery = ready(2, -183, 600, 450, 2)
+    local collect = work(3, 18, 35, 1315, 875, 455, point(-293, 5), point(118, -75))
+    local boss = work(4, 618, 85, 747, 87, 150, point(-306, 26))
+    local stops = { village, delivery, collect, boss }
+    local route, plan = router.PlanXPRoute(stops, start)
+    assert(#route == 4 and route[1] == collect and route[2] == boss and route[3] == village and route[4] == delivery,
+        "Finish the starter-area work before the next village even with a faster individual payout there")
+    assert(plan.count == 4 and plan.xp == 2922 and plan.travelSaved > 210 and plan.firstPayout < plan.seconds,
+        "Compare the same work and pay out each kill and quest reward once")
+    assert(stops[1] == village, "Keep projections out of the live quest stops")
+    assert(router.PlanXPRoute(stops, point(-202, 456)) == stops, "A ready hand-in in reach comes first")
+
+    local offerStart, offerFinish = point(-214, 455), point(-230, 437)
+    local quickRoute, projected, quick = router.PlanXPRoute(stops, start, function()
+        return { { anchor = village, start = offerStart, finish = offerFinish, title = "Quick delivery", xp = 5000 } }
+    end)
+    assert(quickRoute[1] == village and #quickRoute == #stops and not projected and quick.title == "Quick delivery",
+        "A known quick delivery with a high payout can justify heading to town")
+    assert(quick.seconds < plan.firstPayout)
+
+    local far, near = ready(5, 400, 0, 800), work(6, -50, 0, 300, 0, 45, point(-50, 0))
+    assert(router.PlanXPRoute({ far, near }, start)[1] == near)
+    assert(router.PlanXPRoute({ far, near, point(-60, 0) }, start)[1] == far,
+        "Keep the direct order when the onward route already brings the player back")
+    near.estimate.workSeconds = 6000
+    assert(router.PlanXPRoute({ far, near }, start)[1] == far, "Don't delay a ready reward for very long work")
+    near.estimate.workSeconds = 45
+    router.SetTerrain({
+        Plan = function(from, to)
+            if from == start and to == near then return { seconds = 500, source = "Known walk" } end
+        end,
+        Blocks = function() return false end,
+    })
+    assert(router.PlanXPRoute({ far, near }, start)[1] == far, "Use the known route cost through the terrain")
+    router.SetTerrain({ Plan = function() end, Blocks = function(from, to) return from == start and to == near end })
+    assert(router.PlanXPRoute({ far, near }, start)[1] == far, "Don't save travel by crossing a known barrier")
     router.SetTerrain(nil)
-    print("Verified two objectives sharing separate hand-ins, no speculative pins, shorter-trip logic, solo/local gating and terrain")
+
+    local later = work(7, 200, 0, 600, 0, 45, point(300, 0))
+    local first = work(8, 20, 0, 550, 0, 35, point(310, 0))
+    assert(router.PlanXPRoute({ later, first }, start)[1] == first,
+        "Batch work even when there is no ready delivery in the quest log")
+    first.xpGroup = true
+    assert(router.PlanXPRoute({ later, first }, start)[1] == later, "Don't model uncertain group work")
+    first.xpGroup, first.xpTurnIn = nil, nil
+    assert(router.PlanXPRoute({ later, first }, start)[1] == later, "Don't invent a missing hand-in")
+
+    local otherZone = work(9, 65, 0, 500, 0, 10, point(72, 0, 2))
+    local remote = ready(10, 1000, 0, 2500)
+    local window = { remote, ready(11, 1100, 0, 800), ready(12, 1200, 0, 800),
+        ready(13, 1300, 0, 800), ready(14, 1400, 0, 800), otherZone }
+    local planned, windowPlan = router.PlanXPRoute(window, start)
+    assert(planned[1] == otherZone and #planned == #window and windowPlan.count == 5,
+        "Include nearby work outside the initial five ranks and price a hand-in across a map boundary")
+    print("Verified multi-quest XP routing, sweep exits, hand-in projections, onward legs, quick deliveries and bounded lookahead")
 end
 
 -- Completionist compares identical work through the next common stop and

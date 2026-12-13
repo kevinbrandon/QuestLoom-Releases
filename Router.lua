@@ -192,12 +192,14 @@ local function JourneySeconds(from, to)
     return TravelSeconds(from, to)
 end
 
+local HAND_IN_SECONDS = 15
+
 local function EstimateTime(estimate, id, start, target, turnIn, complete, groupQuest)
     local plan = target.spawnPlan
     if target.fieldStep then return end
     local travel, approach, approachFare = JourneySeconds(start, target)
     if not travel then return end
-    local seconds, travelTotal = 15 + travel, travel
+    local seconds, travelTotal = HAND_IN_SECONDS + travel, travel
     local fare = approachFare or 0
     if not complete then
         if groupQuest then return end
@@ -518,6 +520,7 @@ function QuestLoomRouter.Exit(stop)
 end
 
 local NEARBY_TURN_IN_YARDS = 30
+local XP_LOOKAHEAD_QUESTS, XP_DELAY_WEIGHT, MIN_XP_ROUTE_GAIN = 5, 0.5, 5
 
 function QuestLoomRouter.StopReason(stop, sort, completionist)
     if stop.approachHint then return stop.approachHint end
@@ -527,7 +530,10 @@ function QuestLoomRouter.StopReason(stop, sort, completionist)
     if stop.fieldStep then return stop.fieldStep.collect and "Required quest item" or "Use the quest item" end
     if stop.profession then return "Gathering detour" end
     if stop.xpQuick then return "Quick follow-up near this turn-in" end
-    if stop.xpBatch and stop.kind == "objective" then return "Finish these before returning to town" end
+    if stop.xpRoutePlan then
+        return (stop.xpRoutePlan.travelSaved or 0) >= MIN_XP_ROUTE_GAIN and "Less travel across upcoming quests"
+            or "Earlier XP across upcoming quests"
+    end
     if stop.onWaySaving then return "Nearby objective · avoids backtracking" end
     if stop.recentFollowUp then
         return stop.pickupCount == stop.possiblePickupCount and "Possible pickup near your turn-in"
@@ -592,9 +598,9 @@ end
 
 -- Compare moving one accepted objective to the front with leaving it in its
 -- current slot. Only three directed legs change. Work at each stop cancels.
-function QuestLoomRouter.PromoteNearbyObjective(route, start, differentFloors, xpPriority)
+function QuestLoomRouter.PromoteNearbyObjective(route, start, differentFloors)
     local first = route[1]
-    if #route < 2 or first.xpBatch or first.xpQuick or first.fieldStep or QuestLoomRouter.UrgentTurnIn(first)
+    if #route < 2 or first.xpRoutePlan or first.xpQuick or first.fieldStep or QuestLoomRouter.UrgentTurnIn(first)
         or first.difficultyTier > difficultyTiers.normal then return end
     local direct = AccessibleJourney(start, first)
     if not direct or direct <= NEARBY_TURN_IN_YARDS * 1.25 / 7 then return end
@@ -603,8 +609,6 @@ function QuestLoomRouter.PromoteNearbyObjective(route, start, differentFloors, x
         if stop.kind ~= "objective" or stop.turnInCount > 0 or stop.xpGroup or start.mapID ~= stop.mapID
             or (first.completionStarted and not stop.completionStarted)
             or Distance(start, stop) > 80 or differentFloors(start, stop) then return end
-        local firstRate = xpPriority and first.estimate and first.estimate.rate
-        if firstRate and firstRate > 0 and (not stop.estimate or (stop.estimate.rate or 0) < firstRate) then return end
         local approach = AccessibleJourney(start, stop)
         if not approach or approach > 15 or approach >= direct then return end
         local exit = QuestLoomRouter.Exit(stop)
@@ -634,162 +638,184 @@ function QuestLoomRouter.PromoteNearbyObjective(route, start, differentFloors, x
     end
 end
 
--- Compare the same small set of quests in both orders. Future hand-ins are
--- costed here, but don't become real waypoints until the quest log confirms them.
-function QuestLoomRouter.PlanXPHub(stops, start, quickPickups)
-    local hub = stops[1]
-    if not hub or hub.kind ~= "turnIn" or not (hub.estimate and hub.estimate.rate and hub.estimate.rate > 0)
-        or hub.mapID ~= start.mapID or not DirectTravelSeconds(start, hub) then return stops end
-    local function Local(a, b, yards)
-        return a.mapID == b.mapID and DirectTravelSeconds(a, b) and Distance(a, b) <= yards
-    end
-    if not Local(start, hub, 600) then return stops end
+-- Compare the same accepted work, including the next leg after the compared
+-- quests. Charge up to 50% extra per second while XP is still unearned.
 
-    local ready, readySet, nearby = { hub }, { [hub] = true }, {}
-    for index = 2, #stops do
-        local stop = stops[index]
-        if stop.kind == "turnIn" and stop.estimate and stop.estimate.rate and stop.estimate.rate > 0 and Local(stop, hub, 125) then
-            if Local(start, stop, NEARBY_TURN_IN_YARDS)
-                and (not terrain or not terrain.Blocks(start, stop)) then return stops end
-            if #ready < 3 then ready[#ready + 1], readySet[stop] = stop, true end
-        elseif stop.kind == "objective" and not stop.xpGroup and stop.estimate and stop.estimate.rate and stop.estimate.rate > 0
-            and stop.estimate.workSeconds and stop.xpTurnIn and Local(stop.xpTurnIn, hub, 125)
-            and Local(start, stop, 260) and Local(start, QuestLoomRouter.Exit(stop), 340) then
-            nearby[#nearby + 1] = stop
+local function XPVisit(stop)
+    local estimate = stop.estimate
+    if not estimate or (estimate.xp or 0) <= 0 or stop.fieldStep or stop.xpGroup then return end
+    if stop.kind == "turnIn" then
+        return { at = stop, exit = stop, stop = stop, seconds = HAND_IN_SECONDS, xp = estimate.xp, handIn = true }
+    end
+    if stop.kind ~= "objective" or not estimate.workSeconds or not stop.xpTurnIn then return end
+    local killXP = estimate.killXP or 0
+    return { at = stop, exit = QuestLoomRouter.Exit(stop), stop = stop, seconds = estimate.workSeconds, xp = killXP,
+        next = { at = stop.xpTurnIn, exit = stop.xpTurnIn, seconds = HAND_IN_SECONDS,
+            xp = estimate.xp - killXP, handIn = true } }
+end
+
+local function XPWindow(stops, start, travel)
+    local candidates = {}
+    for index, stop in ipairs(stops) do
+        local visit = XPVisit(stop)
+        -- Keep the route's fallback priority for work we cannot compare.
+        if not visit then break end
+        visit.index, visit.approach = index, travel(start, stop)
+        candidates[#candidates + 1] = visit
+    end
+    if #candidates <= XP_LOOKAHEAD_QUESTS then return candidates end
+
+    -- Keep the strongest immediate payouts and let nearby work compete even
+    -- when its individual rate put it near the end of the greedy order.
+    table.sort(candidates, function(a, b)
+        if a.index <= 2 or b.index <= 2 then return a.index < b.index end
+        if a.approach ~= b.approach then return a.approach < b.approach end
+        return a.index < b.index
+    end)
+    for index = #candidates, XP_LOOKAHEAD_QUESTS + 1, -1 do candidates[index] = nil end
+    table.sort(candidates, function(a, b) return a.index < b.index end)
+    return candidates
+end
+
+local function SolveXPWindow(jobs, start, tail, totalXP, travel)
+    local pending, step, states = {}, {}, 1
+    for index, visit in ipairs(jobs) do
+        pending[index], step[index] = visit, states
+        states = states * (visit.next and 3 or 2)
+    end
+    local complete, memo = states - 1, {}
+    local delay = XP_DELAY_WEIGHT / totalXP
+
+    -- A state records each quest's stage and the last exit. Charging each
+    -- interval by its pending XP is equivalent to weighting reward arrival
+    -- times by their size, so elapsed time need not be in the cache key.
+    local function Search(state, at, unpaid)
+        if state == complete then return travel(at, tail) end
+        local row = memo[state]
+        if not row then row = {} memo[state] = row end
+        local known = row[at]
+        if known then return known.score end
+        local best, choice = math.huge
+        local weight = 1 + delay * math.max(0, unpaid)
+        for index = 1, #jobs do
+            local visit = pending[index]
+            if visit then
+                local edge = (travel(at, visit.at) + visit.seconds) * weight
+                if edge < best then
+                    pending[index] = visit.next
+                    local score = edge + Search(state + step[index], visit.exit, unpaid - visit.xp)
+                    pending[index] = visit
+                    if score < best then best, choice = score, index end
+                end
+            end
+        end
+        row[at] = { score = best, choice = choice }
+        return best
+    end
+
+    local score = Search(0, start, totalXP)
+    if score == math.huge then return end
+    local visits, state, at = {}, 0, start
+    while state < complete do
+        local index = memo[state][at].choice
+        local visit = pending[index]
+        visits[#visits + 1] = visit
+        pending[index], state, at = visit.next, state + step[index], visit.exit
+    end
+    return visits, score
+end
+
+local function MeasureXPVisits(visits, start, tail, totalXP, travel)
+    local at, seconds, travelSeconds, paidDelay, firstHandIn = start, 0, 0, 0, nil
+    for _, visit in ipairs(visits) do
+        local leg = travel(at, visit.at)
+        seconds, travelSeconds, at = seconds + leg + visit.seconds, travelSeconds + leg, visit.exit
+        if visit.xp > 0 then paidDelay = paidDelay + visit.xp * seconds end
+        if visit.handIn and not firstHandIn then firstHandIn = seconds end
+    end
+    local onward = travel(at, tail)
+    return { seconds = seconds, travel = travelSeconds + onward, firstPayout = firstHandIn,
+        score = seconds + onward + XP_DELAY_WEIGHT * paidDelay / totalXP }
+end
+
+local function QuickDelivery(ready, start, field, plan, travel, quickPickups)
+    local best
+    for _, offer in ipairs(quickPickups(ready)) do
+        local anchor = offer.anchor
+        local delivery = travel(anchor, offer.start) + travel(offer.start, offer.finish) + 2 * HAND_IN_SECONDS
+        local seconds = travel(start, anchor) + HAND_IN_SECONDS + delivery
+        local direct, onward = travel(anchor, field), travel(offer.finish, field)
+        if delivery <= 110 and seconds + HAND_IN_SECONDS <= plan.firstPayout
+            and direct < math.huge and onward < math.huge then
+            local rate = (anchor.estimate.xp + offer.xp) / seconds
+            local detour = math.max(30, delivery + onward - direct)
+            local planRate = plan.xp / plan.seconds
+            if rate > planRate and offer.xp / detour > planRate and (not best or rate > best.rate) then
+                best = { anchor = anchor, title = offer.title, seconds = seconds, rate = rate,
+                    unlock = offer.unlock, firstPayout = plan.firstPayout }
+            end
         end
     end
-    if #nearby == 0 or QuestLoomRouter.FindNearbyTurnIn(ready, start) then return stops end
-    table.sort(nearby, function(a, b) return Distance(start, a) < Distance(start, b) end)
+    return best
+end
 
-    local cache = {}
+function QuestLoomRouter.PlanXPRoute(stops, start, quickPickups)
+    if #stops < 2 or QuestLoomRouter.FindNearbyTurnIn(stops, start) then return stops end
+    local legs = {}
     local function Travel(from, to)
-        local row = cache[from]
-        if not row then row = {} cache[from] = row end
-        if row[to] == nil then row[to] = JourneySeconds(from, to) or math.huge end
+        if not to or from == to then return 0 end
+        local row = legs[from]
+        if not row then row = {} legs[from] = row end
+        if row[to] == nil then row[to] = AccessibleJourney(from, to) or math.huge end
         return row[to]
     end
 
-    -- Each tour visits at most five hand-ins, so the small permutation search
-    -- can price cross-town NPC legs without treating a whole town as one point.
-    local function BestVisit(origin, visits, tail)
-        local used, order, bestOrder, best = {}, {}, nil, math.huge
-        local function Walk(from, depth, travel)
-            if travel >= best then return end
-            if depth > #visits then
-                travel = travel + (tail and tail(from) or 0)
-                if travel < best then
-                    best, bestOrder = travel, { unpack(order) }
-                end
-                return
-            end
-            for index, point in ipairs(visits) do
-                if not used[index] then
-                    used[index], order[depth] = true, point
-                    Walk(point, depth + 1, travel + Travel(from, point))
-                    used[index], order[depth] = nil, nil
-                end
-            end
+    local jobs = XPWindow(stops, start, Travel)
+    if #jobs < 2 then return stops end
+    local selected, sequential, ready, totalXP = {}, {}, {}, 0
+    for _, visit in ipairs(jobs) do
+        selected[visit.stop] = true
+        sequential[#sequential + 1] = visit
+        totalXP = totalXP + visit.xp
+        if visit.next then
+            sequential[#sequential + 1] = visit.next
+            totalXP = totalXP + visit.next.xp
+        else
+            ready[#ready + 1] = visit.stop
         end
-        Walk(origin, 1, 0)
-        return best, bestOrder
     end
+    local tail
+    for _, stop in ipairs(stops) do
+        if not selected[stop] then
+            if Travel(start, stop) < math.huge then tail = stop end
+            break
+        end
+    end
+    local baseline = MeasureXPVisits(sequential, start, tail, totalXP, Travel)
+    local visits, score = SolveXPWindow(jobs, start, tail, totalXP, Travel)
+    if not visits or score + MIN_XP_ROUTE_GAIN >= baseline.score then return stops end
 
-    local bestPair, bestSingle
-    local function Compare(a, b)
-        local future, together = { a.xpTurnIn }, { unpack(ready) }
-        if b then future[2] = b.xpTurnIn end
-        for _, point in ipairs(future) do together[#together + 1] = point end
-        local function Objectives(origin, first, second)
-            local length = Travel(origin, first)
-            local exit = QuestLoomRouter.Exit(first)
-            if second then length, exit = length + Travel(exit, second), QuestLoomRouter.Exit(second) end
-            return length, exit
-        end
-        local function WorkFirst(first, second)
-            local length, exit = Objectives(start, first, second)
-            local onward, order = BestVisit(exit, together)
-            return length + onward, order
-        end
-        local readyFirst = BestVisit(start, ready, function(from)
-            local length, exit = Objectives(from, a, b)
-            local travel = length + BestVisit(exit, future)
-            if b then
-                length, exit = Objectives(from, b, a)
-                travel = math.min(travel, length + BestVisit(exit, future))
-            end
-            return travel
-        end)
-        local workFirst, handIns = WorkFirst(a, b)
-        local first, second = a, b
-        if b then
-            local reverse, reverseHandIns = WorkFirst(b, a)
-            if reverse < workFirst then first, second, workFirst, handIns = b, a, reverse, reverseHandIns end
-        end
-        local saving = readyFirst - workFirst
-        local best = b and bestPair or (not b and bestSingle)
-        if saving < 8 or saving ~= saving or (best and saving <= best.saving) then return end
-        if b then
-            local function Split(early, late)
-                local visits = { unpack(ready) }
-                visits[#visits + 1] = early.xpTurnIn
-                return Travel(start, early) + BestVisit(QuestLoomRouter.Exit(early), visits, function(from)
-                    return Travel(from, late) + Travel(QuestLoomRouter.Exit(late), late.xpTurnIn)
-                end)
-            end
-            if math.min(Split(a, b), Split(b, a)) + 8 < workFirst then return end
-        end
-        local objectiveWork = a.estimate.workSeconds + (b and b.estimate.workSeconds or 0)
-        local work = objectiveWork + 15 * #together
-        local xp = a.estimate.xp + (b and b.estimate.xp or 0)
-        local promoted, selected, members = { first }, { [a] = true }, { [a.questID] = true }
-        if b then promoted[2], selected[b], members[b.questID] = second, true, true end
-        for _, point in ipairs(handIns) do
-            if readySet[point] then
-                promoted[#promoted + 1], selected[point], members[point.questID] = point, true, true
-                xp = xp + point.estimate.xp
-            end
-        end
-        local opening, exit = Objectives(start, first, second)
-        local firstPayout = opening + objectiveWork + Travel(exit, handIns[1]) + 15
-        best = { saving = saving, workFirst = workFirst + work, readyFirst = readyFirst + work, firstPayout = firstPayout,
-            xp = xp, count = #together, promoted = promoted, selected = selected, members = members }
-        if b then bestPair = best else bestSingle = best end
-    end
+    local plan = MeasureXPVisits(visits, start, tail, totalXP, Travel)
+    plan.count, plan.xp = #jobs, totalXP
+    if baseline.travel < math.huge then plan.travelSaved = baseline.travel - plan.travel end
 
-    local limit = math.min(#nearby, 6)
-    for i = 1, limit do
-        Compare(nearby[i])
-        for j = i + 1, limit do Compare(nearby[i], nearby[j]) end
-    end
-    -- If two tasks can share a visit, compare the full pair in both orders.
-    -- A single-task tour can appear to save more only because it omits the other return trip.
-    local best = bestPair or bestSingle
-    if not best then return stops end
-    local quick
-    local fieldEntry, fieldRate = best.promoted[1], best.xp * 60 / best.workFirst
-    for _, opportunity in ipairs(quickPickups and quickPickups(ready) or {}) do
-        local anchor = opportunity.anchor
-        if readySet[anchor] then
-            local handInTime = Travel(anchor, opportunity.start) + Travel(opportunity.start, opportunity.finish) + 30
-            local seconds = Travel(start, anchor) + 15 + handInTime
-            local rate = (anchor.estimate.xp + opportunity.xp) * 60 / seconds
-            local detour = math.max(30, handInTime + Travel(opportunity.finish, fieldEntry) - Travel(anchor, fieldEntry))
-            if handInTime <= 110 and seconds + 15 <= best.firstPayout
-                and opportunity.xp * 60 / detour > fieldRate and rate > fieldRate and (not quick or rate > quick.rate) then
-                quick = { anchor = anchor, title = opportunity.title, xp = opportunity.xp, seconds = seconds,
-                    rate = rate, unlock = opportunity.unlock, firstPayout = best.firstPayout }
-            end
-        end
+    local ordered, quick = {}
+    if quickPickups and #ready > 0 and not visits[1].handIn then
+        quick = QuickDelivery(ready, start, visits[1].stop, plan, Travel, quickPickups)
     end
     if quick then
-        local ordered = { quick.anchor }
+        ordered[1] = quick.anchor
         for _, stop in ipairs(stops) do if stop ~= quick.anchor then ordered[#ordered + 1] = stop end end
         return ordered, nil, quick
     end
-    local ordered = best.promoted
-    for _, stop in ipairs(stops) do if not best.selected[stop] then ordered[#ordered + 1] = stop end end
-    best.promoted, best.selected = nil, nil
-    return ordered, best
+
+    for _, visit in ipairs(visits) do
+        -- Predicted hand-ins are scored here. They become waypoints when the
+        -- quest log actually reports the quest ready.
+        if visit.stop then ordered[#ordered + 1] = visit.stop end
+    end
+    for _, stop in ipairs(stops) do if not selected[stop] then ordered[#ordered + 1] = stop end end
+    return ordered, plan
 end
 
 local function Reverse(route, first, last)
@@ -1041,7 +1067,8 @@ function QuestLoomRouter.OrderForXP(stops, start, completing, estimateOrigin)
         local nextStop = table.remove(remaining, best)
         if nearby then nextStop.nearbyTurnIn = true end
         ordered[#ordered + 1] = nextStop
-        origin = QuestLoomRouter.Exit(nextStop)
+        origin = nextStop.estimate and nextStop.estimate.workSeconds and CompletionExit(nextStop)
+            or QuestLoomRouter.Exit(nextStop)
     end
     if completing then ImproveCompletionTravel(ordered, start) end
     return ordered
@@ -1313,5 +1340,5 @@ end
 if addon.Profiler then
     QuestLoomRouter.PlanSpawnSweep = addon.Profiler.Wrap("Model objective sweep", QuestLoomRouter.PlanSpawnSweep)
     QuestLoomRouter.OrderForXP = addon.Profiler.Wrap("XP route ordering", QuestLoomRouter.OrderForXP)
-    QuestLoomRouter.PlanXPHub = addon.Profiler.Wrap("XP hub lookahead", QuestLoomRouter.PlanXPHub)
+    QuestLoomRouter.PlanXPRoute = addon.Profiler.Wrap("XP route lookahead", QuestLoomRouter.PlanXPRoute)
 end

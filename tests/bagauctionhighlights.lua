@@ -407,6 +407,111 @@ ExpectLit(variantBags) -- A lone variant with no other market quote is insuffici
 market[3], expensiveVariant[4], prices[114] = 2500, 2, market
 subscriptions.SCAN_LINKS()
 Flush()
-ExpectLit(variantBags, 1) -- A variant with multiple listings uses its own median.
+ExpectLit(variantBags, 1) -- More than one unit avoids the existing one-unit cap.
 
-print("Verified auction cuts, deposits, thresholds, personal bank pages, sparse suffix quotes and quest border priority")
+do
+    local day = 86400
+    local today = 100 * day
+    local now = today + 3600
+    function GetServerTime() return now end
+
+    local eggshells, rareItem = 115, 116
+    local function Daily(age, minimum, median)
+        return { today - age * day, minimum, median, 32, 2 }
+    end
+    local eggHistory = { Daily(12, 8, 11), Daily(6, 6, 9), Daily(1, 7, 10) }
+    local rareHistory = {
+        Daily(14, 11800000, 13600000), Daily(5, 12000000, 14000000), Daily(1, 12100000, 14200000),
+    }
+    local histories = {
+        Horde = { [eggshells] = eggHistory, ["116:17"] = rareHistory,
+            [rareItem] = { Daily(14, 45000, 50000), Daily(5, 40000, 55000), Daily(2, 45000, 53000) } },
+        Neutral = { [eggshells] = {
+            Daily(12, 240000, 1190000), Daily(6, 255000, 1250000), Daily(1, 250000, 1250000),
+        } },
+    }
+    local historyReads = {}
+    function provider.DailyHistory(_, key, house)
+        assert(house == playerHouse, "Read history from the house that supplied the quote")
+        historyReads[key] = (historyReads[key] or 0) + 1
+        return histories[house][key]
+    end
+
+    premiumBags.visible, variantBags.visible = false, false
+    local marketBags = Container(true, {3, 1}, {3, 2})
+    containers[#containers + 1] = marketBags
+    vendor[eggshells], prices[eggshells] = 4, { now, 7, 10, 9 }
+    vendor[rareItem], prices["116:17"] = 25000, { now, 12000000, 14000000, 9 }
+    Put(3, 1, eggshells, 20)
+    Put(3, 2, rareItem, 1, false, 17)
+    Put(6, 1, eggshells, 2)
+    Put(7, 2, rareItem, 1, false, 17)
+    slots[1].itemInfo, slots[2].itemInfo, slots[3].itemInfo = bag[6][1], bag[7][2], nil
+    panel.visible = true
+    Fire("BANKFRAME_OPENED")
+    Flush()
+    ExpectLit(marketBags, 1, 2)
+    ExpectLit(panel, 1, 2)
+
+    -- Cracked Egg Shells vendor for 4c. AHDB sees only nine units with a 25g
+    -- minimum and a 125g median. The date's rollup contains this same spike.
+    local spike = { now, 250000, 1250000, 9 }
+    prices[eggshells] = spike
+    eggHistory[#eggHistory + 1] = { now, 250000, 1250000, 9, 1 }
+    historyReads = {}
+    subscriptions.SCAN_DATA()
+    Flush()
+    ExpectLit(marketBags, 2)
+    ExpectLit(panel, 2)
+    assert(historyReads[eggshells] == 1 and historyReads["116:17"] == 1 and not historyReads[rareItem],
+        "Check each used price once across bags and bank and keep suffix history separate")
+
+    -- A high median alone does not establish the outlier.
+    spike[2] = 7
+    subscriptions.SCAN_DATA()
+    Flush()
+    ExpectLit(marketBags, 1, 2)
+    ExpectLit(panel, 1, 2)
+
+    -- The same high prices on a deeper scan retain the usual cost checks.
+    spike[2], spike[4] = 250000, 80
+    subscriptions.SCAN_TOTALS()
+    Flush()
+    ExpectLit(marketBags, 1, 2)
+
+    -- Twenty units can still be one stack. Use the correct house's history.
+    spike[4] = 20
+    playerHouse = "Neutral"
+    subscriptions.SCAN_DATA()
+    Flush()
+    ExpectLit(marketBags, 1, 2)
+    ExpectLit(panel, 1, 2)
+
+    -- Two eligible historical days are insufficient. Exclude old dates,
+    -- duplicates, bid-only points and the quote's own day from the baseline.
+    playerHouse = "Horde"
+    histories.Horde[eggshells] = { Daily(31, 7, 10), Daily(6, 6, 9), Daily(1, 7, 10), Daily(1, 7, 10),
+        Daily(2, 0, 0), { now - 60, 7, 10, 12, 1 }, eggHistory[#eggHistory] }
+    subscriptions.HISTORY_MERGED()
+    Flush()
+    ExpectLit(marketBags, 1, 2)
+    ExpectLit(panel, 1, 2)
+    histories.Horde[eggshells] = eggHistory
+    subscriptions.HISTORY_MERGED()
+    Flush()
+    ExpectLit(marketBags, 2)
+    ExpectLit(panel, 2)
+
+    -- Favoriting one carried copy leaves other copies eligible for the price effect.
+    addon.InventoryFavorites = { IsFavorite = function(bagID, slotID) return bagID == 3 and slotID == 2 end }
+    highlights.FavoritesChanged()
+    Flush()
+    ExpectLit(marketBags)
+    ExpectLit(panel, 2)
+    addon.InventoryFavorites = nil
+    highlights.FavoritesChanged()
+    Flush()
+    ExpectLit(marketBags, 2)
+end
+
+print("Verified auction costs, bank effects, and historical outliers for thin scans in bags and the personal bank")

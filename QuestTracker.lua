@@ -30,7 +30,8 @@ local DEFAULT_NEARBY_RANGE = 1000
 local DETAIL_RANGES_METERS, DEFAULT_DETAIL_RANGE_METERS = { 25, 50, 75, 100, 150, 200, 300, 500, 0 }, 100
 local BAG_AUCTION_MINIMUMS = { 0, 10, 20, 25, 30, 50, 75, 100, 200, 500 }
 local METERS_PER_YARD = 0.9144
-local IDLE_FADE_DELAY, IDLE_FADE_SECONDS, IDLE_FADE_ALPHA = 3, 0.5, 0.25
+local IDLE_FADE = { delay = 3, duration = 0.5, alpha = 0.25 }
+local ReadyPulse = { duration = 3 }
 local PARTY_PORTRAIT_SIZE, PARTY_ROW_GAP, PARTY_MEMBER_GAP = 15, 3, 10
 local DEFAULT_BACKGROUND = { r = 0.06, g = 0.10, b = 0.10, opacity = 0 }
 local THEME_NAME_LENGTH, THEME_NAME_BYTES = 24, 96
@@ -40,8 +41,8 @@ local COLOR_ROLES = {
     { "complete", "Completed objectives" }, { "pickup", "Pickup notices" }, { "possible", "Possible pickups" },
 }
 local DEFAULT_PALETTE = {
-    accent = { 0.60, 1, 0.94 }, quest = { 1, 0.84, 0.50 }, text = { 0.93, 0.95, 0.94 },
-    detail = { 0.71, 0.82, 0.80 }, complete = { 0.54, 0.89, 0.66 },
+    accent = { 1, 206 / 255, 56 / 255 }, quest = { 1, 0.84, 0.50 }, text = { 0.93, 0.95, 0.94 },
+    detail = { 0.71, 0.82, 0.80 }, complete = { 0, 227 / 255, 5 / 255 },
     pickup = { 1, 0.78, 0.42 }, possible = { 0.85, 0.72, 1 },
 }
 local THEMES = {
@@ -99,11 +100,20 @@ local function NormalizePalette(saved)
     return palette
 end
 
-local function ThemeRGB(role)
+local function ThemeRGB(role, glow)
     local bg = options.trackerBackground
     if role == "background" then return bg.r, bg.g, bg.b end
     local color = options.trackerPalette[role]
+    if glow then
+        return color[1] + (1 - color[1]) * glow, color[2] + (1 - color[2]) * glow,
+            color[3] + (1 - color[3]) * glow
+    end
     return color[1], color[2], color[3]
+end
+
+local function ColorCode(role, glow)
+    local r, g, b = ThemeRGB(role, glow)
+    return string.format("|cff%02x%02x%02x", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5))
 end
 
 local function TextColor(widget, role)
@@ -154,14 +164,86 @@ local function HasPendingRemoteDetails(self)
 end
 
 local function SyncIdleUpdates()
-    local update = options.trackerFadeOnIdle == true or HasPendingRemoteDetails(panel) == true
+    local update = panel.questHover ~= nil or options.trackerFadeOnIdle == true
+        or next(panel.readyPulses) ~= nil or HasPendingRemoteDetails(panel) == true
     if update ~= panel.idleUpdates then
         panel.idleUpdates = update
         panel:SetScript("OnUpdate", update and UpdateIdleFade or nil)
     end
 end
 
+function ReadyPulse.Observe()
+    local previous, readiness = panel.questReadiness, {}
+    local reveal
+    for _, quest in ipairs(addon.PartyProgress.ActiveQuests()) do
+        local id = quest.id
+        local ready = C_QuestLog.IsComplete(id)
+        if Readable(ready) and type(ready) == "boolean" then
+            readiness[id] = ready
+            if ready and previous[id] == false and panel:IsShown() then
+                panel.readyPulses[id], reveal = 0, true
+            end
+        else
+            readiness[id] = previous[id]
+        end
+    end
+    panel.questReadiness = readiness
+    for id in pairs(panel.readyPulses) do
+        if not readiness[id] then panel.readyPulses[id] = nil end
+    end
+    if reveal then
+        panel.fadeElapsed = 0
+        SetTrackerAlpha(panel, 1)
+    end
+    SyncIdleUpdates()
+end
+
+function ReadyPulse.Draw(row, elapsed)
+    local glow = elapsed and 0.4 * (1 - math.cos(elapsed * 2 * math.pi))
+    if row.readyPrefix then
+        row.header.label:SetText(row.readyPrefix .. ColorCode("complete", glow) .. row.readySuffix)
+    elseif row.readyObjective then
+        row.readyObjective:SetTextColor(ThemeRGB("complete", glow))
+    else
+        return
+    end
+    row.readyPulsing = elapsed ~= nil
+end
+
+local function IsMouseOverQuestRow(row)
+    return row:IsShown() and row:IsMouseOver() and panel.scroll:IsMouseOver()
+end
+
+local function EnterQuestRow(row)
+    local id = row.header.questID
+    if not id or layoutGesture or not IsMouseOverQuestRow(row) then return end
+    local previous = panel.questHover
+    if previous and previous.row == row and previous.questID == id then return end
+    panel.questHover = { row = row, questID = id }
+    SyncIdleUpdates()
+    if not row.detailsExpanded or (previous and previous.row.previewExpanded) then QueueRefresh() end
+end
+
 UpdateIdleFade = function(self, elapsed)
+    if next(self.readyPulses) then
+        for id, time in pairs(self.readyPulses) do
+            time = time + elapsed
+            self.readyPulses[id] = time < ReadyPulse.duration and time or nil
+        end
+        if not options.trackerCollapsed then
+            for _, row in ipairs(self.rows) do
+                local pulse = self.readyPulses[row.header.questID]
+                if row:IsShown() and (pulse or row.readyPulsing) then ReadyPulse.Draw(row, pulse) end
+            end
+        end
+        if not next(self.readyPulses) then SyncIdleUpdates() end
+    end
+    local hover = self.questHover
+    if hover and (hover.row.header.questID ~= hover.questID or not IsMouseOverQuestRow(hover.row)) then
+        self.questHover = nil
+        if hover.row.previewExpanded then QueueRefresh() end
+        SyncIdleUpdates()
+    end
     if layoutGesture or self:IsMouseOver() or (self.lootDrawer and self.lootDrawer:IsMouseOver())
         or (appearancePanel and appearancePanel:IsShown()) then
         ResetIdleFade(self)
@@ -169,9 +251,8 @@ UpdateIdleFade = function(self, elapsed)
     end
     if HasPendingRemoteDetails(self) then
         self.detailsElapsed = self.detailsElapsed + elapsed
-        if self.detailsElapsed >= IDLE_FADE_DELAY then
+        if self.detailsElapsed >= IDLE_FADE.delay then
             for id, state in pairs(self.remoteOpen) do
-                if questDisclosures[id] == true then questDisclosures[id] = nil end
                 state.grace, self.remoteOpen[id] = nil, nil
             end
             self.detailsElapsed = 0
@@ -180,21 +261,19 @@ UpdateIdleFade = function(self, elapsed)
         end
     end
     if options.trackerFadeOnIdle then
-        self.fadeElapsed = math.min(self.fadeElapsed + elapsed, IDLE_FADE_DELAY + IDLE_FADE_SECONDS)
-        local progress = math.max(0, (self.fadeElapsed - IDLE_FADE_DELAY) / IDLE_FADE_SECONDS)
-        SetTrackerAlpha(self, 1 - (1 - IDLE_FADE_ALPHA) * progress)
+        local fadeDuration = next(self.readyPulses) and 0 or IDLE_FADE.duration
+        self.fadeElapsed = math.min(self.fadeElapsed + elapsed, IDLE_FADE.delay + fadeDuration)
+        local progress = math.max(0, (self.fadeElapsed - IDLE_FADE.delay) / IDLE_FADE.duration)
+        SetTrackerAlpha(self, 1 - (1 - IDLE_FADE.alpha) * progress)
     end
-end
-
-local function ConfigureIdleFade()
-    ResetIdleFade(panel)
-    SyncIdleUpdates()
 end
 
 local function SetDetailRadius(meters)
     options.trackerDetailRangeMeters = meters
     panel.detailRadiusSq = meters > 0 and (meters / METERS_PER_YARD) ^ 2 or nil
-    panel.detailStates = {}
+    for _, state in pairs(panel.detailStates) do
+        state.near, state.expanded, state.grace = nil, nil, nil
+    end
     panel.detailsElapsed = 0
 end
 
@@ -222,29 +301,36 @@ local function DetailDistance(id, pickup, currentObjective, native, readNative)
 end
 
 local function QuestDetailsExpanded(id, distanceSq, complete, hasBankItems)
-    local choices = bankOnly and bankDisclosures or questDisclosures
-    local choice = choices[id]
-    if bankOnly or not panel.detailRadiusSq then
-        local automatic = bankOnly == true or not complete or not not hasBankItems
-        if choice ~= nil then return choice, automatic end
-        return automatic, automatic
-    end
-    local near = WithinDetailRange(distanceSq)
+    if bankOnly then return bankDisclosures[id] ~= false, true end
     local state = panel.detailStates[id]
     if not state then
         state = {}
         panel.detailStates[id] = state
     end
+    if complete and not state.complete then
+        questDisclosures[id], state.near, state.expanded, state.grace = nil, nil, nil, nil
+        local hover = panel.questHover
+        if hover and hover.questID == id then hover.dismissed = true end
+    end
+    state.complete = complete
+    local choice = questDisclosures[id]
+    local near = panel.detailRadiusSq and WithinDetailRange(distanceSq)
+    if complete or not panel.detailRadiusSq then
+        local automatic = not panel.detailRadiusSq and (not complete or not not hasBankItems)
+        if choice ~= nil then return choice, automatic, near end
+        return automatic, automatic, near
+    end
     if near and not state.near then
-        choices[id], choice, state.grace = nil, nil, nil
-    elseif not near and state.near and state.expanded then
+        if choice == false then questDisclosures[id], choice = nil, nil end
+        state.grace = nil
+    elseif not near and state.near and state.expanded and choice == nil then
         state.grace, panel.detailsElapsed = true, 0
     end
     local automatic = near or state.grace == true
-    local expanded = automatic
-    if choice ~= nil then expanded = choice end
+    local expanded = choice
+    if expanded == nil then expanded = automatic end
     state.near, state.expanded = near, expanded
-    if expanded and not near then panel.remoteOpen[id] = state end
+    if choice == nil and state.grace then panel.remoteOpen[id] = state end
     return expanded, automatic, near
 end
 
@@ -262,11 +348,6 @@ local function DetailRangeChanged(pollNative)
         end
     end
     return false
-end
-
-local function ColorCode(role)
-    local r, g, b = ThemeRGB(role)
-    return string.format("|cff%02x%02x%02x", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5))
 end
 
 local function ThemeName(text)
@@ -787,6 +868,7 @@ local function CreateQuestUseIcon(row)
     frame.charges = NewText(frame, "GameFontHighlightSmall")
     frame.charges:SetPoint("BOTTOMRIGHT", -2, 2)
     frame:SetScript("OnEnter", function(self)
+        EnterQuestRow(row)
         if not self.itemLink then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         if GameTooltip.SetHyperlink then GameTooltip:SetHyperlink(self.itemLink) else GameTooltip:SetText("Quest item") end
@@ -841,6 +923,13 @@ end
 
 local function CreateQuestRow()
     local row = CreateFrame("Frame", nil, panel.content)
+    row:SetScript("OnEnter", EnterQuestRow)
+    if row.EnableMouseMotion then
+        row:EnableMouse(false)
+        row:EnableMouseMotion(true)
+    else
+        row:EnableMouse(true)
+    end
     row.focusWash = row:CreateTexture(nil, "BACKGROUND")
     row.focusWash:SetAllPoints(row)
     row.focusWash:Hide()
@@ -851,15 +940,24 @@ local function CreateQuestRow()
     row.header:SetPoint("TOPLEFT", QUEST_TITLE_INSET, 0)
     row.header:SetPoint("TOPRIGHT", -QUEST_RIGHT_INSET, 0)
     row.detailRightInset = QUEST_RIGHT_INSET
-    row.disclosure = IconButton(row, "Interface\\Buttons\\UI-PlusButton-UP", "Show quest details", function()
+    row.disclosure = IconButton(row, "Interface\\Buttons\\UI-PlusButton-UP", "Keep quest details open", function()
         local id = row.header.questID
         local choices = bankOnly and bankDisclosures or questDisclosures
-        if row.collapsed == row.autoExpanded then choices[id] = nil else choices[id] = row.collapsed end
+        if not row.detailsExpanded then
+            choices[id] = true
+        elseif row.autoExpanded then
+            choices[id] = false
+        else
+            choices[id] = nil
+        end
+        local hover = panel.questHover
+        if hover and hover.row == row and hover.questID == id then hover.dismissed = row.detailsExpanded end
         ResetIdleFade(panel)
         QueueRefresh()
     end)
     row.disclosure:SetSize(16, 16)
     row.disclosure:SetPoint("TOPLEFT", 6, 0)
+    row.disclosure:HookScript("OnEnter", function() EnterQuestRow(row) end)
     row.header.label = NewText(row.header, "GameFontNormal")
     row.header.label:SetPoint("TOPLEFT")
     row.header.label:SetPoint("TOPRIGHT")
@@ -874,6 +972,7 @@ local function CreateQuestRow()
         end
     end)
     row.header:SetScript("OnEnter", function(self)
+        EnterQuestRow(row)
         if self.pickup then
             local pickup = self.pickup
             GameTooltip:SetOwner(self, "ANCHOR_LEFT")
@@ -1016,15 +1115,21 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
     local expanded, automatic, near = QuestDetailsExpanded(quest.id, detailDistance, complete,
         inventory and inventory.bankQuests[quest.id])
     row.detailsNear, row.hadDetailWaypoint, row.currentObjective = near, hadWaypoint, currentObjective
-    local collapsed = not expanded
-    if row.collapsed ~= collapsed then
-        row.disclosure:SetNormalTexture(collapsed and "Interface\\Buttons\\UI-PlusButton-UP" or "Interface\\Buttons\\UI-MinusButton-UP")
-        row.disclosure.tooltip = collapsed and "Show quest details" or "Hide quest details"
+    local hover = panel.questHover
+    local preview = not expanded and hover and hover.row == row and hover.questID == quest.id and not hover.dismissed
+    local collapsed = not (expanded or preview)
+    if row.detailsExpanded ~= expanded then
+        row.disclosure:SetNormalTexture(expanded and "Interface\\Buttons\\UI-MinusButton-UP" or "Interface\\Buttons\\UI-PlusButton-UP")
+        row.disclosure.tooltip = expanded and "Hide quest details" or "Keep quest details open"
     end
-    row.collapsed, row.autoExpanded = collapsed, automatic
+    row.detailsExpanded, row.autoExpanded = expanded, automatic
+    row.previewExpanded, row.collapsed = preview, collapsed
+    row.readyPrefix, row.readySuffix, row.readyObjective, row.readyPulsing = nil, nil, nil, nil
+    local pulse = panel.readyPulses[quest.id]
     local risk = complete and QuestLoomRouter.UrgentTurnIn(quest) and " · Near grey" or ""
     if collapsed and complete then
-        title = title .. "  " .. ColorCode("complete") .. "Ready" .. risk .. "|r"
+        row.readyPrefix = title .. "  "
+        title = "Ready" .. risk .. "|r"
         for _, member in ipairs(quest.sharedMembers or {}) do
             if member.state == "working" then
                 title = title .. "  " .. ColorCode("detail") .. "Party in progress|r"
@@ -1039,7 +1144,12 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
     elseif quest.dungeonContext or stopNumber then
         title = title .. "  " .. ColorCode("detail") .. "Distance unknown|r"
     end
-    row.header.label:SetText(title)
+    if row.readyPrefix then
+        row.readySuffix = title
+        ReadyPulse.Draw(row, pulse)
+    else
+        row.header.label:SetText(title)
+    end
     local headerHeight = math.max(16, row.header.label:GetStringHeight())
     headerHeight = LayoutParty(row, not collapsed and quest.sharedMembers, headerHeight)
     row.header:SetHeight(headerHeight)
@@ -1106,6 +1216,8 @@ local function LayoutQuest(row, quest, stopNumber, inventory)
         if pickup.pickupHint then AddObjective(pickup.pickupHint, "detail") end
     elseif complete then
         AddObjective(owner .. "Ready to turn in" .. risk, "complete")
+        row.readyObjective = row.objectives[used]
+        if pulse then ReadyPulse.Draw(row, pulse) end
     else
         local objectives = C_QuestLog.GetQuestObjectives(quest.id)
         if Readable(objectives) and type(objectives) == "table" then
@@ -1458,11 +1570,16 @@ local function UpdatePartyRoster()
     panel.sortDropdown:GenerateMenu()
 end
 
-QueueRefresh = function()
+QueueRefresh = function(checkReadiness)
+    if checkReadiness == true then panel.questReadinessQueued = true end
     if refreshQueued then return end
     refreshQueued = true
     C_Timer.After(0, function()
         refreshQueued = false
+        if panel.questReadinessQueued then
+            panel.questReadinessQueued = nil
+            ReadyPulse.Observe()
+        end
         Refresh()
     end)
 end
@@ -2096,6 +2213,7 @@ end
 
 local function ToggleBankView(self)
     bankOnly = not bankOnly
+    panel.questHover = nil
     HideTooltip(self)
     if itemsPanel then itemsPanel:Hide() end
     UpdateBankControl(addon.QuestItems.Get())
@@ -2348,20 +2466,22 @@ function Tracker.AddStopEntries(tooltip, stop)
         tooltip:AddLine("Saves " .. HubTime(travel.seconds) .. " of estimated travel vs. visiting " .. travel.title .. " first.",
             0.72, 0.80, 0.80, true)
     end
-    local batch = stop.xpBatch
-    if batch then
-        tooltip:AddLine("One trip to the hand-in area · " .. batch.count .. " quests", 1, 0.83, 0.40, true)
-        tooltip:AddLine("Objectives first " .. HubTime(batch.workFirst) .. " · Turn in first " .. HubTime(batch.readyFirst),
-            0.74, 0.80, 0.78, true)
-        tooltip:AddLine("Same quests, " .. HubTime(batch.saving) .. " less travel by finishing the nearby work first.",
-            0.66, 0.91, 0.86, true)
+    local routePlan = stop.xpRoutePlan
+    if routePlan then
+        local format = BreakUpLargeNumbers or tostring
+        tooltip:AddLine(string.format("%d quests · ~%s XP in %s", routePlan.count, format(math.floor(routePlan.xp + 0.5)),
+            HubTime(routePlan.seconds)), 1, 0.83, 0.40, true)
+        if (routePlan.travelSaved or 0) >= 5 then
+            tooltip:AddLine("Saves " .. HubTime(routePlan.travelSaved) .. " of estimated travel across these quests.",
+                0.66, 0.91, 0.86, true)
+        end
     end
     local quick = stop.xpQuick
     if quick then
         tooltip:AddLine((quick.unlock and "Likely unlocks " or "Confirmed pickup nearby · ") .. quick.title,
             1, 0.83, 0.40, true)
         tooltip:AddLine("Hand in now and finish that delivery in " .. HubTime(quick.seconds)
-            .. " · Nearby objectives would first pay out in " .. HubTime(quick.firstPayout), 0.74, 0.80, 0.78, true)
+            .. " · First planned hand-in in " .. HubTime(quick.firstPayout), 0.74, 0.80, 0.78, true)
         if quick.unlock then tooltip:AddLine("The follow-up isn't routed until it's available.", 0.66, 0.91, 0.86, true) end
     end
     if stop.terrainHint then
@@ -2637,6 +2757,7 @@ function Tracker.SetCollapsed(collapsed)
     end
     UpdateResizeGrips()
     if collapsed then
+        panel.questHover = nil
         panel:SetHeight(TITLE_HEIGHT)
         SyncIdleUpdates()
     else
@@ -3123,13 +3244,19 @@ function Tracker.CreateAppearanceEditor(parent)
     fadeLabel:SetText("Fade tracker when not hovered")
     fade:SetHitRectInsets(0, -fadeLabel:GetStringWidth() - 5, 0, 0)
     SetControlHint(fade, "Dim the whole tracker after 3 seconds outside it. Hover to restore it.")
-    fade:SetScript("OnClick", function(self)
-        options.trackerFadeOnIdle = self:GetChecked() == true
-        ConfigureIdleFade()
-    end)
+    local function UpdateFadeSetting()
+        options.trackerFadeOnIdle = fade:GetChecked() == true
+        ResetIdleFade(panel)
+        SyncIdleUpdates()
+    end
+    fade:SetScript("OnClick", UpdateFadeSetting)
     frame.fade = fade
 
-    local reset = Button(frame, "Reset to default", 112, function() ApplyTheme(THEMES[1]) end)
+    local reset = Button(frame, "Reset to default", 112, function()
+        ApplyTheme(THEMES[1])
+        fade:SetChecked(true)
+        UpdateFadeSetting()
+    end)
     reset:SetPoint("BOTTOMLEFT", 14, 10)
     frame:SetScript("OnShow", function()
         ApplyAppearance()
@@ -3144,6 +3271,16 @@ local function ToggleOption(parent, label, key, changed)
         options[key] = not options[key]
         if changed then changed() end
     end)
+end
+
+local function AddCompletionVoice(parent, voice)
+    if not voice then return end
+    local mode = voice.GetMode()
+    local modes = parent:CreateButton("Completion voice · " .. mode:gsub("^%l", string.upper))
+    for _, choice in ipairs(voice.Modes) do
+        modes:CreateRadio(choice.label, function(value) return voice.GetMode() == value end, voice.SetMode, choice.id)
+    end
+    if mode ~= "off" then modes:CreateButton("Say a sample", voice.SaySample) end
 end
 
 local function DescribeConfig(menu, actions)
@@ -3220,10 +3357,18 @@ local function DescribeConfig(menu, actions)
                 actions.gatheringChanged()
             end, kind)
     end
+
+    local social = menu:CreateButton("Social")
+    ToggleOption(social, "Dance on level up", "danceOnLevelUp")
+    AddCompletionVoice(social, addon.QuestCompletionVoice)
 end
 
 local function DescribeOptions(menu, actions)
     menu:CreateTitle("QuestLoom options")
+    local voice = addon.QuestCompletionVoice
+    if voice and voice.PendingCount() > 0 then
+        menu:CreateButton("Say quest completion", voice.SayNext)
+    end
     local function DetailRangeLabel(meters) return meters > 0 and (meters .. " m") or "Manual only" end
     local details = menu:CreateButton("Auto-open quests · " .. DetailRangeLabel(options.trackerDetailRangeMeters))
     for _, range in ipairs(DETAIL_RANGES_METERS) do
@@ -3290,6 +3435,7 @@ local function DescribeOptions(menu, actions)
         xp:CreateButton("Reset XP meter", actions.resetXP)
     end
     local quests = menu:CreateButton("Quest tools")
+    AddCompletionVoice(quests, voice)
     local share = addon.PartyShare
     if share then
         local count = share.Count()
@@ -3319,7 +3465,8 @@ end
 local function CreatePanel(actions)
     panel = CreateFrame("Frame", "QuestLoomTracker", UIParent, "BackdropTemplate")
     panel.themedText = {}
-    panel.remoteOpen = {}
+    panel.detailStates, panel.remoteOpen = {}, {}
+    panel.questReadiness, panel.readyPulses = {}, {}
     local meters = DEFAULT_DETAIL_RANGE_METERS
     for _, range in ipairs(DETAIL_RANGES_METERS) do
         if options.trackerDetailRangeMeters == range then meters = range break end
@@ -3486,6 +3633,7 @@ function Tracker.Init(savedOptions, actions)
     GetDungeonFocus = actions.getDungeonFocus or function() return options.dungeonFocus end
     options.trackerBackground = NormalizeBackground(options.trackerBackground)
     options.trackerPalette = NormalizePalette(options.trackerPalette)
+    if options.trackerFadeOnIdle == nil then options.trackerFadeOnIdle = true end
     local savedThemes = {}
     if type(options.trackerSavedThemes) == "table" then
         for key, theme in pairs(options.trackerSavedThemes) do
@@ -3518,7 +3666,8 @@ function Tracker.Init(savedOptions, actions)
     if addon.SettingsPanel then
         addon.SettingsPanel.Init(options, function(menu) DescribeConfig(menu, actions) end)
     end
-    ConfigureIdleFade()
+    ResetIdleFade(panel)
+    ReadyPulse.Observe()
     panel:SetScript("OnShow", function()
         UpdateResizeGrips()
         ResetIdleFade(panel)
@@ -3530,7 +3679,10 @@ function Tracker.Init(savedOptions, actions)
     end)
     panel:SetScript("OnHide", function()
         FinishLayoutGesture()
+        panel.questHover = nil
+        panel.readyPulses = {}
         ResetIdleFade(panel)
+        SyncIdleUpdates()
         if panel.lootDrawer then panel.lootDrawer:Close() end
         if inspector then inspector:Hide() end
         if rangeTicker then rangeTicker:Cancel() end
@@ -3539,7 +3691,8 @@ function Tracker.Init(savedOptions, actions)
     local events = CreateFrame("Frame")
     for _, event in ipairs({ "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
         "QUEST_LOG_UPDATE", "QUEST_POI_UPDATE", "QUEST_WATCH_LIST_CHANGED", "QUEST_WATCH_UPDATE",
-        "QUEST_DATA_LOAD_RESULT", "QUEST_TURNED_IN", "QUEST_REMOVED", "DISPLAY_SIZE_CHANGED", "MODIFIER_STATE_CHANGED", "PLAYER_LEVEL_UP",
+        "QUEST_DATA_LOAD_RESULT", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED",
+        "DISPLAY_SIZE_CHANGED", "MODIFIER_STATE_CHANGED", "PLAYER_LEVEL_UP",
         "GROUP_ROSTER_UPDATE", "UNIT_PORTRAIT_UPDATE", "UNIT_MODEL_CHANGED", "ZONE_CHANGED_NEW_AREA",
         "ZONE_CHANGED_INDOORS" }) do
         pcall(events.RegisterEvent, events, event)
@@ -3553,6 +3706,7 @@ function Tracker.Init(savedOptions, actions)
             if event == "PLAYER_ENTERING_WORLD" then UpdatePartyRoster() end
             WatchNativeTracker()
             ApplyVisibility()
+            if event == "PLAYER_ENTERING_WORLD" then QueueRefresh(true) end
         elseif event == "PLAYER_REGEN_DISABLED" then
             if options.trackerEnabled then MaskNativeTracker() end
         elseif event == "MODIFIER_STATE_CHANGED" then
@@ -3579,8 +3733,13 @@ function Tracker.Init(savedOptions, actions)
             if (event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED") and Readable(name) and type(name) == "number" then
                 questDisclosures[name], bankDisclosures[name] = nil, nil
                 panel.detailStates[name], panel.remoteOpen[name] = nil, nil
+                panel.questReadiness[name], panel.readyPulses[name] = nil, nil
             end
-            QueueRefresh()
+            if event == "QUEST_ACCEPTED" and Readable(name) and type(name) == "number" then
+                panel.questReadiness[name] = false
+            end
+            QueueRefresh(event == "QUEST_LOG_UPDATE" or event == "QUEST_WATCH_UPDATE" or event == "QUEST_ACCEPTED"
+                or event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED" or event == "QUEST_DATA_LOAD_RESULT")
             if event == "QUEST_LOG_UPDATE" or event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED"
                 or event == "QUEST_DATA_LOAD_RESULT" then
                 RefreshQuestReview()

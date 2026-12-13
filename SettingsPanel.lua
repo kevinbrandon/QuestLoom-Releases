@@ -6,6 +6,7 @@ local options, describe, category, panel, content, scroll, button
 local tabs, rows, views, selected = {}, {}, {}, 1
 local ICON = "Interface\\AddOns\\QuestLoom\\QuestLoom.png"
 local TITLE = "QuestLoom Config"
+local TAB_WIDTH, TAB_HEIGHT, TAB_GAP = 88, 26, 3
 
 -- The tracker supplies setting names and callbacks. The canvas lays out the
 -- tabs and direct controls, using native menus only for multi-choice fields.
@@ -94,12 +95,16 @@ Render = function()
     local sections = NewList()
     describe(sections)
     sections:CreatePanel("Profiler", addon.Profiler.CreateDashboard)
+    local available = math.max(TAB_WIDTH, panel:GetWidth() - 32)
+    local capacity = math.floor((available + TAB_GAP) / (TAB_WIDTH + TAB_GAP))
+    local tabRows = math.ceil(#sections / capacity)
+    local columns = math.ceil(#sections / tabRows)
+    scroll:SetPoint("TOPLEFT", 16, -88 - (tabRows - 1) * (TAB_HEIGHT + TAB_GAP))
     for index, section in ipairs(sections) do
         local tab = tabs[index]
         if not tab then
             tab = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-            tab:SetSize(88, 26)
-            tab:SetPoint("TOPLEFT", 16 + (index - 1) * 91, -48)
+            tab:SetSize(TAB_WIDTH, TAB_HEIGHT)
             tab:SetScript("OnClick", function()
                 selected = index
                 scroll:SetVerticalScroll(0)
@@ -107,6 +112,8 @@ Render = function()
             end)
             tabs[index] = tab
         end
+        local column, row = (index - 1) % columns, math.floor((index - 1) / columns)
+        tab:SetPoint("TOPLEFT", 16 + column * (TAB_WIDTH + TAB_GAP), -48 - row * (TAB_HEIGHT + TAB_GAP))
         tab:SetText(section.label)
         tab:SetEnabled(index ~= selected)
         tab:Show()
@@ -234,6 +241,7 @@ function Config.Init(saved, build)
     content:SetWidth(610)
     scroll:SetScrollChild(content)
     panel:SetScript("OnShow", Render)
+    panel:SetScript("OnSizeChanged", Render)
     panel:SetScript("OnHide", function()
         for _, view in pairs(views) do view:Hide() end
     end)
