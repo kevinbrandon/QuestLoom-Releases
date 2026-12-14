@@ -1125,7 +1125,7 @@ function Locations.ResetObservedGivers()
     observedGivers = {}
 end
 
-local pickupReasons, pickupDifficulty, allowDungeonGoal, rewardUpgrade
+local pickupReasons, pickupDifficulty, pickupCeiling, allowDungeonGoal, rewardUpgrade
 local itemRequests, requestedThisPass = {}, 0
 
 function Locations.PickupRewardLoaded(id, success)
@@ -1135,10 +1135,11 @@ function Locations.PickupRewardLoaded(id, success)
     return true
 end
 
-function Locations.BeginPickupPass(context, includeDungeons)
+function Locations.BeginPickupPass(context, includeDungeons, ceiling)
     watchedPickupItems = {}
     skillRequirements, spellStates = {}, {}
     pickupReasons, pickupDifficulty, allowDungeonGoal = {}, context, includeDungeons ~= false
+    pickupCeiling = ceiling
     requestedThisPass, rewardUpgrade = 0, nil
 end
 
@@ -1240,6 +1241,7 @@ local function GreyQuestReason(id, header, active, onReady)
 end
 
 function Locations.RouteQuestReason(id, band, header, active, onReady)
+    if pickupCeiling then return QuestLoomRouter.WithinDifficulty(band, pickupCeiling) end
     if band ~= "grey" then return true end
     if not pickupReasons then Locations.BeginPickupPass() end
     if pickupReasons[id] == nil then
@@ -1799,7 +1801,7 @@ function Locations.HubFollowUpVisits(ready, makePosition, canInclude, onReady)
         for _ = 1, 2 do
             local step, successor, ambiguous
             VisitHubUnlocks(anchor, parentIDs, completed, makePosition, canInclude, function(id, at, projected)
-                if included[id] then return end
+                if included[id] or (pickupCeiling and not PossiblePickup(id, onReady)) then return end
                 if successor and successor ~= id then ambiguous = true end
                 successor = id
                 local category, objectives = quest.zoneOrSort(id), quest.objectives(id)

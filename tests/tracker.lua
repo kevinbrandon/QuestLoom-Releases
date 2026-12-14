@@ -263,6 +263,7 @@ local vendorChanges = 0
 local bindChanges = 0
 local terrainChanged=0
 local dungeonChanges=0
+local difficultyChanges=0
 local automaticFocus
 local xpChanges,xpResets=0,0
 local saved = {includeDungeonQuests=true, minimapInterests=true, gatheringPins=true,
@@ -286,6 +287,7 @@ InitManualDetails(saved, {
     end,
     terrainChanged=function() terrainChanged=terrainChanged+1 end,
     dungeonsChanged=function() dungeonChanged=true end,
+    difficultyChanged=function() difficultyChanges=difficultyChanges+1 end,
     sortChanged=function() sortChanged=true end,
     minimapChanged=function() mapChanged=true end,
     gatheringChanged=function() gatheringChanged=true end,
@@ -1286,7 +1288,32 @@ assert(saved.routeTrailLegs==5 and trails["5 legs"].selected())
 print("Verified route trail options default, all, no trail and a custom count")
 
 OpenSettings()
-assert(table.concat(context.order,",")=="#QuestLoom options,Auto-open quests · Manual only,Nearby range · 1500 yd,Dungeon filter,Route & map,Gathering,XP tracking,Quest tools")
+assert(table.concat(context.order,",")=="#QuestLoom options,Auto-open quests · Manual only,Nearby range · 1500 yd,Dungeon filter,Quest difficulty · Automatic,Route & map,Gathering,XP tracking,Quest tools")
+do
+    local previous, level, range = quests, UnitLevel, C_QuestLog.GetTrivialRange
+    local watchCount = C_QuestLog.GetNumQuestWatches
+    UnitLevel, C_QuestLog.GetTrivialRange = function() return 20 end, function() return 5 end
+    C_QuestLog.GetNumQuestWatches = function() return #quests end
+    quests = {}
+    for index, questLevel in ipairs({ 12, 15, 20, 23, 25 }) do
+        quests[index] = { questID = 71000 + index, title = "Test quest " .. index, level = questLevel }
+    end
+    local choices = context.children["Quest difficulty · Automatic"].children
+    assert(choices.Automatic.selected())
+    for index, band in ipairs({ "grey", "green", "yellow", "orange", "red" }) do
+        local label = "Up to " .. band
+        choices[label].click()
+        assert(saved.questDifficulty == band and choices[label].selected())
+        for rank, quest in ipairs(quests) do assert((shown(quest.questID) == true) == (rank <= index)) end
+        OpenSettings()
+        assert(context.children["Quest difficulty · " .. label].children[label].selected())
+    end
+    choices.Automatic.click()
+    assert(difficultyChanges == 6 and saved.questDifficulty == nil and shown(71005))
+    quests, UnitLevel, C_QuestLog.GetTrivialRange = previous, level, range
+    C_QuestLog.GetNumQuestWatches = watchCount
+    OpenSettings()
+end
 do
     local reset
     addon.WindowMover = {
@@ -2543,7 +2570,7 @@ do
         partyMembers = leader.name, partyMemberDetails = { leader }, partyColor = leader.color }
     local shared = { label = "Shared objective", partyMemberDetails = { leader, other, absent } }
     local configured, preferences, following
-    local options = { partyQuestSort = "log", includeDungeonQuests = true }
+    local options = { partyQuestSort = "log", includeDungeonQuests = true, questDifficulty = "red" }
     assert(loadfile("PartyQuestChat.lua"))("QuestLoom", addon)
     assert(loadfile("PartyPlan.lua"))("QuestLoom", addon)
     local partyPlan = addon.PartyPlan
@@ -2629,7 +2656,8 @@ do
     following = true
     partyTracker.sortDropdown.menuOpen = true
     preferences = { partyQuestSort = "xp", partyNearbyOnly = true, partyNearbyRange = 2000, stickToRoads = true,
-        areas = { [9020] = true }, routeTrailLegs = 1, gatheringTypes = {}, recipeProfessions = {}, includeDungeonQuests = false }
+        areas = { [9020] = true }, routeTrailLegs = 1, gatheringTypes = {}, recipeProfessions = {},
+        includeDungeonQuests = false, questDifficulty = "green" }
     addon.Tracker.PartySettingsChanged()
     flush()
     local expectedSort = partyTracker.sortDropdown.questLoomCompact and "XP/min" or "XP per minute"
@@ -2644,6 +2672,10 @@ do
     assert(nearbyRange.selected() and not nearbyRange.enabled())
     nearbyRange.click()
     assert(options.partyNearbyRange == 1000)
+    local difficulty = context.children["Quest difficulty · Up to green"].children
+    assert(difficulty["Up to green"].selected() and not difficulty["Up to green"].enabled())
+    difficulty.Automatic.click()
+    assert(options.questDifficulty == "red")
     local dungeons = context.children["Route & map"].children["Include dungeon quests"]
     assert(not dungeons.selected() and not dungeons.enabled())
     local road = ConfigMenu().Travel.children["Stick to roads"]
@@ -2653,6 +2685,8 @@ do
     pairing:Click()
     flush()
     assert(not options.partyRoute and partyTracker.sortDropdown.enabled and not partyTracker.roadButton.selectedWash:IsShown())
+    OpenSettings()
+    assert(context.children["Quest difficulty · Up to red"].children["Up to red"].enabled())
     grouped = false
     addon.Tracker.PartySettingsChanged()
     assert(not pairing:IsShown())

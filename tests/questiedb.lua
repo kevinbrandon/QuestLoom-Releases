@@ -324,9 +324,9 @@ do
     C_QuestLog.IsOnQuest = function(id) return active[id] or false end
     C_Timer.After = function(_, f) tasks[#tasks + 1] = f end
     lib = locations()
-    local function scan(dungeon)
+    local function scan(dungeon, ceiling)
         local found = {}
-        lib.BeginPickupPass({level=30, greenRange=6}, dungeon)
+        lib.BeginPickupPass({level=30, greenRange=6}, dungeon, ceiling)
         lib.VisitPickupPoints(101, include, function() end, function(id, _, _, reason)
             found[id] = reason or true
         end)
@@ -354,6 +354,10 @@ do
     upgrade, active[29], finished[22] = false, false, true
     found = scan(true)
     assert(not found[2] and not found[5] and not found[9])
+    found = scan(true, "grey")
+    assert(found[1] and not found[8] and not found[12], "The cap includes an ordinary grey offer with known difficulty")
+    found = scan(true, "green")
+    assert(found[1] and found[8] and not found[12])
     print("Verified grey starts require a non-grey unlock, direct class quest or upgrade")
 end
 
@@ -478,6 +482,7 @@ do
     end
     q.finishedBy = function() return {{21}} end
     q.zoneOrSort = function() return 7 end
+    q.questLevel = function(id) return id == second and 18 or 13 end
     q.questFlags, q.specialFlags, q.requiredSourceItems = function() end, function() end, function() end
     LibQuestieDB.Npc.friendlyToFaction = function() return "AH" end
     local db = locations()
@@ -493,6 +498,10 @@ do
     assert(reported == 1 and #chain == 2 and chain[1].id == first and chain[2].id == second)
     assert(chain[1].target.x == .60 and chain[1].finish.x == .50 and chain[2].target == nil)
     assert(not visits(first)[handIn], "A skipped follow-up also prevents projecting its dependent quest")
+    db.BeginPickupPass({ level = 13, greenRange = 5 }, true, "yellow")
+    chain = assert(visits()[handIn])
+    assert(#chain == 1 and chain[1].id == first, "Travel comparisons stop at follow-ups above the cap")
+    db.BeginPickupPass()
     competing = true
     assert(not visits()[handIn], "Competing eligible branches need a live choice")
     print("Verified bounded quest chains, the objective and return legs, unmet requirements, and branches")

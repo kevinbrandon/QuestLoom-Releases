@@ -50,7 +50,19 @@ function QuestLoomRouter.DifficultyContext()
     }
 end
 
-local difficultyNames = { [0] = "grey", "green", "yellow", "orange", "red" } -- Enum.RelativeContentDifficulty
+local difficultyBands = { "grey", "green", "yellow", "orange", "red" }
+local difficultyRanks = {}
+for rank, band in ipairs(difficultyBands) do difficultyRanks[band] = rank end
+QuestLoomRouter.DifficultyBands = difficultyBands
+
+function QuestLoomRouter.DifficultyRank(band)
+    return difficultyRanks[band] or 0
+end
+
+function QuestLoomRouter.WithinDifficulty(band, ceiling)
+    local limit, rank = difficultyRanks[ceiling], difficultyRanks[band]
+    return not limit or (rank ~= nil and rank <= limit)
+end
 
 local function SuggestedLevel(value)
     if Readable(value) and type(value) == "number" and (value == -1 or value > 0 and value < math.huge) then return value end
@@ -66,7 +78,8 @@ function QuestLoomRouter.QuestDifficulty(id, suggested, player)
     local hasData = C_QuestLog and C_QuestLog.HaveQuestData or HaveQuestData
     -- Uncached IDs can report Fair for any level. Prefer the log/DB estimate until data arrives.
     if native and (not hasData or ReadDifficultyValue(hasData, id) == true) then
-        local band = difficultyNames[ReadDifficultyValue(native, id)]
+        local relative = Number(ReadDifficultyValue(native, id)) -- Enum.RelativeContentDifficulty starts at zero.
+        local band = relative and difficultyBands[relative + 1]
         if band then return band, level end
     end
     if not level or not player.level or player.level == 0 then return nil, level end

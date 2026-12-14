@@ -1911,20 +1911,24 @@ do
     LibQuestieDB = nil
     assert(loadfile("QuestieLocations.lua"))("QuestLoom", QL)
     local plain, readyGrey, class, gear, green, offer = 92901, 92902, 92903, 92904, 92905, 92906
-    local ids = {plain, readyGrey, class, gear, green}
+    local yellow, readyOrange, red, hardOffer = 92907, 92908, 92909, 92910
+    local ids, levels = {plain, readyGrey, class, gear, green, yellow, readyOrange, red}, {12,12,12,12,26,30,34,36}
     UnitLevel = function() return 30 end
     C_QuestLog.GetTrivialRange = function() return 6 end
     C_QuestLog.GetNumQuestLogEntries = function() return #ids, #ids end
     C_QuestLog.GetMaxNumQuestsCanAccept = function() return 40 end
     C_QuestLog.GetInfo = function(index)
-        return { questID=ids[index], level=index < 5 and 12 or 26, title="Quest " .. index }
+        return { questID=ids[index], level=levels[index], title="Quest " .. index }
     end
-    C_QuestLog.IsOnQuest = function(id) return id >= plain and id <= green end
-    C_QuestLog.IsComplete = function(id) return id == readyGrey end
+    C_QuestLog.IsOnQuest = function(id) return id >= plain and id <= red and id ~= offer end
+    C_QuestLog.IsComplete = function(id) return id == readyGrey or id == readyOrange end
     C_QuestLog.GetQuestTagInfo = function(id) if id == class then return {tagID=21} end end
     C_QuestLog.GetNextWaypoint = function(id) return 1421, .1 * (id - 92900), .5 end
     C_QuestLog.GetQuestsOnMap = function()
-        return {{questID=offer, title="Old offer", x=.25, y=.5, isQuestStart=true, level=10}}
+        return {
+            {questID=offer, title="Old offer", x=.25, y=.5, isQuestStart=true, level=10},
+            {questID=hardOffer, title="Hard offer", x=.25, y=.5, isQuestStart=true, level=36},
+        }
     end
     _G.GetNumQuestLogRewards = function(id) return id == gear and 1 or 0 end
     _G.GetQuestLogRewardInfo = function(_, id)
@@ -1935,11 +1939,15 @@ do
     QL.GearPlanner.RewardUpgradeCheck = function()
         return function(id) if id == 91 and isUpgrade then return "Armguards" end end
     end
-    local function Check(skippedGear)
+    local function Routed()
         local routed = {}
         for _, entry in ipairs(TerrainRoute) do
             for _, id in ipairs(entry.questIDs) do routed[id] = true end
         end
+        return routed
+    end
+    local function Check(skippedGear)
+        local routed = Routed()
         assert(not routed[plain] and not routed[readyGrey] and not routed[offer])
         assert(routed[class] and routed[green] and (not not routed[gear]) ~= skippedGear)
     end
@@ -1954,8 +1962,22 @@ do
     events:OnEvent("PLAYER_EQUIPMENT_CHANGED")
     flush(Timers)
     Check(true)
+    assert(Routed()[hardOffer] and Routed()[readyOrange])
+    QuestLoomDB.options.questDifficulty = "yellow"
+    TerrainActions.difficultyChanged()
+    local routed = Routed()
+    assert(routed[plain] and routed[readyGrey] and routed[offer] and routed[green] and routed[yellow])
+    assert(not routed[readyOrange] and not routed[red] and not routed[hardOffer])
+    assert(TerrainActions.inspectQuest(plain).canMakeNext)
+    QuestLoomDB.options.questDifficulty = "grey"
+    TerrainActions.difficultyChanged()
+    routed = Routed()
+    assert(routed[plain] and routed[readyGrey] and not routed[green] and not routed[yellow])
+    QuestLoomDB.options.questDifficulty = nil
+    TerrainActions.difficultyChanged()
+    Check(true)
 end
-print("Verified grey objectives, ready hand-ins and game offers are filtered while class quests and wearable rewards remain")
+print("Verified inclusive difficulty caps for active quests, hand-ins and native offers alongside Automatic grey exceptions")
 
 do
     -- A pair of starter-area objectives followed by ready deliveries and

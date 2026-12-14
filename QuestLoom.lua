@@ -892,6 +892,7 @@ local function EnsureDB()
     if type(DB.options.minimapServices) ~= "table" then DB.options.minimapServices = {} end
     if type(DB.options.preferGameWaypoints) ~= "table" then DB.options.preferGameWaypoints = {} end
     DB.options.routeTrailLegs = QuestLoomRouter.NormalizeTrailLegs(DB.options.routeTrailLegs)
+    if QuestLoomRouter.DifficultyRank(DB.options.questDifficulty) == 0 then DB.options.questDifficulty = nil end
     DB.options.gatheringEstimates = nil
     if DB.options.includeDungeonQuests == nil then DB.options.includeDungeonQuests = true end
     if not addon.QuestieLocations.DungeonLabel(DB.options.dungeonFocus) then DB.options.dungeonFocus = nil end
@@ -1180,7 +1181,7 @@ local function GetQuestStops(start, difficultyContext)
         local id = row.info.questID
         row.difficulty, row.level = QuestLoomRouter.QuestDifficulty(id, row.info.level, difficultyContext)
         row.routeReason = addon.QuestieLocations.RouteQuestReason(id, row.difficulty, row.header, true, QueueRebuild)
-        if not row.routeReason then deferredGrey[id] = true end
+        if not row.routeReason and row.difficulty == "grey" then deferredGrey[id] = true end
         return row.routeReason
     end
     for _, row in ipairs(rows) do
@@ -1280,7 +1281,7 @@ local function GetQuestStops(start, difficultyContext)
                     stop.fieldStep, stop.label = fieldStep, fieldStep.label
                 end
                 stop.difficulty, stop.level = row.difficulty, row.level
-                if row.difficulty == "grey" then stop.greyReason = row.routeReason end
+                if type(row.routeReason) == "string" then stop.greyReason = row.routeReason end
                 stop.difficultyTier = QuestLoomRouter.DifficultyTier(stop, difficultyContext)
                 stop.logIndex = row.index
                 stop.fromQuestieDB = fromQuestieDB
@@ -1402,7 +1403,7 @@ local function GetPickupCandidates(start, nativePOIs, difficultyContext)
         stop.difficulty, stop.level = QuestLoomRouter.QuestDifficulty(stop.questID, suggestedLevel, difficultyContext)
         local reason = locations.RouteQuestReason(stop.questID, stop.difficulty, nil, false, QueueRebuild)
         if reason then
-            if stop.difficulty == "grey" then stop.pickupReason = reason end
+            stop.pickupReason = type(reason) == "string" and reason or nil
             pickups[#pickups + 1], seen[stop.questID] = stop, true
         end
     end
@@ -2072,8 +2073,10 @@ local function Rebuild()
     pickupOrigin = start
     if start then
         local count, nativePOIs
+        local routing = PartyPlan.RouteOptions(DB.options)
         local difficultyContext = QuestLoomRouter.DifficultyContext()
-        addon.QuestieLocations.BeginPickupPass(difficultyContext, PartyPlan.RouteOptions(DB.options).includeDungeonQuests or DungeonFocus() ~= nil)
+        addon.QuestieLocations.BeginPickupPass(difficultyContext,
+            routing.includeDungeonQuests or DungeonFocus() ~= nil, routing.questDifficulty)
         routeCandidates, count, nativePOIs = GetQuestStops(start, difficultyContext)
         local capacity = C_QuestLog.GetMaxNumQuestsCanAccept and C_QuestLog.GetMaxNumQuestsCanAccept()
         if (not issecretvalue or not (issecretvalue(count) or issecretvalue(capacity)))
@@ -2081,7 +2084,7 @@ local function Rebuild()
             questSlots = math.max(0, capacity - count)
             hasQuestRoom = questSlots > 0
         end
-        local handIns = PartyPlan.RouteOptions(DB.options).completionist and CompletionHandIns()
+        local handIns = routing.completionist and CompletionHandIns()
         if hasQuestRoom or DB.options.minimapInterests then
             pickupCandidates = GetPickupCandidates(start, nativePOIs, difficultyContext)
         end
@@ -2592,6 +2595,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
                 if routeEnabled then ApplyRouteOrder(PlayerPosition()) end
             end,
             showFlights = ShowFlights,
+            difficultyChanged = function()
+                if routeEnabled then Rebuild() end
+            end,
             dungeonsChanged = function()
                 if routeEnabled then QueueRebuild() end
             end,

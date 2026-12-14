@@ -20,7 +20,7 @@ end
 
 local function Client(index, prerequisites)
     local client = { options = {}, dirty = false, route = {}, requests = {}, objectives = {}, history = {},
-        start = Position(9000, .1, .2) }
+        start = Position(9000, .1, .2), level = 20, questLevels = {} }
     local env, addon = setmetatable({}, { __index = _G }), {}
     env._G = env
     local units = { player = index }
@@ -37,6 +37,7 @@ local function Client(index, prerequisites)
     env.IsInGroup = function(category) return not client.solo and (category ~= 2 or instance) end
     env.IsInRaid = function() return false end
     env.GetNumSubgroupMembers = function() return #people - 1 end
+    env.UnitLevel = function() return client.level end
     env.UnitGUID = function(unit) return units[unit] and people[units[unit]].guid end
     env.UnitFullName = function(unit)
         local person = people[units[unit]]
@@ -52,6 +53,8 @@ local function Client(index, prerequisites)
         GetTitleForQuestID = function(id) return id ~= 104 and ("Test quest " .. id) or client.loadedTitle end,
         RequestLoadQuestByID = function(id) client.requests[id] = (client.requests[id] or 0) + 1 end,
         GetQuestObjectives = function(id) return client.objectives[id] end,
+        GetQuestDifficultyLevel = function(id) return client.questLevels[id] end,
+        GetTrivialRange = function() return 6 end,
     }
     if prerequisites then
         env.LibQuestieDB = {
@@ -376,3 +379,47 @@ do
         "Both players converge on the same point once they reach the same stage")
 end
 print("Verified prerequisite-based catch-up from Arugal's Folly through a turn-in and confirmed follow-up")
+
+do
+    local host, guest = Client(1), Client(2)
+    clients = { host, guest }
+    host.options.questDifficulty, guest.options.questDifficulty = "yellow", "orange"
+    host.options.recipeProfessions = { [185] = true, [773] = true }
+    host.questLevels = { [313] = 17, [312] = 24, [315] = 25, [316] = 10 }
+    host.route = { Stop(311, "objective", .18) }
+    guest.route = { Stop(311, "objective", .18), Stop(312, "objective", .19), Stop(313, "objective", .21),
+        Stop(314, "objective", .23), Stop(315, "turnIn", .25), Stop(316, "pickup", .28) }
+    SetEnabled(host, true)
+    SetEnabled(guest, true)
+    Step(2)
+    Step(2)
+    CheckOrder(host, guest)
+    local sharedOptions = guest.plan.LeaderOptions()
+    assert(sharedOptions.questDifficulty == "yellow" and sharedOptions.recipeProfessions[185] and sharedOptions.recipeProfessions[773])
+    assert(Find(guest, 311).partyMembers == "Adel River, Bela Vale" and Find(guest, 313) and Find(guest, 316))
+    assert(not Find(guest, 312) and not Find(guest, 314) and not Find(guest, 315))
+    assert(host.requests[314] == 1, "Load difficulty for a teammate's uncached quest")
+
+    host.questLevels[314] = 20
+    host.event(nil, "QUEST_DATA_LOAD_RESULT", 314, true)
+    assert(host.dirty)
+    Render(host)
+    Step(2)
+    assert(Find(guest, 314))
+    host.level = 23
+    Render(host)
+    Step(2)
+    assert(Find(guest, 312) and Find(guest, 315), "Reapply the cap to unchanged proposals after levelling up")
+
+    host.options.questDifficulty = "grey"
+    Render(host)
+    Step(2)
+    assert(guest.plan.LeaderOptions().questDifficulty == "grey" and Find(guest, 316) and not Find(guest, 315))
+    host.options.questDifficulty = nil
+    Render(host)
+    Step(2)
+    assert(guest.plan.LeaderOptions().questDifficulty == nil and Find(guest, 315))
+    SetEnabled(guest, false)
+    assert(guest.plan.RouteOptions(guest.options).questDifficulty == "orange")
+end
+print("Verified the shared ceiling, older-style proposals, delayed difficulty and personal settings after pairing")

@@ -309,7 +309,7 @@ function PartyProgress.SharedCounts(stops)
 end
 
 function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onlyQuests, waypointDistances,
-    nearbyRange, dungeonFocus, sharedWith, requireAll, completionist, currentQuestID)
+    nearbyRange, dungeonFocus, sharedWith, requireAll, completionist, currentQuestID, ceiling)
     local members, names = CurrentParty()
     local selected = {}
     if sharedWith then
@@ -381,30 +381,32 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
                 difficultyContext = difficultyContext or QuestLoomRouter.DifficultyContext()
                 quest.difficulty, quest.level = QuestLoomRouter.QuestDifficulty(quest.id, quest.level, difficultyContext)
             end
-            if sort == "xp" then
-                quest.estimate = priority and priority.estimate
-                    or { xp = QuestLoomRouter.RewardXP(quest.id) }
-            elseif sort == "gold" then
-                quest.estimate = priority and priority.estimate or QuestLoomRouter.EstimateGold(quest.id)
-            end
-            if nearbyOnly or sort == "distance" then
-                quest.distanceSq = (sort == "distance" and priority and priority.distanceSq)
-                    or PartyProgress.QuestDistanceSq(quest.id)
-                    or (waypointDistances and waypointDistances[quest.id])
-            end
-            if useDungeonContext and not quest.distanceSq then
-                quest.dungeonContext = DungeonQuestWithoutDistance(quest, instanceName)
-            end
-            if not nearbyOnly or quest.dungeonContext
-                or (quest.distanceSq and quest.distanceSq <= rangeSq) then
-                local statuses
-                quest.partyLines, quest.sharedCount, quest.sharedMembers, statuses = MemberProgress(quest.id, members, names, true)
-                if quest.id == currentQuestID then currentParty = statuses end
-                if Matches(quest.sharedMembers)
-                    and (onlyQuests or dungeonFocus or nearbyOnly or watched[quest.id] or quest.sharedCount > 0) then
-                    quests[#quests + 1] = quest
+            if QuestLoomRouter.WithinDifficulty(quest.difficulty, ceiling) then
+                if sort == "xp" then
+                    quest.estimate = priority and priority.estimate or { xp = QuestLoomRouter.RewardXP(quest.id) }
+                elseif sort == "gold" then
+                    quest.estimate = priority and priority.estimate or QuestLoomRouter.EstimateGold(quest.id)
                 end
-                if sort == "teammates" and priority then quest.sharedCount = priority.sharedCount end
+                if nearbyOnly or sort == "distance" then
+                    quest.distanceSq = (sort == "distance" and priority and priority.distanceSq)
+                        or PartyProgress.QuestDistanceSq(quest.id)
+                        or (waypointDistances and waypointDistances[quest.id])
+                end
+                if useDungeonContext and not quest.distanceSq then
+                    quest.dungeonContext = DungeonQuestWithoutDistance(quest, instanceName)
+                end
+                if not nearbyOnly or quest.dungeonContext
+                    or (quest.distanceSq and quest.distanceSq <= rangeSq) then
+                    local statuses
+                    quest.partyLines, quest.sharedCount, quest.sharedMembers, statuses =
+                        MemberProgress(quest.id, members, names, true)
+                    if quest.id == currentQuestID then currentParty = statuses end
+                    if Matches(quest.sharedMembers)
+                        and (onlyQuests or dungeonFocus or nearbyOnly or watched[quest.id] or quest.sharedCount > 0) then
+                        quests[#quests + 1] = quest
+                    end
+                    if sort == "teammates" and priority then quest.sharedCount = priority.sharedCount end
+                end
             end
         end
     end

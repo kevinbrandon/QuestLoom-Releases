@@ -1374,7 +1374,8 @@ end
 
 local function WithPickupRows(quests, routePositions, nearbyOnly)
     if bankOnly then return quests end
-    local rangeSq = Tracker.RouteOptions().partyNearbyRange ^ 2
+    local routing = Tracker.RouteOptions()
+    local rangeSq = routing.partyNearbyRange ^ 2
     local picks, known = {}, {}
     for _, quest in ipairs(quests) do known[quest.id] = true end
     for index, stop in ipairs(routeStops) do
@@ -1383,6 +1384,7 @@ local function WithPickupRows(quests, routePositions, nearbyOnly)
             local accepted = C_QuestLog.IsOnQuest and C_QuestLog.IsOnQuest(id)
             local distanceSq = waypointDistances and waypointDistances[id]
             if not known[id] and Readable(accepted) and not accepted
+                and QuestLoomRouter.WithinDifficulty(pickup.difficulty, routing.questDifficulty)
                 and (not nearbyOnly or (distanceSq and distanceSq <= rangeSq)) then
                 picks[#picks + 1] = { id = id, title = pickup.title, pickup = pickup, distanceSq = distanceSq,
                     level = pickup.level, difficulty = pickup.difficulty, stopIndex = index }
@@ -1535,7 +1537,7 @@ local function Refresh()
     local quests, members, statuses = addon.PartyProgress.Collect(routing.partyQuestSort, nearbyOnly,
         routePositions, routePriorities, bankOnly and inventory and inventory.bankQuests or nil,
         waypointDistances, routing.partyNearbyRange, focus, sharedWith, requireAll, routing.completionist and not bankOnly,
-        panel.focusAccepted and panel.focusID)
+        panel.focusAccepted and panel.focusID, not bankOnly and routing.questDifficulty or nil)
     UpdatePartySummary(statuses)
     UpdateHeaderLayout()
     local partyFiltered = #members > 0
@@ -1624,7 +1626,8 @@ local function Refresh()
     HideUnusedLines(panel.rows, usedRows)
     HideUnusedLines(panel.locationHeaders, usedHeaders)
     panel.empty:SetText(partyLabel and ("No quests confirmed with " .. partyLabel .. " in this view.")
-        or bankOnly and "No bank pickups to show." or focus and "No matching active quests for this dungeon."
+        or bankOnly and "No bank pickups to show." or routing.questDifficulty and "No quests match the current filters."
+        or focus and "No matching active quests for this dungeon."
         or areas and "No matching quests in the selected areas."
         or routing.partyNearbyOnly
         and ("No active quests with a known location within " .. YardLabel(routing.partyNearbyRange) .. ".")
@@ -3714,6 +3717,22 @@ local function DescribeOptions(menu, actions)
     if addon.QuestieLocations and addon.QuestieLocations.DungeonGroups then
         local dungeon = addon.QuestieLocations.DungeonLabel(GetDungeonFocus())
         AddDungeonChoices(menu:CreateButton("Dungeon filter" .. (dungeon and (" · " .. dungeon) or "")), actions)
+    end
+
+    local function DifficultyLabel(band) return band == "automatic" and "Automatic" or ("Up to " .. band) end
+    local function CurrentDifficulty() return Tracker.RouteOptions().questDifficulty or "automatic" end
+    local function IsDifficulty(band) return CurrentDifficulty() == band end
+    local function SelectDifficulty(band)
+        if not Tracker.CanChangeRoute() then return end
+        options.questDifficulty = band ~= "automatic" and band or nil
+        if actions.difficultyChanged then actions.difficultyChanged() end
+        panel.scroll:SetVerticalScroll(0)
+        Refresh()
+    end
+    local difficulty = menu:CreateButton("Quest difficulty · " .. DifficultyLabel(CurrentDifficulty()))
+    Tracker.RouteControl(difficulty:CreateRadio("Automatic", IsDifficulty, SelectDifficulty, "automatic"))
+    for _, band in ipairs(QuestLoomRouter.DifficultyBands) do
+        Tracker.RouteControl(difficulty:CreateRadio(DifficultyLabel(band), IsDifficulty, SelectDifficulty, band))
     end
 
     if addon.ProfessionRoutes then addon.ProfessionRoutes.Describe(menu, false) end

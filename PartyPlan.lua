@@ -7,6 +7,8 @@ local PREFIX = "QuestLoomPlan1"
 local MAX_STOPS, MAP_SCALE, MAX_MESSAGE = 8, 0xfff, 255
 local SEND_INTERVAL, HEARTBEAT, EXPIRE_AFTER = 2, 8, 24
 local SETTINGS_FRAGMENT, MAX_FRAGMENTS = 233, 16
+-- The 16-bit recipe field already accepts these high bits. Older clients read only the recipe slots.
+local DIFFICULTY_BIT = 0x2000 -- Bits 13–15 are reserved for the ceiling.
 local CODES = { objective = "o", turnIn = "t", pickup = "p" }
 local KINDS = { o = "objective", t = "turnIn", p = "pickup" }
 local STAGE = { pickup = 1, objective = 2, turnIn = 3 }
@@ -18,7 +20,7 @@ local EMPTY = {}
 local options, project, refresh, registered
 local active, roster, lastRosterCheck, sendFailure
 local offers, received, localOffer, localStages, ordered, orderKey, published, current
-local skipped, requested = {}, {}
+local skipped, requested, difficultyPending = {}, {}, {}
 local lastSent, sentAt, nextSend
 local sharedSettings, settingsSent, settingsSentAt, nextSettingsSend
 local outgoingSettings, incomingSettings
@@ -84,6 +86,7 @@ local function EncodeSettings()
     end
     table.sort(areas)
     local trail = router.NormalizeTrailLegs(options.routeTrailLegs)
+    professions = professions + DIFFICULTY_BIT * router.DifficultyRank(options.questDifficulty)
     return ("%x,%s,%d,%x,%x,%x,%s,%s"):format(flags, SORTS[options.partyQuestSort] and options.partyQuestSort or "route",
         options.partyNearbyRange or 1000, trail == "all" and 11 or trail, professions, gathering,
         dungeon and DungeonKey(dungeon) or "", table.concat(areas, "/"))
@@ -97,8 +100,12 @@ local function DecodeSettings(body)
     professions, gathering = tonumber(professions, 16), tonumber(gathering, 16)
     if flags >= 2 ^ #FLAGS or range < 250 or range > 5000 or trail > 11 or professions >= 0x10000
         or gathering > 7 or (dungeon ~= "" and not DungeonKey(dungeon)) then return end
+    local difficulty = math.floor(professions / DIFFICULTY_BIT)
+    local ceiling = router.DifficultyBands[difficulty]
+    if difficulty > 0 and not ceiling then return end
     local values = { partyQuestSort = sort, partyNearbyRange = range, routeTrailLegs = trail == 11 and "all" or trail,
-        dungeonFocus = dungeon ~= "" and dungeon or false, recipeProfessions = {}, gatheringTypes = {}, areas = {} }
+        dungeonFocus = dungeon ~= "" and dungeon or false, recipeProfessions = {}, gatheringTypes = {}, areas = {},
+        questDifficulty = ceiling }
     for index, field in ipairs(FLAGS) do values[field[1]] = Includes(flags, 2 ^ (index - 1)) end
     for index, id in pairs(addon.ProfessionKnowledge and addon.ProfessionKnowledge.RecipeSkills or EMPTY) do
         if Includes(professions, 2 ^ (index - 1)) then values.recipeProfessions[id] = true end
@@ -333,7 +340,7 @@ local function ReadRoster()
 end
 
 local function Reset()
-    offers, skipped, requested = {}, {}, {}
+    offers, skipped, requested, difficultyPending = {}, {}, {}, {}
     received, localOffer, localStages, ordered, orderKey, published, current = nil, nil, nil, nil, nil, nil, nil
     lastSent, sentAt, nextSend, sendFailure = nil, nil, 0, nil
     settingsSent, settingsSentAt, nextSettingsSend = nil, nil, 0
@@ -404,8 +411,30 @@ local function IsSkipped(point)
     return false
 end
 
-local function CollectStops(start, own)
+local function RequestQuestData(id)
+    local api = _G.C_QuestLog
+    if api and api.RequestLoadQuestByID then pcall(api.RequestLoadQuestByID, id) end
+end
+
+local function CollectStops(start, own, context)
     local distinct, lists = {}, {}
+    local eligible, pending = {}, {}
+    -- Local proposals have already passed the ceiling using the quest log's level hints.
+    if context then
+        for _, row in ipairs(own) do eligible[row.questID] = true end
+    end
+    local function MeetsCeiling(id)
+        if not context then return true end
+        if eligible[id] == nil then
+            local band = router.QuestDifficulty(id, nil, context)
+            eligible[id] = router.WithinDifficulty(band, options.questDifficulty)
+            if not band then
+                pending[id] = true
+                if not difficultyPending[id] then RequestQuestData(id) end
+            end
+        end
+        return eligible[id]
+    end
     lists[1] = { member = roster.player, rows = own }
     for _, member in ipairs(roster.members) do
         local offer = offers[member.guid]
@@ -419,7 +448,7 @@ local function CollectStops(start, own)
             local row = list.rows[index]
             if row then
                 local point = MakePoint(row)
-                if InSameSpace(start, point) and not IsSkipped(point) then
+                if InSameSpace(start, point) and not IsSkipped(point) and MeetsCeiling(row.questID) then
                     local match
                     for _, prior in ipairs(distinct) do
                         if NearbySameStep(prior, point) then match = prior break end
@@ -434,6 +463,7 @@ local function CollectStops(start, own)
             end
         end
     end
+    difficultyPending = pending
     return distinct
 end
 
@@ -483,8 +513,8 @@ local function ParentsIncluded(parents, included)
     return true
 end
 
-local function BuildOrder(start, own, manual, revision)
-    local distinct = CollectStops(start, own)
+local function BuildOrder(start, own, manual, revision, context)
+    local distinct = CollectStops(start, own, context)
     local waiting, catchUp = CatchUpLinks(distinct, revision)
     local selected, admitted, route, placed = {}, {}, {}, {}
     if manual then
@@ -548,11 +578,8 @@ local function QuestTitle(id, localStop, pending)
         if ok and Readable(title, "string") and title ~= "" then return title end
     end
     if api and api.RequestLoadQuestByID then
+        if not requested[id] and not pending[id] then RequestQuestData(id) end
         pending[id] = true
-        if not requested[id] then
-            requested[id] = true
-            pcall(api.RequestLoadQuestByID, id)
-        end
     end
     return "Quest " .. id
 end
@@ -597,7 +624,7 @@ function PartyPlan.Apply(route, priorities, start)
     localStages = Encode(own, true)
     local rows, manual
     if roster.player == roster.leader then
-        if not next(offers) then ordered, orderKey, published = nil, nil, nil return end
+        if not next(offers) then ordered, orderKey, published, difficultyPending = nil, nil, nil, {} return end
         local first = route[1]
         if first and first.manualNext then
             for _, stop in ipairs(own) do
@@ -607,15 +634,18 @@ function PartyPlan.Apply(route, priorities, start)
         local space = start.continentID and ("world" .. start.continentID) or ("map" .. start.mapID)
         local locations = addon.QuestieLocations
         local revision = locations and locations.PrerequisiteRevision and locations.PrerequisiteRevision() or 0
+        local ceiling = options.questDifficulty
+        local context = ceiling and router.DifficultyContext()
         local parts = { space, localStages, manual and StepKey(manual) or "",
-            tostring(options.stickToRoads == true), tostring(options.terrainRouting ~= false), revision }
+            tostring(options.stickToRoads == true), tostring(options.terrainRouting ~= false), revision,
+            ceiling or "", context and context.level or "", context and context.greenRange or "" }
         for _, member in ipairs(roster.members) do
             local offer = offers[member.guid]
             parts[#parts + 1] = offer and (offer.kind .. offer.body) or ""
         end
         local key = table.concat(parts, ":")
         if orderKey ~= key then
-            ordered = BuildOrder(start, Decode(localStages, 0, true), manual, revision)
+            ordered = BuildOrder(start, Decode(localStages, 0, true), manual, revision, context)
             published, orderKey = Encode(ordered), key
         end
         rows = ordered
@@ -934,7 +964,10 @@ function PartyPlan.Init(saved, mapPosition, changed, settingsChanged, selections
             Receive(...)
         elseif event == "QUEST_DATA_LOAD_RESULT" then
             local id, ok = ...
-            if Enabled() and ID(id) and requested[id] and Readable(ok, "boolean") and ok then refresh() end
+            if Enabled() and ID(id) and (requested[id] or difficultyPending[id]) and Readable(ok, "boolean") and ok then
+                if options.questDifficulty then orderKey = nil end
+                refresh()
+            end
         elseif event == "PLAYER_LEAVING_WORLD" or event == "PLAYER_LOGOUT" then
             if roster then StopSharing() end
         elseif Enabled() then
