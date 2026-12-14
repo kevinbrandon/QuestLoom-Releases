@@ -384,7 +384,7 @@ local function ApplyAppearance(refreshRows)
         TextureColor(panel.focusWash, "accent", .09)
         if panel.divider then TextureColor(panel.divider, "detail", 0.24) end
         if panel.abandonedDivider then TextureColor(panel.abandonedDivider, "detail", 0.24) end
-        if panel.nextLabel and not panel.nextProfessionColor then
+        if panel.nextLabel and not panel.nextStopColor then
             QuestTitleColor(panel.nextLabel, panel.focusDifficulty, "accent")
         end
         QueueRefresh()
@@ -555,18 +555,7 @@ end
 local function UpdateHeaderLayout()
     local xpHeight = XPRowHeight()
     local titleTop = panel.focusKind:IsShown() and 19 or 4
-    local titleInset = 62
-    local roads = panel.roadButton
-    if roads then
-        local compact = panel:GetWidth() < WIDE_CONTROLS_MIN
-        if roads.compact ~= compact then
-            roads.compact = compact
-            roads:SetWidth(compact and 23 or 84)
-            roads:SetText(compact and "" or "Stick to roads")
-            roads.icon:SetShown(compact)
-        end
-        titleInset = 65 + roads:GetWidth()
-    end
+    local titleInset = panel.roadButton and (65 + panel.roadButton:GetWidth()) or 62
     panel.focusKind:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -titleInset, -3)
     panel.nextLabel:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 12, -titleTop)
     panel.nextLabel:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -titleInset, -titleTop)
@@ -2502,6 +2491,12 @@ function Tracker.AddStopEntries(tooltip, stop, view)
     end
     for index = first, math.min(#names, limit) do tooltip:AddLine(names[index], 1, 1, 1, true) end
     if #names > limit then tooltip:AddLine("+" .. (#names - limit) .. " more", 0.72, 0.80, 0.80) end
+    if stop.partyMembers then
+        local color = stop.partyColor
+        local label = "For " .. stop.partyMembers
+        if color then tooltip:AddLine(label, color[1], color[2], color[3], true)
+        else tooltip:AddLine(label, .72, .92, .89, true) end
+    end
     if stop.kind == "vendor" then
         tooltip:AddLine(QuestLoomRouter.StopReason(stop), 0.72, 0.80, 0.80, true)
         if stop.vendorHandIns then
@@ -2773,6 +2768,11 @@ end
 -- Grouped stops may contain several quests. A manually chosen member owns
 -- the focus title, row highlight, and party comparison together.
 local function FocusAtStop(stop)
+    if stop.partyMembers then
+        local id = stop.partyForYou and stop.questID or nil
+        local action = stop.kind == "turnIn" and "Turn in" or stop.kind == "pickup" and "Pick up" or "Objective"
+        return id, "Party route · " .. action, stop.title, id and stop.kind ~= "pickup", nil, id and stop.kind
+    end
     if stop.kind == "vendor" then return nil, "Current stop · Vendor", stop.label end
     if stop.kind == "recipe" then return nil, "Current stop · Buy recipes", stop.label end
     if stop.profession then return nil, "Current stop · Gather", stop.label end
@@ -2815,12 +2815,12 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
     local stop = enabled and stops[1] or nil
     panel.focusKind:SetShown(stop ~= nil)
     panel.focusWash:SetShown(stop ~= nil)
-    panel.skip:SetEnabled(stop ~= nil)
-    local profession = stop and addon.Gathering.Styles[stop.profession]
-    panel.nextProfessionColor = profession
+    panel.skip:SetEnabled(stop ~= nil and (not stop.partyMembers or addon.PartyPlan.CanSkip()) == true)
+    local color = stop and (stop.partyColor or addon.Gathering.Styles[stop.profession])
+    panel.nextStopColor = color
     panel.focusDifficulty = nil
-    if profession then
-        panel.nextLabel:SetTextColor(profession[1], profession[2], profession[3])
+    if color then
+        panel.nextLabel:SetTextColor(color[1], color[2], color[3])
     else
         TextColor(panel.nextLabel, "accent")
     end
@@ -2849,7 +2849,8 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
                     stop.vendorHandIns == 1 and "turn-in" or "turn-ins")
             panel.routeDetail:SetText(detail or TravelDetail(travelPlan))
         else
-            local reason = stop.approachHint or stop.fieldStep and id == stop.questID and stop.fieldStep.label
+            local reason = stop.partyMembers and ("For " .. stop.partyMembers)
+                or stop.approachHint or stop.fieldStep and id == stop.questID and stop.fieldStep.label
                 or QuestLoomRouter.StopReason(stop, options.partyQuestSort, options.completionist)
             panel.routeDetail:SetText(reason
                 .. (distance and string.format("  ·  %.0f yd", distance) or ""))
@@ -2952,13 +2953,12 @@ local function CreateListControls(parent, actions)
     panel.skip:SetPoint("TOPRIGHT", -9, -4)
     panel.skip:SetDisabledTexture("Interface\\Buttons\\UI-SpellbookIcon-NextPage-Disabled")
     if actions.terrainChanged and addon.Terrain then
-        local roads = HeaderButton(parent, "Stick to roads", 84, function(self)
+        local roads = HeaderButton(parent, "", 23, function(self)
             HideTooltip(self)
             ToggleRoadPreference(actions)
         end)
         panel.roadButton = roads
         roads:SetPoint("RIGHT", refresh, "LEFT", -4, 0)
-        ThemeButtonText(roads, "text")
         roads.icon = roads:CreateTexture(nil, "ARTWORK")
         roads.icon:SetPoint("CENTER")
         roads.icon:SetSize(16, 16)
@@ -3015,7 +3015,7 @@ local function CreateListControls(parent, actions)
         if not stop then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(stop.mapName)
-        GameTooltip:AddLine(panel.routeDetail:GetText(), 1, 0.83, 0.40, true)
+        if not stop.partyMembers then GameTooltip:AddLine(panel.routeDetail:GetText(), 1, 0.83, 0.40, true) end
         if travelPlan then AddTravelDetails(travelPlan) end
         AddFocusPartyDetails()
         if stop.manualNext then
@@ -3606,6 +3606,21 @@ local function DescribeOptions(menu, actions)
         trails:CreateRadio(TrailLabel(count), IsTrailLimit, SetTrailLimit, count)
     end
     trails:CreateRadio(TrailLabel("all"), IsTrailLimit, SetTrailLimit, "all")
+
+    local plan = addon.PartyPlan
+    if plan then
+        local party = menu:CreateButton("Party route")
+        ToggleOption(party, "Coordinate party route", "partyRoute", plan.SettingsChanged)
+        local status, stops = plan.Status(), plan.Current()
+        if status then party:CreateTitle(status) end
+        if stops then
+            party:CreateDivider()
+            for index, stop in ipairs(stops) do
+                party:CreateTitle(index .. ". " .. stop.label .. " · " .. stop.partyMembers)
+            end
+            if #stops > 5 and party.SetScrollMode then party:SetScrollMode(260) end
+        end
+    end
 
     local gathering = menu:CreateButton("Gathering")
     ToggleOption(gathering, "Add gathering detours", "gatheringDetours", actions.gatheringChanged)

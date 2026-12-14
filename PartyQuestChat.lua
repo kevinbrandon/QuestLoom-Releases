@@ -21,6 +21,8 @@ local function PartyChannel()
     if IsInGroup(home) and not IsInRaid(home) then return "PARTY" end
 end
 
+Chat.PartyChannel = PartyChannel
+
 local function Uncolor(text)
     return text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|cn[%w_]+:", ""):gsub("|r", "")
 end

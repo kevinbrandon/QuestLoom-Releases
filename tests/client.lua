@@ -2380,3 +2380,77 @@ do
     assert(QL.ActionLog.Report():find("Bag button.bagID (BagAddon)", 1, true))
 end
 print("Verified copyable blocked-action reports, bag click taint snapshots, repeat counts, bounded history and reloads")
+
+do
+    local plan = QL.PartyPlan
+    local ownID, peerID = 94001, 94002
+    local grouped = true
+    LE_PARTY_CATEGORY_INSTANCE, _G.LE_PARTY_CATEGORY_HOME = 2, 1
+    IsInGroup = function(category) return grouped and category ~= 2 end
+    IsInRaid = function() return false end
+    UnitGUID = function(unit)
+        if unit == "player" then return "Test-party-guest" end
+        if unit == "party1" then return "Test-party-leader" end
+    end
+    UnitFullName = function(unit)
+        if unit == "player" then return "Rowan", "Bark" end
+        if unit == "party1" then return "Skye", "Vale" end
+    end
+    _G.UnitIsGroupLeader = function(unit) return unit == "party1" end
+    local prefix, proposal
+    _G.C_ChatInfo = {
+        RegisterAddonMessagePrefix = function(name) prefix = name return 0 end,
+        SendAddonMessage = function(_, message, channel)
+            assert(channel == "PARTY")
+            if message:sub(1, 1) == "Q" then proposal = message end
+            return 0
+        end,
+    }
+    map, position.x, position.y = 1421, .5, .5
+    C_Map.GetMapInfo = function() return { name = "Test zone", mapType = 3 } end
+    C_Map.GetWorldPosFromMapPos = function(_, point) local x, y = point:GetXY() return 1, v(4200*x, 2800*y) end
+    C_QuestLog.GetNumQuestLogEntries = function() return 1, 1 end
+    C_QuestLog.GetInfo = function() return { questID = ownID, title = "Guest objective" } end
+    C_QuestLog.GetNextWaypoint = function() return map, .56, .5 end
+    C_QuestLog.GetQuestsOnMap = function() return {} end
+    C_QuestLog.IsOnQuest = function(id) return id == ownID end
+    C_QuestLog.IsComplete = function() return false end
+    C_QuestLog.GetTitleForQuestID = function(id) return id == peerID and "Leader hand-in" or "Guest objective" end
+    QL.QuestieLocations.GetObjectives = function() return {} end
+    QL.QuestieLocations.GetPickups = function() return {} end
+    QL.QuestieLocations.RouteQuestReason = function() return true end
+    local preferences = QuestLoomDB.options
+    preferences.partyRoute, preferences.terrainRouting, preferences.routeTrailLegs = true, false, 2
+    plan.SettingsChanged()
+    SlashCmdList.QUESTLOOM("rebuild")
+    flush(Timers)
+    assert(TerrainRoute[1].questID == ownID)
+    TerrainTick()
+    local header = assert(proposal):match("^Q(%x+):")
+    local relay
+    for _, frame in ipairs(TerrainFrames) do if frame.registered.CHAT_MSG_ADDON then relay = frame break end end
+    assert(relay, "The manifest loads a party plan listener")
+    local row = ("%x,%x,%03x%03x,t2"):format(peerID, map, math.floor(.52 * 4095 + .5), 2048)
+    relay:OnEvent("CHAT_MSG_ADDON", prefix, "P" .. header .. ":" .. row, "PARTY", "Skye Vale")
+    flush(Timers)
+    local partyStop = TerrainRoute[1]
+    assert(partyStop.questID == peerID and partyStop.partyMembers == "Skye Vale" and partyStop.partyColor
+        and TerrainRoute == plan.Current())
+    assert(#partyStop.questIDs == 0 and not routedDistanceSq[peerID] and not hearthHint)
+    WorldTrailOn(map)
+    local world, mini
+    for _, frame in ipairs(TerrainFrames) do
+        if frame.visible and frame.color == partyStop.partyColor then
+            if frame.parent == canvas then world = true end
+            if frame.parent == Minimap then mini = true end
+        end
+    end
+    assert(world and mini, "The incoming party stop colors the trail on both maps")
+    SlashCmdList.QUESTLOOM("next")
+    assert(not QuestLoomDB.skipped[peerID] and TerrainRoute[1] == partyStop)
+    grouped = false
+    relay:OnEvent("GROUP_ROSTER_UPDATE")
+    flush(Timers)
+    assert(TerrainRoute[1].questID == ownID and not plan.Current())
+end
+print("Verified received party routes reach the tracker and both map trails, and leaving restores the solo route")

@@ -4,7 +4,7 @@ local Gathering = addon.Gathering
 local Terrain = addon.Terrain
 local Profiler = addon.Profiler
 local XPMonitor = addon.XPMonitor
-local PartyShare = addon.PartyShare
+local PartyShare, PartyPlan = addon.PartyShare, addon.PartyPlan
 local Hearthstone = addon.Hearthstone
 local FlightNetwork, TravelPlanner = addon.FlightNetwork, addon.TravelPlanner
 local walkingTravel = TravelPlanner.BuildContext()
@@ -84,7 +84,8 @@ local function UpdateCurrentDungeon()
 end
 
 local function IsPickupStop(stop)
-    return (stop.pickupCount or 0) > 0 and stop.pickupCount == #stop.questIDs
+    return stop.kind == "pickup" and stop.partyMembers ~= nil
+        or (stop.pickupCount or 0) > 0 and stop.pickupCount == #stop.questIDs
 end
 
 local function ClearRouteTooltip(marker)
@@ -149,10 +150,10 @@ local function SetRouteMarker(marker, stop, index)
     marker.stop, marker.index = stop, index
     local pickup = IsPickupStop(stop) or (stop.fieldStep and stop.fieldStep.collect)
     marker.number:SetText(tostring(index) .. (pickup and "+" or ""))
-    local color = Gathering.Styles[stop.profession]
+    local color = stop.partyColor or Gathering.Styles[stop.profession]
     if color then
         marker.texture:SetVertexColor(color[1], color[2], color[3], 1)
-    elseif IsPickupStop(stop) and stop.possiblePickupCount == #stop.questIDs then
+    elseif IsPickupStop(stop) and stop.possiblePickupCount == stop.pickupCount then
         marker.texture:SetVertexColor(0.90, 0.72, 1, 1)
     else
         marker.texture:SetVertexColor(1, 0.82, 0.12, 1)
@@ -484,7 +485,7 @@ local function UpdateMinimapRoute(pulse)
         SetRouteMarker(marker, stop, index)
         local x, y = overlay.Project(stop, player, radius, cosine, sine)
         if index <= trailLegs then
-            local color = Gathering.LegColor(previous, stop)
+            local color = stop.partyColor or Gathering.LegColor(previous, stop)
             local bends = terrainLegs[index]
             for vertex, bend in ipairs(bends or EMPTY) do
                 local bx, by = overlay.Project(bend, player, radius, cosine, sine)
@@ -782,7 +783,8 @@ local function UpdateWorldMapRoute(pulse)
             end
             local nativePin = MatchingWorldObjective(nativeObjectives, stop, x, y, width * zoom, height * zoom)
             StyleWorldMapQuest(marker, stop, nativePin)
-            SetMarkerHover(marker, nativePin ~= nil or not (nativeHover and #stop.questIDs > stop.turnInCount + stop.pickupCount))
+            SetMarkerHover(marker, stop.partyMembers ~= nil or nativePin ~= nil
+                or not (nativeHover and #stop.questIDs > stop.turnInCount + stop.pickupCount))
             if marker.worldMapScale ~= markerScale then
                 marker:SetScale(markerScale)
                 marker.worldMapScale = markerScale
@@ -838,7 +840,7 @@ local function UpdateWorldMapRoute(pulse)
     local previous = points[0]
     for index = 1, trailLegs do
         local stop, point = route[index], points[index]
-        local color = Gathering.LegColor(index == 1 and returningFromGathering or route[index - 1], stop)
+        local color = stop.partyColor or Gathering.LegColor(index == 1 and returningFromGathering or route[index - 1], stop)
         local bends = terrainLegs[index]
         for vertex, bend in ipairs(bends or {}) do
             local nextPoint = TrailPoint(bend, CoordinatesOnMap(bend, mapID))
@@ -1626,7 +1628,7 @@ end
 
 local function UpdateTravelAdvice(player)
     if not routeEnabled or not player or #route == 0 or DungeonFocus()
-        or Unavailable(UnitOnTaxi) or Unavailable(UnitIsDeadOrGhost) then
+        or route[1].partyMembers or Unavailable(UnitOnTaxi) or Unavailable(UnitIsDeadOrGhost) then
         travelAdvice, travelRoute, travelHome, travelPins = nil, nil, nil, nil
         return
     end
@@ -1696,7 +1698,7 @@ end
 
 UpdateBindAdvice = function(player)
     if not routeEnabled or not DB.options.hearthstoneBindSuggestions or not player or #route < 2 or DungeonFocus()
-        or Unavailable(UnitOnTaxi) or Unavailable(UnitIsDeadOrGhost) then
+        or route[1].partyMembers or Unavailable(UnitOnTaxi) or Unavailable(UnitIsDeadOrGhost) then
         bindAdvice = nil
         return
     end
@@ -1792,8 +1794,12 @@ local function UpdateDisplay(player)
     end
     if XPMonitor then
         local target
-        for _, candidate in ipairs(route) do
-            if candidate.kind ~= "vendor" and candidate.kind ~= "recipe" then target = candidate break end
+        if stop and stop.partyMembers then
+            target = stop.partyForYou and stop or nil
+        else
+            for _, candidate in ipairs(route) do
+                if candidate.kind ~= "vendor" and candidate.kind ~= "recipe" then target = candidate break end
+            end
         end
         XPMonitor.SetTarget(target, DB.options.partyQuestSort)
     end
@@ -2037,6 +2043,7 @@ local function ApplyRouteOrder(start)
             addon.ProfessionRoutes.Insert(route, start, protectFirst or lead and (lead.chainTravelSaved or lead.vendorHandIns))
         end
     end
+    route = PartyPlan.Apply(route, routePriorities, start) or route
     RefreshRouteIndex()
     UpdateDisplay(start)
 end
@@ -2098,6 +2105,7 @@ local function AdvanceGathering(expires, player)
 end
 
 local function UpdateRouteTick()
+    PartyPlan.Tick()
     if XPMonitor then XPMonitor.Tick() end
     if Unavailable(UnitOnTaxi) then
         if not ridingTaxi then
@@ -2217,6 +2225,7 @@ QueueRebuild = function() QueueRouteRefresh("rebuild") end
 local function StartRoute()
     DB.options.routePaused = nil
     routeEnabled = true
+    PartyPlan.SetActive(true)
     if XPMonitor then XPMonitor.SetRouteEnabled(true) end
     QueueRebuild()
     UpdateDisplay()
@@ -2228,6 +2237,7 @@ end
 local function StopRoute()
     DB.options.routePaused = true
     routeEnabled, ridingTaxi = false, false
+    PartyPlan.SetActive(false)
     PrepareTravel(nil)
     if XPMonitor then XPMonitor.SetRouteEnabled(false) end
     route = {}
@@ -2242,6 +2252,10 @@ end
 
 local function SkipCurrentStop()
     if not route[1] then return end
+    if route[1].partyMembers then
+        PartyPlan.Skip(route[1])
+        return
+    end
     if route[1].kind == "vendor" then
         addon.VendorRoute.Skip()
         QueueRouteRefresh("rank")
@@ -2270,6 +2284,7 @@ end
 
 local function RebuildResettingSkips()
     DB.skipped, skippedPickups = {}, {}
+    PartyPlan.ResetSkips()
     visitedGathering = {}
     taxiIntent = nil
     if addon.VendorRoute then addon.VendorRoute.ResetSkip() end
@@ -2507,6 +2522,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         end)
         UpdateCurrentDungeon()
         if PartyShare then PartyShare.Init(DB.options) end
+        PartyPlan.Init(DB.options, MapPosition, function()
+            if routeEnabled then QueueRouteRefresh("rank") end
+        end)
         if type(DB.flightNetwork) ~= "table" then DB.flightNetwork = {} end
         if DB.options.flightRouting == nil then DB.options.flightRouting = true end
         FlightNetwork.Init(DB.flightNetwork, PlayerPosition, MapPosition, function()

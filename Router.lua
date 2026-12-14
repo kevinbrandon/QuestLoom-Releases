@@ -843,7 +843,8 @@ local function Reverse(route, first, last)
     end
 end
 
-function QuestLoomRouter.Optimize(stops, start)
+function QuestLoomRouter.Optimize(stops, start, legDistance)
+    legDistance = legDistance or QuestLoomRouter.JourneyDistance
     local remaining, route, turnInWeights = {}, {}, {}
     local totalWeight = 0
     for _, stop in ipairs(stops) do
@@ -867,7 +868,7 @@ function QuestLoomRouter.Optimize(stops, start)
         if not row then row = {} rows[from] = row end
         if not row[to] then
             local origin = QuestLoomRouter.Exit(from)
-            local distance = QuestLoomRouter.JourneyDistance(origin, to)
+            local distance = legDistance(origin, to)
             row[to] = distance + (to.spawnPlan and to.spawnPlan.seconds * 7 / 1.25 or 0)
         end
         return row[to]

@@ -874,10 +874,13 @@ do
     end
     local originalWidth = dropdown.GetWidth
     function dropdown:GetWidth() return originalWidth(self) + 0.001 end
+    local roads = assert(tracker.roadButton)
     SetWidth(380)
     assert(dropdown.text == "XP per minute")
+    assert(roads:GetText() == "" and roads.icon:IsShown(), "Show the road icon on a wide tracker")
     SetWidth(268)
     assert(dropdown.text == "XP/min", "Show the short label even when WoW rounds the actual dropdown width")
+    assert(roads:GetText() == "" and roads.icon:IsShown(), "Keep the road icon on a narrow tracker")
     local right = dropdown.Text.anchors.TOPRIGHT
     assert(right[2] == dropdown.Arrow and right[3] == "LEFT" and right[4] <= -4,
         "Reserve a gap between the sort label and the dropdown arrow")
@@ -2519,3 +2522,34 @@ do
     C_QuestLog.GetQuestObjectives, C_QuestLog.IsComplete = previousObjectives, previousComplete
 end
 print("Verified item icons on counted objectives, no repeated names, and preserved bank hover and withdrawal hints")
+
+do
+    local partyStop = { kind = "turnIn", questID = 2, title = "Teammate hand-in", label = "Turn in Teammate hand-in",
+        questIDs = {}, questNames = { "Teammate hand-in" }, mapName = "Test zone", pickupCount = 0,
+        partyMembers = "Test member", partyColor = { .83, .62, 1 } }
+    local configured
+    addon.PartyPlan = {
+        SettingsChanged = function() configured = true end,
+        Status = function() return "Plan led by Test member" end,
+        Current = function() return { partyStop } end,
+        CanSkip = function() return false end,
+    }
+    assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+    local options = { partyQuestSort = "log" }
+    InitManualDetails(options, {})
+    local partyTracker = currentTracker()
+    addon.Tracker.SetRouteState(true, { partyStop }, 50, {}, {})
+    flush()
+    assert(partyTracker.focusKind.text == "Party route · Turn in" and partyTracker.nextLabel.text == partyStop.title)
+    assert(partyTracker.routeDetail.text:find("For Test member", 1, true) and partyTracker.nextLabel.textColor[1] == .83)
+    assert(not partyTracker.focusID and not partyTracker.skip.enabled, "A teammate's hand-in does not become a personal quest")
+    GameTooltip.lines = {}
+    addon.Tracker.AddStopEntries(GameTooltip, partyStop, { compact = true, titleShown = true })
+    assert(GameTooltip.lines[1] == "For Test member")
+    OpenSettings()
+    local party = context.children["Party route"]
+    assert(party.children["#Plan led by Test member"] and party.children["#1. Turn in Teammate hand-in · Test member"])
+    party.children["Coordinate party route"].click()
+    assert(configured and options.partyRoute)
+end
+print("Verified party itinerary menu, member names and colors, and personal quest controls")

@@ -140,6 +140,14 @@ Only learned stations with game-confirmed tickets are used in the route. Undisco
 
 Enable **Options → Route & map → Suggest an inn to bind at** to mark the recommended inn with a pulsing Hearthstone on both maps. Hover over it to see where to fit the bind into the route, which stop benefits from the return, and the estimated savings after the detour. QuestLoom compares inns you've encountered through the game's bind prompt and, optionally, innkeepers reported by QuestieDB. The checkbox is off by default. Use `/ql hearth` for a one-time recommendation in chat.
 
+### Coordinate a party route
+
+On each participating character, including the party leader, enable **Options → Party route → Coordinate party route**. QuestLoom combines up to eight upcoming objectives, ready turn-ins, and confirmed pickups across the participating players. The leader's client sets the order and can skip a stop. Reopen **Party route** to see the ordered itinerary and who needs each stop.
+
+On both maps, the leg leading to a stop needed by one player uses that player's color. Shared stops use the usual quest trail color. Hover a numbered pin to see who needs it. The plan updates as players complete their steps, including when one player is ready to turn in and another still needs the objective. Leaving the party or turning off coordination resumes your personal plan.
+
+The shared itinerary uses quest destinations that can be reached in the leader's current map space. Each player draws walking directions from their own location. QuestLoom exchanges quest IDs, step types, and destination coordinates through WoW's party addon messages while coordination is enabled. The option is saved per character and the itinerary lasts for the party session.
+
 To post quest updates in party chat, turn on **Options → Quest tools → Party sharing → Announce completions and reply with progress**. This is off by default for each character. When a quest becomes ready to turn in, your party sees `QL: [Quest name]<COMPLETED>`. If a teammate announces the same quest while you are still working on it, QuestLoom replies with your unfinished objectives, for example `QL: [Quest name] 3/5 foo, 2/6 bar needed.` The counts show your progress so far. Joining a party or enabling the option starts silently.
 
 Open **QuestLoom Config → Social** and enable **Dance on level up** to use the native dance emote when you gain a level. The setting is off by default and saved per character.
@@ -200,7 +208,7 @@ Hover over the next active quest stop or a route pin to see the expected kills, 
 
 **QuestLoom Config → Travel → Use mapped and learned ground paths** lets the dotted trail and travel estimates use outdoor terrain on Kalimdor and the Eastern Kingdoms, including on your first visit. QuestLoom looks for a walkable way around steep slopes, ground holes and surface water. Hover a route stop to see **Estimated outdoor terrain path** when it finds one. Buildings, trees, caves and bridges can differ from the terrain surface.
 
-Turn on **Stick to roads** beside the tracker’s route buttons, or under **QuestLoom Config → Travel**. Ground routes strongly favor mapped roads and paths, with short off-road approaches when needed. The preference also uses recorded walks where road coverage is sparse. QuestLoom uses its normal terrain estimates when it cannot find a usable road route. The button becomes a map icon on narrow trackers, and the preference is saved per character.
+Click the map icon beside the tracker’s route buttons to toggle **Stick to roads**. The same setting is under **QuestLoom Config → Travel**. Ground routes strongly favor mapped roads and paths, with short off-road approaches when needed. The preference also uses recorded walks where road coverage is sparse. QuestLoom uses its normal terrain estimates when it cannot find a usable road route. The preference is saved per character.
 
 The known Hillsbrad bridge crossing and your previously walked paths can also supply directions. **Learn from my ground travel** controls recording independently, so you can use the terrain map with recording off. When QuestLoom lacks a usable path, the tooltip identifies the direct-line estimate.
 
