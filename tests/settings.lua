@@ -177,3 +177,27 @@ canvas:Hide()
 assert(not editor:IsShown())
 assert(addon.SettingsPanel.Open() and editor:IsShown() and editorBuilds == 1)
 print("Verified native Settings, movable launcher, embedded panels, and live profiler dashboard")
+
+do
+    assert(loadfile("ActionLog.lua"))("QuestLoom", addon)
+    addon.BankWindow = { Status = function() return "closed" end }
+    date = os.date
+    GetServerTime = function() return 1764520000 end
+    local savedLog = {}
+    local log = addon.ActionLog
+    log.Init(savedLog)
+    log.Record("ADDON_ACTION_BLOCKED", "QuestLoom", "OldAction()")
+    log.Show()
+    local clear, report = Find("Button", "Clear"), Find("EditBox")
+    assert(clear:IsShown() and report.text:find("OldAction()", 1, true))
+    clear:Click()
+    assert(#savedLog.blockedUIActions == 0 and report.text == "No blocked UI actions recorded for QuestLoom on this character.")
+    log.Init(savedLog)
+    assert(not log.LatestAction())
+    log.Record("ADDON_ACTION_FORBIDDEN", "QuestLoom", "NewAction()")
+    log.Show()
+    assert(#savedLog.blockedUIActions == 1 and report.text:find("NewAction()", 1, true))
+    addon.Profiler.ShowReport()
+    assert(not clear:IsShown() and not clear.scripts.OnClick and report.text:find("QuestLoom profiler", 1, true))
+    print("Verified the clear button clears saved errors, refreshes the report, and stays scoped to errors")
+end

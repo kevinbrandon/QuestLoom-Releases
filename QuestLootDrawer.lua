@@ -314,13 +314,13 @@ end
 function Drawer.Attach(owner, keepVisible, options)
     local locations = addon.QuestieLocations
     local controller = {}
-    local frame, model, dungeon, dungeonName, dungeonMap
+    local frame, model, dungeon, dungeonName, dungeonMap, areaMap, areaName
     local questID, questName, questAction
     local models, rows = {}, {}
     local nearby, nearbyCatalog = {units = EMPTY}, {}
     local nearbyScan, nearbyRefresh
-    local mode, left = "quest", true
-    local Refresh, Render
+    local mode, left = "area", true
+    local Refresh, Render, LoadNearbyDrops
     local itemQualities, pendingData, qualityColors = {}, {}, {}
     local gearTypes, classLimits = {}, {}
     local dataQueue, filterRefreshQueued
@@ -402,8 +402,8 @@ function Drawer.Attach(owner, keepVisible, options)
             gearTypes[id] = kind
             if not kind and C_Item and C_Item.RequestLoadItemDataByID then QueueItemData(id) end
         end
-        if not kind or kind == 0 then return true end
-        if (kind >= 40 and not rule.armor[kind - 40]) or (kind >= 10 and kind < 40 and not rule.weapons[kind - 10]) then
+        if kind and ((kind >= 40 and not rule.armor[kind - 40])
+            or (kind >= 10 and kind < 40 and not rule.weapons[kind - 10])) then
             return false
         end
         local limits = classLimits[id]
@@ -542,9 +542,11 @@ function Drawer.Attach(owner, keepVisible, options)
         if not frame or not frame:IsShown() or not model then return end
         frame.title:SetText(model.title)
         frame.quest:SetEnabled(mode ~= "quest")
+        frame.area:SetEnabled(mode ~= "area")
+        frame.area:SetShown(dungeon == nil)
         frame.dungeon:SetEnabled(mode ~= "dungeon")
         frame.dungeon:SetShown(dungeon ~= nil)
-        local showNearby = mode == "quest" and #nearby.units > 0
+        local showNearby = not dungeon and #nearby.units > 0
         frame.footer:SetText((model.available or showNearby) and "Estimated drop rates · — means unrecorded" or "")
         local query = (frame.search:GetText() or ""):lower():match("^%s*(.-)%s*$")
         frame.hint:SetShown(query == "")
@@ -581,6 +583,7 @@ function Drawer.Attach(owner, keepVisible, options)
         local notice = model.notice or (loading and "Looking up recorded drops…")
         if notice then Line(notice, "muted", 0, nil, nil, true) end
         local hits, waiting = 0, false
+        local areaClassFilter = mode == "area" and classFilter
         local expansion = (qualityFilter or rankFilter) and "filteredExpanded" or "expanded"
         local function Match(item, nameMatch)
             if (not nameMatch and not item.name:lower():find(query, 1, true)) or not MatchesClass(item) then return false end
@@ -588,13 +591,14 @@ function Drawer.Attach(owner, keepVisible, options)
             if pendingData[item.id] then waiting = true end
         end
         local function UnitLines(entry, section, exclude)
+            local filterSources = qualityFilter or (areaClassFilter and entry == model)
             for _, unit in ipairs(entry.units or EMPTY) do
                 if (not exclude or not exclude[unit.key])
                     and (rankFilter == nil or (unit.kind == 1 and unit.rank == rankFilter)) then
                     local items = unit.items or EMPTY
                     local nameMatch = query == "" or unit.name:lower():find(query, 1, true)
                     local matches = 0
-                    if qualityFilter or not nameMatch then
+                    if filterSources or not nameMatch then
                         for _, item in ipairs(items) do
                             if Match(item, nameMatch) then
                                 matches = matches + 1
@@ -602,7 +606,7 @@ function Drawer.Attach(owner, keepVisible, options)
                             end
                         end
                     end
-                    if matches > 0 or (not qualityFilter and nameMatch) then
+                    if matches > 0 or (not filterSources and nameMatch) then
                         if section then
                             Line(section, "heading")
                             section = nil
@@ -646,9 +650,9 @@ function Drawer.Attach(owner, keepVisible, options)
         if showNearby then
             UnitLines(nearby, "Nearby rares and elites", model.unitKeys)
         end
-        UnitLines(model, hits > 0 and "Quest sources")
+        UnitLines(model, hits > 0 and (mode == "area" and "Area sources" or "Quest sources"))
         if waiting then frame.footer:SetText("Checking item quality…") end
-        if hits == 0 and (qualityFilter or rankFilter or query ~= "") and not loading and not model.notice then
+        if hits == 0 and (qualityFilter or rankFilter or areaClassFilter or query ~= "") and not loading and not model.notice then
             Line(waiting and "Checking item quality…" or "No matching creatures or drops.", "muted")
         end
         local viewHeight = frame.scroll:GetHeight()
@@ -658,30 +662,51 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function StartDrops(entry)
-        if not entry.units or #entry.units == 0 then return end
+        local units = entry.units
+        if not units or #units == 0 then return end
+        local area = entry.mode == "area"
         entry.unitKeys = {}
-        for _, unit in ipairs(entry.units) do
+        for _, unit in ipairs(units) do
             entry.unitKeys[unit.key] = true
-            unit.items = UnitItems(locations, unit)
-        end
-        if entry.expanded == nil then
-            for _, unit in ipairs(entry.units) do
-                if unit.searchLoot then entry.expanded = unit.key break end
+            if not area then
+                unit.items = UnitItems(locations, unit)
+                if entry.expanded == nil and unit.searchLoot then entry.expanded = unit.key end
             end
         end
+        if area then entry.units = EMPTY end
         local function Active() return frame:IsShown() and model == entry end
         entry.loading = true
-        if not locations.ScanUnitDrops(entry.units, Active, function(loot)
+        if not locations.ScanUnitDrops(units, Active, function(loot)
             if not Active() then return end
-            for _, unit in ipairs(entry.units) do unit.items = UnitItems(locations, unit, loot[unit.key]) end
+            if area then
+                local sources, keys = {}, {}
+                for _, unit in ipairs(units) do
+                    local items = loot[unit.key]
+                    if items and next(items) then
+                        unit.items = UnitItems(locations, unit, items)
+                        sources[#sources + 1], keys[unit.key] = unit, true
+                    end
+                end
+                entry.units, entry.unitKeys = sources, keys
+                if #sources == 0 then entry.notice = "No drops are recorded for this area."
+                else entry.expanded = sources[1].key end
+            else
+                for _, unit in ipairs(units) do unit.items = UnitItems(locations, unit, loot[unit.key]) end
+            end
             entry.loading, entry.lootAvailable = false, true
+            if area then LoadNearbyDrops() end
             Render()
         end) then
             entry.loading, entry.lootAvailable = false, false
+            if area then
+                entry.notice = "Recorded loot is unavailable for this area."
+                entry.unitKeys = nil
+                LoadNearbyDrops()
+            end
         end
     end
 
-    local function LoadNearbyDrops()
+    LoadNearbyDrops = function()
         if nearbyScan or #nearby.units == 0 then return end
         local questSources = model and model.unitKeys or EMPTY
         local missing = {}
@@ -691,7 +716,7 @@ function Drawer.Attach(owner, keepVisible, options)
         if #missing == 0 then return end
         nearbyScan = missing
         local function Active()
-            return nearbyScan == missing and mode == "quest" and not dungeon and frame:IsShown()
+            return nearbyScan == missing and not dungeon and frame:IsShown()
         end
         if not locations.ScanUnitDrops(missing, Active, function(loot)
             if not Active() then return end
@@ -706,7 +731,7 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function UpdateNearby()
-        if mode ~= "quest" or dungeon or not frame:IsShown() then return end
+        if dungeon or not frame:IsShown() then return end
         local units, seen = NearbyUnits(locations, nearbyCatalog)
         local changed = #units ~= #nearby.units
         if not changed then
@@ -725,7 +750,7 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function QueueNearbyUpdate()
-        if nearbyRefresh or mode ~= "quest" or dungeon then return end
+        if nearbyRefresh or dungeon then return end
         -- Let Blizzard finish attaching or removing the nameplate's unit token.
         local function Update()
             if nearbyRefresh ~= Update then return end
@@ -751,20 +776,32 @@ function Drawer.Attach(owner, keepVisible, options)
     Refresh = function()
         if not frame or not frame:IsShown() then return end
         local cached = models[mode]
-        if mode == "dungeon" then
-            if cached and cached.key == dungeon then Use(cached); Render(); return end
-            local entry = {mode=mode, key=dungeon, title=dungeonName, lines=EMPTY, loading=true,
-                notice="Finding creatures recorded in this dungeon…"}
-            Use(entry)
-            local function Active() return frame:IsShown() and model == entry end
-            if not locations.ScanDungeonLootUnits(dungeon, dungeonMap, Active, function(units)
-                if not Active() then return end
-                entry.loading, entry.available, entry.units = false, true, units
-                entry.notice = #units == 0 and "No creatures are mapped to this dungeon in QuestieDB." or nil
-                StartDrops(entry)
-                Render()
-            end) then
-                entry.loading, entry.notice = false, "Dungeon creatures and loot require QuestieDB for Forever."
+        if mode ~= "quest" then
+            local inDungeon = mode == "dungeon"
+            local key = inDungeon and dungeon or areaMap
+            if cached and cached.key == key then
+                Use(cached)
+            else
+                local scope = inDungeon and "dungeon" or "area"
+                local title = inDungeon and dungeonName or areaName or "Area loot"
+                local entry = {mode=mode, key=key, title=title, lines=EMPTY, loading=key ~= nil,
+                    notice=key and ("Finding loot sources recorded in this " .. scope .. "…") or "Your current area is unavailable."}
+                Use(entry)
+                local function Active() return frame:IsShown() and model == entry end
+                local function Loaded(units)
+                    if not Active() then return end
+                    entry.loading, entry.available, entry.units = false, true, units
+                    entry.notice = #units == 0 and ("No loot sources are mapped to this " .. scope .. " in QuestieDB.") or nil
+                    StartDrops(entry)
+                    Render()
+                end
+                local scanning
+                if inDungeon then scanning = locations.ScanDungeonLootUnits(key, dungeonMap, Active, Loaded)
+                elseif key then scanning = locations.ScanAreaLootUnits(key, Active, Loaded) end
+                if key and not scanning then
+                    entry.loading, entry.notice = false,
+                        (inDungeon and "Dungeon" or "Area") .. " loot requires QuestieDB for Forever."
+                end
             end
         else
             local lines, native = EMPTY, EMPTY
@@ -783,23 +820,29 @@ function Drawer.Attach(owner, keepVisible, options)
                 cached.title, cached.lines = questName or "No current quest", lines
                 Use(cached)
             end
-            LoadNearbyDrops()
         end
+        if not dungeon then LoadNearbyDrops() end
         Render()
     end
 
-    local function UpdateDungeon(onOpen)
+    local function UpdateLocation(onOpen)
         local key = locations.CurrentDungeon()
-        local map = key and C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+        local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
         map = Readable(map) and type(map) == "number" and map or nil
+        local priorArea = areaMap
+        areaMap, areaName = nil, nil
+        if not key then areaMap, areaName = locations.RegionMap(map) end
+        if not key then map = nil end
         if key == dungeon and map and (not dungeonMap or (key and key:match("^instance:"))) and dungeonMap ~= map then
             models.dungeon = nil
         end
         dungeonMap = map or (key == dungeon and dungeonMap) or nil
         if key ~= dungeon or onOpen then
             dungeon, dungeonName = key, locations.DungeonLabel(key)
-            mode = key and "dungeon" or "quest"
+            mode = key and "dungeon" or "area"
             if frame then frame.search:SetText(""); frame.scroll:SetVerticalScroll(0) end
+        elseif priorArea ~= areaMap and mode == "area" then
+            frame.scroll:SetVerticalScroll(0)
         end
     end
 
@@ -823,6 +866,8 @@ function Drawer.Attach(owner, keepVisible, options)
         close:SetScript("OnClick", function() controller:Close() end)
         frame.quest = Button(frame, "Current quest", 104, function() SelectMode("quest") end)
         frame.quest:SetPoint("TOPLEFT", 10, -39)
+        frame.area = Button(frame, "Area", 78, function() SelectMode("area") end)
+        frame.area:SetPoint("LEFT", frame.quest, "RIGHT", 5, 0)
         frame.dungeon = Button(frame, "Dungeon", 78, function() SelectMode("dungeon") end)
         frame.dungeon:SetPoint("LEFT", frame.quest, "RIGHT", 5, 0)
         frame.classPicker = Button(frame, "Class", 124, ClassMenu)
@@ -879,12 +924,12 @@ function Drawer.Attach(owner, keepVisible, options)
             if zoneChanged then
                 ClearNearby()
                 UpdateClassFilter()
-                UpdateDungeon()
+                UpdateLocation()
                 if mode == "dungeon" and model and model.key == dungeon and models.dungeon == model then return end
             elseif event == "ADDON_LOADED" then
                 models = {}
                 ClearNearby()
-            elseif mode == "dungeon" then return end
+            elseif mode ~= "quest" then return end
             Refresh()
             if zoneChanged or event == "ADDON_LOADED" then UpdateNearby() end
         end)
@@ -909,7 +954,7 @@ function Drawer.Attach(owner, keepVisible, options)
         if frame and frame:IsShown() then self:Close() return end
         if not frame then Build() end
         UpdateClassFilter()
-        UpdateDungeon(true)
+        UpdateLocation(true)
         controller:Place()
         frame:Show()
         keepVisible()

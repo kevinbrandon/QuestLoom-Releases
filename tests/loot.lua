@@ -71,12 +71,15 @@ local function find(text, name)
     end
 end
 
-local instance, questFinished
+local instance, questFinished, playerMap
+playerMap = 101
 GetInstanceInfo = function() return instance, instance and "party" or "none" end
-Enum = {UIMapType={Zone=3, Dungeon=4}}
+Enum = {UIMapType={Zone=3, Dungeon=4, Micro=5}}
 C_Map = {
-    GetBestMapForUnit=function() return instance and 201 or 101 end,
+    GetBestMapForUnit=function() return instance and 201 or playerMap end,
     GetMapInfo=function(id)
+        if id == 111 then return {name="Field cellar", mapType=5, parentMapID=101} end
+        if id == 102 then return {name="Other Fields", mapType=3} end
         return {name=id == 201 and "The Deadmines" or "Sample Fields", mapType=id == 201 and 4 or 3}
     end,
 }
@@ -95,6 +98,8 @@ controller:SetQuest(101, "First quest", "objective")
 assert(#tasks == 0, "No loot scans until the drawer opens")
 controller:Toggle()
 local frame = assert(find(nil, "QuestLoomLootDrawer"))
+assert(find("Sample Fields") and find("Area loot requires QuestieDB") and not find("First quest"))
+frame.quest.scripts.OnClick(frame.quest)
 assert(frame.anchor[3] == "TOPLEFT" and find("First quest") and find("0/1 Test captain slain"))
 assert(find("Creature and drop details require QuestieDB") and #tasks == 0)
 frame.scripts.OnUpdate(frame, .2)
@@ -102,7 +107,8 @@ assert(not frame.scripts.OnUpdate and frame.anchor[4] == -4)
 
 local itemIDs, itemReads, npcReads, dropRateReads = {55, 56, 57, 66, 67, 68}, 0, 0, 0
 for id = 1000, 1450 do itemIDs[#itemIDs + 1] = id end
-local npcNames = { [11]="Test captain", [12]="Dungeon guard", [13]="Remote rare", [21]="Quest contact" }
+local npcNames = { [11]="Test captain", [12]="Dungeon guard", [13]="Remote rare", [14]="Cellar creature",
+    [15]="Other zone wolf", [21]="Quest contact" }
 local itemNames = {[55]="Sample keepsake",[56]="Captain's belt",[57]="Guard's tabard",
     [66]="Chest contents",[67]="Remote token",[68]="Hidden primer"}
 local qualities, requests = {[55]=2, [66]=4}, {}
@@ -118,7 +124,7 @@ LibQuestieDB = {
     Enum={dropCorrectionKeys={WOWHEAD=-1}},
     Support={Get=function(key)
         if key == "ZoneDB" then
-            return {private={areaIdToUiMapId="return { [1581] = 201, [10029] = 201, [7] = 101 }"}}
+            return {private={areaIdToUiMapId="return { [1581] = 201, [10029] = 201, [7] = 101, [8] = 111, [9] = 102 }"}}
         elseif key == "QuestieClassicItemDrops" then
             dropRateReads = dropRateReads + 1
             return {wowheadData="return { [55]={[11]=60}, [56]={[11]=2.5,[12]=5}, [57]={[12]=.0049}, [66]={[91]=100} }"}
@@ -132,16 +138,18 @@ LibQuestieDB = {
         finishedBy=function() return {{21}} end,
     },
     Npc={
-        GetAllIds=function() return {11,12,13,21} end,
+        GetAllIds=function() return {11,12,13,14,15,21} end,
         name=function(id) return npcNames[id] end,
         rank=function(id) return id == 11 and 3 or id == 13 and 4 or 0 end,
         zoneID=function(id)
             npcReads = npcReads + 1
-            return id == 11 and 1581 or 7
+            if id == 12 then return end
+            return id == 11 and 1581 or id == 14 and 8 or id == 15 and 9 or 7
         end,
         spawns=function(id) return id == 12 and {[10029]={{40,50}}} or {} end,
     },
-    Object={name=function() return "Sample chest" end},
+    Object={name=function() return "Sample chest" end, GetAllIds=function() return {91} end,
+        spawns=function() return {[7]={{20,30}}} end},
     Item={
         GetAllIds=function() return itemIDs end,
         name=function(id) return itemNames[id] end,
@@ -149,7 +157,7 @@ LibQuestieDB = {
             itemReads = itemReads + 1
             if id == 55 then return {11} end
             if id == 56 then return {11,12} end
-            if id == 57 then return {12} end
+            if id == 57 then return {12,14,15} end
             if id == 67 then return {13} end
         end,
         objectDrops=function(id) if id == 55 or id == 66 or id == 68 then return {91} end end,
@@ -274,13 +282,29 @@ frame.dungeon.scripts.OnClick()
 assert(#tasks == 0 and find("The Deadmines"), "Return to the already-scanned dungeon")
 instance = nil
 frame.scripts.OnEvent(frame, "PLAYER_ENTERING_WORLD")
-assert(find("First quest") and not find("The Deadmines") and not frame.dungeon.shown)
+assert(find("Sample Fields") and not find("The Deadmines") and not frame.dungeon.shown and frame.area.shown)
+drain()
+assert(find("Remote rare") and find("Cellar creature") and find("Sample chest"))
+assert(not find("Quest contact") and not find("Test captain") and not find("Other zone wolf"))
+search:SetText("chest contents")
+search.scripts.OnTextChanged(search, true)
+controller:SetQuest(102, "Second quest", "pickup")
+assert(find("Chest contents") and search.text == "chest contents" and not find("Second quest"),
+    "An area search stays open when the route changes")
+playerMap = 102
+frame.scripts.OnEvent(frame, "ZONE_CHANGED_NEW_AREA")
+drain()
+assert(find("Other Fields") and not find("Sample chest"))
+search:SetText("")
+search.scripts.OnTextChanged(search, true)
+assert(find("Other zone wolf") and not find("Remote rare"))
+playerMap = 101
 owner.left, owner.right = 12, 320
 controller:Place()
 assert(frame.anchor[3] == "TOPRIGHT")
 controller:Close()
 assert(not frame.shown)
-print("Verified source-specific quest and dungeon drop rates, missing rates, filters, async quality, tooltips and docking")
+print("Verified current-area loot, zone changes, quest and dungeon drop rates, filters, tooltips and docking")
 
 do
     local save = {}
@@ -299,6 +323,7 @@ do
         {75,"Locked ring",4,0,"INVTYPE_FINGER"},
         {76,"Uncached shield"},
         {77,"Crafting stone",7,0,""},
+        {78,"Rune of Precision",0,0,""},
     }
     local metadata = {[55]={4,4,"INVTYPE_CHEST"},[56]={4,2,"INVTYPE_WAIST"},[57]={4,1,"INVTYPE_TABARD"}}
     for _, entry in ipairs(extra) do
@@ -311,14 +336,25 @@ do
         if id >= 69 and id <= 77 then return {11} end
         return nativeDrops(id)
     end
+    local objectDrops = LibQuestieDB.Item.objectDrops
+    LibQuestieDB.Item.objectDrops = function(id)
+        if id == 78 then return {92} end
+        return objectDrops(id)
+    end
+    LibQuestieDB.Object.GetAllIds = function() return {91, 92} end
+    LibQuestieDB.Object.name = function(id) return id == 92 and "Dusty Chest" or "Sample chest" end
     C_Item.GetItemInfoInstant = function(id)
         local item = metadata[id] or (id ~= 76 and {7,0,""})
         if item then return id, nil, nil, item[3], nil, item[1], item[2] end
     end
+    local runeTooltipReady = false
     _G.C_TooltipInfo = { GetItemByID=function(id)
         if id == 75 then return {
             lines={{args={{field="leftText",stringVal="Classes: |cffffffffPriest, Magicienne|r"}}}},
         } end
+        if id == 78 then
+            return runeTooltipReady and {lines={{leftText="|cffff2020Classes: Rogue|r"}}} or nil
+        end
         return {lines={{leftText="Item name"}}}
     end }
     questFinished = false
@@ -326,6 +362,7 @@ do
     controller:SetQuest(101, "First quest", "objective")
     controller:Toggle()
     frame = assert(find(nil, "QuestLoomLootDrawer"))
+    frame.quest.scripts.OnClick(frame.quest)
     local function class(label)
         frame.classPicker.scripts.OnClick(frame.classPicker)
         return assert(rarityMenu["Loot class"][label])
@@ -377,9 +414,24 @@ do
     controller:Toggle()
     frame = assert(find(nil, "QuestLoomLootDrawer"))
     assert(frame.classPicker.text == "Class · Warrior" and class("My class (Warrior)").selected())
+    drain()
+    assert(find("Dusty Chest") and requests[78] == 1, "An uncached rune queues its class tooltip")
+    runeTooltipReady = true
+    frame.scripts.OnEvent(frame, "ITEM_DATA_LOAD_RESULT", 78, true)
+    drain()
+    assert(not find("Dusty Chest"), "Hide an area source whose only drop belongs to another class")
+    searchFor("rune of precision")
+    assert(not find("Rune of Precision") and find("No matching creatures or drops."))
+    class("Rogue").pick()
+    assert(find("Dusty Chest") and find("Rune of Precision"))
+    class("All classes").pick()
+    assert(find("Rune of Precision"))
+    class("My class (Warrior)").pick()
+    searchFor("chest contents")
+    assert(find("Sample chest") and find("Chest contents"), "Unrestricted area drops still match Warrior")
     controller:Close()
     drain()
-    print("Verified class defaults per character, switchable loot filters, class restrictions, delayed item data, and dungeon parity")
+    print("Verified class filters in area, quest and dungeon loot, class-restricted runes, delayed item data, and saved choices")
 end
 
 do
@@ -421,6 +473,7 @@ do
     controller:SetQuest(101, "First quest", "objective")
     controller:Toggle()
     frame = assert(find(nil, "QuestLoomLootDrawer"))
+    frame.quest.scripts.OnClick(frame.quest)
     assert(find("Nearby rares and elites") and find("Snapbeak the Quick  ·  Rare elite  ·  Lv 9") and find("Quest sources"))
     assert(not find("Common hippogryph") and not find("Friendly trainer") and not find("Restricted creature"))
     drain()

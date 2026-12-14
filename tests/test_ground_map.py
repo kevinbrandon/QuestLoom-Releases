@@ -50,3 +50,20 @@ class GroundMapTests(unittest.TestCase):
                 decoded.extend(encoded[i:i+count])
                 i += count
         self.assertEqual(original, decoded)
+
+    def test_road_layers_and_texture_orientation(self):
+        from scripts.build_road_map import road_mask
+
+        def chunk(name, data):
+            return name[::-1] + struct.pack("<I", len(data)) + data
+
+        layer = bytearray(64 * 64)
+        for row in range(3 * 8, 4 * 8):
+            layer[row * 64 + 16:row * 64 + 24] = bytes([255]) * 8
+        material = chunk(b"MCLY", struct.pack("<8I", 0, 0, 0, 0, 1, 256, 0, 0))
+        textures = chunk(b"MDID", struct.pack("<2I", 17, 23))
+        blank, marked = chunk(b"MCNK", b""), chunk(b"MCNK", material + chunk(b"MCAL", layer))
+        mask = road_mask(textures + blank * 81 + marked, {23}, True)
+        self.assertEqual(len(mask), 2048)
+        self.assertEqual(sum(byte.bit_count() for byte in mask), 1)
+        self.assertEqual(mask[43 * 16 + 1], 1 << 2)

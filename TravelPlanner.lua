@@ -8,6 +8,8 @@ Context.__index = Context
 local BOARD_SECONDS, HEARTH_SECONDS = 8, 18
 local MIN_SAVINGS, MAX_LEGS = 20, 8
 local MAX_LABELS = 64
+local HUB_YARDS = 240
+local EMPTY = {}
 
 local function finite(value)
     return type(value) == "number" and value >= 0 and value < math.huge
@@ -277,9 +279,9 @@ local function bounded(states)
     return samples
 end
 
-local function planLegs(start, route, context, home)
+local function planLegs(start, route, context, home, limit)
     local from, legs, free, used = start, {}, { { fare = 0, seconds = 0 } }, {}
-    for index = 1, math.min(#route, MAX_LEGS) do
+    for index = 1, math.min(#route, limit) do
         local to = route[index]
         local walk = context.walk(from, to)
         legs[index] = { from = from, to = to, walk = walk }
@@ -314,7 +316,7 @@ end
 function Planner.Plan(start, route, context, home)
     if not start or not context or #route == 0 then return end
     if not home and not next(context.origins) then return end
-    local legs = planLegs(start, route, context, home)
+    local legs = planLegs(start, route, context, home, MAX_LEGS)
     for i, leg in ipairs(legs) do
         local choice = leg.choice
         local tail = choice.tail
@@ -331,7 +333,125 @@ function Planner.Plan(start, route, context, home)
     end
 end
 
+-- The vendor planner supplies an explicit comparison window with the same
+-- quest visits and onward leg in both itineraries.
+function Planner.RouteTime(start, stops, context, home)
+    local legs = planLegs(start, stops, context, home, #stops)
+    local seconds = 0
+    for _, leg in ipairs(legs) do
+        if not leg.walk then return end
+        seconds = seconds + leg.choice.seconds
+    end
+    return seconds
+end
+
+-- Add a single located visit to the cheapest remaining leg while preserving
+-- the pickup, objective, hand-in, and next pickup order of a known chain.
+local function PlaceVisit(stops, after, point, travel)
+    local slot, cost
+    for index = after, #stops do
+        local from, to = addon.Router.Exit(stops[index]), stops[index + 1]
+        local approach = travel(from, point)
+        local onward = not to and 0 or travel(point, to)
+        local direct = not to and 0 or travel(from, to)
+        if approach and onward and direct then
+            local extra = approach + onward - direct
+            if not cost or extra < cost then slot, cost = index + 1, extra end
+        end
+    end
+    if slot then table.insert(stops, slot, point) end
+    return slot
+end
+
+function Planner.AddFollowUpVisits(stops, followUps)
+    if not next(followUps) then return true end
+    local travel, original = addon.Router.AccessibleJourney, {unpack(stops)}
+    for _, stop in ipairs(original) do
+        local chain = followUps[stop]
+        if chain then
+            local at = 1
+            while stops[at] ~= stop do at = at + 1 end
+            for _, visit in ipairs(chain) do
+                at = at + 1
+                table.insert(stops, at, visit.start)
+                if visit.target then
+                    at = PlaceVisit(stops, at, visit.target, travel)
+                    if not at then return false end
+                end
+                at = PlaceVisit(stops, at, visit.finish, travel)
+                if not at then return false end
+            end
+        end
+    end
+    return true
+end
+
+function Planner.InHub(hub, point)
+    local router = addon.Router
+    return hub and point and hub.continentID and hub.continentID == point.continentID
+        and hub.worldX and hub.worldY and point.worldX and point.worldY
+        and router.Distance(hub, point) <= HUB_YARDS and router.AccessibleJourney(hub, point)
+end
+
+function Planner.AddHubReturn(stops, candidates, hub)
+    local after, destination
+    for index, stop in ipairs(stops) do
+        if Planner.InHub(hub, stop) then after, destination = nil, nil end
+        for _, id in ipairs(stop.questIDs or EMPTY) do
+            local objective = candidates[id]
+            if objective and objective.kind == "objective" and Planner.InHub(hub, objective.xpTurnIn) then
+                after, destination = index, objective.xpTurnIn
+            end
+        end
+    end
+    -- Batch later turn-ins into an existing visit when its timing allows.
+    if after then table.insert(stops, after + 1, destination) end
+    return stops
+end
+
+function Planner.PromoteChainHandIn(start, route, candidates, context, home, findFollowUps)
+    local first = route[1]
+    if not first or first.kind ~= "objective" or first.fieldStep or first.xpQuick then return end
+    local window, ready = {}, {}
+    for index = 1, math.min(#route, MAX_LEGS) do
+        local stop = route[index]
+        if stop.difficultyTier ~= first.difficultyTier or stop.continentID ~= start.continentID then break end
+        window[index] = stop
+        if stop.turnInCount > 0 and stop.turnInCount == #stop.questIDs then ready[#ready + 1] = stop end
+    end
+    if #ready == 0 then return end
+    local chains = findFollowUps(ready)
+    if not next(chains) then return end
+    local baseline = {unpack(window)}
+    if not Planner.AddFollowUpVisits(baseline, chains) then return end
+    local bestIndex, bestSaving = nil, MIN_SAVINGS
+    for index = 2, #window do
+        local stop = window[index]
+        -- If another stop lies beyond the preview, preserve the connection
+        -- to it by keeping the preview's final stop in both orders.
+        if chains[stop] and (index < #window or #window == #route) then
+            local candidate = {unpack(window)}
+            table.insert(candidate, 1, table.remove(candidate, index))
+            if Planner.AddFollowUpVisits(candidate, chains) then
+                local ordinary = Planner.AddHubReturn({unpack(baseline)}, candidates, stop)
+                local bundled = Planner.AddHubReturn(candidate, candidates, stop)
+                local original = Planner.RouteTime(start, ordinary, context, home)
+                local seconds = Planner.RouteTime(start, bundled, context, home)
+                local saving = seconds and original and original - seconds
+                if saving and saving > bestSaving then bestIndex, bestSaving = index, saving end
+            end
+        end
+    end
+    if bestIndex then
+        first.xpRoutePlan = nil
+        local promoted = table.remove(route, bestIndex)
+        promoted.chainTravelSaved = bestSaving
+        table.insert(route, 1, promoted)
+    end
+end
+
 if addon.Profiler then
     Planner.BuildContext = addon.Profiler.Wrap("Index flight network", Planner.BuildContext)
     Planner.Plan = addon.Profiler.Wrap("Plan flight and hearth travel", Planner.Plan)
+    Planner.PromoteChainHandIn = addon.Profiler.Wrap("Compare quest chain travel", Planner.PromoteChainHandIn)
 end

@@ -380,6 +380,7 @@ local function ApplyAppearance(refreshRows)
     if refreshRows then
         for widget, role in pairs(panel.themedText) do TextColor(widget, role) end
         if panel.accent then TextureColor(panel.accent, "accent", 1) end
+        if panel.roadButton then TextureColor(panel.roadButton.selectedWash, "accent", .24) end
         TextureColor(panel.focusWash, "accent", .09)
         if panel.divider then TextureColor(panel.divider, "detail", 0.24) end
         if panel.abandonedDivider then TextureColor(panel.abandonedDivider, "detail", 0.24) end
@@ -536,11 +537,39 @@ local function XPRowHeight()
     return addon.XPMonitor and options.partyQuestSort == "xp" and 31 or 0
 end
 
+local function UpdateRoadControl()
+    local button = panel.roadButton
+    if not button then return end
+    local enabled = options.stickToRoads == true
+    button.selectedWash:SetShown(enabled)
+    button.tooltip = "Stick to roads · " .. (enabled and "On" or "Off")
+        .. "\nPrefer mapped roads and recorded paths when walking."
+end
+
+local function ToggleRoadPreference(actions)
+    options.stickToRoads = not (options.stickToRoads == true)
+    UpdateRoadControl()
+    actions.terrainChanged()
+end
+
 local function UpdateHeaderLayout()
     local xpHeight = XPRowHeight()
     local titleTop = panel.focusKind:IsShown() and 19 or 4
+    local titleInset = 62
+    local roads = panel.roadButton
+    if roads then
+        local compact = panel:GetWidth() < WIDE_CONTROLS_MIN
+        if roads.compact ~= compact then
+            roads.compact = compact
+            roads:SetWidth(compact and 23 or 84)
+            roads:SetText(compact and "" or "Stick to roads")
+            roads.icon:SetShown(compact)
+        end
+        titleInset = 65 + roads:GetWidth()
+    end
+    panel.focusKind:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -titleInset, -3)
     panel.nextLabel:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 12, -titleTop)
-    panel.nextLabel:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -62, -titleTop)
+    panel.nextLabel:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -titleInset, -titleTop)
     local bottom = titleTop + math.max(16, math.ceil(panel.nextLabel:GetStringHeight()))
     panel.routeDetail:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 12, -bottom - 2)
     panel.routeDetail:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -12, -bottom - 2)
@@ -590,7 +619,7 @@ end
 
 local ItemRows = {objectiveIconSize = 14}
 local itemTooltip
-local bankBorders, listeningForBankPages, bankBordersQueued = {}
+local bankBorders, bankBordersQueued = {}
 local hoveredBankItem
 
 local function ShowBankBorder(button, pulse, shown)
@@ -604,27 +633,12 @@ local function ShowBankBorder(button, pulse, shown)
 end
 
 local function RefreshBankBorders()
-    local bank = _G.BankFrame and _G.BankFrame.BankPanel
     local inventory = addon.QuestItems and addon.QuestItems.Get()
-    if not (inventory and inventory.bankLive and bank and bank.EnumerateValidItems and bank:IsVisible()
-        and Enum and Enum.BankType and bank:GetActiveBankType() == Enum.BankType.Character) then
+    local bank = inventory and inventory.bankLive and addon.BankWindow.GetPersonalPanel()
+    if not (bank and bank.EnumerateValidItems) then
         for button, pulse in pairs(bankBorders) do ShowBankBorder(button, pulse, false) end
         if not (inventory and inventory.bankLive) then hoveredBankItem = nil end
         return
-    end
-    local registry = _G.EventRegistry
-    if not listeningForBankPages and registry and registry.RegisterCallback then
-        listeningForBankPages = true
-        local function PageChanged()
-            if bankBordersQueued then return end
-            bankBordersQueued = true
-            C_Timer.After(0, function()
-                bankBordersQueued = nil
-                RefreshBankBorders()
-            end)
-        end
-        registry:RegisterCallback("BankPanelMixin.PageInfoChanged", PageChanged, Tracker)
-        registry:RegisterCallback("BankPanelMixin.TriggerSetTabEffects", PageChanged, Tracker)
     end
     local wanted = {}
     if hoveredBankItem then
@@ -656,6 +670,15 @@ local function RefreshBankBorders()
         if pulse then ShowBankBorder(button, pulse, match == true) end
     end
 end
+
+addon.BankWindow.Listen(function()
+    if bankBordersQueued then return end
+    bankBordersQueued = true
+    C_Timer.After(0, function()
+        bankBordersQueued = nil
+        RefreshBankBorders()
+    end)
+end)
 
 local function BackpackIconSize(tooltip)
     local settings = _G.ContainerFrameSettingsManager
@@ -2271,16 +2294,62 @@ local function AddDungeonChoices(menu, actions)
     AddDungeonEntries(menu, Selected, Select)
 end
 
-local function AddShareFilter(menu, share)
-    local function Selected(value) return options.partyShareFilter == value end
-    menu:CreateRadio("All quests", function() return Selected(nil) end, function() share.SetFilter(nil) end)
-    local regionMenu = menu:CreateButton("Region")
+local function AddShareFilter(sharing, share)
+    local filter = sharing:CreateButton("Share filter · " .. share.FilterLabel())
+    local opener, parent
+    filter:AddInitializer(function(frame, _, menu)
+        frame.fontString:SetTextToFit("Share filter · " .. share.FilterLabel())
+        opener, parent = frame, menu
+    end)
+    local scrollHeight = math.min(360, UIParent:GetHeight() * .5)
+    filter:SetScrollMode(scrollHeight)
+    filter:CreateTitle("Share filter"):AddInitializer(function(_, _, flyout)
+        local point = parent and parent:GetPoint()
+        if not point then return end
+        local leftward = point:sub(-5) == "RIGHT"
+        local room = leftward and (parent:GetLeft() - UIParent:GetLeft()) or (UIParent:GetRight() - parent:GetRight())
+        local width = math.floor(room - flyout.ScrollBar:GetWidth() - 12)
+        flyout:ClearAllPoints()
+        -- Continue away from the parent menus. At a narrow edge, dock above or below Party sharing.
+        if width >= 180 then
+            flyout:SetPoint(leftward and "TOPRIGHT" or "TOPLEFT", parent,
+                leftward and "TOPLEFT" or "TOPRIGHT", 0, opener:GetTop() - parent:GetTop())
+            filter:SetScrollMode(scrollHeight)
+            filter:SetMaximumWidth(width)
+        else
+            local above = UIParent:GetTop() - parent:GetTop()
+            local below = parent:GetBottom() - UIParent:GetBottom()
+            local openBelow = below >= above
+            flyout:SetPoint(openBelow and "TOPLEFT" or "BOTTOMLEFT", parent, openBelow and "BOTTOMLEFT" or "TOPLEFT")
+            filter:SetScrollMode(math.min(scrollHeight, math.max(44, math.max(above, below) - 20)))
+            filter:SetMaximumWidth(0)
+        end
+    end)
+    filter:CreateCheckbox("All quests", share.FilterSelected, share.ToggleFilter)
     local regions = share.Regions()
-    if #regions == 0 then regionMenu:CreateTitle("No known quest regions") end
-    for _, region in ipairs(regions) do
-        regionMenu:CreateRadio(region.name, Selected, share.SetFilter, region.id)
+    if #regions > 0 then
+        filter:CreateDivider()
+        filter:CreateTitle("Regions")
+        for _, region in ipairs(regions) do
+            filter:CreateCheckbox(region.name, share.FilterSelected, share.ToggleFilter, region.id)
+        end
     end
-    AddDungeonEntries(menu:CreateButton("Dungeon"), Selected, share.SetFilter)
+    local locations = addon.QuestieLocations
+    for _, group in ipairs(locations.DungeonGroups) do
+        filter:CreateDivider()
+        filter:CreateTitle(group.name)
+        for _, dungeon in ipairs(group.entries) do
+            filter:CreateCheckbox(dungeon[1], share.FilterSelected, share.ToggleFilter, dungeon.key)
+        end
+    end
+    local other = share.OtherDungeons()
+    if #other > 0 then
+        filter:CreateDivider()
+        filter:CreateTitle("Other dungeons")
+        for _, key in ipairs(other) do
+            filter:CreateCheckbox(locations.DungeonLabel(key), share.FilterSelected, share.ToggleFilter, key)
+        end
+    end
 end
 
 function Tracker.InventoryChanged(state)
@@ -2342,8 +2411,7 @@ local function ReadNativeAlpha()
     if ok and Readable(alpha) and type(alpha) == "number" and alpha >= 0 and alpha <= 1 then return alpha end
 end
 
--- Opacity can be changed in combat even when the native frame cannot be
--- hidden. Arm the mask before combat so a Blizzard Show need not flash it.
+-- Arm the mask in advance because Show and Hide are restricted during combat.
 local function MaskNativeTracker()
     local alpha = ReadNativeAlpha()
     if alpha and alpha > 0 and pcall(nativeTracker.SetAlpha, nativeTracker, 0) then
@@ -2403,10 +2471,8 @@ local function WatchNativeTracker()
     local function NativeVisibilityChanged()
         if options.trackerEnabled or hidNative or nativeAlphaBeforeMask ~= nil then QueueVisibility() end
     end
-    nativeTracker:HookScript("OnShow", function()
-        if options.trackerEnabled then MaskNativeTracker() end
-        NativeVisibilityChanged()
-    end)
+    -- Leave Blizzard's Show/Hide call stack before changing the native tracker.
+    nativeTracker:HookScript("OnShow", NativeVisibilityChanged)
     nativeTracker:HookScript("OnHide", NativeVisibilityChanged)
 end
 
@@ -2425,29 +2491,88 @@ local function HubTime(seconds)
     return string.format("~%.1f min", seconds / 60)
 end
 
-function Tracker.AddStopEntries(tooltip, stop)
-    local limit = 6
+function Tracker.AddStopEntries(tooltip, stop, view)
+    local compact = view and view.compact
+    local first = view and view.titleShown and 2 or 1
+    local limit = compact and 2 or 6
     local names = stop.questNames
-    for index = 1, math.min(#names, limit) do tooltip:AddLine(names[index], 1, 1, 1, true) end
+    if first == 2 then
+        if stop.fieldStep then tooltip:AddLine(stop.label, 1, 1, 1, true) end
+        if stop.targetLabel then tooltip:AddLine(stop.targetLabel, 1, 1, 1, true) end
+    end
+    for index = first, math.min(#names, limit) do tooltip:AddLine(names[index], 1, 1, 1, true) end
     if #names > limit then tooltip:AddLine("+" .. (#names - limit) .. " more", 0.72, 0.80, 0.80) end
+    if stop.kind == "vendor" then
+        tooltip:AddLine(QuestLoomRouter.StopReason(stop), 0.72, 0.80, 0.80, true)
+        if stop.vendorHandIns then
+            tooltip:AddLine(string.format("Sell and turn in %d %s here · saves %s",
+                stop.vendorHandIns, stop.vendorHandIns == 1 and "quest" or "quests",
+                HubTime(stop.vendorHubSavings)), 0.72, 0.80, 0.80, true)
+        elseif stop.vendorExtraSeconds then
+            tooltip:AddLine(stop.vendorExtraSeconds < 3 and "Vendor on your route"
+                or (HubTime(stop.vendorExtraSeconds) .. " extra travel"), 0.72, 0.80, 0.80, true)
+        end
+        if not compact then
+            tooltip:AddLine(stop.possibleVendor and "QuestieDB vendor location" or "Merchant seen here", 0.72, 0.80, 0.80, true)
+        end
+    end
+    if stop.recipeItems then
+        local visible = compact and 2 or 8
+        for index = 1, math.min(visible, #stop.recipeItems) do
+            local recipe = stop.recipeItems[index]
+            tooltip:AddLine(recipe.name .. " · " .. table.concat(recipe.recipients, ", "), 1, .89, .70, true)
+            if not compact and (recipe.price or recipe.extended) then
+                local detail = recipe.price and addon.QuestGold.Coins(recipe.price) or ""
+                if recipe.extended then detail = (detail ~= "" and detail .. " + " or "") .. "merchant trade cost" end
+                if (recipe.quantity or 0) > 1 then detail = detail .. " for " .. recipe.quantity end
+                if (recipe.stock or 0) > 0 then detail = detail .. " · " .. recipe.stock .. " last seen in stock" end
+                tooltip:AddLine(detail, .72, .80, .80)
+            end
+        end
+        if #stop.recipeItems > visible then
+            tooltip:AddLine("+" .. (#stop.recipeItems - visible) .. " more recipes", .72, .80, .80)
+        end
+        if not compact then
+            tooltip:AddLine(stop.recipeSeenAt and ("Merchant last checked " .. date("%b %d at %H:%M", stop.recipeSeenAt))
+                or "QuestieDB seller · check stock and price at the merchant", .72, .80, .80, true)
+            if stop.recipeExtraSeconds then
+                tooltip:AddLine(stop.recipeExtraSeconds < 3 and "Along your route"
+                    or (HubTime(stop.recipeExtraSeconds) .. " extra travel"), .72, .80, .80)
+            end
+        end
+    end
     if stop.pickupGiverName then
         tooltip:AddLine(stop.pickupGiverName, 0.95, 0.83, 0.53, true)
     end
     if stop.pickupHint then tooltip:AddLine(stop.pickupHint, 0.72, 0.80, 0.80, true) end
-    if stop.greyReason then tooltip:AddLine("Kept on route · " .. stop.greyReason, 0.72, 0.80, 0.80, true) end
+    if not compact and stop.greyReason then
+        tooltip:AddLine("Kept on route · " .. stop.greyReason, 0.72, 0.80, 0.80, true)
+    end
     if stop.floorHint and stop.floorHint ~= stop.pickupHint then
         tooltip:AddLine(stop.floorHint, 0.72, 0.80, 0.80, true)
     end
     if stop.estimate then
-        tooltip:AddLine(QuestLoomRouter.EstimateLabel(stop.estimate), 0.60, 0.80, 0.77, true)
-        if stop.estimate.gold then
+        tooltip:AddLine(QuestLoomRouter.EstimateLabel(stop.estimate, compact), 0.60, 0.80, 0.77, true)
+        if not compact and stop.estimate.gold then
             tooltip:AddLine("Counts quest cash and vendor value, including the most valuable reward choice.", 0.75, 0.83, 0.81, true)
             if (stop.estimate.fare or 0) > 0 then
                 tooltip:AddLine("Flight fare deducted · " .. addon.QuestGold.Coins(stop.estimate.fare), 0.75, 0.83, 0.81, true)
             end
         end
     end
-    local hub = stop.completionBeforeHub or stop.completionHub
+    local routePlan, hub = stop.xpRoutePlan, stop.completionBeforeHub or stop.completionHub
+    if compact then
+        if routePlan and (routePlan.travelSaved or 0) >= 5 then
+            tooltip:AddLine(string.format("%s less travel across %d quests", HubTime(routePlan.travelSaved), routePlan.count),
+                0.66, 0.91, 0.86, true)
+        end
+        if stop.estimate or routePlan or hub or stop.xpQuick or stop.onWaySaving or stop.completionTravel or stop.terrainHint
+            or stop.greyReason or stop.sharedPickupTargets or stop.spawnPlan or stop.kind == "vendor" or stop.recipeItems
+            or #names > limit then
+            tooltip:AddLine("Hold Shift for details", 0.67, 0.74, 0.73)
+        end
+        return
+    end
     if hub then
         local line = "Pickup hub"
         if stop.completionBeforeHub then
@@ -2466,7 +2591,6 @@ function Tracker.AddStopEntries(tooltip, stop)
         tooltip:AddLine("Saves " .. HubTime(travel.seconds) .. " of estimated travel vs. visiting " .. travel.title .. " first.",
             0.72, 0.80, 0.80, true)
     end
-    local routePlan = stop.xpRoutePlan
     if routePlan then
         local format = BreakUpLargeNumbers or tostring
         tooltip:AddLine(string.format("%d quests · ~%s XP in %s", routePlan.count, format(math.floor(routePlan.xp + 0.5)),
@@ -2649,6 +2773,8 @@ end
 -- Grouped stops may contain several quests. A manually chosen member owns
 -- the focus title, row highlight, and party comparison together.
 local function FocusAtStop(stop)
+    if stop.kind == "vendor" then return nil, "Current stop · Vendor", stop.label end
+    if stop.kind == "recipe" then return nil, "Current stop · Buy recipes", stop.label end
     if stop.profession then return nil, "Current stop · Gather", stop.label end
     local id = stop.manualQuestID or stop.questID or stop.questIDs[1]
     for _, pickup in ipairs(stop.pickups or {}) do
@@ -2718,7 +2844,10 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
         end
         panel.nextLabel:SetText(title)
         if travelPlan and travelPlan.index == 1 then
-            panel.routeDetail:SetText(TravelDetail(travelPlan))
+            local detail = stop.vendorHandIns and travelPlan.kind == "hearth"
+                and string.format("Hearth to %s · %d %s", travelPlan.name, stop.vendorHandIns,
+                    stop.vendorHandIns == 1 and "turn-in" or "turn-ins")
+            panel.routeDetail:SetText(detail or TravelDetail(travelPlan))
         else
             local reason = stop.approachHint or stop.fieldStep and id == stop.questID and stop.fieldStep.label
                 or QuestLoomRouter.StopReason(stop, options.partyQuestSort, options.completionist)
@@ -2822,6 +2951,24 @@ local function CreateListControls(parent, actions)
         "Skip next route stop", actions.skip)
     panel.skip:SetPoint("TOPRIGHT", -9, -4)
     panel.skip:SetDisabledTexture("Interface\\Buttons\\UI-SpellbookIcon-NextPage-Disabled")
+    if actions.terrainChanged and addon.Terrain then
+        local roads = HeaderButton(parent, "Stick to roads", 84, function(self)
+            HideTooltip(self)
+            ToggleRoadPreference(actions)
+        end)
+        panel.roadButton = roads
+        roads:SetPoint("RIGHT", refresh, "LEFT", -4, 0)
+        ThemeButtonText(roads, "text")
+        roads.icon = roads:CreateTexture(nil, "ARTWORK")
+        roads.icon:SetPoint("CENTER")
+        roads.icon:SetSize(16, 16)
+        roads.icon:SetTexture("Interface\\Icons\\INV_Misc_Map_01")
+        roads.selectedWash = roads:CreateTexture(nil, "BACKGROUND")
+        roads.selectedWash:SetAllPoints(roads)
+        TextureColor(roads.selectedWash, "accent", .24)
+        SetControlHint(roads, "")
+        UpdateRoadControl()
+    end
 
     panel.focusWash = parent:CreateTexture(nil, "BACKGROUND")
     panel.focusWash:SetPoint("TOPLEFT", 5, 0)
@@ -3280,7 +3427,9 @@ local function AddCompletionVoice(parent, voice)
     for _, choice in ipairs(voice.Modes) do
         modes:CreateRadio(choice.label, function(value) return voice.GetMode() == value end, voice.SetMode, choice.id)
     end
-    if mode ~= "off" then modes:CreateButton("Say a sample", voice.SaySample) end
+    if mode ~= "off" then
+        modes:CreateButton(mode == "funny" and "Try the sayings picker" or "Say a sample", voice.SaySample)
+    end
 end
 
 local function DescribeConfig(menu, actions)
@@ -3323,6 +3472,21 @@ local function DescribeConfig(menu, actions)
         auctions:CreateCheckbox("Sparkle when auction beats vendor",
             function() return options.bagAuctionHighlights ~= false end,
             function() bagHighlights.SetEnabled(options.bagAuctionHighlights == false) end)
+        for _, tier in ipairs({ "silver", "gold" }) do
+            local count = bagHighlights.GetProfitSparkles(tier)
+            local amount = count == 0 and "Glow only" or tostring(count)
+            local profit = auctions:CreateButton("Sparkles at 1 " .. tier .. "+ profit · " .. amount)
+            for sparkles = 0, bagHighlights.MaxSparkles do
+                local label = sparkles == 0 and "Glow only" or sparkles .. (sparkles == 1 and " sparkle" or " sparkles")
+                profit:CreateRadio(label, function(value) return bagHighlights.GetProfitSparkles(tier) == value end,
+                    function(value) bagHighlights.SetProfitSparkles(tier, value) end, sparkles)
+            end
+        end
+        local intensity = auctions:CreateButton("Sparkle intensity · " .. bagHighlights.GetSparkleIntensity() .. "%")
+        for _, percent in ipairs(bagHighlights.SparkleIntensities) do
+            intensity:CreateRadio(percent .. "%", function(value) return bagHighlights.GetSparkleIntensity() == value end,
+                bagHighlights.SetSparkleIntensity, percent)
+        end
         local minimum = auctions:CreateButton("Minimum above vendor · " .. bagHighlights.GetMinimumPercent() .. "%")
         for _, percent in ipairs(BAG_AUCTION_MINIMUMS) do
             minimum:CreateRadio(percent == 0 and "0% (any higher price)" or (percent .. "%"),
@@ -3335,6 +3499,7 @@ local function DescribeConfig(menu, actions)
                 bagHighlights.SetListingHours, hours)
         end
         auctions:CreateTitle("Compares the same quantity after the sale cut and one deposit.")
+        auctions:CreateTitle("Sparkle amounts use the lowest buyout for the stack.")
         auctions:CreateTitle("The deposit is returned if the auction sells.")
     end
 
@@ -3342,10 +3507,16 @@ local function DescribeConfig(menu, actions)
     travel:CreateTitle("Travel and path learning")
     ToggleOption(travel, "Suggest when to hearth", "hearthstoneRouting", actions.hearthstoneChanged)
     ToggleOption(travel, "Use flight paths", "flightRouting", actions.flightsChanged)
+    if actions.vendorRoutingChanged then
+        ToggleOption(travel, "Vendor stops for bag space", "vendorRouting", actions.vendorRoutingChanged)
+    end
     if actions.terrainChanged and addon.Terrain then
+        travel:CreateCheckbox("Stick to roads", function() return options.stickToRoads == true end,
+            function() ToggleRoadPreference(actions) end)
         ToggleOption(travel, "Use mapped and learned ground paths", "terrainRouting", actions.terrainChanged)
         ToggleOption(travel, "Learn from my ground travel", "terrainLearn", actions.terrainChanged)
     end
+    if addon.ProfessionRoutes then addon.ProfessionRoutes.Describe(menu, true) end
 
     local gathering = menu:CreateButton("Gathering")
     gathering:CreateTitle("Professions shown on the map and used for detours")
@@ -3361,13 +3532,22 @@ local function DescribeConfig(menu, actions)
     local social = menu:CreateButton("Social")
     ToggleOption(social, "Dance on level up", "danceOnLevelUp")
     AddCompletionVoice(social, addon.QuestCompletionVoice)
+    local picker = addon.QuestSayPicker
+    if picker then
+        local function FadeLabel(seconds) return seconds == 0 and "Never" or (seconds .. " sec") end
+        local fade = social:CreateButton("Sayings picker fade · " .. FadeLabel(picker.GetFadeDelay()))
+        for _, seconds in ipairs(picker.FadeDelays) do
+            fade:CreateRadio(FadeLabel(seconds), function(value) return picker.GetFadeDelay() == value end,
+                picker.SetFadeDelay, seconds)
+        end
+    end
 end
 
 local function DescribeOptions(menu, actions)
     menu:CreateTitle("QuestLoom options")
     local voice = addon.QuestCompletionVoice
     if voice and voice.PendingCount() > 0 then
-        menu:CreateButton("Say quest completion", voice.SayNext)
+        menu:CreateButton(voice.HasChoices() and "Choose a quest saying" or "Say quest completion", voice.SayNext)
     end
     local function DetailRangeLabel(meters) return meters > 0 and (meters .. " m") or "Manual only" end
     local details = menu:CreateButton("Auto-open quests · " .. DetailRangeLabel(options.trackerDetailRangeMeters))
@@ -3396,10 +3576,17 @@ local function DescribeOptions(menu, actions)
         AddDungeonChoices(menu:CreateButton("Dungeon filter" .. (dungeon and (" · " .. dungeon) or "")), actions)
     end
 
+    if addon.ProfessionRoutes then addon.ProfessionRoutes.Describe(menu, false) end
+
     local routing = menu:CreateButton("Route & map")
     routing:CreateTitle("Route planning")
     ToggleOption(routing, "Include dungeon quests", "includeDungeonQuests", actions.dungeonsChanged)
-    if actions.suggestBind then routing:CreateButton("Suggest an inn to bind at", actions.suggestBind) end
+    if actions.vendorRoutingChanged then
+        ToggleOption(routing, "Vendor stops for bag space", "vendorRouting", actions.vendorRoutingChanged)
+    end
+    if actions.hearthstoneBindChanged then
+        ToggleOption(routing, "Suggest an inn to bind at", "hearthstoneBindSuggestions", actions.hearthstoneBindChanged)
+    end
     if actions.showFlights then routing:CreateButton("Show learned flight paths", actions.showFlights) end
     routing:CreateDivider()
     routing:CreateTitle("Map display")
@@ -3440,17 +3627,18 @@ local function DescribeOptions(menu, actions)
     if share then
         local count = share.Count()
         local sharing = quests:CreateButton("Party sharing" .. (count > 0 and (" · " .. count .. " queued") or ""))
-        AddShareFilter(sharing:CreateButton("Share filter · " .. share.FilterLabel()), share)
+        AddShareFilter(sharing, share)
         ToggleOption(sharing, "Announce completions and reply with progress", "partyQuestChat", function()
             addon.PartyQuestChat.SetEnabled(options.partyQuestChat)
         end)
         ToggleOption(sharing, "Auto-queue newly accepted quests", "autoQueuePartyShares")
-        sharing:CreateButton(options.partyShareFilter and "Share matching missing quests" or "Share all missing quests",
-            share.StartAll)
+        sharing:CreateButton("Share missing quests", share.StartAll)
         sharing:CreateButton("Resume sharing", function() share.OpenNext() end)
         sharing:CreateButton("Clear queue", share.Clear)
     end
-    quests:CreateButton("Quest items in bags and bank", Tracker.ShowQuestItems)
+    if addon.CharacterInventoryView then
+        quests:CreateButton("Characters bank and inventories", addon.CharacterInventoryView.Show)
+    end
     if addon.QuestItems then quests:CreateButton("Abandoned quest items", ShowAbandonedItems) end
     quests:CreateButton("Abandon advisor", Tracker.ShowQuestReview)
     quests:CreateButton("Gear planner", Tracker.ShowGear)

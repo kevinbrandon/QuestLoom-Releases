@@ -24,7 +24,7 @@ jobs:
         run: luacheck --no-color *.lua tests
       - name: Test under Lua 5.1
         run: ./tests/run.sh
-      - name: Test and build the release package
+      - name: Test and build the addon package
         run: |
           python3 -m unittest discover -s tests -p 'test_*.py'
           python3 scripts/package_release.py --output-dir "$RUNNER_TEMP/questloom-dist"

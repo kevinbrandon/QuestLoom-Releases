@@ -217,8 +217,8 @@ function Profiler.MemoryOrder(a, b)
     return a.heapUp > b.heapUp
 end
 
-local panel, box
-function Profiler.ShowReport()
+local panel, box, title, clear, scroll
+function addon.ShowCopyableReport(heading, text, onClear)
     if not panel then
         panel = CreateFrame("Frame", nil, UIParent)
         panel:SetSize(760, 460)
@@ -228,16 +228,19 @@ function Profiler.ShowReport()
         local bg = panel:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints()
         bg:SetColorTexture(.035, .05, .09, .97)
-        local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         title:SetPoint("TOPLEFT", 16, -16)
-        title:SetText("QuestLoom profiler report")
         local hint = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         hint:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
         hint:SetText("Ctrl+A, Ctrl+C to copy. Press Esc or click × to close.")
         local close = CreateFrame("Button", nil, panel, "UIPanelCloseButton")
         close:SetPoint("TOPRIGHT")
         close:SetScript("OnClick", function() panel:Hide() end)
-        local scroll = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
+        clear = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+        clear:SetPoint("TOPRIGHT", -38, -8)
+        clear:SetSize(76, 22)
+        clear:SetText("Clear")
+        scroll = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
         scroll:SetPoint("TOPLEFT", 16, -55)
         scroll:SetPoint("BOTTOMRIGHT", -32, 16)
         box = CreateFrame("EditBox", nil, scroll)
@@ -249,11 +252,19 @@ function Profiler.ShowReport()
         panel:SetScript("OnHide", function() box:ClearFocus() end)
         scroll:SetScrollChild(box)
     end
+    title:SetText(heading)
+    clear:SetScript("OnClick", onClear)
+    clear:SetShown(onClear ~= nil)
     panel:Show()
-    box:SetText(Profiler.Report())
+    box:SetText(text)
     box:SetCursorPosition(0)
+    scroll:SetVerticalScroll(0)
     box:SetFocus()
     box:HighlightText()
+end
+
+function Profiler.ShowReport()
+    addon.ShowCopyableReport("QuestLoom profiler report", Profiler.Report())
 end
 
 function Profiler.Command(action)

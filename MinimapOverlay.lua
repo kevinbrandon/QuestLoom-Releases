@@ -3,6 +3,7 @@ local Overlay = {}
 addon.MinimapOverlay = Overlay
 
 local pins = {}
+local visible, locations, EMPTY = {}, {}, {} -- Sort projected positions separately from their pool.
 local MAX_QUEST_INTERESTS = 6
 local styles = {
     turnIn = { 0.47, 1, 0.59, "?", 1 },
@@ -214,19 +215,38 @@ local function CreatePin()
     return pin
 end
 
-local function HasSpace(x, y, occupied)
-    for _, point in ipairs(occupied) do
+function Overlay.Occupy(occupied, x, y, spacing)
+    local index = (occupied.count or #occupied) + 1
+    local point = occupied[index]
+    if not point then
+        point = {}
+        occupied[index] = point
+    end
+    point.x, point.y, point.spacing = x, y, spacing
+    occupied.count = index
+end
+
+function Overlay.HasSpace(x, y, occupied, padding)
+    for index = 1, occupied.count or #occupied do
+        local point = occupied[index]
         local dx, dy = point.x - x, point.y - y
-        if dx * dx + dy * dy < (point.spacing or 10) ^ 2 then return false end
+        if dx * dx + dy * dy < ((point.spacing or 10) + (padding or 0)) ^ 2 then return false end
     end
     return true
+end
+
+local function NearerInterest(a, b)
+    if a.priority ~= b.priority then return a.priority < b.priority end
+    if a.distance ~= b.distance then return a.distance < b.distance end
+    return (a.point.questID or a.point.nodeKey or a.point.serviceKey)
+        < (b.point.questID or b.point.nodeKey or b.point.serviceKey)
 end
 
 function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, routedQuests,
     gatheringPoints, routedGathering, servicePoints)
     local used, questUsed, gatheringUsed, serviceUsed = 0, 0, 0, 0
+    local count = 0
     if points or gatheringPoints or servicePoints then
-        local visible = {}
         local function Add(point, style, priority)
             local x, y = Overlay.Project(point, player, radius, cosine, sine)
             local distance = x and x * x + y * y
@@ -234,34 +254,42 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
                 and (distance > 0.025 ^ 2 or point.serviceKind or Overlay.ElevationHint(point, player)) then
                 local clearance = point.serviceKind and 14 or 12
                 local pinX = distance <= 0.025 ^ 2 and (x < 0 and -clearance or clearance) or x * hw
-                visible[#visible + 1] = { x = pinX, y = y * hh, distance = distance,
-                    point = point, style = style, priority = priority }
+                count = count + 1
+                local location = locations[count]
+                if not location then
+                    location = {}
+                    locations[count] = location
+                end
+                location.x, location.y, location.distance = pinX, y * hh, distance
+                location.point, location.style, location.priority = point, style, priority
+                visible[count] = location
             end
         end
-        for _, point in ipairs(points or {}) do
+        for _, point in ipairs(points or EMPTY) do
             local style = styles[point.kind]
             if style and not routedQuests[point.questID] then
                 Add(point, style, style[5])
             end
         end
-        for _, point in ipairs(gatheringPoints or {}) do
+        for _, point in ipairs(gatheringPoints or EMPTY) do
             if not routedGathering[point.nodeKey] then
                 Add(point, addon.Gathering.Styles[point.profession], 5)
             end
         end
-        for _, point in ipairs(servicePoints or {}) do Add(point, nil, 4) end
-        table.sort(visible, function(a, b)
-            if a.priority ~= b.priority then return a.priority < b.priority end
-            if a.distance ~= b.distance then return a.distance < b.distance end
-            return (a.point.questID or a.point.nodeKey or a.point.serviceKey)
-                < (b.point.questID or b.point.nodeKey or b.point.serviceKey)
-        end)
-        for _, location in ipairs(visible) do
+        for _, point in ipairs(servicePoints or EMPTY) do Add(point, nil, 4) end
+    end
+    for index = count + 1, #visible do
+        locations[index].point, visible[index] = nil, nil
+    end
+    if count > 0 then
+        table.sort(visible, NearerInterest)
+        for index = 1, count do
+            local location = visible[index]
             local isGathering = location.point.nodeKey ~= nil
             local isService = location.point.serviceKind ~= nil
             if (isGathering and gatheringUsed < 12 or isService and serviceUsed < 6
                 or not isService and not isGathering and questUsed < MAX_QUEST_INTERESTS)
-                and HasSpace(location.x, location.y, occupied) then
+                and Overlay.HasSpace(location.x, location.y, occupied) then
                 used = used + 1
                 if isGathering then gatheringUsed = gatheringUsed + 1
                 elseif isService then serviceUsed = serviceUsed + 1
@@ -269,23 +297,29 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
                 if not pins[used] then pins[used] = CreatePin() end
                 local pin = pins[used]
                 local style = location.style
+                local icon = isService and location.point.serviceIcon
+                local appearance = icon or style
                 if pin.point ~= location.point and GameTooltip:IsOwned(pin) then GameTooltip:Hide() end
                 pin.point = location.point
-                if isService then
-                    pin.text:SetText("")
-                    pin.serviceIcon:SetTexture(location.point.serviceIcon)
-                    pin.serviceIcon:Show()
-                else
-                    pin.serviceIcon:Hide()
-                    pin.text:SetText(style[4])
-                    pin.text:SetTextColor(style[1], style[2], style[3])
+                if pin.appearance ~= appearance then
+                    pin.appearance = appearance
+                    if isService then
+                        pin.text:SetText("")
+                        pin.serviceIcon:SetTexture(icon)
+                        pin.serviceIcon:Show()
+                    else
+                        pin.serviceIcon:Hide()
+                        pin.text:SetText(style[4])
+                        pin.text:SetTextColor(style[1], style[2], style[3])
+                    end
                 end
                 pin:ClearAllPoints()
                 pin:SetPoint("CENTER", Minimap, "CENTER", location.x, location.y)
                 Overlay.PaintElevation(pin, location.point, player, location.x, location.y, hw, hh)
                 pin:Show()
-                occupied[#occupied + 1] = location
+                Overlay.Occupy(occupied, location.x, location.y)
             end
+            location.point = nil
         end
     end
     for index = used + 1, #pins do pins[index]:Hide() end

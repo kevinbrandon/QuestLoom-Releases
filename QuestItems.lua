@@ -3,7 +3,8 @@ local QuestItems = {}
 addon.QuestItems = QuestItems
 
 local saved, changed
-local bags, bankOpen, bankLive = nil, false, false
+local bags, bankLive = nil, false
+local BankWindow = addon.BankWindow
 local pendingBags, pendingBank, queued
 local result = { items = {}, pickups = {}, byQuest = {}, questTitlesByItem = {}, bankQuests = {}, abandoned = {}, abandonedCount = 0 }
 local waitingNames = {}
@@ -60,9 +61,9 @@ local function ContainerApis()
     return C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerItemInfo
 end
 
-local function ScanContainer(id, label, size)
+local function ScanContainer(id, label, size, carried)
     if not IsNumber(size, 0) or size > 300 then return end
-    local container = { label = label, items = {} }
+    local container = { label = label, size = size, items = {} }
     for slot = 1, size do
         local info = C_Container.GetContainerItemInfo(id, slot)
         if not Readable(info) then return end
@@ -73,7 +74,11 @@ local function ScanContainer(id, label, size)
                 count = info.stackCount,
                 name = Plain(info.hyperlink) or ItemName(info.itemID),
                 icon = IsNumber(info.iconFileID, 1) and info.iconFileID or nil,
+                link = Readable(info.hyperlink) and type(info.hyperlink) == "string" and info.hyperlink or nil,
+                quality = IsNumber(info.quality, 0) and info.quality or nil,
+                favorite = carried and addon.InventoryFavorites and addon.InventoryFavorites.IsFavorite(id, slot) or nil,
             }
+            if Readable(info.isBound) and type(info.isBound) == "boolean" then item.bound = info.isBound end
             local getQuest = C_Container.GetContainerItemQuestInfo
             local quest = getQuest and getQuest(id, slot)
             if IsTable(quest) then
@@ -98,7 +103,7 @@ local function ScanBags()
     local function Add(id, label)
         local size = C_Container.GetContainerNumSlots(id)
         if not IsNumber(size, id == 0 and 1 or 0) then return false end
-        local view = ScanContainer(id, label, size)
+        local view = ScanContainer(id, label, size, true)
         if not view then return false end
         if size > 0 then snapshot[#snapshot + 1] = view end
         return true
@@ -115,7 +120,7 @@ local function ScanBags()
 end
 
 local function ScanBank()
-    if not bankOpen or not ContainerApis() then return end
+    if not BankWindow.GetFrame() or not ContainerApis() then return end
     local bankType = Enum and Enum.BankType and Enum.BankType.Character
     local bank = C_Bank
     if bankType == nil or not (bank and bank.FetchPurchasedBankTabIDs and bank.FetchNumPurchasedBankTabs) then
@@ -373,6 +378,7 @@ end
 
 local function CollectAbandoned(all, snapshot)
     local groups, seen, count = {}, {}, 0
+    local canPrune = bags and snapshot and (bankLive or BankWindow.Status() == "closed")
     for id, record in pairs(saved.abandoned) do
         local onQuest = C_QuestLog.IsOnQuest and C_QuestLog.IsOnQuest(id)
         if Readable(onQuest) and onQuest == true then
@@ -388,7 +394,7 @@ local function CollectAbandoned(all, snapshot)
                         seen[itemID] = true
                         count = count + 1
                     end
-                elseif bags and snapshot and (not bankOpen or bankLive) then
+                elseif canPrune then
                     -- Once an item is gone, don't report a newly acquired copy later.
                     record.items[itemID] = nil
                 end
@@ -477,8 +483,12 @@ local function Queue(scanBags, scanBank)
     queued = true
     C_Timer.After(0, function()
         queued = nil
-        if pendingBags then bags = ScanBags() end
-        if pendingBank and bankOpen then
+        local scannedBags
+        if pendingBags and not BankWindow.IsOpening() then
+            scannedBags = ScanBags()
+            bags = scannedBags
+        end
+        if pendingBank then
             local snapshot = ScanBank()
             bankLive = snapshot ~= nil
             if snapshot then saved.bank = snapshot end
@@ -492,7 +502,14 @@ local function Queue(scanBags, scanBank)
             end
         end
         BuildResult()
+        if addon.CharacterStorage then
+            addon.CharacterStorage.RecordInventory(scannedBags, BankSnapshot())
+        end
     end)
+end
+
+function QuestItems.BagMarksChanged()
+    if saved then Queue(true, false) end
 end
 
 local function ObserveAbandons()
@@ -533,7 +550,7 @@ local function ObserveAbandons()
         if not selection then return end
         local id, record = selection.id, selection.record
         pendingAbandons[id] = record
-        Queue(true, bankOpen)
+        Queue(true, BankWindow.GetFrame() ~= nil)
         -- The server may remove the quest after the hook runs. Let the removal
         -- event finish the capture, but don't keep a blocked request forever.
         C_Timer.After(10, function()
@@ -587,28 +604,24 @@ function QuestItems.Init(storage, onChanged)
         and Enum.TooltipDataType.Item and GameTooltip and GameTooltip.GetPrimaryTooltipInfo then
         TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, AddBagQuestTitles)
     end
+    BankWindow.Listen(function(ready)
+        if not ready then bankLive = false end
+        Queue(true, ready)
+    end)
     -- Register here so events cannot fire before the per-character data is ready.
     local frame = CreateFrame("Frame")
-    for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED", "BANKFRAME_OPENED",
-        "BANKFRAME_CLOSED", "BANK_TABS_CHANGED", "PLAYERBANKSLOTS_CHANGED", "PLAYERBANKBAGSLOTS_CHANGED",
+    for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED",
+        "BANK_TABS_CHANGED", "PLAYERBANKSLOTS_CHANGED", "PLAYERBANKBAGSLOTS_CHANGED",
         "QUEST_LOG_UPDATE", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED", "QUEST_DATA_LOAD_RESULT",
         "GET_ITEM_INFO_RECEIVED", "ADDON_LOADED" }) do
         pcall(frame.RegisterEvent, frame, event)
     end
     frame:SetScript("OnEvent", function(_, event, arg)
-        if event == "BANKFRAME_OPENED" then
-            bankOpen = true
+        if event == "BAG_UPDATE_DELAYED" or event == "PLAYER_ENTERING_WORLD" then
             Queue(true, true)
-            -- Some Forever clients supply the bank tab data after the open event.
-            C_Timer.After(0.4, function() if bankOpen then Queue(true, true) end end)
-        elseif event == "BANKFRAME_CLOSED" then
-            bankOpen, bankLive = false, false
-            Queue(true, false)
-        elseif event == "BAG_UPDATE_DELAYED" or event == "PLAYER_ENTERING_WORLD" then
-            Queue(true, bankOpen)
         elseif event == "BANK_TABS_CHANGED" or event == "PLAYERBANKSLOTS_CHANGED"
             or event == "PLAYERBANKBAGSLOTS_CHANGED" then
-            if bankOpen then Queue(false, true) end
+            Queue(false, true)
         elseif event == "QUEST_ACCEPTED" then
             if IsNumber(arg, 1) then saved.knownQuests[arg] = true end
             ForgetAbandon(arg)

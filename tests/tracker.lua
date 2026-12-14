@@ -1,6 +1,14 @@
 -- UI scenarios share a fake frame tree and drive actual tracker callbacks.
 local inventory = {items={},pickups={},byQuest={},bankQuests={},bagsKnown=true}
 local addon = {}
+local bankListener, bankReady
+addon.BankWindow = {
+    Listen=function(callback) bankListener = callback end,
+    GetPersonalPanel=function()
+        local bank = _G.BankFrame and _G.BankFrame.BankPanel
+        if bankReady and bank and bank:IsVisible() and bank.bankType==Enum.BankType.Character then return bank end
+    end,
+}
 date = os.date
 assert(loadfile("QuestItems.lua"))("QuestLoom", addon)
 addon.QuestItems.Get = function() return inventory end
@@ -111,6 +119,7 @@ end
 function widget:Show() self:SetShown(true) end
 function widget:Hide() self:SetShown(false) end
 function widget:IsShown() return self.visible end
+function widget:IsVisible() return self.visible and (not self.parent or self.parent:IsVisible()) end
 function widget:SetChecked(value) self.checked = value end
 function widget:GetChecked() return self.checked end
 function widget:SetVerticalScroll(value) self.scroll = value end
@@ -128,6 +137,7 @@ function widget:SetPoint(point, ...)
     self.anchors[point] = self.anchor
 end
 function widget:GetTop() return self.top or self:GetHeight() end
+function widget:GetBottom() return self:GetTop() - self:GetHeight() end
 function widget:GetLeft() return self.left or 0 end
 function widget:GetRight() return self:GetLeft() + self:GetWidth() end
 function widget.GetFrameLevel() return 1 end
@@ -189,8 +199,16 @@ local function flush()
 end
 
 local function menu()
-    local container = {children={},order={}}
-    function container:CreateTitle(title) self.order[#self.order+1]="#"..title end
+    local container = {children={},order={},initializers={}}
+    function container:AddInitializer(init) self.initializers[#self.initializers + 1] = init end
+    function container:SetScrollMode(height) self.scrollMode = height end
+    function container:SetMaximumWidth(width) self.maximumWidth = width end
+    function container:CreateTitle(title)
+        self.order[#self.order+1] = "#" .. title
+        local child = menu()
+        self.children["#" .. title] = child
+        return child
+    end
     function container:CreateDivider() self.order[#self.order+1]="|" end
     function container:CreatePanel(label, create)
         self.order[#self.order+1] = label
@@ -229,15 +247,21 @@ local function ConfigMenu()
 end
 local function OpenSettings() addon.Tracker.OpenOptions() end
 function widget:Click() self.scripts.OnClick(self) end
-MenuUtil = {CreateContextMenu=function(owner, generator) context=menu(); generator(owner,context) end}
+MenuUtil = {CreateContextMenu=function(owner, generator)
+    context = menu()
+    context.owner = owner
+    generator(owner, context)
+end}
 addon.Terrain = {}
 local flightCalls = {changed = 0, list = 0}
+local vendorChanges = 0
+local bindChanges = 0
 local terrainChanged=0
 local dungeonChanges=0
 local automaticFocus
 local xpChanges,xpResets=0,0
 local saved = {includeDungeonQuests=true, minimapInterests=true, gatheringPins=true,
-    gatheringTypes={herb=true,ore=true,fish=true}, partyQuestSort="log", trackerLocked=true}
+    gatheringTypes={herb=true,ore=true,fish=true}, partyQuestSort="log", trackerLocked=true, vendorRouting=true}
 local function InitManualDetails(state, actions)
     state.trackerDetailRangeMeters = 0
     addon.Tracker.Init(state, actions)
@@ -246,6 +270,8 @@ InitManualDetails(saved, {
     rebuild=noop,skip=noop,
     showFlights=function() flightCalls.list=flightCalls.list+1 end,
     flightsChanged=function() flightCalls.changed=flightCalls.changed+1 end,
+    vendorRoutingChanged=function() vendorChanges=vendorChanges+1 end,
+    hearthstoneBindChanged=function() bindChanges=bindChanges+1 end,
     pauseXP=function() xpChanges=xpChanges+1 end,
     resetXP=function() xpResets=xpResets+1 end,
     getDungeonFocus=function() return automaticFocus or saved.dungeonFocus end,
@@ -435,10 +461,7 @@ do
     function bank:IsVisible() return self.visible end
     function bank:GetActiveBankType() return self.bankType end
     local oldRegistry = _G.EventRegistry
-    _G.EventRegistry = { RegisterCallback = function(_, event, callback, owner)
-        assert(not bankEvents[event])
-        bankEvents[event] = function() callback(owner) end
-    end }
+    _G.EventRegistry = { RegisterCallback = function(_, event) bankEvents[event] = true end }
     function bank.HookScript() error("Quest withdrawal highlights must not hook native bank scripts") end
     local oldHook = hooksecurefunc
     hooksecurefunc = function()
@@ -447,6 +470,10 @@ do
     _G.BankFrame, Enum.BankType, bank.bankType = {BankPanel=bank}, {Character=0, Account=1}, 0
     inventory.bankLive = true
     addon.Tracker.InventoryChanged(inventory)
+    assert(not a.border and not next(bankEvents), "Do not decorate the bank before the stock slots are ready")
+    bankReady = true
+    bankListener()
+    flush()
     assert(a.border.pulse.playing and b.border.pulse.playing and c.border.pulse.playing and not other.border)
     assert(questBorders[a] and questBorders[b] and questBorders[c] and not questBorders[other])
     row.itemLines[2].scripts.OnEnter(row.itemLines[2])
@@ -462,18 +489,20 @@ do
     addon.Tracker.InventoryChanged(inventory)
     assert(not a.border.visible and not b.border.visible and other.border.pulse.playing)
     bank.bankType = 1
-    bankEvents["BankPanelMixin.TriggerSetTabEffects"]()
+    bankListener()
     flush()
     assert(not c.border.visible and not other.border.visible)
     bank.bankType = 0
-    bankEvents["BankPanelMixin.PageInfoChanged"]()
+    bankListener()
     flush()
     assert(c.border.visible)
     bank:Hide()
+    bankReady = false
     inventory.bankLive = false
     addon.Tracker.InventoryChanged(inventory)
     assert(not c.border.pulse.playing and not other.border.visible)
     assert(questBorders[c] == false and questBorders[other] == false)
+    assert(not next(bankEvents), "Do not register on the bank's internal page callbacks")
     _G.BankFrame, Enum.BankType, _G.EventRegistry, hooksecurefunc = nil, nil, oldRegistry, oldHook
     addon.BagAuctionHighlights = nil
 end
@@ -548,11 +577,97 @@ assert(tracker.empty.visible and tracker.empty.text=="No bank pickups to show.")
 assert(tracker.bankAlert.visible and tracker.bankAlert.text=="Back")
 tracker.bankAlert.scripts.OnClick(tracker.bankAlert)
 assert(not tracker.bankAlert.visible)
-OpenSettings()
-assert(context.children["Quest tools"].children["Quest items in bags and bank"], "full quest inventory should still be available from Options")
 do
+    local items = {{id=6443,link="|Hitem:6443|h[Deviate Hide]|h",icon=133471,count=2,favorite=true}}
+    local fishLink = "|Henchant:7751|h[Brilliant Smallfish]|h"
+    local player = {name="Main", realm="Test Realm", faction="Horde", professions={
+        [185]={name="Cooking",rank=42,cap=75,scannedAt=1,recipes={[2538]={name="Charred Wolf Meat",learned=true}}},
+    }}
+    local alt = {name="Bank alt", realm="Test Realm", faction="Horde", bank={at=1,containers={{label="Bank",size=2,items=items}}}}
+    alt.professions = {
+        [185]={name="Cooking",rank=150,cap=225,scannedAt=1,recipes={
+            [7751]={name="Brilliant Smallfish",learned=true,link=fishLink},
+            [7752]={name="Slitherskin Mackerel",learned=false},
+        }},
+        [333]={name="Enchanting",rank=40,cap=75,scannedAt=1,recipes={
+            [7420]={name="Enchant Chest - Minor Health",learned=true},
+        }},
+    }
+    addon.CharacterStorage = {Listen=function() end, Current=function() return player end,
+        CharacterName=function(record) return record.name end, Characters=function()
+        return {{key="main",record=player,current=true},{key="alt",record=alt,current=false}}
+    end}
+    local snapshotGlow, snapshotTooltip
+    addon.BagAuctionHighlights = {PriceContext=function() return true end,
+        ShowSnapshot=function(_, item, cache) if item and cache then snapshotGlow = item.id end end,
+        AddSnapshotPrices=function(_, item, faction) snapshotTooltip = item.id == 6443 and faction == "Horde" end}
+    assert(loadfile("ProfessionKnowledge.lua"))("QuestLoom", addon)
+    assert(loadfile("CharacterInventoryView.lua"))("QuestLoom", addon)
+    OpenSettings()
+    context.children["Quest tools"].children["Characters bank and inventories"].action()
+    local window
+    for _, candidate in ipairs(created) do if candidate.name == "QuestLoomCharacterInventory" then window = candidate end end
+    assert(window and window:IsShown() and window.tabs[1].entry.current)
+    window.tabs[2].scripts.OnClick(window.tabs[2])
+    assert(window.slots[1].item == items[1] and snapshotGlow == 6443 and window.slots[1].star.visible)
+    assert(window.slots[2].item == nil and window.slots[2].visible, "Keep empty bank slots visible")
+    local hyperlink = GameTooltip.SetHyperlink
+    GameTooltip.SetHyperlink = function(self, link) self.itemLink = link self.lines = {} end
+    window.slots[1].scripts.OnEnter(window.slots[1])
+    assert(GameTooltip.itemLink == items[1].link and snapshotTooltip and GameTooltip.lines[1] == "Stack of 2")
+    local recipeView
+    for _, candidate in ipairs(created) do
+        if candidate.parent == window and candidate.text == "View recipes" then recipeView = candidate end
+    end
+    recipeView.scripts.OnClick(recipeView)
+    local search = window.recipeSearch
+    assert(search:IsShown() and window.recipeCount == 2, "Show only learned recipes")
+    local recipeRow = window.recipeRows[1]
+    recipeRow.scripts.OnEnter(recipeRow)
+    assert(GameTooltip.itemLink == fishLink, "Use the saved recipe hyperlink on another character")
+    search:SetText("  smallFISH  ")
+    assert(window.recipeCount == 1 and recipeRow.label.text == "Brilliant Smallfish" and not window.recipeRows[2]:IsShown())
+    window.tabs[1].scripts.OnClick(window.tabs[1])
+    assert(window.recipeCount == 0 and search:GetText() == "  smallFISH  ")
+    window.tabs[2].scripts.OnClick(window.tabs[2])
+    search:SetText("enCHANTing")
+    assert(window.recipeCount == 1 and recipeRow.label.text == "Enchant Chest - Minor Health")
+    recipeRow.scripts.OnEnter(recipeRow)
+    assert(GameTooltip.itemLink == "spell:7420", "Recipes saved before links were recorded still have tooltips")
+    GameTooltip.SetHyperlink = function(self, link)
+        if link == fishLink then error("Unknown link type") end
+        self.itemLink = link
+    end
+    search:SetText("smallfish")
+    recipeRow.scripts.OnEnter(recipeRow)
+    assert(GameTooltip.itemLink == "spell:7751", "A rejected recipe link falls back to the spell tooltip")
+    local tradeSkill, itemAPI = _G.C_TradeSkillUI, C_Item
+    _G.C_TradeSkillUI = {GetRecipeSchematic=function(id)
+        if id == 7751 then return {outputItemID=6290,reagentSlotSchematics={
+            {required=true,quantityRequired=2,reagents={{itemID=6291}}},
+        }} end
+    end, GetRecipeRequirements=function() return {{name="Cooking Fire",met=false}} end}
+    C_Item = {GetItemNameByID=function(id) if id == 6291 then return "Raw Brilliant Smallfish" end end}
+    alt.bags = {containers={{items={{id=6291,count=1}}}}}
+    alt.bank.containers[1].items[3] = {id=6291,count=3}
+    player.bags = {containers={{items={{id=6291,count=90}}}}}
+    GameTooltip.SetHyperlink = function(self, link) self.itemLink = link self.lines = {} end
+    recipeRow.scripts.OnEnter(recipeRow)
+    assert(GameTooltip.itemLink == "item:6290" and GameTooltip.lines[2] == "Materials per craft · Bank alt")
+    assert(GameTooltip.lines[3] == "Raw Brilliant Smallfish ×2 · 1 in bags · 3 in bank")
+    assert(GameTooltip.lines[4] == "Requires Cooking Fire")
+    _G.C_TradeSkillUI = nil
+    recipeRow.scripts.OnEnter(recipeRow)
+    assert(GameTooltip.lines[3] == "Raw Brilliant Smallfish ×2 · 1 in bags · 3 in bank", "Preserve captured materials offline")
+    _G.C_TradeSkillUI, C_Item = tradeSkill, itemAPI
+    recipeView.scripts.OnClick(recipeView)
+    assert(not search:IsShown() and not recipeRow:IsShown() and window.slots[1].item == items[1])
+    window:Hide()
+    GameTooltip.SetHyperlink = hyperlink
+    addon.CharacterInventoryView, addon.CharacterStorage, addon.BagAuctionHighlights = nil, nil, nil
+    addon.ProfessionKnowledge = nil
     inventory.items, inventory.questTitlesByItem = {update}, {[update.id]={"Shared quest"}}
-    context.children["Quest tools"].children["Quest items in bags and bank"].action()
+    addon.Tracker.ShowQuestItems()
     local details
     for _, frame in ipairs(created) do if frame.text == "Quest items" then details = frame.parent end end
     assert(details.text.text:find("|T133471:12:12|t Warsong Scout Update", 1, true))
@@ -560,28 +675,59 @@ do
     details:Hide()
 end
 do
-    local enabled
+    local enabled, selections = nil, {}
     local previousLocations = addon.QuestieLocations
     assert(loadfile("QuestieLocations.lua"))("QuestLoom", addon)
     addon.PartyShare = {
         Count=function() return 0 end,
-        FilterLabel=function() return "All quests" end,
+        FilterLabel=function() return next(selections) and "Selected" or "All quests" end,
         Regions=function() return {{id=20, name="Test vale"}} end,
-        SetFilter=function(value) saved.partyShareFilter = value end,
+        OtherDungeons=function() return {} end,
+        FilterSelected=function(value)
+            if value == nil then return next(selections) == nil end
+            return selections[value] == true
+        end,
+        ToggleFilter=function(value)
+            if value == nil then selections = {} else selections[value] = not selections[value] or nil end
+        end,
     }
     addon.PartyQuestChat = {SetEnabled=function(value) enabled=value end}
     OpenSettings()
+    local optionsMenu = context
     local sharing = context.children["Quest tools"].children["Party sharing"]
-    local filter = sharing.children["Share filter · All quests"]
+    local filter = assert(sharing.children["Share filter · All quests"])
+    assert(not filter.action and filter.scrollMode > 0)
+    local parent = {
+        GetPoint=function() return "TOPRIGHT" end,
+        GetLeft=function() return 400 end,
+        GetTop=function() return 320 end, GetBottom=function() return 190 end,
+    }
+    local label, anchor
+    local frame = {fontString={SetTextToFit=function(_, text) label = text end}, GetTop=function() return 312 end}
+    local flyout = {ClearAllPoints=noop, SetPoint=function(_, ...) anchor = {...} end,
+        ScrollBar={GetWidth=function() return 12 end}}
+    filter.initializers[1](frame, filter, parent)
+    local position = filter.children["#Share filter"].initializers[1]
+    position(nil, nil, flyout)
+    assert(anchor[1]=="TOPRIGHT" and anchor[2]==parent and anchor[3]=="TOPLEFT" and anchor[5]==-8)
     assert(filter.children["All quests"].selected())
-    local region = filter.children.Region.children["Test vale"]
+    local region = filter.children["Test vale"]
+    local dungeon = filter.children["The Deadmines"]
+    assert(not region.radio and not dungeon.radio and not filter.children["Classic dungeons"])
     region.click()
-    assert(region.selected() and saved.partyShareFilter == 20 and not saved.dungeonFocus)
-    local dungeon = filter.children.Dungeon.children["Classic dungeons"].children["The Deadmines"]
     dungeon.click()
-    assert(dungeon.selected() and saved.partyShareFilter == "deadmines" and not region.selected())
+    assert(dungeon.selected() and region.selected() and not filter.children["All quests"].selected())
+    assert(not saved.dungeonFocus and context == optionsMenu)
+    filter.initializers[1](frame, filter, parent)
+    assert(label == "Share filter · Selected")
     filter.children["All quests"].click()
-    assert(not saved.partyShareFilter)
+    assert(filter.children["All quests"].selected() and not dungeon.selected() and not region.selected())
+    parent.GetLeft = function() return 218 end
+    position(nil, nil, flyout)
+    assert(anchor[1]=="TOPRIGHT" and anchor[3]=="TOPLEFT" and filter.maximumWidth==194)
+    parent.GetLeft = function() return 90 end
+    position(nil, nil, flyout)
+    assert(anchor[2]==parent and anchor[5]==nil and filter.maximumWidth==0)
     local checkbox = sharing.children["Announce completions and reply with progress"]
     assert(not checkbox.selected())
     checkbox.click()
@@ -590,6 +736,7 @@ do
     assert(enabled == false and saved.partyQuestChat == false)
     addon.PartyShare, addon.PartyQuestChat = nil, nil
     addon.QuestieLocations = previousLocations
+    print("Verified attached scrollable party share filter, its anchor, and independent checkboxes")
 end
 print("Verified every item row, carried and banked counts, last-seen slot tooltips, Bank filter without a popup, and restoration of Nearby")
 inventory.abandoned = {{title="Abandoned raptor quest", id=10,
@@ -602,6 +749,7 @@ flush()
 local section=tracker.abandoned
 assert(section.visible and section.header.label.text:find("+  Abandoned quest items · 1",1,true))
 assert(not section.itemLines[1], "collapsed by default")
+OpenSettings()
 context.children["Quest tools"].children["Abandoned quest items"].action()
 assert(saved.abandonedItemsExpanded and section.titles[1].text=="Abandoned raptor quest")
 local abandonedEntry=section.itemLines[1]
@@ -765,6 +913,28 @@ assert(GameTooltip.lines[4]:find("1.6 expected quest drops",1,true) and GameTool
 assert(GameTooltip.lines[5]:find("860 quest XP + ~420 kill XP",1,true))
 print("Verified tooltip shows a spawn-volume and XP breakdown without adding tracker controls")
 
+do
+    local target = "Windsong Crawler (Lv 8-9)"
+    local stop = {
+        title = "Crab Season", questNames = {"Crab Season · " .. target}, targetLabel = target,
+        estimate = {xp=1629, questXP=600, killXP=1029, seconds=492, rate=199},
+        xpRoutePlan = {count=5, xp=8745, seconds=2862, travelSaved=600},
+        spawnPlan = {kills=16, locations=20, passes=1, firstDrops=4, assumedDrops=true, killXP=1029},
+        terrainHint = "Direct-line travel estimate",
+    }
+    GameTooltip.lines = {}
+    addon.Tracker.AddStopEntries(GameTooltip, stop, {titleShown=true, compact=true})
+    local lines = GameTooltip.lines
+    assert(#lines == 4 and lines[1] == target and lines[2] == "~1629 XP · ~8.2 min total"
+        and lines[3] == "~10.0 min less travel across 5 quests" and lines[4] == "Hold Shift for details")
+    GameTooltip.lines = {}
+    addon.Tracker.AddStopEntries(GameTooltip, stop, {titleShown=true, compact=false})
+    local detail = table.concat(GameTooltip.lines, "\n")
+    assert(detail:find("199 XP/min", 1, true) and detail:find("~8745 XP", 1, true)
+        and detail:find("Direct-line travel estimate", 1, true) and detail:find("4.0 expected quest drops", 1, true))
+end
+print("Verified the Crab Season tooltip summary and its optional XP, route, and drop breakdown")
+
 addon.QuestItems.GetActiveQuests = function() return {[77]={title="Collapsed quest"}} end
 quests[#quests+1]={questID=55,title="Unwatched near objective",level=6}
 quests[#quests+1]={questID=56,title="Unwatched across the zone",level=6}
@@ -804,12 +974,20 @@ assert(nearby.tooltip:find("1500 yd",1,true))
 print("Verified bank-view escape, range menu, exact boundary, collapsed and unwatched quests, and waypoint-distance fallback")
 saved.terrainRouting,saved.terrainLearn=true,true
 local submenu=ConfigMenu().Travel
+local changes = terrainChanged
+local roads = assert(tracker.roadButton)
+assert(not roads.selectedWash:IsShown() and not submenu.children["Stick to roads"].selected())
+roads:Click()
+assert(saved.stickToRoads and roads.selectedWash:IsShown() and submenu.children["Stick to roads"].selected())
+assert(roads.tooltip:find("On", 1, true))
+submenu.children["Stick to roads"].click()
+assert(not saved.stickToRoads and not roads.selectedWash:IsShown() and terrainChanged == changes + 2)
 assert(submenu.children["Use mapped and learned ground paths"].selected())
 assert(submenu.children["Learn from my ground travel"].selected())
 submenu.children["Learn from my ground travel"].click()
-assert(saved.terrainRouting and saved.terrainLearn==false and terrainChanged==1)
+assert(saved.terrainRouting and saved.terrainLearn==false and terrainChanged == changes + 3)
 submenu.children["Use mapped and learned ground paths"].click()
-assert(saved.terrainRouting==false and terrainChanged==2)
+assert(saved.terrainRouting==false and terrainChanged == changes + 4)
 GameTooltip.lines={}
 addon.Tracker.AddStopEntries(GameTooltip,{questNames={"Test stop"},terrainHint="Mapped Hillsbrad bridge"})
 assert(GameTooltip.lines[2]=="Mapped Hillsbrad bridge")
@@ -1128,12 +1306,28 @@ do
     assert(saved.bagAuctionHighlights == false and not sparkles.selected())
     sparkles.click()
     assert(saved.bagAuctionHighlights == true and sparkles.selected())
+    local silver = auctions["Sparkles at 1 silver+ profit · 4"].children
+    local gold = auctions["Sparkles at 1 gold+ profit · 9"].children
+    assert(silver["4 sparkles"].selected() and gold["9 sparkles"].selected())
+    silver["2 sparkles"].click()
+    assert(saved.bagAuctionSilverSparkles == 2 and silver["2 sparkles"].selected() and gold["9 sparkles"].selected())
+    gold["Glow only"].click()
+    assert(saved.bagAuctionGoldSparkles == 0 and gold["Glow only"].selected() and silver["2 sparkles"].selected())
+    assert(ConfigMenu()["Auction House"].children["Sparkles at 1 gold+ profit · Glow only"])
+    local intensity = auctions["Sparkle intensity · 100%"].children
+    assert(intensity["100%"].selected() and not intensity["25%"].selected())
+    intensity["25%"].click()
+    assert(saved.bagAuctionSparkleIntensity == 25 and intensity["25%"].selected())
+    assert(ConfigMenu()["Auction House"].children["Sparkle intensity · 25%"])
+    intensity["150%"].click()
+    assert(saved.bagAuctionSparkleIntensity == 150 and intensity["150%"].selected())
     local premiums = auctions["Minimum above vendor · 50%"].children
     assert(premiums["50%"].selected() and not premiums["0% (any higher price)"].selected())
     premiums["30%"].click()
     assert(saved.bagAuctionMinPercent == 30 and premiums["30%"].selected())
     assert(ConfigMenu()["Auction House"].children["Minimum above vendor · 30%"])
-    assert(not context.children["Auction House"] and not context.children["Minimum above vendor · 30%"])
+    assert(not context.children["Auction House"] and not context.children["Minimum above vendor · 30%"]
+        and not context.children["Sparkle intensity · 150%"])
     local durations = auctions["Listing duration · 24 h"].children
     assert(durations["24 hours"].selected() and not durations["8 hours"].selected())
     durations["8 hours"].click()
@@ -1145,6 +1339,7 @@ do
 end
 do
     assert(loadfile("QuestCompletionVoice.lua"))("QuestLoom", addon)
+    assert(loadfile("QuestSayPicker.lua"))("QuestLoom", addon)
     local voice = addon.QuestCompletionVoice
     voice.Init(saved)
     local function Modes(label)
@@ -1152,6 +1347,12 @@ do
         return context.children["Quest tools"].children["Completion voice · " .. label].children
     end
     local social = assert(ConfigMenu().Social).children
+    local fade = social["Sayings picker fade · 15 sec"].children
+    assert(fade["15 sec"].selected() and not fade.Never.selected())
+    fade.Never.click()
+    assert(saved.sayPickerFadeDelay == 0)
+    assert(ConfigMenu().Social.children["Sayings picker fade · Never"].children.Never.selected())
+    fade["15 sec"].click()
     local dance = social["Dance on level up"]
     assert(not dance.selected())
     dance.click()
@@ -1162,7 +1363,7 @@ do
     assert(modes.Off.selected() and not modes["Say a sample"])
     social["Completion voice · Off"].children.Funny.click()
     modes = Modes("Funny")
-    assert(modes.Funny.selected() and modes["Say a sample"].action)
+    assert(modes.Funny.selected() and modes["Try the sayings picker"].action)
     modes.Standard.click()
     assert(Modes("Standard").Standard.selected())
     assert(not context.children["Say quest completion"])
@@ -1172,6 +1373,11 @@ do
     OpenSettings()
     context.children["Say quest completion"].action()
     assert(requested)
+    local hasChoices = voice.HasChoices
+    voice.HasChoices = function() return true end
+    OpenSettings()
+    assert(context.children["Choose a quest saying"].action == voice.SayNext)
+    voice.HasChoices = hasChoices
     voice.PendingCount, voice.SayNext = active, sayNext
     Modes("Standard").Off.click()
     assert(saved.questCompletionVoice == "off")
@@ -1186,6 +1392,23 @@ local routeOptions=context.children["Route & map"]
 assert(routeOptions.children["Trail length · 5 legs"])
 assert(table.concat(routeOptions.order,","):find("#Route planning",1,true))
 assert(table.concat(routeOptions.order,","):find("#Map display",1,true))
+do
+    local bind = routeOptions.children["Suggest an inn to bind at"]
+    assert(not bind.selected())
+    bind.click()
+    assert(saved.hearthstoneBindSuggestions and bind.selected() and bindChanges == 1)
+    bind.click()
+    assert(saved.hearthstoneBindSuggestions == false and not bind.selected() and bindChanges == 2)
+end
+do
+    local quick = routeOptions.children["Vendor stops for bag space"]
+    local travel = configSections.Travel.children["Vendor stops for bag space"]
+    assert(quick.selected() and travel.selected())
+    quick.click()
+    assert(saved.vendorRouting == false and not travel.selected() and vendorChanges == 1)
+    travel.click()
+    assert(saved.vendorRouting == true and quick.selected() and vendorChanges == 2)
+end
 do
     local highlights = routeOptions.children["Keep quest area highlights"]
     saved.keepQuestAreaHighlights = true
@@ -1777,10 +2000,10 @@ do
     EnterCombat()
     widget.SetAlpha(native, .7) -- Blizzard recalculates its display before showing it.
     widget.SetShown(native, true)
-    assert(native:GetAlpha() == 0, "A protected native Show must remain visually hidden")
+    assert(native:GetAlpha() == .7, "The stock Show callback must leave native opacity alone")
     flush()
-    assert(tracker:IsShown() and native:IsShown() and tracker:GetAlpha() == 1,
-        "Only the stock tracker should be masked")
+    assert(tracker:IsShown() and native:IsShown() and tracker:GetAlpha() == 1 and native:GetAlpha() == 0,
+        "Apply the mask to the stock tracker after its callback returns")
     assert(nativeWrites == initialWrites)
     assert(tracker.anchor[1] == "TOPRIGHT" and tracker.anchor[4] == -16 and tracker.anchor[5] == -260
         and state.trackerPosition == position, "Never displace QuestLoom when the stock tracker reappears")
@@ -1824,7 +2047,7 @@ do
     flush()
     assert(native:IsShown() and native:GetAlpha() == .4, "Release the mask without overriding a later alpha")
 end
-print("Verified stock tracker masking, stable placement and reversible tracker selection without in-combat Show/Hide")
+print("Verified deferred stock tracker masking, stable placement and reversible tracker selection during combat")
 
 do
     local savedQuests, savedInventory, savedGroup = quests, inventory, grouped

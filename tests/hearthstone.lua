@@ -83,7 +83,7 @@ local inns = {
 local circuit = { at(1500), at(5200), at(1400) }
 local suggestion = assert(H.SuggestBind(at(100), circuit, inns))
 assert(suggestion.inn.name == "On-route Inn" and suggestion.inn.possible and math.abs(suggestion.detour - 5) < .001
-    and suggestion.savings > 600)
+    and suggestion.savings > 600 and suggestion.bindIndex == 1 and suggestion.returnIndex == 3)
 local function travelWithReturnFlight(from, to)
     if from == circuit[2] and to == circuit[3] then return 20 end
     return QL.Router.TravelSeconds(from, to)
@@ -91,6 +91,10 @@ end
 assert(not H.SuggestBind(at(100), circuit, inns, travelWithReturnFlight),
     "A fast return flight removes the benefit of changing the bind")
 assert(not H.SuggestBind(at(100), { at(1500) }, inns), "No return means no useful rebind")
+current = at(1400)
+H.OnEvent("CONFIRM_BINDER", "Observed Route Inn")
+local observed = assert(H.SuggestBind(at(100), circuit))
+assert(observed.inn.name == "Observed Route Inn" and not observed.inn.possible)
 current, bind = at(1400), "On-route Inn"
 H.OnEvent("CONFIRM_BINDER", bind)
 H.OnEvent("HEARTHSTONE_BOUND")

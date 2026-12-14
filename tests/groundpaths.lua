@@ -1,5 +1,5 @@
 local addon, tasks = {}, {}
-for _, file in ipairs({"GroundTiles", "GroundPaths", "Terrain"}) do
+for _, file in ipairs({"GroundTiles", "RoadTiles", "GroundPaths", "Terrain"}) do
     assert(loadfile(file .. ".lua"))("QuestLoom", addon)
 end
 local function drain()
@@ -34,6 +34,25 @@ assert(terrain.Plan(moving, stop, true) and #tasks == 0, "Reuse a mapped route w
 settings.terrainRouting = false
 assert(not terrain.Plan(player, stop, true))
 print("Verified first-visit Desolace ridge detour from atlas data, bounded search and cache reuse")
+
+do
+    -- Two open endpoints on opposite bends of a road in Mulgore's shipped tile (32, 36).
+    local function mulgore(map, x, y)
+        return {mapID=map, x=x, y=y, continentID=1,
+            worldX=-128 * (4 + y) * 25/6, worldY=-128 * x * 25/6}
+    end
+    local start = mulgore(1412, 77.5/128, 112.5/128)
+    local goal = mulgore(1412, 110.5/128, .5/128)
+    local options = {}
+    terrain.Init({}, options, mulgore)
+    local shortcut = assert(terrain.Plan(start, goal, true))
+    options.stickToRoads = true
+    terrain.RoutingChanged()
+    terrain.Plan(start, goal, true)
+    drain()
+    local byRoad = assert(terrain.Plan(start, goal))
+    assert(byRoad.usesRoad and byRoad.yards > shortcut.yards * 1.2 and byRoad.yards < 750)
+end
 
 -- A synthetic gap provides an independent check on each rendered segment and the packed bit order.
 local function tile(open)
@@ -91,3 +110,32 @@ terrain.Init({}, settings, project)
 assert(not solve(at(11, 1, 1), at(11, 2, 2)) and #tasks == 0, "A single corner cannot connect two paths")
 assert(not terrain.Plan(at(11, 1, 1), at(11, 2, 2), true) and #tasks == 0, "Cache failed searches")
 print("Verified cross-zone trail through a mapped pass, straight paths, corner blocking and unsupported endpoints")
+
+-- The two endpoints are joined by a U-shaped road on an otherwise flat field.
+addon.GroundTiles[1] = {[2080] = tile(function() return true end)}
+addon.RoadTiles[1] = {[2080] = tile(function(x, y)
+    return ((x == 12 or x == 52) and y >= 12 and y <= 34) or (y == 34 and x >= 12 and x <= 52)
+end)}
+terrain.Init({}, settings, project)
+player, stop = at(11, 12, 12), at(12, 52, 12)
+local direct = assert(solve(player, stop))
+assert(#direct.path == 0)
+settings.stickToRoads = true
+settings.terrainRouting = false
+terrain.RoutingChanged()
+local provisional = terrain.Plan(player, stop, true)
+assert(provisional and not provisional.usesRoad and #tasks == 1, "Show the old route while searching for roads")
+drain()
+local road = assert(terrain.Plan(player, stop))
+assert(road.source == "Mapped roads and paths" and road.yards > direct.yards * 1.5)
+local farthest = 0
+for _, vertex in ipairs(road.path) do farthest = math.max(farthest, vertex.y) end
+assert(farthest >= .25, "Polyline simplification preserves the road bend")
+local approach = assert(solve(at(11, 10, 12), stop))
+assert(approach.usesRoad and approach.yards > direct.yards * 1.5, "Walk off-road to join a useful road")
+
+settings.terrainRouting = true
+settings.stickToRoads = false
+terrain.RoutingChanged()
+assert(#assert(solve(player, stop)).path == 0, "Switching off restores the direct route")
+print("Verified preference for a longer mapped road, short off-road approaches and both cache modes")

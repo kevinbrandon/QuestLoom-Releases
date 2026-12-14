@@ -68,8 +68,12 @@ local function CrossesRiver(a, b)
     return false
 end
 
+function Terrain.Enabled()
+    return options and (options.terrainRouting ~= false or options.stickToRoads == true)
+end
+
 function Terrain.Blocks(a, b)
-    return options and options.terrainRouting ~= false and Position(a) and Position(b) and CrossesRiver(a, b)
+    return Terrain.Enabled() and Position(a) and Position(b) and CrossesRiver(a, b)
 end
 
 function Terrain.BeginPass()
@@ -78,6 +82,12 @@ end
 
 function Terrain.ResetSample()
     previous, anchor, walked, lastTime, lastMoving = nil, nil, nil, nil, nil
+end
+
+function Terrain.RoutingChanged()
+    Terrain.ResetSample()
+    Terrain.BeginPass()
+    if addon.GroundPaths then addon.GroundPaths.CancelPending() end
 end
 
 function Terrain.Init(data, settings, mapPosition, onMapped)
@@ -145,7 +155,7 @@ local function SaveEdge(a, b, length)
 end
 
 function Terrain.Sample(pos, now, grounded)
-    if not options or options.terrainRouting == false or options.terrainLearn == false
+    if not Terrain.Enabled() or options.terrainLearn == false
         or not grounded or not Position(pos) then
         Terrain.ResetSample()
         return
@@ -262,21 +272,22 @@ local function Simplify(path)
     return output
 end
 
-local function Learned(a, b, direct, crossing)
+local function Learned(a, b, direct, crossing, preferRoads)
     if direct < 42 then return end
     local graph = Graph(a.mapID)
     if not graph or graph.continent ~= a.continentID then return end
     local starts, goals = Attach(graph, a), Attach(graph, b)
     if #starts == 0 or #goals == 0 then return end
     local finish, heap, best, via, head = {}, {}, {}, {}, {}
+    local connectorCost = preferRoads and 2.5 or 1.25
     for _, point in ipairs(goals) do finish[point.key] = point.distance end
     for _, point in ipairs(starts) do
-        local cost = point.distance * 1.25
+        local cost = point.distance * connectorCost
         best[point.key], head[point.key] = cost, point.distance
         Push(heap, { key = point.key, cost = cost, score = cost + Yards(graph.nodes[point.key], b) })
     end
     local key, cost, connectors, observed
-    local ceiling = direct * 2.1 + 45
+    local ceiling = direct * (preferRoads and 3 or 2.1) + 45
     for _ = 1, 440 do
         if #heap == 0 then break end
         local current = Pop(heap)
@@ -286,8 +297,8 @@ local function Learned(a, b, direct, crossing)
             local tail = finish[at]
             if tail then
                 local ends = head[at] + tail
-                local middle = current.cost - head[at] * 1.25
-                local total = current.cost + tail * 1.25
+                local middle = current.cost - head[at] * connectorCost
+                local total = current.cost + tail * connectorCost
                 if middle >= math.max(24, direct * .40) and ends <= middle * .55 and (not cost or total < cost) then
                     key, cost, connectors, observed = at, total, ends, middle
                 end
@@ -304,13 +315,14 @@ local function Learned(a, b, direct, crossing)
             end
         end
     end
-    if not key or (not crossing and cost > direct * 1.55 + 24) then return end
+    if not key or (not crossing and cost > direct * (preferRoads and 2.5 or 1.55) + 24) then return end
     local path = {}
     while key do
         table.insert(path, 1, graph.nodes[key])
         key = via[key]
     end
-    return { path = Simplify(path), yards = connectors + observed, seconds = cost / 7, source = "Recorded ground path" }
+    return { path = Simplify(path), yards = connectors + observed, seconds = (connectors * 1.25 + observed) / 7,
+        source = "Recorded ground path" }
 end
 
 local function MappedBridge(a, b)
@@ -341,14 +353,15 @@ local function MappedBridge(a, b)
 end
 
 function Terrain.Plan(a, b, requestMap)
-    if not options or options.terrainRouting == false or not Position(a) or not Position(b)
+    if not Terrain.Enabled() or not Position(a) or not Position(b)
         or a.continentID ~= b.continentID then return end
     local row = cache[a]
     if not requestMap and row and row[b] ~= nil then return row[b] or nil end
     local crossing = CrossesRiver(a, b)
-    local plan = not crossing and addon.GroundPaths and addon.GroundPaths.Plan(a, b, requestMap)
-    if not plan and a.mapID == b.mapID then
-        plan = Learned(a, b, Yards(a, b), crossing)
+    local preferRoads = options.stickToRoads == true and not (a.floorNumber or b.floorNumber or a.indoors or b.indoors)
+    local plan = not crossing and addon.GroundPaths and addon.GroundPaths.Plan(a, b, requestMap, preferRoads)
+    if a.mapID == b.mapID and (not plan or (preferRoads and not plan.usesRoad)) then
+        plan = Learned(a, b, Yards(a, b), crossing, preferRoads) or plan
         local mapped = crossing and MappedBridge(a, b)
         if mapped and (not plan or mapped.seconds < plan.seconds) then plan = mapped end
     end

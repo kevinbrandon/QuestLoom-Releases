@@ -1,16 +1,20 @@
 local _, addon = ...
+local BankWindow = addon.BankWindow
 local Highlights = {}
 addon.BagAuctionHighlights = Highlights
 
 Highlights.ListingHours = { 2, 8, 24 }
+Highlights.SparkleIntensities = { 25, 50, 75, 100, 125, 150 }
 -- Forever faction deposit rates as a share of the vendor value of the stack.
 -- Blackwater charges five times these rates.
 local DEPOSIT_PERCENT = { [2] = 5, [8] = 20, [24] = 60 }
 local DEFAULT_LISTING_HOURS = 24
 local DEFAULT_MINIMUM_PERCENT = 50
+local DEFAULT_SPARKLE_INTENSITY = 100
 local SECONDS_PER_DAY = 86400
 local HISTORY_DAYS, MIN_PRICED_DAYS = 30, 3
 local THIN_SCAN_UNITS, SPIKE_MULTIPLE = 20, 10
+local COPPER_PER_SILVER, COPPER_PER_GOLD = 100, 10000
 
 local options, auction, events, queued, Queue
 local effects, active, waiting, requested = {}, {}, {}, {}
@@ -35,7 +39,7 @@ local function Call(fn, ...)
 end
 
 local function Enabled()
-    return auction and options.bagAuctionHighlights ~= false
+    return auction and options and options.bagAuctionHighlights ~= false
 end
 
 local function MinimumPercent(value)
@@ -49,6 +53,17 @@ end
 function Highlights.GetListingHours()
     local hours = options.bagAuctionListingHours
     return Number(hours, 1) and DEPOSIT_PERCENT[hours] and hours or DEFAULT_LISTING_HOURS
+end
+
+local function SparkleIntensity(value)
+    if not Number(value, 1) then return end
+    for _, percent in ipairs(Highlights.SparkleIntensities) do
+        if percent == value then return percent end
+    end
+end
+
+function Highlights.GetSparkleIntensity()
+    return SparkleIntensity(options.bagAuctionSparkleIntensity) or DEFAULT_SPARKLE_INTENSITY
 end
 
 local function Alpha(group, order, from, to, duration)
@@ -65,7 +80,28 @@ local glints = {
     { anchor = "TOPLEFT", x = 1, y = -1, size = 11, delay = 0, dx = 5, dy = 3 },
     { anchor = "TOPRIGHT", x = -2, y = -3, size = 8, delay = .40, dx = 3, dy = -4 },
     { anchor = "BOTTOMLEFT", x = 3, y = 1, size = 9, delay = .81, dx = -4, dy = 4 },
+    { anchor = "RIGHT", x = -1, y = 2, size = 7, delay = .25, dx = 4, dy = 3 },
+    { anchor = "TOP", x = 2, y = -1, size = 7, delay = .62, dx = -3, dy = 4 },
+    { anchor = "LEFT", x = 1, y = 0, size = 6, delay = 1.08, dx = -4, dy = -2 },
+    { anchor = "BOTTOM", x = -3, y = 2, size = 7, delay = .14, dx = 3, dy = -4 },
+    { anchor = "RIGHT", x = -5, y = -7, size = 6, delay = .94, dx = 3, dy = 2 },
+    { anchor = "TOPLEFT", x = 10, y = -7, size = 6, delay = 1.24, dx = 3, dy = -3 },
 }
+Highlights.MaxSparkles = #glints
+local PROFIT_SPARKLE_OPTIONS = {
+    silver = { setting = "bagAuctionSilverSparkles", default = 4 },
+    gold = { setting = "bagAuctionGoldSparkles", default = #glints },
+}
+
+local function ValidSparkleCount(value)
+    return Number(value, 0) and value <= #glints and value == math.floor(value)
+end
+
+function Highlights.GetProfitSparkles(tier)
+    local choice = PROFIT_SPARKLE_OPTIONS[tier]
+    local value = options[choice.setting]
+    return ValidSparkleCount(value) and value or choice.default
+end
 
 local function MakeEffect(button, bag, slot)
     local icon = button.icon or button
@@ -74,32 +110,27 @@ local function MakeEffect(button, bag, slot)
     glow:SetPoint("TOPLEFT", icon, "TOPLEFT", -12, 12)
     glow:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", 12, -12)
     glow:SetBlendMode("ADD")
-    glow:SetVertexColor(1, .68, .20)
     local pulse = glow:CreateAnimationGroup()
     pulse:SetLooping("BOUNCE")
     Alpha(pulse, 1, .46, .90, .78 + (bag + slot) % 5 * .07)
-    local effect = { pulse }
-    local phase = ((bag + slot) % 7) * .075
-    for _, spec in ipairs(glints) do
-        local star = button:CreateTexture(nil, "OVERLAY", nil, 6)
-        star:SetTexture("Interface\\Cooldown\\star4")
-        star:SetPoint("CENTER", icon, spec.anchor, spec.x, spec.y)
-        star:SetSize(spec.size, spec.size)
-        star:SetBlendMode("ADD")
-        star:SetVertexColor(1, .77, .32)
-        star:SetAlpha(0)
-        local twinkle = star:CreateAnimationGroup()
-        twinkle:SetLooping("REPEAT")
-        Alpha(twinkle, 1, 0, 1, .16):SetStartDelay(spec.delay + phase)
-        Alpha(twinkle, 2, 1, 0, .40):SetEndDelay(1.28 - spec.delay)
-        local drift = twinkle:CreateAnimation("Translation")
-        drift:SetOrder(2)
-        drift:SetDuration(.40)
-        drift:SetOffset(spec.dx, spec.dy)
-        effect[#effect + 1] = twinkle
-    end
-    effects[button] = effect
-    return effect
+    return { pulse = pulse, phase = ((bag + slot) % 7) * .075, glintCount = 0 }
+end
+
+local function MakeGlint(button, spec, phase)
+    local star = button:CreateTexture(nil, "OVERLAY", nil, 6)
+    star:SetTexture("Interface\\Cooldown\\star4")
+    star:SetPoint("CENTER", button.icon or button, spec.anchor, spec.x, spec.y)
+    star:SetBlendMode("ADD")
+    star:SetAlpha(0)
+    local twinkle = star:CreateAnimationGroup()
+    twinkle:SetLooping("REPEAT")
+    Alpha(twinkle, 1, 0, 1, .16):SetStartDelay(spec.delay + phase)
+    Alpha(twinkle, 2, 1, 0, .40):SetEndDelay(1.28 - spec.delay)
+    local drift = twinkle:CreateAnimation("Translation")
+    drift:SetOrder(2)
+    drift:SetDuration(.40)
+    drift:SetOffset(spec.dx, spec.dy)
+    return twinkle
 end
 
 local function ShowAnimation(animation, shown)
@@ -112,10 +143,38 @@ local function ShowAnimation(animation, shown)
     end
 end
 
-local function SetShown(effect, shown, hasQuestBorder)
-    for index, animation in ipairs(effect) do
-        ShowAnimation(animation, shown and (index ~= 1 or not hasQuestBorder))
+local function UpdateEffect(button, effect, strength, count, intensity, hasQuestBorder)
+    local borderShown = strength ~= nil and not hasQuestBorder
+    if effect.borderShown ~= borderShown then
+        effect.borderShown = borderShown
+        ShowAnimation(effect.pulse, borderShown)
     end
+    count = count or 0
+    local previous = effect.glintCount
+    if effect.strength == strength and previous == count and effect.intensity == intensity then return end
+
+    if strength ~= nil then
+        local scale = intensity / 100
+        local glowAlpha = math.min(1, (.45 + .55 * strength) * scale)
+        local starAlpha = math.min(1, (.40 + .60 * strength) * scale)
+        local starScale = (.85 + .65 * strength) * (.70 + .30 * scale)
+        effect.pulse:GetParent():SetVertexColor(1, .68, .20, glowAlpha)
+        for index = 1, count do
+            local spec = glints[index]
+            local twinkle = effect[index]
+            if not twinkle then
+                twinkle = MakeGlint(button, spec, effect.phase)
+                effect[index] = twinkle
+            end
+            local star = twinkle:GetParent()
+            local size = spec.size * starScale
+            star:SetSize(size, size)
+            star:SetVertexColor(1, .77, .32, starAlpha)
+            if index > previous then ShowAnimation(twinkle, true) end
+        end
+    end
+    for index = count + 1, previous do ShowAnimation(effect[index], false) end
+    effect.strength, effect.intensity, effect.glintCount = strength, intensity, count
 end
 
 -- Keep the sparkles visible while the tracker's own pickup border is shown.
@@ -124,13 +183,13 @@ function Highlights.SetBankQuestBorder(button, shown)
     if questBorders[button] == shown then return end
     questBorders[button] = shown
     local effect = active[button]
-    if effect then ShowAnimation(effect[1], not shown) end
+    if effect then UpdateEffect(button, effect, effect.strength, effect.glintCount, effect.intensity, shown) end
 end
 
 local function ClearUnseen(seen)
     for button, effect in pairs(active) do
         if not (seen and seen[button]) then
-            SetShown(effect, false)
+            UpdateEffect(button, effect, nil)
             active[button] = nil
         end
     end
@@ -189,12 +248,16 @@ local function QuotePassesHistory(cache, key, house, row)
     return passes
 end
 
-local function WorthAuctioning(info, cache, house)
+local function NetProfit(gross, fixedCosts, cutPercent)
+    return gross - math.floor(gross * cutPercent / 100) - fixedCosts
+end
+
+local function HighlightStyle(info, cache, house)
     if not PublicTable(info) or not Number(info.itemID, 1) or not Readable(info.isBound) or info.isBound ~= false then
-        return false
+        return
     end
     local id, link, count = info.itemID, info.hyperlink, info.stackCount
-    if not Number(count, 1) then return false end
+    if not Number(count, 1) then return end
     local variant, suffix
     if Readable(link) and type(link) == "string" then
         suffix = cache.suffixes[link]
@@ -208,15 +271,16 @@ local function WorthAuctioning(info, cache, house)
     -- A variant with bids only has no usable buyout quote.
     local key = variant and suffix or id
     local row = variant or CachedPrice(cache.auction, key, house)
-    local median = row and row[3]
-    if not Number(median, 1) then return false end
+    local median, minimum = row and row[3], row and row[2]
+    if not Number(median, 1) then return end
     local market
     if variant and not Number(variant[4], 2) then
         -- A single asking price can overstate what this suffix will sell for.
         market = CachedPrice(cache.auction, id, house)
-        local marketMedian = market and market[3]
-        if not Number(marketMedian, 1) then return false end
+        local marketMedian, marketMinimum = market and market[3], market and market[2]
+        if not Number(marketMedian, 1) then return end
         median = math.min(median, marketMedian)
+        minimum = Number(minimum, 1) and Number(marketMinimum, 1) and math.min(minimum, marketMinimum) or nil
     end
 
     local vendor = cache.vendor[id]
@@ -231,27 +295,38 @@ local function WorthAuctioning(info, cache, house)
             requested[id] = true
             Call(C_Item.RequestLoadItemDataByID, id)
         end
-        return false
+        return
     end
     -- Compare the same quantity on both sides. Reserve one lost deposit so
     -- an auction is worth highlighting even if the first listing expires.
     -- A successful sale pays the cut and returns that listing's deposit.
-    local gross, vendorTotal = median * count, vendor * count
+    local vendorTotal = vendor * count
     local deposit = math.max(1, math.floor(vendorTotal * cache.depositPercent / 100))
-    local afterCosts = gross - math.floor(gross * cache.cutPercent / 100) - deposit
-    local gain = afterCosts - vendorTotal
-    return gain > 0 and gain * 100 >= vendorTotal * cache.minPercent
+    local fixedCosts = deposit + vendorTotal
+    local gain = NetProfit(median * count, fixedCosts, cache.cutPercent)
+    if not (gain > 0 and gain * 100 >= vendorTotal * cache.minPercent
         and QuotePassesHistory(cache, key, house, row)
-        and (not market or QuotePassesHistory(cache, id, house, market))
+        and (not market or QuotePassesHistory(cache, id, house, market))) then return end
+
+    -- Style the eligible stack using the profit at the lowest observed buyout.
+    if not Number(minimum, 1) then return 0, 1 end
+    minimum = math.min(minimum, median)
+    if minimum <= vendor then return 0, 1 end
+    local premium = (minimum - vendor) / (vendor > 0 and vendor or COPPER_PER_SILVER)
+    local strength = premium / (premium + 3)
+    local profit = NetProfit(minimum * count, fixedCosts, cache.cutPercent)
+    if profit >= COPPER_PER_GOLD then return strength, cache.goldSparkles end
+    if profit >= COPPER_PER_SILVER then return strength, cache.silverSparkles end
+    return .35 * strength, 1
 end
 
 local function MarkSlot(button, info, seen, cache, house, bag, slot)
-    if not WorthAuctioning(info, cache, house) then return end
-    if not active[button] then
-        local effect = effects[button] or MakeEffect(button, bag, slot)
-        SetShown(effect, true, questBorders[button])
-        active[button] = effect
-    end
+    local strength, count = HighlightStyle(info, cache, house)
+    if strength == nil then return end
+    local effect = effects[button] or MakeEffect(button, bag, slot)
+    effects[button] = effect
+    UpdateEffect(button, effect, strength, count, cache.sparkleIntensity, questBorders[button])
+    active[button] = effect
     seen[button] = true
 end
 
@@ -270,12 +345,8 @@ local function CollectBags(container, seen, cache, house, lastBag)
 end
 
 local function CollectBank(seen, cache, house)
-    local bank = _G.BankFrame and _G.BankFrame.BankPanel
-    if not bank or (bank.IsForbidden and bank:IsForbidden())
-        or not (bank.EnumerateValidItems and bank.GetActiveBankType) or not bank:IsVisible() then return end
-    local personal = Enum and Enum.BankType and Enum.BankType.Character
-    local bankType = bank:GetActiveBankType()
-    if personal == nil or not Readable(bankType) or bankType ~= personal then return end
+    local bank = BankWindow.GetPersonalPanel()
+    if not bank or not bank.EnumerateValidItems then return end
     -- The native bank refresh stores the same container item info on each
     -- pooled slot. Read the visible page, not the tracker's bank snapshot.
     for button in bank:EnumerateValidItems() do
@@ -288,18 +359,63 @@ local function CollectBank(seen, cache, house)
     end
 end
 
-local function Refresh()
-    waiting = {}
-    local house = Enabled() and not (InCombatLockdown and InCombatLockdown()) and Call(auction.PlayerHouse, auction)
-    if type(house) ~= "string" or house == "" then ClearUnseen() return end
-    local lastBag = _G.NUM_TOTAL_BAG_FRAMES or (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or NUM_BAG_SLOTS or 4
+function Highlights.PriceContext(house)
+    if not Enabled() or (InCombatLockdown and InCombatLockdown()) then return end
+    house = house or Call(auction.PlayerHouse, auction)
+    if type(house) ~= "string" or house == "" then return end
     local neutral = house == "Neutral"
-    local seen, cache = {}, {
-        auction = {}, suffixes = {}, vendor = {}, historyChecks = {}, now = Call(GetServerTime),
+    return {
+        house = house, auction = {}, suffixes = {}, vendor = {}, historyChecks = {}, now = Call(GetServerTime),
         minPercent = Highlights.GetMinimumPercent(),
+        sparkleIntensity = Highlights.GetSparkleIntensity(),
+        silverSparkles = Highlights.GetProfitSparkles("silver"),
+        goldSparkles = Highlights.GetProfitSparkles("gold"),
         depositPercent = DEPOSIT_PERCENT[Highlights.GetListingHours()] * (neutral and 5 or 1),
         cutPercent = neutral and 15 or 5,
     }
+end
+
+function Highlights.ShowSnapshot(button, item, cache)
+    local strength, count
+    if cache and item and not item.favorite then
+        strength, count = HighlightStyle({ itemID = item.id, stackCount = item.count, hyperlink = item.link, isBound = item.bound },
+            cache, cache.house)
+    end
+    local effect = button.auctionEffect
+    if strength ~= nil and not effect then
+        effect = MakeEffect(button, 0, button.slot or 0)
+        button.auctionEffect = effect
+    end
+    if effect then UpdateEffect(button, effect, strength, count, strength and cache.sparkleIntensity) end
+end
+
+function Highlights.AddSnapshotPrices(tooltip, item, house)
+    -- The normal item tooltip already gets prices for the current faction.
+    if not (auction and house and house ~= Call(auction.PlayerHouse, auction)) then return end
+    local suffix = item.link and Call(auction.SuffixKey, auction, item.link)
+    local row = suffix and Call(auction.LastPrice, auction, suffix, house)
+        or Call(auction.LastPrice, auction, item.id, house)
+    if not (PublicTable(row) and Number(row[2], 0) and Number(row[3], 0)) then return end
+    local function Money(value)
+        return Call(auction.Money, auction, value) or (_G.GetCoinTextureString and _G.GetCoinTextureString(value))
+            or (value .. " copper")
+    end
+    local age = Number(row[1], 1) and Call(auction.Age, auction, row[1])
+    tooltip:AddDoubleLine(house .. " AH min" .. (age and " · " .. age .. " ago" or ""), Money(row[2]), .6, .9, 1)
+    if row[3] ~= row[2] then tooltip:AddDoubleLine(house .. " AH median", Money(row[3]), .6, .9, 1) end
+end
+
+local function Refresh()
+    if BankWindow.IsOpening() then return end
+    waiting = {}
+    local cache = Highlights.PriceContext()
+    if not cache then
+        ClearUnseen()
+        if addon.CharacterInventoryView then addon.CharacterInventoryView.RefreshAuction() end
+        return
+    end
+    local lastBag = _G.NUM_TOTAL_BAG_FRAMES or (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or NUM_BAG_SLOTS or 4
+    local seen, house = {}, cache.house
     local enumerate = _G.ContainerFrameUtil_EnumerateContainerFrames
     if enumerate then
         for _, container in enumerate() do CollectBags(container, seen, cache, house, lastBag) end
@@ -310,6 +426,7 @@ local function Refresh()
         end
     end
     CollectBank(seen, cache, house)
+    if addon.CharacterInventoryView then addon.CharacterInventoryView.RefreshAuction() end
     ClearUnseen(seen)
 end
 
@@ -335,6 +452,20 @@ function Highlights.SetMinimumPercent(value)
     Queue()
 end
 
+function Highlights.SetSparkleIntensity(value)
+    local percent = SparkleIntensity(value)
+    if not percent or Highlights.GetSparkleIntensity() == percent then return end
+    options.bagAuctionSparkleIntensity = percent
+    Queue()
+end
+
+function Highlights.SetProfitSparkles(tier, count)
+    local choice = PROFIT_SPARKLE_OPTIONS[tier]
+    if not choice or not ValidSparkleCount(count) or Highlights.GetProfitSparkles(tier) == count then return end
+    options[choice.setting] = count
+    Queue()
+end
+
 function Highlights.SetListingHours(hours)
     if not Number(hours, 1) or not DEPOSIT_PERCENT[hours] or Highlights.GetListingHours() == hours then return end
     options.bagAuctionListingHours = hours
@@ -345,7 +476,7 @@ local function Listen()
     if events then return end
     events = CreateFrame("Frame")
     for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED", "USE_COMBINED_BAGS_CHANGED",
-        "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "BANK_TABS_CHANGED", "PLAYERBANKSLOTS_CHANGED",
+        "BANK_TABS_CHANGED", "PLAYERBANKSLOTS_CHANGED",
         "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "ITEM_DATA_LOAD_RESULT", "GET_ITEM_INFO_RECEIVED" }) do
         pcall(events.RegisterEvent, events, event)
     end
@@ -356,16 +487,8 @@ local function Listen()
             Queue()
         end
     end)
-    local registry = _G.EventRegistry
-    if registry and registry.RegisterCallback then
-        registry:RegisterCallback("ContainerFrame.OpenBag", Queue, events)
-        registry:RegisterCallback("ContainerFrame.CloseBag", Queue, events)
-        -- Defer until Blizzard has populated the recycled bank slots.
-        registry:RegisterCallback("BankPanelMixin.PageInfoChanged", Queue, events)
-        registry:RegisterCallback("BankPanelMixin.TriggerSetTabEffects", Queue, events)
-    elseif hooksecurefunc and _G.UpdateContainerFrameAnchors then
-        hooksecurefunc("UpdateContainerFrameAnchors", Queue)
-    end
+    BankWindow.Listen(Queue)
+    BankWindow.ListenBagLayout(Queue)
 end
 
 function Highlights.ProviderLoaded()
@@ -387,6 +510,7 @@ function Highlights.SetEnabled(value)
     else
         waiting = {}
         ClearUnseen()
+        if addon.CharacterInventoryView then addon.CharacterInventoryView.RefreshAuction() end
     end
 end
 

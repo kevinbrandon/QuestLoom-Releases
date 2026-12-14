@@ -244,6 +244,14 @@ assert(#auctioneers == 2 and auctioneers[1].npcID == 2 and auctioneers[2].npcID 
 assert(#serviceLib.GetFlightMasters(mapSet) == 2 and scans == 2)
 print("Verified separate lazy town index shared by bank, repairs and auction service filters")
 
+LibQuestieDB.Enum.npcFlags.VENDOR = 128
+LibQuestieDB.Npc.npcFlags = function(id) return id == 2 and 4096 or 128 end
+assert(not serviceLib.GetTownService("VENDOR", mapSet, TownReady) and scans == 3)
+queue[#queue]()
+local vendors = serviceLib.GetTownService("VENDOR", mapSet)
+assert(townsReady == 2 and #vendors == 2 and vendors[1].npcID == 1 and vendors[2].npcID == 1)
+print("Verified vendor flags, faction eligibility, requested maps and the on-demand vendor index")
+
 -- Database-only starts, including a cycle, a blocked branch, and multi-step rewards.
 do
     local rows, questIDs, tasks = {}, {}, {}
@@ -435,4 +443,57 @@ do
     picks = scan()
     assert(not picks[cooking] and not picks[material] and picks[engineering] == "Profession quest")
     print("Verified Camping unlocks, live learning, rank and recipe gates, specialization and unlearning")
+end
+
+do
+    local root, first, second, other = 920001, 920002, 920003, 920004
+    local rows = {
+        [root] = { startedBy = {{21}}, nextQuestInChain = first },
+        [first] = { startedBy = {{21}}, preQuestSingle = {root}, requiredLevel = 8 },
+        [second] = { startedBy = {{21}}, preQuestGroup = {root, first}, requiredLevel = 8 },
+        [other] = { startedBy = {{21}}, preQuestSingle = {root}, requiredLevel = 20 },
+    }
+    local competing, reported, pending = false, 0, {}
+    mapSource = "return { [7] = 101 }"
+    LibQuestieDB = provider()
+    LibQuestieDB.Enum = { raceMaskById = {1}, classKeys = { TEST = 1 }, specialFlags = {}, questFlags = {} }
+    UnitLevel = function() return 13 end
+    UnitRace = function() return "Test race", "TestRace", 1 end
+    UnitClass = function() return "Test class", "TEST", 1 end
+    C_Timer.After = function(_, callback) pending[#pending + 1] = callback end
+    C_QuestLog.IsOnQuest = function() return false end
+    C_QuestLog.IsQuestFlaggedCompleted = function() return false end
+    C_QuestLog.GetQuestObjectives = function() error("Projected visits use only static quest data") end
+    local q = LibQuestieDB.Quest
+    q.GetAllIds = function() return {root, first, second, other} end
+    q.GetAll = function(id, fields)
+        local result = {}
+        for i, field in ipairs(fields) do
+            result[i] = competing and id == other and field == "requiredLevel" and 8 or rows[id][field]
+        end
+        return result
+    end
+    q.objectives = function(id)
+        return id == first and { [1] = { {22} } } or {}
+    end
+    q.finishedBy = function() return {{21}} end
+    q.zoneOrSort = function() return 7 end
+    q.questFlags, q.specialFlags, q.requiredSourceItems = function() end, function() end, function() end
+    LibQuestieDB.Npc.friendlyToFaction = function() return "AH" end
+    local db = locations()
+    local handIn = point(101, .50, .50)
+    handIn.questIDs = {root}
+    local function visits(allowed)
+        return db.HubFollowUpVisits({handIn}, point, function(id) return id ~= allowed end,
+            function() reported = reported + 1 end)
+    end
+    assert(not next(visits()))
+    while #pending > 0 do table.remove(pending, 1)() end
+    local chain = assert(visits()[handIn])
+    assert(reported == 1 and #chain == 2 and chain[1].id == first and chain[2].id == second)
+    assert(chain[1].target.x == .60 and chain[1].finish.x == .50 and chain[2].target == nil)
+    assert(not visits(first)[handIn], "A skipped follow-up also prevents projecting its dependent quest")
+    competing = true
+    assert(not visits()[handIn], "Competing eligible branches need a live choice")
+    print("Verified bounded quest chains, the objective and return legs, unmet requirements, and branches")
 end

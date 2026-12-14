@@ -1,0 +1,494 @@
+local _, addon = ...
+local Recipes = { WorldMarker = { fallback = "Interface\\Icons\\INV_Scroll_03" } }
+addon.ProfessionRoutes = Recipes
+
+local router = addon.Router
+local storage, knowledge = addon.CharacterStorage, addon.ProfessionKnowledge
+local EMPTY = {}
+local LOOKAHEAD, MAX_DETOUR, MAX_STANDALONE = 5, 75, 240
+local STOCK_AGE, SITE_RADIUS = 300, 55
+local NEARBY_RECIPE_SECONDS, DEPARTURE_YARDS = 30, 200
+local settings, merchants, project, playerPosition, rerank
+local skipped, itemBindings, waiting
+local merchantOpen, merchantScan, pendingMerchantItems
+
+local function Now()
+    return GetServerTime and GetServerTime() or time()
+end
+
+local function Valid(value, kind)
+    return (not issecretvalue or not issecretvalue(value)) and type(value) == kind
+end
+
+local function SameSpace(a, b)
+    return b and a.continentID and a.continentID == b.continentID and a.worldX and a.worldY and b.worldX and b.worldY
+end
+
+local function RecipeName(name)
+    return (name:gsub("’", "'"):lower():gsub("[%s%p]", ""))
+end
+
+local function CurrentMoney()
+    local money = GetMoney and GetMoney()
+    if Valid(money, "number") then return money end
+end
+
+local function CurrentStanding(faction)
+    local reputation = _G.C_Reputation
+    local data = reputation and reputation.GetFactionDataByID and reputation.GetFactionDataByID(faction)
+    if Valid(data, "table") and Valid(data.reaction, "number") then return data.reaction end
+    local reaction = _G.GetFactionInfoByID and select(3, _G.GetFactionInfoByID(faction))
+    if Valid(reaction, "number") then return reaction end
+end
+
+function Recipes.Enabled()
+    return settings and next(settings.recipeProfessions) ~= nil
+end
+
+local function Owned(record)
+    local items = {}
+    local function Add(snapshot)
+        for _, container in ipairs(snapshot and snapshot.containers or EMPTY) do
+            for _, item in pairs(container.items) do
+                local stack = items[item.id] or { copies = 0, free = 0, bound = 0 }
+                stack.copies = stack.copies + item.count
+                if item.bound == false then stack.free = stack.free + item.count end
+                if item.bound == true then stack.bound = stack.bound + item.count end
+                items[item.id] = stack
+            end
+        end
+    end
+    Add(record.bags)
+    Add(record.bank)
+    return items
+end
+
+local function SelectedTargets()
+    local targets = {}
+    for _, entry in ipairs(storage.Characters()) do
+        local selected = settings.recipeCharacters[entry.key]
+        if storage.SameRealm(entry.key, entry.record.realm) and ((entry.current and selected ~= false) or selected == true) then
+            local target = { name = storage.CharacterName(entry.record), current = entry.current, skills = {} }
+            for id, skill in pairs(entry.record.professions or EMPTY) do
+                if settings.recipeProfessions[id] then
+                    local names, spells = {}, {}
+                    for spell, recipe in pairs(skill.recipes or EMPTY) do
+                        if recipe.learned then
+                            names[RecipeName(recipe.name)], spells[spell] = true, true
+                        end
+                    end
+                    target.skills[id] = { names = names, spells = spells, scanned = skill.scannedAt ~= nil, cap = skill.cap }
+                end
+            end
+            if next(target.skills) then
+                target.owned = Owned(entry.record)
+                targets[#targets + 1] = target
+            end
+        end
+    end
+    return targets
+end
+
+-- The item catalog need not include bind data. Wait for the game to verify
+-- the item before suggesting it for someone other than the buyer.
+local function CanTransfer(id)
+    if itemBindings[id] ~= nil then return itemBindings[id] end
+    local getter = C_Item and C_Item.GetItemInfo or _G.GetItemInfo
+    local bind = getter and select(14, getter(id))
+    if Valid(bind, "number") then
+        itemBindings[id] = bind == 0 or bind == 2 or bind == 3
+        return itemBindings[id]
+    end
+    if not waiting[id] then
+        waiting[id] = true
+        if C_Item and C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(id) end
+    end
+end
+
+local function MissingCopies(item, targets, carried)
+    local localized = C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(item.id)
+    local name = Valid(localized, "string") and localized ~= "" and localized or item.name
+    local short = RecipeName(name:gsub("：", ":"):match("^[^:]+:%s*(.+)$") or name)
+    local full = RecipeName(name)
+    local trainingCap = knowledge.TrainingCaps[item.id]
+    local offeredTo, spare, reserve = {}, nil, 0
+    for _, target in ipairs(targets) do
+        local skill = target.skills[item.skill]
+        if skill then
+            local known = skill.names[short] or skill.names[full] or (item.spell and skill.spells[item.spell])
+            local canPlan = trainingCap and skill.cap and skill.cap < trainingCap or not trainingCap and skill.scanned
+            if canPlan and not known then
+                local stock = target.owned[item.id]
+                if target.current and stock and stock.bound == 0 then reserve = 1 end
+                if not stock then
+                    if target.current then
+                        offeredTo[#offeredTo + 1] = target.name
+                    elseif CanTransfer(item.id) then
+                        if spare == nil then
+                            local playerStock = carried[item.id]
+                            spare = playerStock and math.max(0, playerStock.free - reserve) or 0
+                        end
+                        if spare > 0 then spare = spare - 1 else offeredTo[#offeredTo + 1] = target.name end
+                    end
+                end
+            end
+        end
+    end
+    return offeredTo
+end
+
+local function NeedsAt(site, targets, carried, gold, now, missing, buyer, observedIDs)
+    local offers = {}
+    local standings, locations = {}, addon.QuestieLocations
+    for _, recipe in ipairs(site.recipes) do
+        local seenAt = recipe.seenAt or site.at
+        local supplyIsRecent = seenAt and now - seenAt <= STOCK_AGE
+        local faction, minimum = locations.RecipeVendorStanding(site.giver, recipe.id)
+        if faction and standings[faction] == nil then standings[faction] = CurrentStanding(faction) or false end
+        local reaction = faction and standings[faction]
+        local purchaseAllowed = not minimum or (reaction and reaction >= minimum)
+            or (not reaction and supplyIsRecent and recipe.purchasable == true)
+        local standingChanged = reaction and site.standing and reaction ~= site.standing
+        local extraCostCovered = not recipe.extended or (supplyIsRecent and site.buyer == buyer and recipe.costCovered)
+        if settings.recipeProfessions[recipe.skill] and not (observedIDs and observedIDs[recipe.id])
+            and purchaseAllowed and extraCostCovered
+            and (not recipe.price or not gold or recipe.price <= gold)
+            and (not supplyIsRecent or (recipe.stock ~= 0 and (recipe.purchasable ~= false or standingChanged))) then
+            local needs = missing[recipe.id]
+            if not needs then
+                needs = MissingCopies(recipe, targets, carried)
+                missing[recipe.id] = needs
+            end
+            if #needs > 0 then
+                offers[#offers + 1] = { name = recipe.name, recipients = needs, price = recipe.price, extended = recipe.extended,
+                    stock = supplyIsRecent and recipe.stock or nil, quantity = recipe.quantity }
+            end
+        end
+    end
+    return offers
+end
+
+local function SameMerchant(a, b)
+    local same = a.vendorGiver and b.vendorGiver and a.vendorGiver == b.vendorGiver
+        or (not a.vendorGiver or not b.vendorGiver) and a.label == b.label
+    return same and router.Distance(a, b) <= SITE_RADIUS
+end
+
+local function CandidateSites(player, route, targets, carried)
+    local locations = addon.QuestieLocations
+    local maps, points, observed, missing = {}, {}, {}, {}
+    local function AddMap(point)
+        if not point.mapID then return end
+        maps[point.mapID] = true
+        local region = locations.RegionMap(point.mapID)
+        if region then maps[region] = true end
+    end
+    AddMap(player)
+    for i = 1, math.min(#route, LOOKAHEAD) do
+        if SameSpace(player, route[i]) then AddMap(route[i]) end
+    end
+    local current, buyer = storage.Current()
+    local now, gold = Now(), CurrentMoney()
+    local function Add(site)
+        local point = project(site.mapID, site.x, site.y)
+        if not point or not SameSpace(player, point) then return end
+        point.label, point.vendorGiver = site.name, site.giver
+        if skipped[site.giver] then return end
+        for _, visit in ipairs(observed[site.giver] or EMPTY) do
+            if SameMerchant(point, visit) then
+                if not site.at and visit.observedIDs then
+                    for _, offer in ipairs(NeedsAt(site, targets, carried, gold, now, missing, buyer, visit.observedIDs)) do
+                        visit.recipeItems[#visit.recipeItems + 1] = offer
+                    end
+                end
+                return
+            end
+        end
+        if site.at then
+            observed[site.giver] = observed[site.giver] or {}
+            table.insert(observed[site.giver], point)
+            if site.complete == false then
+                point.observedIDs = {}
+                for _, recipe in ipairs(site.recipes) do point.observedIDs[recipe.id] = true end
+            end
+        end
+        point.recipeItems = NeedsAt(site, targets, carried, gold, now, missing, buyer)
+        point.recipeSeenAt = site.at
+        points[#points + 1] = point
+    end
+    local sightings = {}
+    for _, site in pairs(merchants) do
+        if maps[site.mapID] and storage.SameRealm(site.buyer, site.realm) and site.faction == current.faction then
+            sightings[#sightings + 1] = site
+        end
+    end
+    table.sort(sightings, function(a, b) return a.at > b.at end)
+    for _, site in ipairs(sightings) do Add(site) end
+    for _, site in ipairs(locations.GetRecipeVendors(maps, rerank) or EMPTY) do Add(site) end
+    local available = {}
+    for _, point in ipairs(points) do
+        if #point.recipeItems > 0 then
+            table.sort(point.recipeItems, function(a, b) return a.name < b.name end)
+            available[#available + 1] = point
+        end
+    end
+    return available
+end
+
+local function BestGap(sites, from, to, limit)
+    local journey = router.AccessibleJourney
+    local direct = not to and 0 or journey(from, to)
+    if not direct then return end
+    local distance = router.Distance
+    local baseline = to and distance(from, to) or 0
+    local shortlist = {}
+    for _, point in ipairs(sites) do
+        local approach = distance(from, point)
+        if approach < 1800 then
+            local delta = approach + (to and distance(point, to) or 0) - baseline
+            shortlist[#shortlist + 1] = { point = point, rank = delta + approach * .12 }
+        end
+    end
+    table.sort(shortlist, function(a, b)
+        if a.rank ~= b.rank then return a.rank < b.rank end
+        local first, second = a.point, b.point
+        if first.vendorGiver ~= second.vendorGiver then return first.vendorGiver < second.vendorGiver end
+        if first.mapID ~= second.mapID then return first.mapID < second.mapID end
+        if first.x ~= second.x then return first.x < second.x end
+        return first.y < second.y
+    end)
+    local best, score, added
+    for index = 1, math.min(8, #shortlist) do
+        local point = shortlist[index].point
+        local approach, onward = journey(from, point), not to and 0 or journey(point, to)
+        if approach and onward then
+            local extra = math.max(0, approach + onward - direct)
+            local rank = extra + approach * .12 - math.min(8, #point.recipeItems * 2) - (point.recipeSeenAt and 3 or 0)
+            if extra <= (limit or (to and MAX_DETOUR or MAX_STANDALONE)) and (not score or rank < score) then
+                best, score, added = point, rank, extra
+            end
+        end
+    end
+    return best, score, added
+end
+
+local function CanBuyBeforeLeaving(player, first)
+    return first and not (first.manualNext or first.taxiContinuation or first.vendorFree == 0)
+        and router.Distance(player, first) > DEPARTURE_YARDS
+end
+
+local function InsertStop(route, index, point, seconds)
+    local map = C_Map.GetMapInfo(point.mapID)
+    point.kind, point.title, point.mapName = "recipe", point.label, map and map.name or "Unknown zone"
+    point.recipeExtraSeconds = seconds
+    point.questIDs, point.questNames = {}, { point.label }
+    point.turnInCount, point.pickupCount, point.possiblePickupCount = 0, 0, 0
+    table.insert(route, index, point)
+end
+
+function Recipes.Insert(route, player, protectFirst)
+    if not (Recipes.Enabled() and player and player.continentID) then return end
+    local current = storage.Current()
+    if not current then return end
+    local targets = SelectedTargets()
+    if #targets == 0 then return end
+    local free = addon.VendorRoute.FreeSlots()
+    local first = protectFirst and route[1] and 2 or 1
+    local cleanup
+    for i = 1, #route do
+        if route[i].kind == "vendor" then cleanup = i break end
+    end
+    if free == 0 and not cleanup then return end
+    local sites = CandidateSites(player, route, targets, Owned(current))
+    if #sites == 0 then return end
+    local buyBeforeLeaving = CanBuyBeforeLeaving(player, route[1])
+    if cleanup then
+        for _, site in ipairs(sites) do
+            if SameMerchant(route[cleanup], site) then
+                local stop = route[cleanup]
+                stop.recipeItems, stop.recipeSeenAt = site.recipeItems, site.recipeSeenAt
+                if buyBeforeLeaving and cleanup > 1 and BestGap({stop}, player, nil, NEARBY_RECIPE_SECONDS) then
+                    table.remove(route, cleanup)
+                    table.insert(route, 1, stop)
+                end
+                return
+            end
+        end
+        if free == 0 or cleanup == 1 then first = math.max(first, cleanup + 1) end
+    end
+    -- Make a short local purchase before an automatic departure. The rest of
+    -- the itinerary, including a Hearthstone leg, can start at the seller.
+    if buyBeforeLeaving and free ~= 0 then
+        local nearby, _, approach = BestGap(sites, player, nil, NEARBY_RECIPE_SECONDS)
+        if nearby then InsertStop(route, 1, nearby, approach) return end
+    end
+    local best, score, at, added
+    local last = math.min(math.max(1, #route), LOOKAHEAD)
+    if first == 2 and #route == 1 then last = 2 end
+    for index = first, last do
+        local from = index == 1 and player or router.Exit(route[index - 1])
+        if not SameSpace(player, from) then break end
+        local to = route[index]
+        if to and not SameSpace(player, to) then to = nil end
+        local point, rank, extra = BestGap(sites, from, to)
+        if point then
+            rank = rank + (index - 1) * 12
+            if not score or rank < score then best, score, at, added = point, rank, index, extra end
+        end
+    end
+    if not best then return end
+    InsertStop(route, at, best, added)
+end
+
+local function ObserveMerchant()
+    local point = playerPosition()
+    local current, buyer = storage.Current()
+    local guid, name = UnitGUID("npc"), UnitName("npc")
+    if not (point and point.continentID and current and Valid(guid, "string") and Valid(name, "string") and name ~= "") then return end
+    local giver = addon.QuestieLocations.GiverKey(guid)
+    if not giver or giver:sub(1, 2) ~= "1:" then return end
+    local count = _G.GetMerchantNumItems and _G.GetMerchantNumItems()
+    local api, item = _G.C_MerchantFrame, C_Item
+    if not (Valid(count, "number") and count > 0 and api and api.GetItemInfo and item and item.GetItemInfoInstant) then return end
+    local offers, observedIDs, complete, now = {}, {}, true, Now()
+    pendingMerchantItems = {}
+    local function Incomplete(id)
+        complete = false
+        if id then pendingMerchantItems[id] = true end
+    end
+    for index = 1, count do
+        local id = _G.GetMerchantItemID and _G.GetMerchantItemID(index)
+        if not Valid(id, "number") or id <= 0 then
+            local link = _G.GetMerchantItemLink and _G.GetMerchantItemLink(index)
+            id = Valid(link, "string") and tonumber(link:match("item:(%d+)")) or nil
+        end
+        local info = api.GetItemInfo(index)
+        if not Valid(info, "table") then
+            Incomplete(id)
+        elseif id then
+            local _, _, _, _, _, class, subclass = item.GetItemInfoInstant(id)
+            local skill = Valid(class, "number") and class == 9 and Valid(subclass, "number") and knowledge.RecipeSkills[subclass]
+            if skill and Valid(info.name, "string") then
+                local extended = Valid(info.hasExtendedCost, "boolean") and info.hasExtendedCost
+                local canAfford = extended and _G.CanAffordMerchantItem and _G.CanAffordMerchantItem(index)
+                observedIDs[id] = true
+                offers[#offers + 1] = { id = id, name = info.name, skill = skill,
+                    seenAt = now,
+                    price = Valid(info.price, "number") and info.price or nil,
+                    stock = Valid(info.numAvailable, "number") and info.numAvailable or nil,
+                    quantity = Valid(info.stackCount, "number") and info.stackCount or nil,
+                    extended = extended or nil, costCovered = Valid(canAfford, "boolean") and canAfford or nil,
+                    purchasable = Valid(info.isPurchasable, "boolean") and info.isPurchasable == true }
+            elseif not Valid(class, "number") or (class == 9 and not Valid(subclass, "number")) or skill then
+                Incomplete(id)
+            end
+        elseif not (Valid(info.currencyID, "number") and info.currencyID > 0)
+            and not (Valid(info.spellID, "number") and info.spellID > 0) then
+            Incomplete()
+        end
+    end
+    local key = giver .. "@" .. point.mapID .. "/" .. current.realm .. "/" .. (current.faction or "")
+    local previous = merchants[key]
+    if #offers == 0 and (not complete or not previous) then return end
+    if not complete and previous then
+        for _, recipe in ipairs(previous.recipes) do
+            if not observedIDs[recipe.id] then
+                recipe.seenAt = recipe.seenAt or previous.at
+                offers[#offers + 1] = recipe
+            end
+        end
+    end
+    local faction
+    for _, recipe in ipairs(offers) do
+        faction = addon.QuestieLocations.RecipeVendorStanding(giver, recipe.id)
+        if faction then break end
+    end
+    merchants[key] = { name = name, giver = giver, recipes = offers, at = now, buyer = buyer, complete = complete,
+        standing = faction and CurrentStanding(faction),
+        realm = current.realm, faction = current.faction, mapID = point.mapID, x = point.x, y = point.y }
+    if Recipes.Enabled() then rerank() end
+end
+
+function Recipes.Skip(stop)
+    skipped[stop.vendorGiver] = true
+end
+
+function Recipes.ResetSkip()
+    skipped = {}
+end
+
+function Recipes.Describe(menu, inConfig)
+    if not settings then return end
+    local category = menu:CreateButton("Professions")
+    local choices = {}
+    for _, id in pairs(knowledge.RecipeSkills) do choices[#choices + 1] = { id = id, label = knowledge.SkillLabel(id) } end
+    table.sort(choices, function(a, b) return a.label < b.label end)
+    category:CreateTitle("Buy recipes for these professions")
+    for _, row in ipairs(choices) do
+        category:CreateCheckbox(row.label, function(id) return settings.recipeProfessions[id] == true end,
+            function(id) settings.recipeProfessions[id] = not settings.recipeProfessions[id] or nil rerank() end, row.id)
+    end
+    category:CreateDivider()
+    category:CreateTitle("Buy recipes for these characters")
+    local count = 0
+    for _, entry in ipairs(storage.Characters()) do
+        if storage.SameRealm(entry.key, entry.record.realm) then
+            count = count + 1
+            category:CreateCheckbox(storage.CharacterName(entry.record) .. (entry.current and " (current)" or ""), function(target)
+                local selected = settings.recipeCharacters[target.key]
+                return selected == true or (target.current and selected ~= false)
+            end, function(target)
+                local selected = settings.recipeCharacters[target.key]
+                settings.recipeCharacters[target.key] = not (selected == true or (target.current and selected ~= false))
+                rerank()
+            end, entry)
+        end
+    end
+    category:CreateButton("Characters bank and inventories", addon.CharacterInventoryView.Show)
+    if inConfig then category:CreateTitle("Open each character's professions once to record their recipes.") end
+    if category.SetScrollMode then
+        local height = math.min(420, UIParent:GetHeight() * .72)
+        if (#choices + count + 4) * 24 > height then category:SetScrollMode(height) end
+    end
+end
+
+function Recipes.Init(saved, options, mapPosition, position, changed)
+    if type(saved.recipeMerchants) ~= "table" then saved.recipeMerchants = {} end
+    if type(options.recipeProfessions) ~= "table" then options.recipeProfessions = {} end
+    if type(options.recipeCharacters) ~= "table" then options.recipeCharacters = {} end
+    settings, merchants, project, playerPosition, rerank = options, saved.recipeMerchants, mapPosition, position, changed
+    skipped, itemBindings, waiting = {}, {}, {}
+    merchantOpen, merchantScan, pendingMerchantItems = nil, nil, {}
+    storage.Listen(function()
+        if Recipes.Enabled() then rerank() end
+    end)
+    local frame = CreateFrame("Frame")
+    for _, event in ipairs({ "MERCHANT_SHOW", "MERCHANT_UPDATE", "MERCHANT_CLOSED", "UPDATE_FACTION",
+        "ITEM_DATA_LOAD_RESULT", "GET_ITEM_INFO_RECEIVED" }) do
+        pcall(frame.RegisterEvent, frame, event)
+    end
+    local function QueueMerchantScan()
+        if not merchantOpen or merchantScan then return end
+        merchantScan = true
+        C_Timer.After(0, function()
+            merchantScan = nil
+            if merchantOpen and not (IsInInstance and IsInInstance()) then ObserveMerchant() end
+        end)
+    end
+    frame:SetScript("OnEvent", function(_, event, id, success)
+        if event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED" then
+            if Valid(id, "number") then
+                if waiting[id] == true then
+                    waiting[id] = "received"
+                    if Recipes.Enabled() then rerank() end
+                end
+                if pendingMerchantItems[id] and success ~= false then QueueMerchantScan() end
+            end
+            return
+        end
+        if event == "MERCHANT_CLOSED" then merchantOpen = nil return end
+        if event == "MERCHANT_SHOW" then merchantOpen = true end
+        if event == "UPDATE_FACTION" and Recipes.Enabled() then rerank() end
+        QueueMerchantScan()
+    end)
+end

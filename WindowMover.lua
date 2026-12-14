@@ -1,12 +1,13 @@
 local _, addon = ...
 local Mover = {}
 addon.WindowMover = Mover
+local BankWindow = addon.BankWindow
 
 local options, events, drag
-local bagLayoutHooked
 local windows, failures = {}, {}
+local rediscoverBags
 local queued, applying = false, false
-local Queue
+local Queue, Register, DiscoverBags
 local TITLE_HEIGHT = 19
 
 -- Bags and several popup families are not managed by ShowUIPanel.
@@ -29,6 +30,11 @@ end
 
 local function CanTouch(frame)
     return not Locked() and not (frame.IsForbidden and frame:IsForbidden())
+end
+
+local function InventoryReady(state)
+    return not state.inventory or (not BankWindow.IsOpening()
+        and (state.name ~= "BankFrame" or BankWindow.GetFrame() == state.frame))
 end
 
 local function IsWindowed(state)
@@ -164,7 +170,7 @@ end
 -- the frame's own scale for SetPoint, including Blizzard's scaled bag frames.
 local function Place(state, key, x, y)
     local frame = state.frame
-    if not CanTouch(frame) then return end
+    if not InventoryReady(state) or not CanTouch(frame) then return end
     local ratio = Ratio(frame)
     local w, h = frame:GetWidth(), frame:GetHeight()
     if not ratio or not Number(w) or not Number(h) or w <= 0 or h <= 0 then return end
@@ -200,7 +206,8 @@ end
 
 local function StartDrag(state, control)
     local frame = state.frame
-    if drag or not options.movableWindows or not IsControlKeyDown() or not CanTouch(frame) or not IsWindowed(state) then return end
+    if drag or not options.movableWindows or not IsControlKeyDown() or not InventoryReady(state)
+        or not CanTouch(frame) or not IsWindowed(state) then return end
     local key = Key(state)
     local ok, left, top, rootScale = pcall(Bounds, frame)
     local x, y = GetCursorPosition()
@@ -273,6 +280,10 @@ local function RestorePlacement(state, enabled, visible, windowed, key)
 end
 
 local function RefreshWindow(state, enabled, ctrl)
+    if not InventoryReady(state) then
+        ShowTitleGrip(state, false)
+        return
+    end
     local frame = state.frame
     local visible = CanTouch(frame) and frame:IsVisible()
     local windowed = visible and IsWindowed(state)
@@ -283,7 +294,8 @@ end
 
 local function RefreshTitleGrip(state, ctrl)
     local frame = state.frame
-    ShowTitleGrip(state, ctrl and CanTouch(frame) and frame:IsVisible() and IsWindowed(state) and Key(state) ~= nil)
+    ShowTitleGrip(state, ctrl and InventoryReady(state) and CanTouch(frame)
+        and frame:IsVisible() and IsWindowed(state) and Key(state) ~= nil)
 end
 
 local function Flush()
@@ -291,6 +303,13 @@ local function Flush()
     local locked = Locked()
     local enabled = options.movableWindows == true
     local ctrl = enabled and not locked and IsControlKeyDown()
+    if enabled and not locked and not BankWindow.IsOpening() then
+        Register("BankFrame")
+        if rediscoverBags then
+            rediscoverBags = nil
+            DiscoverBags()
+        end
+    end
     for _, state in pairs(windows) do
         if locked then ShowTitleGrip(state, false)
         else Refresh(state.name, RefreshWindow, state, enabled, ctrl) end
@@ -305,6 +324,7 @@ end
 
 local function RegisterFrame(frame, name, isBag)
     if type(name) ~= "string" then return end
+    if name == "BankFrame" and BankWindow.GetFrame() ~= frame then return end
     if (type(frame) ~= "table" and type(frame) ~= "userdata") or windows[frame]
         or not frame.HookScript or not CanTouch(frame) or not frame.IsObjectType
         or not frame:IsObjectType("Frame") or frame:IsObjectType("GameTooltip") then return end
@@ -327,20 +347,13 @@ local function RegisterFrame(frame, name, isBag)
     Hook("OnSizeChanged", function() if options.movableWindows then Queue() end end)
 end
 
-local function Register(name)
+Register = function(name)
     if type(name) == "string" then Refresh(name .. " discovery", RegisterFrame, _G[name], name) end
 end
 
-local function DiscoverBags()
+DiscoverBags = function()
     Register("ContainerFrameCombinedBags")
     for i = 1, _G.NUM_CONTAINER_FRAMES or 16 do Register("ContainerFrame" .. i) end
-    if not bagLayoutHooked and hooksecurefunc and type(_G.UpdateContainerFrameAnchors) == "function" then
-        -- Observe Blizzard's completed layout and reapply saved anchors on
-        -- the next frame. Don't call the bag layout function from addon code.
-        bagLayoutHooked = pcall(hooksecurefunc, "UpdateContainerFrameAnchors", function()
-            if options.movableWindows and not applying and not Locked() then Queue() end
-        end)
-    end
     -- Forever also owns a native container list. It can include bags that
     -- were not registered under a global ContainerFrameN name.
     local enumerate = _G.ContainerFrameUtil_EnumerateContainerFrames
@@ -381,27 +394,14 @@ end
 local function Listen()
     if events then return end
     events = CreateFrame("Frame")
-    local nativeEvents = _G.EventRegistry
-    if nativeEvents and nativeEvents.RegisterCallback then
-        Refresh("Bag open callback", nativeEvents.RegisterCallback, nativeEvents, "ContainerFrame.OpenBag", function(_, frame)
-            if not options.movableWindows or Locked() then return end
-            if frame and not windows[frame] and CanTouch(frame) then
-                local name = frame:GetName() or "Bag container"
-                Refresh(name .. " discovery", RegisterFrame, frame, name, true)
-            end
-            Queue()
-        end, events)
-        Refresh("Bag close callback", nativeEvents.RegisterCallback, nativeEvents, "ContainerFrame.CloseBag", function(_, frame)
-            local state = windows[frame]
-            if state then ShowTitleGrip(state, false) end
-            if options.movableWindows then Queue() end
-        end, events)
-        Refresh("Bank page callback", nativeEvents.RegisterCallback, nativeEvents, "BankPanelMixin.PageInfoChanged", function()
-            if options.movableWindows and not Locked() then Queue() end
-        end, events)
-    end
+    BankWindow.Listen(Queue)
+    BankWindow.ListenBagLayout(function()
+        if not options.movableWindows or applying or Locked() then return end
+        rediscoverBags = true
+        Queue()
+    end)
     for _, event in ipairs({ "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "USE_COMBINED_BAGS_CHANGED",
-        "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "BANK_TABS_CHANGED",
+        "BANK_TABS_CHANGED",
         "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "DISPLAY_SIZE_CHANGED", "UI_SCALE_CHANGED", "MODIFIER_STATE_CHANGED" }) do
         pcall(events.RegisterEvent, events, event)
     end
@@ -422,10 +422,6 @@ local function Listen()
         elseif options.movableWindows and not Locked() then
             if event == "ADDON_LOADED" or event == "PLAYER_ENTERING_WORLD" then Refresh("Window discovery", Discover)
             elseif event == "USE_COMBINED_BAGS_CHANGED" then Refresh("Bag discovery", DiscoverBags)
-            elseif event == "BANKFRAME_OPENED" then Register("BankFrame")
-            elseif event == "BANKFRAME_CLOSED" then
-                local state = windows[_G.BankFrame]
-                if state then ShowTitleGrip(state, false) end
             end
             Queue()
         end

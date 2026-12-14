@@ -15,6 +15,8 @@ python3 scripts/package_release.py
 
 `LUA_BIN=/path/to/lua ./tests/run.sh` selects a specific interpreter. Each Lua suite uses a fresh process and synthetic inputs. The same checks run on GitHub for pushes and pull requests. They need no repository secrets or game install.
 
+Lore & Disorder has its own repository, manifest, version, and checks. Contributors with access to the companion can check it out alongside QuestLoom to edit and test the catalogue. The QuestLoom tests use synthetic sayings.
+
 ## Code style
 
 - Use four spaces, `local` by default, and meaningful names. Put module exports on the addon's private table. Only the WoW loader, SavedVariables, and slash-command registration should require globals.

@@ -177,6 +177,11 @@ do
     assert(#zone.order==n)
     T.Init(data,options,pos)
     assert(T.Plan(here,there).source=="Recorded ground path")
+    options.terrainRouting, options.stickToRoads = false, true
+    T.RoutingChanged()
+    assert(T.Plan(here,there).source=="Recorded ground path", "Road preference can use recorded walks without an atlas")
+    options.terrainRouting, options.stickToRoads = true, false
+    T.RoutingChanged()
     options.terrainLearn=false
     tick(100,200,true)
     tick(116,200,true)
@@ -304,6 +309,19 @@ do
     local planned, windowPlan = router.PlanXPRoute(window, start)
     assert(planned[1] == otherZone and #planned == #window and windowPlan.count == 5,
         "Include nearby work outside the initial five ranks and price a hand-in across a map boundary")
+    local north, fartherNorth = work(14, 1400, 0, 600, 0, 180, point(1440, 0)),
+        work(15, 1550, 0, 650, 0, 180, point(1590, 0))
+    local roadside = work(16, 820, 0, 450, 0, 50, point(50, 0))
+    north.difficultyTier, fartherNorth.difficultyTier, roadside.difficultyTier = 3, 3, 3
+    north.turnInCount, fartherNorth.turnInCount, roadside.turnInCount = 0, 0, 0
+    local continueNorth = {north, fartherNorth, roadside}
+    router.PromoteNearbyObjective(continueNorth, start, function() return false end, true)
+    assert(continueNorth[1] == roadside and continueNorth[2] == north,
+        "Do the short roadside objective before walking past it and doubling back")
+    roadside.estimate.workSeconds = 500
+    continueNorth = {north, fartherNorth, roadside}
+    router.PromoteNearbyObjective(continueNorth, start, function() return false end, true)
+    assert(continueNorth[1] == north, "A long objective can stay later even if the player passes it")
     print("Verified multi-quest XP routing, sweep exits, hand-in projections, onward legs, quick deliveries and bounded lookahead")
 end
 

@@ -10,7 +10,8 @@ class ReleaseTest(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name) / "QuestLoom"
+        self.root.mkdir()
         self.manifest = self.root / "QuestLoom.toc"
         self.manifest.write_text("## Version: 1.2.3\nQuestLoom.lua\n", encoding="utf-8")
         (self.root / "QuestLoom.lua").write_text("return true\n", encoding="utf-8")
@@ -38,6 +39,38 @@ class ReleaseTest(unittest.TestCase):
             manifest = package.read("QuestLoom/QuestLoom.toc").decode("utf-8").splitlines()
             self.assertIn(r"## IconTexture: Interface\AddOns\QuestLoom\QuestLoom.png", manifest)
             self.assertEqual(package.read("QuestLoom/QuestLoom.png"), (source / "QuestLoom.png").read_bytes())
+
+    def test_sayings_companion_has_an_independent_install_layout(self):
+        source = self.root
+        companion_source = source.parent / "LoreAndDisorder"
+        with self.assertRaisesRegex(ValueError, "Check out LoreAndDisorder next to QuestLoom"):
+            release_files(source, "LoreAndDisorder")
+        companion_source.mkdir()
+        (companion_source / "LoreAndDisorder.toc").write_text(
+            "## Version: 1.0.0\n## LoadOnDemand: 1\n## AllowAddOnTableAccess: 1\nDatabase.lua\nForeverEnUS.lua\n",
+            encoding="utf-8",
+        )
+        for name in ("Database.lua", "ForeverEnUS.lua", "README.md"):
+            (companion_source / name).write_text("Fixture\n", encoding="utf-8")
+        (companion_source / "LICENSE").write_text("Companion license\n", encoding="utf-8")
+        version, _ = release_files(source, "LoreAndDisorder")
+        companion, digest = build(source, self.root, "LoreAndDisorder")
+        self.assertEqual(companion.name, f"LoreAndDisorder-{version}-forever.zip")
+        with ZipFile(companion) as package:
+            self.assertEqual(set(package.namelist()), {f"LoreAndDisorder/{name}" for name in (
+                "LoreAndDisorder.toc", "Database.lua", "ForeverEnUS.lua", "README.md", "LICENSE",
+            )})
+            manifest = package.read("LoreAndDisorder/LoreAndDisorder.toc").decode("utf-8").splitlines()
+            self.assertIn("## LoadOnDemand: 1", manifest)
+            self.assertIn("## AllowAddOnTableAccess: 1", manifest)
+            self.assertEqual(package.read("LoreAndDisorder/LICENSE"), (companion_source / "LICENSE").read_bytes())
+        self.assertEqual(build(source, self.root / "again", "LoreAndDisorder")[1], digest)
+
+        main, _ = build(source, self.root)
+        with ZipFile(main) as package:
+            self.assertTrue(all(name.startswith("QuestLoom/") for name in package.namelist()))
+            self.assertNotIn("QuestLoom/QuestSayings.lua", package.namelist())
+            self.assertNotIn("QuestLoom/ForeverEnUS.lua", package.namelist())
 
     def test_bundled_icon_rejects_unsafe_paths_and_non_images(self):
         prefix = "## IconTexture: Interface\\AddOns\\QuestLoom\\"

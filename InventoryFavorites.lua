@@ -1,9 +1,10 @@
 local _, addon = ...
+local BankWindow = addon.BankWindow
 local Favorites = {}
 addon.InventoryFavorites = Favorites
 
 local favorites, events, queued, stopping, cleanup
-local locks, markers, guards = {}, {}, {}
+local markers, pickupGuards, saleGuards = {}, {}, {}
 local CLEANUP_TIMEOUT, CLEANUP_SETTLE_TIME = 2, .15
 local DELETE_DIALOGS = {
     DELETE_ITEM = true, DELETE_QUEST_ITEM = true,
@@ -38,6 +39,12 @@ end
 
 local function IsFavorite(guid)
     return favorites and Readable(guid) and type(guid) == "string" and favorites[guid] == true
+end
+
+local function CursorGUID()
+    local cursor = _G.C_Cursor
+    local location = cursor and Call(cursor.GetCursorItem)
+    if PublicTable(location) then return Call(C_Item.GetItemGUID, location) end
 end
 
 local function ItemAt(bag, slot)
@@ -77,28 +84,12 @@ local function ReportBlockedSale(message)
     end
 end
 
-local function Lock(guid, location)
-    local locked = Call(C_Item.IsLocked, location)
-    if locked ~= false then return locked == true end
-    locks[guid] = nil
-    if pcall(C_Item.LockItemByGUID, guid) and Call(C_Item.IsLocked, location) == true then
-        locks[guid] = true
-        return true
-    end
-    return false
-end
-
-local function Unlock(guid)
-    if locks[guid] and pcall(C_Item.UnlockItemByGUID, guid) then locks[guid] = nil end
-end
-
 local function CarriedSlot(guid)
     local location = Call(C_Item.GetItemLocation, guid)
-    if PublicTable(location) then
+    if PublicTable(location) and (not location.IsBagAndSlot or Call(location.IsBagAndSlot, location)) then
         local bag, slot = location:GetBagAndSlot()
         if IsBagSlot(bag, slot) then return bag, slot, location end
     end
-    return nil, nil, location
 end
 
 local function StackKey(info)
@@ -173,37 +164,32 @@ local function KeepMergedFavorites(before)
     end
 end
 
-local function RefreshLocks(atMerchant)
-    local hasJunk = false
+local function HasFavoriteJunk()
     for guid in pairs(favorites) do
-        local bag, slot, location = CarriedSlot(guid)
+        local bag, slot = CarriedSlot(guid)
         if bag then
-            if not cleanup then Lock(guid, location) end
-            if atMerchant and not hasJunk then
-                local info = Call(C_Container.GetContainerItemInfo, bag, slot)
-                if PublicTable(info) and Readable(info.quality) and info.quality == 0 then
-                    hasJunk = not Readable(info.hasNoValue) or info.hasNoValue ~= true
-                end
-            end
-        elseif location then
-            Unlock(guid)
+            local info = Call(C_Container.GetContainerItemInfo, bag, slot)
+            if PublicTable(info) and Readable(info.quality) and info.quality == 0
+                and (not Readable(info.hasNoValue) or info.hasNoValue ~= true) then return true end
         end
     end
-    for guid in pairs(locks) do
-        if not IsFavorite(guid) then Unlock(guid) end
-    end
-    return hasJunk
 end
 
 local function CancelConfirmations(hasJunk)
     if not (next(favorites) and _G.StaticPopup_ForEachShownDialog and _G.StaticPopup_Hide) then return end
     local function Check(dialog)
-        if not Visible(dialog) or not Readable(dialog.which) or not PublicTable(dialog.data) then return end
+        if not Visible(dialog) or not Readable(dialog.which) or not Readable(dialog.data) then return end
         local which, data = dialog.which, dialog.data
         local message
-        if DELETE_DIALOGS[which] and IsFavorite(data.itemGUID) then
-            message = PROTECTED
-        elseif which == "GENERIC_CONFIRMATION" and hasJunk and Readable(data.callback)
+        if DELETE_DIALOGS[which] then
+            local guid = PublicTable(data) and data.itemGUID or nil
+            if IsFavorite(guid) then message = PROTECTED end
+            -- Mouse-driven deletions can omit the GUID from the confirmation.
+            if Readable(guid) and guid == nil then
+                local cursorGUID = CursorGUID()
+                if IsFavorite(cursorGUID) then return { dialog = dialog, cursorGUID = cursorGUID } end
+            end
+        elseif which == "GENERIC_CONFIRMATION" and hasJunk and PublicTable(data) and Readable(data.callback)
             and _G.MerchantFrame_OnSellAllJunkButtonConfirmed
             and data.callback == _G.MerchantFrame_OnSellAllJunkButtonConfirmed then
             message = JUNK_PROTECTED
@@ -218,9 +204,17 @@ local function CancelConfirmations(hasJunk)
         if match then canceled[#canceled + 1] = match end
     end)
     for _, match in ipairs(canceled) do
-        _G.StaticPopup_Hide(match.which, match.data)
-        if match.which == "GENERIC_CONFIRMATION" then ReportBlockedSale(match.message)
-        else Notify(match.message) end
+        if match.cursorGUID then
+            if CursorGUID() == match.cursorGUID then
+                Call(_G.ClearCursor)
+                match.dialog:Hide()
+                Notify(PROTECTED)
+            end
+        else
+            _G.StaticPopup_Hide(match.which, match.data)
+            if match.which == "GENERIC_CONFIRMATION" then ReportBlockedSale(match.message)
+            else Notify(match.message) end
+        end
     end
 end
 
@@ -240,9 +234,8 @@ local function Toggle(marker, button)
     end
     if IsFavorite(guid) then
         favorites[guid] = nil
-        Unlock(guid)
     else
-        if Call(C_Item.IsLocked, location) ~= false or (not cleanup and not Lock(guid, location)) then
+        if Call(C_Item.IsLocked, location) ~= false then
             Notify("This item is busy. Try marking it again in a moment.")
             return
         end
@@ -250,6 +243,8 @@ local function Toggle(marker, button)
     end
     Refresh()
     if addon.BagAuctionHighlights then addon.BagAuctionHighlights.FavoritesChanged() end
+    if addon.QuestItems then addon.QuestItems.BagMarksChanged() end
+    if addon.VendorRoute then addon.VendorRoute.InventoryChanged() end
 end
 
 local function HideTooltip(frame)
@@ -302,7 +297,28 @@ local function MakeGuard(button, onClick)
     guard:SetMouseMotionEnabled(false)
     guard:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     guard:SetScript("OnClick", onClick)
-    guards[button] = guard
+    guard:RegisterForDrag("LeftButton")
+    guard:SetScript("OnDragStart", onClick)
+    guard:SetScript("OnReceiveDrag", onClick)
+    guard:Hide()
+    return guard
+end
+
+local function MakePickupGuard(button)
+    -- The pass-through mode is set once on our own frame. Changing it in
+    -- combat is restricted, even when Blizzard creates new bag buttons there.
+    if not button.SetPassThroughButtons or (InCombatLockdown and InCombatLockdown()) then return end
+    local guard = MakeGuard(button, OnFavoriteClick)
+    guard:SetPassThroughButtons("RightButton")
+    guard:SetScript("OnClick", function(_, mouseButton)
+        if mouseButton == "LeftButton" and _G.IsModifiedClick
+            and (_G.IsModifiedClick("CHATLINK") or _G.IsModifiedClick("DRESSUP")) then
+            local link = Call(C_Container.GetContainerItemLink, button:GetBagID(), button:GetID())
+            if type(link) == "string" and Call(_G.HandleModifiedItemClick, link) then return end
+        end
+        OnFavoriteClick()
+    end)
+    pickupGuards[button] = guard
     return guard
 end
 
@@ -313,12 +329,12 @@ local function CouldContainFavorite(guid, bag, slot)
     return group and info.stackCount > (group[guid] or 0)
 end
 
-local function RefreshContainer(container, alt, atSeller, seen)
+local function RefreshContainer(container, alt, blockRightClick, seen)
     if not (Visible(container) and container.EnumerateValidItems) then return end
     for _, button in container:EnumerateValidItems() do
         if Visible(button) then
             local bag, slot = button:GetBagID(), button:GetID()
-            local guid, location = ItemAt(bag, slot)
+            local guid = ItemAt(bag, slot)
             local marked = IsFavorite(guid)
             local marker = markers[button]
             if guid and (marked or alt) then
@@ -331,30 +347,38 @@ local function RefreshContainer(container, alt, atSeller, seen)
                 marker.guid = nil
                 marker:Hide()
             end
-            -- Merchant and auction right-click actions can operate on a slot directly.
-            local protect = (marked and (cleanup ~= nil or atSeller or Call(C_Item.IsLocked, location) ~= true))
-                or CouldContainFavorite(guid, bag, slot)
-            local guard = guards[button] or (protect and MakeGuard(button, OnFavoriteClick))
-            if guard then guard:SetShown(not not protect) end
+            local protect = marked or CouldContainFavorite(guid, bag, slot)
+            local pickup = pickupGuards[button] or (protect and MakePickupGuard(button))
+            local sale = saleGuards[button]
+            if protect and blockRightClick and not sale then
+                sale = MakeGuard(button, OnFavoriteClick)
+                saleGuards[button] = sale
+            end
+            if pickup then pickup:SetShown(not not (protect and not blockRightClick)) end
+            if sale then sale:SetShown(not not (protect and blockRightClick)) end
             seen[button] = true
         end
     end
 end
 
 Refresh = function()
-    if stopping then return end
+    if stopping or BankWindow.IsOpening() then return end
     local alt, atMerchant = AltDown(), Visible(_G.MerchantFrame)
-    local atSeller = atMerchant or AuctionHouseVisible()
-    local hasJunk = RefreshLocks(atMerchant) or (atMerchant and cleanup and cleanup.hasJunk)
+    local blockRightClick = atMerchant or AuctionHouseVisible()
+    if blockRightClick and next(favorites) and IsFavorite(CursorGUID()) then
+        Call(_G.ClearCursor)
+        ReportBlockedSale(PROTECTED)
+    end
+    local hasJunk = atMerchant and (HasFavoriteJunk() or (cleanup and cleanup.hasJunk))
     local seen = {}
     if alt or next(favorites) then
         local enumerate = _G.ContainerFrameUtil_EnumerateContainerFrames
         if enumerate then
-            for _, container in enumerate() do RefreshContainer(container, alt, atSeller, seen) end
+            for _, container in enumerate() do RefreshContainer(container, alt, blockRightClick, seen) end
         else
-            RefreshContainer(_G.ContainerFrameCombinedBags, alt, atSeller, seen)
+            RefreshContainer(_G.ContainerFrameCombinedBags, alt, blockRightClick, seen)
             for i = 1, _G.NUM_CONTAINER_FRAMES or LastBag() + 1 do
-                RefreshContainer(_G["ContainerFrame" .. i], alt, atSeller, seen)
+                RefreshContainer(_G["ContainerFrame" .. i], alt, blockRightClick, seen)
             end
         end
     end
@@ -365,13 +389,19 @@ Refresh = function()
         end
     end
     local sellJunk = _G.MerchantSellAllJunkButton
-    for button, guard in pairs(guards) do
+    for button, guard in pairs(pickupGuards) do
+        if not seen[button] then guard:Hide() end
+    end
+    for button, guard in pairs(saleGuards) do
         if button ~= sellJunk and not seen[button] then guard:Hide() end
     end
     if sellJunk then
         local protect = hasJunk and Visible(sellJunk)
-        local guard = guards[sellJunk] or (protect and MakeGuard(sellJunk, OnSellJunkClick))
-        if guard then guard:SetShown(not not protect) end
+        local guard = saleGuards[sellJunk] or (protect and MakeGuard(sellJunk, OnSellJunkClick))
+        if guard then
+            saleGuards[sellJunk] = guard
+            guard:SetShown(not not protect)
+        end
     end
     CancelConfirmations(hasJunk)
 end
@@ -403,11 +433,10 @@ local function BeforeCleanup()
     if stopping or not next(favorites) then return end
     if not cleanup then
         cleanup = { stacks = ReadFavoriteStacks() }
-        cleanup.hasJunk = RefreshLocks(true)
+        cleanup.hasJunk = HasFavoriteJunk()
     end
     cleanup.changed = nil
-    -- Suspend our locks before Blizzard's own OnClick. The slot guards cover input while the sort runs.
-    for guid in pairs(locks) do Unlock(guid) end
+    -- Remember the original stacks so ordinary sorting can carry over their favorites.
     FinishCleanupAfter(CLEANUP_TIMEOUT)
     Refresh()
 end
@@ -415,7 +444,6 @@ end
 function Favorites.Init(saved)
     if events or not (_G.ItemLocation and _G.IsAltKeyDown and C_Item and C_Item.GetItemGUID
         and C_Item.GetItemLocation and C_Item.DoesItemExist and C_Item.IsLocked
-        and C_Item.LockItemByGUID and C_Item.UnlockItemByGUID
         and C_Container and C_Container.GetContainerItemInfo) then return end
 
     if type(saved.inventoryFavorites) ~= "table" then saved.inventoryFavorites = {} end
@@ -423,16 +451,18 @@ function Favorites.Init(saved)
     events = CreateFrame("Frame")
     for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_LOGOUT", "ITEM_LOCK_CHANGED", "BAG_UPDATE", "BAG_UPDATE_DELAYED",
         "USE_COMBINED_BAGS_CHANGED", "MERCHANT_SHOW", "MERCHANT_CLOSED", "AUCTION_HOUSE_SHOW",
-        "AUCTION_HOUSE_CLOSED", "MODIFIER_STATE_CHANGED" }) do
+        "AUCTION_HOUSE_CLOSED", "MODIFIER_STATE_CHANGED", "PLAYER_REGEN_ENABLED", "CURSOR_UPDATE" }) do
         pcall(events.RegisterEvent, events, event)
     end
     events:SetScript("OnEvent", function(_, event, key)
         if event == "PLAYER_LOGOUT" then
             stopping = true
             if cleanup then FinishCleanup() end
-            for guid in pairs(locks) do Unlock(guid) end
         elseif event == "MODIFIER_STATE_CHANGED" then
             if key == "LALT" or key == "RALT" then Refresh() end
+        elseif event == "CURSOR_UPDATE" then
+            if next(favorites) and not BankWindow.IsOpening() and (Visible(_G.MerchantFrame) or AuctionHouseVisible())
+                and IsFavorite(CursorGUID()) then Queue() end
         elseif event == "BAG_UPDATE" then
             if cleanup and IsBagSlot(key, 1) then
                 cleanup.changed = true
@@ -445,11 +475,8 @@ function Favorites.Init(saved)
             Queue()
         end
     end)
-    local registry = _G.EventRegistry
-    if registry and registry.RegisterCallback then
-        registry:RegisterCallback("ContainerFrame.OpenBag", Queue, events)
-        registry:RegisterCallback("ContainerFrame.CloseBag", Queue, events)
-    end
+    BankWindow.Listen(Queue)
+    BankWindow.ListenBagLayout(Queue)
     local popups = _G.PopupEventManager
     if popups and popups.RegisterCallback then popups:RegisterCallback("PopupOpened", Queue, events) end
     local sortButton = _G.BagItemAutoSortButton

@@ -21,7 +21,9 @@ read_globals = {
     "UnitXP", "UnitXPMax", "UpdateAddOnMemoryUsage", "WorldMapFrame", "date", "hooksecurefunc", "issecretvalue", "time",
 }
 
-files["QuestLoom.lua"] = { globals = { "QuestLoomDB", "SLASH_QUESTLOOM1", "SLASH_QUESTLOOM2", "SlashCmdList.QUESTLOOM" } }
+files["QuestLoom.lua"] = {
+    globals = { "QuestLoomDB", "QuestLoomAccount", "SLASH_QUESTLOOM1", "SLASH_QUESTLOOM2", "SlashCmdList.QUESTLOOM" },
+}
 
 -- Test processes intentionally define fake WoW APIs as globals, isolated from each other.
 files["tests"] = { read_globals = {}, new_read_globals = {}, allow_defined = true }

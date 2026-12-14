@@ -119,4 +119,28 @@ local noOffer = makePass({ a, b, c, [8] = locked }, { [1] = { [8] = ticket(30, 5
 assert(noOffer:TravelSeconds(a, remoteQuest) == 1060 and not planner.Plan(a, {remoteQuest}, noOffer),
     "Without a confirmed ticket between learned stations, use the ground trip")
 
-print("Verified directed flight quotes, endpoint cache reuse, itinerary fare allocation, one ready Hearthstone and rejection of locked stations")
+do
+    local startTown, field, hub, onward = point(400), point(600), point(0), point(1200)
+    field.kind, field.turnInCount, field.questIDs = "objective", 0, {1}
+    hub.kind, hub.turnInCount, hub.questIDs = "turnIn", 1, {2}
+    onward.kind, onward.turnInCount, onward.questIDs = "objective", 0, {3}
+    local meeting, encounter, report = point(10), point(700), point(5)
+    local route = {field, hub, onward}
+    planner.PromoteChainHandIn(startTown, route, {}, walking, nil, function() return {} end)
+    assert(route[1] == field, "Don't promote a hand-in just because an unverified follow-up might exist")
+
+    local projected = { [hub] = {{start = meeting, target = encounter, finish = report}} }
+    local quote = {field, hub, onward}
+    assert(planner.AddFollowUpVisits(quote, projected))
+    local pickupIndex, objectiveIndex, finishIndex
+    for index, visit in ipairs(quote) do
+        if visit == meeting then pickupIndex = index end
+        if visit == encounter then objectiveIndex = index end
+        if visit == report then finishIndex = index end
+    end
+    assert(#quote == 6 and pickupIndex > 2 and objectiveIndex > pickupIndex and finishIndex > objectiveIndex)
+    planner.PromoteChainHandIn(startTown, route, {}, walking, nil, function() return projected end)
+    assert(route[1] == hub and route[2] == field and route[3] == onward and #route == 3)
+    assert(hub.chainTravelSaved >= 20, "Only real quest stops appear in the chosen route")
+end
+print("Verified directed tickets, shared fare budgeting, one Hearthstone, and ordered follow-up travel")

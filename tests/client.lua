@@ -50,6 +50,8 @@ local function widget(properties) return setmetatable(properties,{__index=functi
 TerrainFrames={}
 local canvasScale = 1
 local canvas={GetWidth=function() return 800 end,GetHeight=function() return 540 end,
+    GetLeft=function() return 100 end,GetTop=function() return 700 end,
+    GetEffectiveScale=function() return .8 * canvasScale end,
     GetScale=function() return canvasScale end, GetFrameLevel=function() return 10 end}
 WorldMapFrame={IsShown=function() return true end,GetMapID=function() return map end,GetCanvas=function() return canvas end}
 local mapLayers = {GetFrameLevelStart=function(_, name)
@@ -74,8 +76,15 @@ CreateFrame=function(_,_,parent)
         EnableMouseMotion=function(self, enabled) self.motion=enabled end,
         RegisterEvent=function(self, event) self.registered[event]=true end,
         SetScript=function(self,key,fn) self[key]=fn end,
-        Show=function(self) self.visible=true end,Hide=function(self) self.visible=false end,
-        SetPoint=function(self,_,_,_,x,y) self.x,self.y=x,y end,
+        Show=function(self) self.visible=true end,
+        Hide=function(self)
+            if self.visible and rawget(self, "OnHide") then self:OnHide() end
+            self.visible=false
+        end,
+        SetPoint=function(self,point,relative,relativePoint,x,y)
+            self.x,self.y,self.anchor,self.relative = x,y,point,relative
+            self.relativePoint = relativePoint
+        end,
         SetScale=function(self,scale) self.scale=scale end,
         SetFrameLevel=function(self,level) self.level=level end,
         SetFrameStrata=function(self,strata) self.strata=strata end,
@@ -86,6 +95,7 @@ CreateFrame=function(_,_,parent)
             return widget({SetShown=function(self, shown) self.visible=shown end,
                 SetAtlas=function(self, name, nativeSize) self.atlas, self.nativeSize=name,nativeSize end,
                 SetTexture=function(self, path) self.path=path end,
+                SetAlpha=function(self, alpha) self.alpha=alpha end,
                 SetSize=function(self, width, height) self.width,self.height=width,height end})
         end,
         CreateFontString=function()
@@ -102,6 +112,7 @@ end
 C_Timer.NewTicker=function(_,tick) TerrainTick=tick return {Cancel=none} end
 local routedDistanceSq, hearthHint
 QL.Tracker={
+    AddStopEntries=QL.Tracker.AddStopEntries,
     Init=function(options, actions)
         options.partyQuestSort, options.minimapInterests="xp",false
         TerrainActions=actions
@@ -152,6 +163,62 @@ assert(not bridgeDot and not miniBridgeDot and miniPins==1 and worldPins==1)
 print("Verified installed-style route tick records ground, bridge bends appear on both maps without extra pins, and toggle restores direct ETA and trail")
 
 do
+    local update = TerrainFrames[1].OnUpdate
+    local services, project = QL.MinimapServices, QL.MinimapOverlay.Project
+    local worldShown, miniShown = WorldMapFrame.IsShown, Minimap.IsShown
+    local radius, getCVar, facing = C_Minimap.GetViewRadius, GetCVar, GetPlayerFacing
+    local originalGet, points = services.Get, {}
+    local projections = 0
+    WorldMapFrame.IsShown = function() return false end
+    QL.MinimapOverlay.Project = function(...)
+        projections = projections + 1
+        return project(...)
+    end
+    local marker, dot
+    for _, frame in ipairs(TerrainFrames) do
+        if frame.parent == Minimap and frame.visible then
+            if type(frame.stop) == "table" then marker = frame
+            elseif type(frame.alpha) == "number" then dot = frame end
+        end
+    end
+    assert(marker and dot)
+    local alpha = dot.alpha
+    time = time + .4
+    update(nil, .2)
+    assert(projections == 0 and dot.alpha ~= alpha, "Stationary dots pulse without repeating geometry")
+
+    local x, y = marker.x, marker.y
+    C_Minimap.GetViewRadius = function() return 425 end
+    update(nil, .2)
+    assert(projections > 0 and (marker.x ~= x or marker.y ~= y), "Zoom changes reproject stationary pins")
+    x, y = marker.x, marker.y
+    GetCVar, GetPlayerFacing = function() return "1" end, function() return math.pi / 2 end
+    update(nil, .2)
+    assert(marker.x ~= x and marker.y ~= y, "Rotating the minimap reprojects pins")
+
+    C_Minimap.GetViewRadius, GetCVar, GetPlayerFacing = radius, getCVar, facing
+    services.Get = function() return points end
+    QuestLoomDB.options.minimapServices.bank = true
+    update(nil, .2)
+    local bank = { serviceKind = "bank", serviceKey = "Test bank", serviceIcon = "Test icon", label = "Test bank",
+        continentID = 1, worldX = 4200 * position.x, worldY = 2800 * position.y + 200 }
+    points = { bank }
+    update(nil, .2)
+    local bankPin
+    for _, frame in ipairs(TerrainFrames) do if frame.visible and frame.point == bank then bankPin = frame end end
+    assert(bankPin, "Service data arriving while stationary refreshes the minimap")
+    Minimap.IsShown = function() return false end
+    update(nil, .2)
+    assert(not marker.visible and not dot.visible and not bankPin.visible)
+    Minimap.IsShown = miniShown
+    update(nil, .2)
+    assert(marker.visible and dot.visible and bankPin.visible, "Reopening the minimap restores the same layout")
+
+    QuestLoomDB.options.minimapServices.bank = nil
+    services.Get, QL.MinimapOverlay.Project, WorldMapFrame.IsShown = originalGet, project, worldShown
+end
+
+do
     assert(profilingClock == 0, "Addon startup and redraws do not sample the disabled profiler")
     local chat, originalPrint = {}, print
     print = function(message) chat[#chat + 1] = message end
@@ -167,7 +234,7 @@ do
     local report = QL.Profiler.Report()
     for _, label in ipairs({"Rebuild route", "Collect accepted quest stops", "Rank route stops",
         "Read quest pins from game", "Scan accepted quest log", "Read native quest waypoint",
-        "XP route ordering", "Route update tick", "Minimap redraw", "World map redraw"}) do
+        "XP route ordering", "Route update tick", "Build route trail", "Minimap redraw", "World map redraw"}) do
         assert(report:find(label, 1, true), label .. " missing from the live callback capture")
     end
     assert(report:find("stopped", 1, true))
@@ -510,7 +577,21 @@ for profile = 1, 3 do
         assert(tooltips == 2, "The other addon's pins retain their hover handlers")
     end
 end
-print("Mocked all three addon configurations: route updates and both overlays coexist without changing other pins or POI context")
+do
+    local shown, lockdown = WorldMapFrame.IsShown, _G.InCombatLockdown
+    local combat = true
+    WorldMapFrame.IsShown = function() return false end
+    _G.InCombatLockdown = function() return combat end
+    loadedPOI = 1413
+    rebuild()
+    assert(TerrainRoute[1].kind == "turnIn" and loadedPOI == 1413 and contextWrites == 0)
+    combat = false
+    events:OnEvent("PLAYER_REGEN_ENABLED")
+    flush(Timers)
+    assert(loadedPOI == 1420 and contextWrites == 1)
+    WorldMapFrame.IsShown, _G.InCombatLockdown = shown, lockdown
+end
+print("Verified both overlays with Blizzard, QuestieDB and Questie, and combat-safe POI reads")
 
 -- Proving Allegiance shows only its later combat objective in the game log.
 -- The repeatable candle interaction is a required stop, not a new side quest.
@@ -848,6 +929,98 @@ end
 assert(cityMinimapPin.x == miniCityX and cityMinimapPin.y == miniCityY and cityMinimapPin.number.point[5] == -1
     and cityMinimapPin.number.color[2] == 1, "Offset the label without shifting the waypoint")
 print("Verified world trails entering city and zone maps, crossing with neither endpoint visible, and honoring the leg limit")
+
+do
+    local stock = { visible = true, x = .74, y = .50, id = TerrainRoute[2].questID, style = 1 }
+    local unrelated = { visible = true, x = .70, y = .50, id = 99600, style = 1 }
+    local far = { visible = true, x = .86, y = .50, id = stock.id, style = 1 }
+    for _, stockPin in ipairs({stock, unrelated, far}) do
+        stockPin.IsForbidden = function() return false end
+        stockPin.IsVisible = function(self) return self.visible end
+        stockPin.GetQuestID = function(self) return self.id end
+        stockPin.GetStyle = function(self) return self.style end
+        stockPin.GetGlobalPosition = function(self) return self.x, self.y end
+        stockPin.GetEffectiveScale = function() return .96 end
+        stockPin.GetCenter = function(self)
+            local scale = canvas:GetEffectiveScale() / self:GetEffectiveScale()
+            -- Native nudges are reflected in the rendered center but not the map position.
+            return (canvas:GetLeft() + self.x * canvas:GetWidth()) * scale + 3,
+                (canvas:GetTop() - self.y * canvas:GetHeight()) * scale - 4
+        end
+        stockPin.GetRight = function(self) return self:GetCenter() + 8 end
+    end
+    local stockPins = {[stock] = true, [unrelated] = true, [far] = true}
+    _G.POIButtonUtil = { Style = { QuestInProgress = 1, QuestComplete = 2 } }
+    local originalTooltip = GameTooltip
+    GameTooltip = {
+        SetOwner = function(self, owner) self.owner = owner end,
+        IsOwned = function(self, owner) return self.owner == owner end,
+        SetText = function(self, title) self.title, self.lines = title, {} end,
+        AddLine = function(self, line) self.lines[#self.lines + 1] = line end,
+        Show = none,
+        Hide = function(self) self.owner = nil end,
+    }
+    QuestLoomDB.options.routeTrailLegs = 2
+    local before = WorldTrailOn(1458)
+    local lastX, dotCount = before[#before].x, #before
+    WorldMapFrame.EnumeratePinsByTemplate = function(_, template)
+        assert(template == "QuestPinTemplate")
+        return next, stockPins
+    end
+    local dots = WorldTrailOn(1458)
+    assert(cityPin.visible and cityPin.number.text == "2" and cityPin.anchor == "LEFT"
+        and cityPin.relative == canvas and cityPin.relativePoint == "TOPLEFT")
+    assert(math.abs(cityPin.x - (.74 * 800 + 11 * 1.2 + 2)) < .001)
+    assert(math.abs(cityPin.y - (-.50 * 540 - 4 * 1.2)) < .001)
+    assert(not cityPin.worldQuestIcon.visible and not cityPin.worldQuestBackground.visible
+        and not cityPin.texture.visible and #dots == dotCount and dots[#dots].x == lastX)
+    assert(cityPin.motion and stock.visible and cityMinimapPin.x == miniCityX and cityMinimapPin.y == miniCityY)
+
+    local objective, originalEstimate = cityPin.stop, cityPin.stop.estimate
+    objective.estimate = { xp = 1280, seconds = 120, rate = 640 }
+    cityPin:OnEnter()
+    assert(GameTooltip.title == TerrainRoute[2].title and GameTooltip.lines[1] == "Stop 2")
+    local summary = table.concat(GameTooltip.lines, "\n")
+    assert(summary:find("Hold Shift for details", 1, true) and not summary:find("XP/min", 1, true))
+    _G.IsShiftKeyDown = function() return true end
+    events:OnEvent("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    local detailed = table.concat(GameTooltip.lines, "\n")
+    assert(detailed:find("~640 XP/min", 1, true) and not detailed:find("Hold Shift", 1, true))
+    _G.IsShiftKeyDown = nil
+    events:OnEvent("MODIFIER_STATE_CHANGED", "LSHIFT", 0)
+    assert(table.concat(GameTooltip.lines, "\n") == summary)
+    cityPin:OnLeave()
+    assert(not GameTooltip.owner)
+    objective.estimate = originalEstimate
+
+    stock.visible = false
+    WorldTrailOn(1458)
+    assert(cityPin.relative == canvas and cityPin.worldQuestIcon.visible and cityPin.worldQuestBackground.visible,
+        "A distant objective or nearby unrelated pin leaves a numbered fallback")
+    stock.visible, stock.style = true, 2
+    WorldTrailOn(1458)
+    assert(cityPin.worldQuestIcon.visible, "A native turn-in cannot replace an unfinished objective")
+    stock.style, canvasScale = 1, 2
+    WorldTrailOn(1458)
+    assert(cityPin.worldQuestIcon.visible, "Zooming in can separate two locations enough to keep both pins")
+    stock.x = objective.x
+    WorldTrailOn(1458)
+    assert(not cityPin.worldQuestIcon.visible and cityPin.relative == canvas)
+    assert(math.abs(cityPin.x - (stock.x * 800 * 2 + 11 * 1.2 + 2)) < .001)
+    assert(math.abs(cityPin.y - (-.50 * 540 * 2 - 4 * 1.2)) < .001)
+    stock.x = .74
+    canvasScale = 1
+    WorldTrailOn(1458)
+    assert(cityPin.relative == canvas and cityPin.anchor == "LEFT" and not cityPin.worldQuestIcon.visible)
+    objective.fieldStep = { collect = true }
+    WorldTrailOn(1458)
+    assert(cityPin.relative == canvas and cityPin.worldQuestIcon.visible and cityPin.number.text == "2+",
+        "A required item interaction retains its own marker even beside the native quest pin")
+    objective.fieldStep = nil
+    WorldMapFrame.EnumeratePinsByTemplate, _G.POIButtonUtil, GameTooltip = nil, nil, originalTooltip
+    QuestLoomDB.options.routeTrailLegs = 0
+end
+print("Verified native objective deduplication, route numbers and trail positions, zoom, and live Shift tooltips")
 
 C_QuestLog.GetNumQuestLogEntries = function() return 0, 0 end
 C_QuestLog.IsOnQuest = function() return false end
@@ -1919,3 +2092,291 @@ do
     assert(dances == 2)
 end
 print("Verified opt-in level-up dancing, paused routes, PvP and chat lockdown")
+
+do
+    local id = 93300
+    map, position.x, position.y = 1421, .49, .5
+    C_Map.GetBestMapForUnit = function() return map end
+    C_QuestLog.GetQuestsOnMap = function() return {} end
+    C_QuestLog.GetNumQuestLogEntries = function() return 1, 1 end
+    C_QuestLog.GetInfo = function() return {questID=id,title="Hunt in the hills"} end
+    C_QuestLog.GetNextWaypoint = function() return map, .65, .5 end
+    C_QuestLog.IsComplete = function() return false end
+    C_QuestLog.IsOnQuest = function(questID) return questID==id end
+    C_QuestLog.GetQuestObjectives = function() return {{type="monster",numFulfilled=0,numRequired=15}} end
+    QL.QuestieLocations.GetObjectives = function() return {} end
+    QL.QuestieLocations.GetPickups = function() return {} end
+    QL.QuestieLocations.GetTownService = function() return {} end
+    QL.QuestItems.GetActiveQuests = function() return {} end
+    UnitGUID = function(unit) if unit=="npc" then return "Creature-0-0-0-0-1000-000ABC" end end
+    UnitName = function(unit) if unit=="npc" then return "Roadside merchant" end end
+    local free = 8
+    C_Container = {
+        GetContainerNumSlots=function(bag) return bag==0 and 16 or 0 end,
+        GetContainerNumFreeSlots=function() return free,0 end,
+        GetContainerItemInfo=function(_,slot)
+            if slot==1 then return {itemID=71,hasNoValue=false} end
+        end,
+    }
+    local options = QuestLoomDB.options
+    options.partyQuestSort, options.vendorRouting = "xp", true
+    assert(events.registered.MERCHANT_SHOW and events.registered.BAG_UPDATE_DELAYED)
+    events:OnEvent("MERCHANT_SHOW")
+    assert(QuestLoomDB.vendorLocations["1:1000@1421"].name=="Roadside merchant")
+    position.x = .45
+    SlashCmdList.QUESTLOOM("start")
+    flush(Timers)
+    assert(#TerrainRoute==1 and TerrainRoute[1].questID==id)
+
+    free = 0
+    events:OnEvent("BAG_UPDATE_DELAYED")
+    flush(Timers)
+    assert(TerrainRoute[1].kind=="vendor" and TerrainRoute[1].vendorFree==0 and TerrainRoute[2].questID==id)
+    TerrainFrames[1]:OnUpdate(.2)
+    local worldPin, miniPin
+    for _, frame in ipairs(TerrainFrames) do
+        if frame.visible and frame.stop==TerrainRoute[1] then
+            if frame.parent==canvas then worldPin=frame end
+            if frame.parent==Minimap then miniPin=frame end
+        end
+    end
+    assert(worldPin and worldPin.worldQuestIcon.path=="Interface\\Icons\\INV_Misc_Coin_01")
+    assert(miniPin and miniPin.number.text=="1")
+
+    position.x = .49
+    events:OnEvent("MERCHANT_SHOW")
+    flush(Timers)
+    assert(TerrainRoute[1].kind=="vendor", "Arriving at a merchant preserves the stop until there is room")
+    free = 6
+    events:OnEvent("BAG_UPDATE_DELAYED")
+    flush(Timers)
+    assert(#TerrainRoute==1 and TerrainRoute[1].questID==id)
+    free = 2
+    events:OnEvent("BAG_UPDATE_DELAYED")
+    flush(Timers)
+    assert(TerrainRoute[1].kind=="vendor" and TerrainRoute[1].vendorFree==2)
+    TerrainActions.skip()
+    flush(Timers)
+    assert(#TerrainRoute==1 and TerrainRoute[1].questID==id and not QuestLoomDB.skipped[id])
+    free = 0
+    events:OnEvent("BAG_UPDATE_DELAYED")
+    flush(Timers)
+    assert(TerrainRoute[1].kind=="vendor")
+    options.vendorRouting = false
+    TerrainActions.vendorRoutingChanged()
+    assert(#TerrainRoute==1 and TerrainRoute[1].questID==id)
+end
+print("Verified native merchant observation and bag-event vendor waypoints, both maps, selling, skip and the Travel setting")
+
+do
+    local oldGUID, oldName, oldServerTime = UnitGUID, UnitName, GetServerTime
+    UnitGUID = function(unit) return unit == "player" and "Player-7-Test" or oldGUID(unit) end
+    UnitName = function(unit) return unit == "player" and "Test character" or oldName(unit) end
+    GetServerTime = function() return 1764520000 end
+    local options = QuestLoomDB.options
+    local character = QL.CharacterStorage.Current()
+    character.professions = {[185]={name="Cooking",rank=22,cap=75,scannedAt=1,recipes={}}}
+    local vendorLookup, freeSlots = QL.QuestieLocations.GetRecipeVendors, C_Container.GetContainerNumFreeSlots
+    QL.QuestieLocations.GetRecipeVendors = function()
+        return {{mapID=map,x=.50,y=.50,name="Roadside merchant",giver="1:1000",
+            recipes={{id=6325,name="Recipe: Brilliant Smallfish",skill=185}}}}
+    end
+    C_Container.GetContainerNumFreeSlots = function() return 6,0 end
+    options.recipeProfessions[185] = true
+    SlashCmdList.QUESTLOOM("start")
+    flush(Timers)
+    assert(TerrainRoute[1].kind == "recipe" and TerrainRoute[2].questID == 93300)
+    TerrainFrames[1]:OnUpdate(.2)
+    local worldPin, miniPin
+    for _, frame in ipairs(TerrainFrames) do
+        if frame.visible and frame.stop == TerrainRoute[1] then
+            if frame.parent == canvas then worldPin = frame end
+            if frame.parent == Minimap then miniPin = frame end
+        end
+    end
+    assert(worldPin and worldPin.worldQuestIcon.path == "Interface\\Icons\\INV_Scroll_03")
+    assert(miniPin and miniPin.number.text == "1")
+    TerrainActions.skip()
+    flush(Timers)
+    assert(TerrainRoute[1].questID == 93300 and not QuestLoomDB.skipped[93300])
+    options.recipeProfessions[185] = nil
+    QL.QuestieLocations.GetRecipeVendors, C_Container.GetContainerNumFreeSlots = vendorLookup, freeSlots
+    UnitGUID, UnitName, GetServerTime = oldGUID, oldName, oldServerTime
+end
+print("Verified opt-in recipe routing through the live route entry points, both map pins, and skip")
+
+do
+    local ids, x = {93301, 93302, 93303}, {.23, .85, .21}
+    local titles = {"Meet the scout", "Find the supplies", "Return to camp"}
+    local inn = {name="Route Inn", mapID=1421, x=.22, y=.50, possible=true}
+    local options = QuestLoomDB.options
+    options.partyQuestSort, options.flightRouting, options.hearthstoneRouting = "log", false, false
+    options.terrainRouting, options.gatheringDetours, options.completionist = false, false, false
+    local innsReady, onReady, innReads = false, nil, 0
+    local readInns, tooltip = QL.QuestieLocations.GetBindInns, GameTooltip
+    QL.QuestieLocations.GetBindInns = function(maps, callback)
+        assert(maps[1421])
+        innReads = innReads + 1
+        if not innsReady then onReady = callback return end
+        return { inn }
+    end
+    GameTooltip = {
+        SetOwner=function(self, owner) self.owner=owner end,
+        IsOwned=function(self, owner) return self.owner==owner end,
+        SetText=function(self, title) self.title, self.lines=title, {} end,
+        AddLine=function(self, line) self.lines[#self.lines+1]=line end,
+        Show=none,
+        Hide=function(self) self.owner=nil end,
+    }
+    C_QuestLog.GetNumQuestLogEntries = function() return #ids, #ids end
+    C_QuestLog.GetInfo = function(index)
+        if ids[index] then return {questID=ids[index], title=titles[index]} end
+    end
+    C_QuestLog.IsOnQuest = function(id) return x[id - ids[1] + 1] ~= nil end
+    C_QuestLog.GetNextWaypoint = function(id) return 1421, x[id - ids[1] + 1], .50 end
+
+    local bindName = "Old Inn"
+    GetBindLocation = function() return bindName end
+    position.x, position.y = .45, .50
+    events:OnEvent("CONFIRM_BINDER", bindName)
+    events:OnEvent("HEARTHSTONE_BOUND")
+    position.x = .20
+    rebuild()
+    flush(Timers)
+    assert(#TerrainRoute==3 and TerrainRoute[1].questID==ids[1] and TerrainRoute[3].questID==ids[3] and innReads==0)
+
+    local function BindPin(parent)
+        for _, frame in ipairs(TerrainFrames) do
+            if frame.visible and frame.parent==parent and type(frame.info)=="table" and frame.info.label=="Bind here" then
+                return frame
+            end
+        end
+    end
+    options.hearthstoneBindSuggestions = true
+    local beforeAdvice = TerrainRoute
+    TerrainActions.hearthstoneBindChanged()
+    WorldTrailOn(1421)
+    assert(onReady and not BindPin(canvas), "Wait for the inn data before showing a suggestion")
+    innsReady = true
+    onReady()
+    flush(Timers)
+    assert(TerrainRoute==beforeAdvice, "Loading inn advice does not reorder quest stops")
+    WorldTrailOn(1421)
+    local world, mini = assert(BindPin(canvas)), assert(BindPin(Minimap))
+    assert(world.texture.path=="Interface\\Icons\\INV_Misc_Rune_01" and mini.texture.path==world.texture.path)
+    assert(not HearthPin(canvas) and not HearthPin(Minimap), "Bind advice works with travel hearth hints off")
+    assert(world.travelText.text=="Bind here" and math.abs(world.x - inn.x * 800) < .01)
+    assert(world.y > -inn.y * 540, "Leave room for the nearby numbered quest")
+    mini:OnEnter()
+    local reason = table.concat(GameTooltip.lines, "\n")
+    assert(GameTooltip.title=="Bind at Route Inn" and reason:find("Bind on the way to stop 1", 1, true)
+        and reason:find("Return to camp (stop 3)", 1, true) and reason:find("detour and bind", 1, true)
+        and reason:find("keeping your bind at Old Inn", 1, true))
+    local alpha, calls = mini.glow.alpha, innReads
+    time = time + .4
+    WorldTrailOn(1421)
+    assert(mini.glow.alpha ~= alpha and GameTooltip.owner == mini and innReads == calls,
+        "Keep the bind glow and open tooltip active with a stationary layout")
+    alpha = mini.glow.alpha
+    position.x, time = .55, time + .4
+    WorldTrailOn(1458)
+    assert(not BindPin(canvas) and mini.visible and mini.x >= -89.01 and mini.x < -60,
+        "Keep the marker on the inn's side of the minimap even when it is out of range")
+    assert(mini.glow.alpha ~= alpha and GameTooltip.owner==mini and innReads==calls, "Animate without recomputing the route")
+
+    options.hearthstoneBindSuggestions = false
+    TerrainActions.hearthstoneBindChanged()
+    onReady()
+    flush(Timers)
+    WorldTrailOn(1421)
+    assert(not BindPin(canvas) and not BindPin(Minimap) and not GameTooltip.owner and #TerrainRoute==3)
+
+    position.x = .20
+    options.hearthstoneBindSuggestions = true
+    TerrainActions.hearthstoneBindChanged()
+    WorldTrailOn(1421)
+    assert(BindPin(canvas))
+    position.x, bindName = inn.x, inn.name
+    events:OnEvent("CONFIRM_BINDER", bindName)
+    events:OnEvent("HEARTHSTONE_BOUND")
+    flush(Timers)
+    WorldTrailOn(1421)
+    assert(not BindPin(canvas) and not BindPin(Minimap), "Remove the suggestion after binding at the recommended inn")
+    assert(options.hearthstoneBindSuggestions and #TerrainRoute==3)
+    QL.QuestieLocations.GetBindInns, GameTooltip = readInns, tooltip
+end
+print("Verified bind toggle, async inn lookup, pulsing markers, hover rationale and removal after binding")
+
+do
+    assert(events.registered.ADDON_ACTION_BLOCKED and events.registered.ADDON_ACTION_FORBIDDEN)
+    local logTime, combat, bankStatus = 1764520000, false, "closed"
+    _G.date = os.date
+    GetServerTime = function() return logTime end
+    _G.debugstack = function() return "[Interface/AddOns/QuestLoom/Example.lua]:52: in function <Example.lua:48>" end
+    _G.InCombatLockdown = function() return combat end
+    QL.BankWindow.Status = function() return bankStatus end
+    events:OnEvent("ADDON_ACTION_FORBIDDEN", "AnotherAddon", "OtherAction()")
+    assert(not QL.ActionLog.LatestAction())
+    events:OnEvent("ADDON_ACTION_BLOCKED", "QuestLoom", "BlockedAction()")
+    assert(QL.ActionLog.LatestAction() == "BlockedAction()")
+    combat, bankStatus = true, "opening"
+    events:OnEvent("ADDON_ACTION_FORBIDDEN", "QuestLoom", "BankAction()")
+    events:OnEvent("ADDON_ACTION_FORBIDDEN", "QuestLoom", "BankAction()")
+    assert(#QuestLoomDB.blockedUIActions == 2 and QuestLoomDB.blockedUIActions[2].count == 2)
+    local report
+    QL.ShowCopyableReport = function(title, text)
+        assert(title == "QuestLoom blocked UI actions")
+        report = text
+    end
+    QL.ActionLog.Init(QuestLoomDB)
+    SlashCmdList.QUESTLOOM("errors")
+    assert(report:find("BankAction() · in combat lockdown · bank opening", 1, true))
+    assert(report:find("2 occurrences", 1, true) and report:find("Example.lua]:52", 1, true))
+    assert(not report:find("OtherAction", 1, true))
+    local previousPrint, lines = print, {}
+    print = function(line) lines[#lines + 1] = line end
+    SlashCmdList.QUESTLOOM("debug")
+    print = previousPrint
+    assert(lines[1] == "QuestLoom · Last blocked UI action · BankAction()")
+    for index = 1, 20 do
+        logTime = logTime + 2
+        events:OnEvent("ADDON_ACTION_BLOCKED", "QuestLoom", "Action " .. index)
+    end
+    assert(#QuestLoomDB.blockedUIActions == 12 and QuestLoomDB.blockedUIActions[1].action == "Action 9")
+    assert(QL.ActionLog.LatestAction() == "Action 20")
+    _G.debugstack = function() error("The client can hide its stack") end
+    events:OnEvent("ADDON_ACTION_FORBIDDEN", "QuestLoom", nil)
+    assert(QL.ActionLog.LatestAction()=="Unknown function")
+    assert(QL.ActionLog.Report():find("WoW provided no readable call stack.", 1, true))
+
+    local panel = { bankType = 7 }
+    local button = { containerFrame = {}, bagID = 0, itemLink = "Private item link" }
+    local tainted = { [panel] = { bankType = "BankAddon" }, [button] = { bagID = "BagAddon" } }
+    _G.BankFrame = { BankPanel = panel }
+    _G.GetMouseFoci = function() return { {}, button } end
+    _G.issecurevariable = function(object, key)
+        local source = tainted[object] and tainted[object][key]
+        return source == nil, source
+    end
+    _G.debugstack = function()
+        return "[C]: in function 'UseContainerItem'\n[ContainerFrame.lua]:1611: in function 'ContainerFrameItemButton_OnClick'"
+    end
+    combat, bankStatus = false, "closed"
+    QL.ActionLog.ObserveBankType("bank opening")
+    events:OnEvent("ADDON_ACTION_FORBIDDEN", "QuestLoom", "UNKNOWN()")
+    assert(QL.ActionLog.LatestAction() == "Bag right-click in UseContainerItem()")
+    report = QL.ActionLog.Report()
+    assert(report:find("UNKNOWN() · outside combat lockdown · bank closed", 1, true))
+    assert(report:find("BankFrame.BankPanel.bankType (BankAddon)", 1, true))
+    assert(report:find("Bank type taint first observed · bank opening", 1, true))
+    assert(report:find("Bag button.bagID (BagAddon)", 1, true))
+    assert(not report:find("Private item link", 1, true))
+
+    tainted = {}
+    events:OnEvent("ADDON_ACTION_FORBIDDEN", "QuestLoom", "UNKNOWN()")
+    local newest = QuestLoomDB.blockedUIActions[12]
+    assert(newest.count == 1 and newest.bagClickTaint:find("all report secure", 1, true))
+    QL.ActionLog.Init(QuestLoomDB)
+    assert(QL.ActionLog.Report():find("Bag button.bagID (BagAddon)", 1, true))
+end
+print("Verified copyable blocked-action reports, bag click taint snapshots, repeat counts, bounded history and reloads")

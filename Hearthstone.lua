@@ -197,20 +197,23 @@ function Hearthstone.SuggestBind(start, route, alternatives, travel)
     for _, site in ipairs(visited) do
         local inn = Expand(site)
         if inn and not Near(home, inn, 80) then
-            local detour
-            for _, leg in ipairs(legs) do
+            local detour, bindIndex
+            for index, leg in ipairs(legs) do
                 local onward = leg.seconds and travel(inn, leg.to)
                 if onward and detour then
                     local saving = leg.seconds - onward - CAST_AND_LOAD_SECONDS - detour
                     if saving > homeSaving + bestSaving then
                         bestSaving = saving - homeSaving
-                        best = { inn = inn, savings = saving, improvement = bestSaving, detour = detour }
+                        best = { inn = inn, savings = saving, improvement = bestSaving, detour = detour,
+                            bindIndex = bindIndex, returnIndex = index, currentBind = home and home.name }
                     end
                 end
                 if onward then
                     local approach = travel(leg.from, inn)
                     local extra = approach and math.max(0, approach + onward - leg.seconds) + BIND_SECONDS
-                    if extra and extra <= MAX_BIND_DETOUR and (not detour or extra < detour) then detour = extra end
+                    if extra and extra <= MAX_BIND_DETOUR and (not detour or extra < detour) then
+                        detour, bindIndex = extra, index
+                    end
                 end
             end
         end

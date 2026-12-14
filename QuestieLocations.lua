@@ -473,6 +473,7 @@ end
 
 local travelServices = { kinds = { "INNKEEPER", "FLIGHT_MASTER" }, label = "QuestieDB travel service index slice" }
 local townServices = { kinds = { "BANKER", "REPAIR", "AUCTIONEER" }, label = "QuestieDB town service index slice" }
+local vendorServices = { kinds = { "VENDOR" }, label = "QuestieDB vendor index slice" }
 
 -- Keep optional town services out of the travel planner's warmup pass.
 local function GetServiceLocations(group, kind, maps, onReady)
@@ -537,6 +538,7 @@ function Locations.GetFlightMasters(maps, onReady)
 end
 
 function Locations.GetTownService(kind, maps, onReady)
+    if kind == "VENDOR" then return GetServiceLocations(vendorServices, kind, maps, onReady) end
     if kind == "BANKER" or kind == "REPAIR" or kind == "AUCTIONEER" then
         return GetServiceLocations(townServices, kind, maps, onReady)
     end
@@ -976,7 +978,7 @@ local function UncheckedGate(value)
     return (type(value) == "table" and next(value) ~= nil) or (type(value) == "number" and value ~= 0)
 end
 
-local function CanSuggest(id, level, race, class, items, hasHandIn, afterTurnIn)
+local function CanSuggest(id, level, race, class, items, hasHandIn, projected)
     if LIVE_OFFER_ONLY[id] then return false end
     local quest, enum = provider.Quest, provider.Enum
     local profile = quest.GetAll(id, PLAYER_REQUIREMENTS)
@@ -1005,16 +1007,18 @@ local function CanSuggest(id, level, race, class, items, hasHandIn, afterTurnIn)
     end
 
     local chain = quest.GetAll(id, CHAIN_REQUIREMENTS)
+    if not chain then return false end
     local alternatives, group, exclusive, opensWith, endsWith, disabledBy, breadcrumb = unpack(chain, 1, 7)
-    if ((opensWith or 0) ~= 0 and not Started(opensWith)) or TurnedIn(endsWith)
-        or (afterTurnIn and endsWith == afterTurnIn)
-        or ((disabledBy or 0) ~= 0 and C_QuestLog.IsOnQuest(math.abs(disabledBy))) or Started(breadcrumb) then return false end
+    projected = projected or EMPTY
+    if ((opensWith or 0) ~= 0 and not (projected[opensWith] or Started(opensWith))) or TurnedIn(endsWith)
+        or projected[endsWith] or (not projected[disabledBy] and (disabledBy or 0) ~= 0
+            and C_QuestLog.IsOnQuest(math.abs(disabledBy))) or projected[breadcrumb] or Started(breadcrumb) then return false end
     for _, other in ipairs(exclusive or EMPTY) do
-        if Started(other) then return false end
+        if projected[other] or Started(other) then return false end
     end
     local function Meets(quests, all)
         for _, required in ipairs(quests) do
-            local complete = required == afterTurnIn or TurnedIn(required)
+            local complete = projected[required] or TurnedIn(required)
             if not all and complete then return true end
             if all and not complete then return false end
         end
@@ -1279,25 +1283,55 @@ function Locations.GetPickups(start, canInclude, onReady)
     return picks
 end
 
--- Only price known delivery/talk quests. Unaccepted kill/drop counts aren't
--- reliable, and a DB link isn't a confirmed live offer.
+local function NearWaypoint(a, b, yards)
+    return a and b and a.mapID == b.mapID and a.continentID and a.continentID == b.continentID
+        and a.worldX and a.worldY and b.worldX and b.worldY and QuestLoomRouter.Distance(a, b) <= yards
+end
+
+local function VisitHubUnlocks(anchor, questIDs, projected, makePosition, canInclude, visit)
+    if not indexed then return end
+    local _, _, raceID = UnitRace("player")
+    local _, classFile = UnitClass("player")
+    local level, faction = UnitLevel("player"), UnitFactionGroup("player")
+    if not Readable(level) or type(level) ~= "number" or level < 1 then return end
+    local race, class = provider.Enum.raceMaskById[raceID], provider.Enum.classKeys[classFile]
+    local completed = {}
+    for id in pairs(projected or EMPTY) do completed[id] = true end
+    for _, id in ipairs(questIDs) do completed[id] = true end
+    local follows = {}
+    for _, parent in ipairs(questIDs) do
+        for id in pairs(successors[parent] or EMPTY) do follows[id] = true end
+    end
+    for id in pairs(follows) do
+        local entries = startsByMap[anchor.mapID] and startsByMap[anchor.mapID][id]
+        if entries and not completed[id] and canInclude(id)
+            and not CanSuggest(id, level, race, class, watchedPickupItems, false, projected)
+            and CanSuggest(id, level, race, class, watchedPickupItems, false, completed) then
+            for _, point in ipairs(entries.points) do
+                if point.npcID and GiverMatchesFaction(point, faction) then
+                    local at = makePosition(point.mapID, point.x, point.y)
+                    if NearWaypoint(anchor, at, 125) then visit(id, at, completed) end
+                end
+            end
+        end
+    end
+end
+
+-- A DB unlock can affect planning. It remains a possible offer until the
+-- game confirms it. Only known short deliveries are scored for their XP.
 function Locations.QuickHubPickups(ready, pickups, makePosition, canInclude, onReady)
     if not LoadProvider() then return EMPTY end
     if not indexed and not indexing then BuildPickupIndex(onReady) end
     local router, quest = QuestLoomRouter, provider.Quest
     local results, seen = {}, {}
-    local function Local(a, b, yards)
-        return a and b and a.mapID == b.mapID and a.continentID and a.continentID == b.continentID
-            and a.worldX and a.worldY and b.worldX and b.worldY and router.Distance(a, b) <= yards
-    end
     local function Add(anchor, id, at, unlock, confirmed)
-        if seen[id] or not canInclude(id) or not Local(anchor, at, 125) then return end
+        if seen[id] or not canInclude(id) or not NearWaypoint(anchor, at, 125) then return end
         local category, objectives = quest.zoneOrSort(id), quest.objectives(id)
         if not category or category <= 0 or dungeons[category] or type(objectives) ~= "table"
             or next(objectives) ~= nil then return end
         local giver = Locations.FindTurnIn(id, at, makePosition)
         local finish = giver and makePosition(giver.mapID, giver.x, giver.y)
-        if not Local(at, finish, 455) then return end
+        if not NearWaypoint(at, finish, 455) then return end
         local xp = router.RewardXP(id)
         if not xp or xp <= 0 then return end
         seen[id] = true
@@ -1309,26 +1343,10 @@ function Locations.QuickHubPickups(ready, pickups, makePosition, canInclude, onR
             for _, anchor in ipairs(ready) do Add(anchor, pickup.questID, pickup, false, true) end
         end
     end
-    if not indexed then return results end
-    local _, _, raceID = UnitRace("player")
-    local _, classFile = UnitClass("player")
-    local level, faction = UnitLevel("player"), UnitFactionGroup("player")
-    if not Readable(level) or type(level) ~= "number" or level < 1 then return results end
-    local race, class = provider.Enum.raceMaskById[raceID], provider.Enum.classKeys[classFile]
     for _, anchor in ipairs(ready) do
-        for id in pairs(successors[anchor.questID] or EMPTY) do
-            local entries = startsByMap[anchor.mapID] and startsByMap[anchor.mapID][id]
-            if entries and not seen[id] and canInclude(id)
-                and not CanSuggest(id, level, race, class, watchedPickupItems, false)
-                and CanSuggest(id, level, race, class, watchedPickupItems, false, anchor.questID)
-                and PossiblePickup(id, onReady) then
-                for _, point in ipairs(entries.points) do
-                    if point.npcID and GiverMatchesFaction(point, faction) then
-                        Add(anchor, id, makePosition(point.mapID, point.x, point.y), true, false)
-                    end
-                end
-            end
-        end
+        VisitHubUnlocks(anchor, {anchor.questID}, nil, makePosition, canInclude, function(id, at)
+            if not seen[id] and PossiblePickup(id, onReady) then Add(anchor, id, at, true, false) end
+        end)
     end
     return results
 end
@@ -1470,9 +1488,8 @@ function Locations.QuestLootUnits(id, action, native)
     return SortLootUnits(units)
 end
 
--- Run only while the drawer needs the result. Keep the batch and wall-clock
--- budget bounded so looking up dungeon loot doesn't add a route-rebuild spike.
-local function LootScan(getIDs, current, read, done)
+-- Bound the batch and wall-clock time for optional full-provider lookups.
+local function ScanProviderIDs(getIDs, current, read, done, label)
     local ids, cursor
     local function Batch()
         if not current() then return end
@@ -1487,14 +1504,115 @@ local function LootScan(getIDs, current, read, done)
         end
         if cursor <= #ids then C_Timer.After(.01, Batch) else done() end
     end
-    if addon.Profiler then Batch = addon.Profiler.Wrap("Loot lookup slice", Batch) end
+    if addon.Profiler then Batch = addon.Profiler.Wrap(label or "Loot lookup slice", Batch) end
     C_Timer.After(0, Batch)
 end
 
+local recipeVendors, recipeListeners
+-- Nyalah Brightfire's Brilliant Smallfish listing is absent from the Forever item-to-vendor index.
+-- https://questing.wiki/wow-forever/npcs/257006/?inventory=6325
+local extraRecipeSellers = { [6325] = 257006 }
+-- Vayn Moongaze's Nightclaw plans and patterns have item records without seller links.
+-- https://www.wow-professions.com/forever/npc/vayn-moongaze
+local VAYN_MOONGAZE, NIGHTCLAW_DRUIDS = 254151, 2758
+local honoredNightclawRecipes = {
+    [276928] = true, [276932] = true, [276934] = true, [276938] = true, [276940] = true, [276944] = true,
+    [276946] = true, [276950] = true, [276952] = true, [276956] = true, [276958] = true, [276962] = true,
+    [276964] = true, [276968] = true, [276970] = true, [276974] = true,
+}
+for id = 276928, 276975 do extraRecipeSellers[id] = VAYN_MOONGAZE end
+
+function Locations.RecipeVendorStanding(giver, itemID)
+    if giver == "1:" .. VAYN_MOONGAZE and extraRecipeSellers[itemID] == VAYN_MOONGAZE then
+        return NIGHTCLAW_DRUIDS, honoredNightclawRecipes[itemID] and 6 or 5
+    end
+end
+
+function Locations.GetRecipeVendors(maps, onReady)
+    if not LoadProvider() then return EMPTY end
+    local item, npc = provider.Item, provider.Npc
+    if not (item and item.GetAllIds and item.class and item.subClass and item.vendors and item.name
+        and npc and npc.name and npc.spawns and npc.friendlyToFaction) then return EMPTY end
+    if recipeVendors then
+        local sites, faction = {}, UnitFactionGroup("player")
+        for mapID in pairs(maps) do
+            for _, site in ipairs(recipeVendors[mapID] or EMPTY) do
+                if GiverMatchesFaction(site, faction) then sites[#sites + 1] = site end
+            end
+        end
+        return sites
+    end
+    if recipeListeners then
+        if onReady then recipeListeners[onReady] = true end
+        return
+    end
+    recipeListeners = {}
+    if onReady then recipeListeners[onReady] = true end
+    local skills, sellers, byMap = addon.ProfessionKnowledge.RecipeSkills, {}, {}
+    ScanProviderIDs(item.GetAllIds, function() return true end, function(id)
+        if item.class(id) ~= 9 then return end
+        local skill = skills[item.subClass(id)]
+        if not skill then return end
+        local vendors, extra = item.vendors(id), extraRecipeSellers[id]
+        local name = (vendors or extra) and item.name(id)
+        if not name or name == "" then return end
+        local spell = item.teachesSpell and item.teachesSpell(id)
+        local recipe = { id = id, name = name, skill = skill, spell = spell }
+        local function AddSeller(npcID)
+            local sites = sellers[npcID]
+            if not sites then
+                sites = EntityLocations({ { npcID } })
+                local seller = npc.name(npcID)
+                for _, site in ipairs(sites) do
+                    if site.faction and seller and seller ~= "" then
+                        site.name, site.recipes = seller, {}
+                        local sitesOnMap = byMap[site.mapID] or {}
+                        sitesOnMap[#sitesOnMap + 1], byMap[site.mapID] = site, sitesOnMap
+                    end
+                end
+                sellers[npcID] = sites
+            end
+            for _, site in ipairs(sites) do
+                if site.recipes then site.recipes[#site.recipes + 1] = recipe end
+            end
+        end
+        for _, npcID in ipairs(vendors or EMPTY) do
+            AddSeller(npcID)
+            if npcID == extra then extra = nil end
+        end
+        if extra then AddSeller(extra) end
+    end, function()
+        local listeners = recipeListeners
+        recipeVendors, recipeListeners = byMap, nil
+        for listener in pairs(listeners) do listener() end
+    end, "QuestieDB recipe vendor index slice")
+end
+
+local function HasLootSpawns(entity)
+    return entity and entity.GetAllIds and (entity.zoneID or entity.spawns)
+end
+
+local function ScanLootSpawns(entity, kind, areas, units, current, done)
+    if not HasLootSpawns(entity) or not next(areas) then
+        done()
+        return
+    end
+    ScanProviderIDs(entity.GetAllIds, current, function(id)
+        local matched = entity.zoneID and areas[entity.zoneID(id)]
+        if not matched and entity.spawns then
+            for area in pairs(entity.spawns(id) or EMPTY) do
+                if areas[area] then matched = true break end
+            end
+        end
+        if matched then
+            local unit = LootUnit(kind, id)
+            if unit then unit.searchLoot, units[#units + 1] = true, unit end
+        end
+    end, done)
+end
+
 function Locations.ScanDungeonLootUnits(key, uiMapID, current, done)
-    if not LoadProvider() then return false end
-    local npc = provider.Npc
-    if not (npc and npc.GetAllIds and (npc.zoneID or npc.spawns)) then return false end
+    if not LoadProvider() or not HasLootSpawns(provider.Npc) then return false end
     local areas, units = {}, {}
     for area, dungeon in pairs(dungeonAreas) do
         if dungeon == key then areas[area] = true end
@@ -1504,22 +1622,26 @@ function Locations.ScanDungeonLootUnits(key, uiMapID, current, done)
             if mapID == uiMapID then areas[area] = true end
         end
     end
-    if not next(areas) then
-        done(units)
-        return true
+    ScanLootSpawns(provider.Npc, 1, areas, units, current, function() done(SortLootUnits(units)) end)
+    return true
+end
+
+local lootRegions = {}
+
+function Locations.ScanAreaLootUnits(uiMapID, current, done)
+    if not LoadProvider() or not (HasLootSpawns(provider.Npc) or HasLootSpawns(provider.Object)) then return false end
+    local areas, units = {}, {}
+    for area, mapID in pairs(areaMaps) do
+        local zone = lootRegions[mapID]
+        if zone == nil then
+            zone = Locations.RegionMap(mapID) or false
+            lootRegions[mapID] = zone
+        end
+        if mapID == uiMapID or zone == uiMapID then areas[area] = true end
     end
-    LootScan(npc.GetAllIds, current, function(id)
-        local matched = npc.zoneID and areas[npc.zoneID(id)]
-        if not matched and npc.spawns then
-            for area in pairs(npc.spawns(id) or EMPTY) do
-                if areas[area] then matched = true break end
-            end
-        end
-        if matched then
-            local unit = LootUnit(1, id)
-            if unit then unit.searchLoot, units[#units + 1] = true, unit end
-        end
-    end, function() done(SortLootUnits(units)) end)
+    ScanLootSpawns(provider.Npc, 1, areas, units, current, function()
+        ScanLootSpawns(provider.Object, 2, areas, units, current, function() done(SortLootUnits(units)) end)
+    end)
     return true
 end
 
@@ -1556,7 +1678,7 @@ function Locations.ScanUnitDrops(units, current, done)
     end
     if not next(loot) then done(loot) return true end
     local getters = {item.npcDrops, item.objectDrops}
-    LootScan(item.GetAllIds, current, function(itemID)
+    ScanProviderIDs(item.GetAllIds, current, function(itemID)
         for kind, lookup in ipairs(wanted) do
             if getters[kind] and next(lookup) then
                 for _, source in ipairs(getters[kind](itemID) or EMPTY) do
@@ -1577,11 +1699,11 @@ end
 -- Only run for an accepted quest without a usable waypoint. Search its
 -- recorded targets across all maps, not the player's current zone. Keep the
 -- nearest reachable sighting without sorting or building a remote mob sweep.
-function Locations.FindObjectiveWaypoint(id, start, makePosition, cache)
+function Locations.FindObjectiveWaypoint(id, start, makePosition, cache, projected)
     if not LoadProvider() or not provider.Quest.objectives then return end
     local objectives = provider.Quest.objectives(id)
     if not objectives then return end
-    local native = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
+    local native = not projected and C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
     if not Readable(native) or type(native) ~= "table" then native = EMPTY end
     local groups = ObjectiveGroups(objectives)
     local single = #groups[1] + #groups[2] + #groups[3] == 1
@@ -1622,6 +1744,56 @@ function Locations.FindObjectiveWaypoint(id, start, makePosition, cache)
         end
     end
     return best and { mapID = best.mapID, x = best.x, y = best.y, label = bestLabel }
+end
+
+-- Compare travel for up to two known successors in a chain. Only trace an
+-- unambiguous path, and use the waypoint without guessing combat duration.
+function Locations.HubFollowUpVisits(ready, makePosition, canInclude, onReady)
+    if not LoadProvider() then return EMPTY end
+    if not indexed then
+        if not indexing then BuildPickupIndex(onReady) end
+        return EMPTY
+    end
+    local results, quest, included, chains = {}, provider.Quest, {}, 0
+    for _, root in ipairs(ready) do
+        local anchor, parentIDs, completed = root, root.questIDs or {root.questID}, nil
+        local chain = {}
+        for _ = 1, 2 do
+            local step, successor, ambiguous
+            VisitHubUnlocks(anchor, parentIDs, completed, makePosition, canInclude, function(id, at, projected)
+                if included[id] then return end
+                if successor and successor ~= id then ambiguous = true end
+                successor = id
+                local category, objectives = quest.zoneOrSort(id), quest.objectives(id)
+                if not category or category <= 0 or dungeons[category] or dungeonAreas[category]
+                    or type(objectives) ~= "table" then return end
+                local target
+                if next(objectives) ~= nil then
+                    local mobs, objects = objectives[1] or EMPTY, objectives[2] or EMPTY
+                    if #mobs + #objects ~= 1 or objectives[3] or objectives[4] or objectives[5] or objectives[6] then return end
+                    local cache = Locations.NewObjectivePass(at.mapID, makePosition)
+                    local point = Locations.FindObjectiveWaypoint(id, at, makePosition, cache, true)
+                    target = point and makePosition(point.mapID, point.x, point.y)
+                    if not NearWaypoint(at, target, 2600) then return end
+                end
+                local giver = Locations.FindTurnIn(id, target or at, makePosition)
+                local finish = giver and makePosition(giver.mapID, giver.x, giver.y)
+                if not NearWaypoint(at, finish, 2600) then return end
+                if not step or QuestLoomRouter.Distance(anchor, at) < QuestLoomRouter.Distance(anchor, step.start) then
+                    step = { id = id, start = at, target = target, finish = finish, completed = projected }
+                end
+            end)
+            if not step or ambiguous then break end
+            included[step.id] = true
+            chain[#chain + 1] = step
+            anchor, parentIDs, completed = step.finish, {step.id}, step.completed
+        end
+        if #chain > 0 then
+            results[root], chains = chain, chains + 1
+            if chains == 3 then break end
+        end
+    end
+    return results
 end
 
 -- An unnumbered or remote quest may have no native waypoint. Classify it

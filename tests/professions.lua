@@ -1,0 +1,220 @@
+local addon = {}
+for _, module in ipairs({ "Router", "QuestieLocations", "TravelPlanner", "CharacterStorage", "ProfessionKnowledge",
+    "VendorRoute", "ProfessionRoutes" }) do
+    assert(loadfile(module .. ".lua"))("QuestLoom", addon)
+end
+local recipes, storage = addon.ProfessionRoutes, addon.CharacterStorage
+local now, wallet, free = 1764520000, 500, 4
+local function point(id, x, y)
+    return {mapID=id,x=x,y=y,continentID=1,worldX=x*1000,worldY=y*1000}
+end
+local player = point(10,.1,.2)
+local objective, ready = point(10,.7,.2), point(10,.11,.2)
+objective.kind, ready.kind = "objective", "turnIn"
+function GetServerTime() return now end
+function GetMoney() return wallet end
+function UnitFactionGroup() return "Alliance" end
+function UnitFullName() return "Player" end
+_G.GetRealmName = function() return "Realm" end
+function UnitGUID(unit) return unit == "player" and "current" or "Creature-0-0-0-0-40-ABC" end
+function UnitName() return "Bay Cook" end
+Enum = {UIMapType={Zone=3}}
+C_Map = {GetMapInfo=function() return {name="The Bay",mapType=3} end}
+C_Container = {GetContainerNumSlots=function(bag) return bag == 0 and 16 or 0 end,
+    GetContainerNumFreeSlots=function() return free,0 end}
+local ids, names = {101,102,103,104,16083,276952,276957}, {[101]="Recipe: Seaweed Stew",[102]="Recipe: Red Tea",
+    [103]="Recipe: Bound Blend",[104]="Recipe: Smuggler's Salt",[16083]="Expert Fishing",
+    [276952]="Plans: Azure Skyforged Chainmail",[276957]="Plans: Azure Skyforged Greaves"}
+local reaction = 4
+_G.C_Reputation = {GetFactionDataByID=function(id) if id == 2758 then return {reaction=reaction} end end}
+local catalogReads = 0
+LibQuestieDB = {
+    RequireContract=function(version) return version == 4 end, flavor={name="Forever"},
+    Support={Get=function() return {private={areaIdToUiMapId="return {[71]=10}"}} end},
+    Item={GetAllIds=function() catalogReads=catalogReads+1 return ids end, class=function() return 9 end,
+        subClass=function(id) return id == 16083 and 9 or id > 276000 and 4 or 5 end, name=function(id) return names[id] end,
+        vendors=function(id) if id < 276000 then return {id == 104 and 41 or 40} end end},
+    Npc={name=function(id)
+        return id == 254151 and "Vayn Moongaze" or id == 40 and "Bay Cook" or "Enemy merchant"
+    end,
+        friendlyToFaction=function(id) return id == 254151 and "AH" or id == 40 and "A" or "H" end,
+        spawns=function() return {[71]={{24,20}}} end},
+}
+C_Item = {
+    GetItemInfoInstant=function(id) return id,nil,nil,nil,123,9,5 end,
+    GetItemInfo=function(id) return names[id],nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,9,5,id == 103 and 1 or 2 end,
+}
+local linked, partial, skillRank, learned = true, false, 22, false
+_G.C_SkillInfo = {GetNumSkillLines=function() return 1 end, GetSkillLineInfoByID=function(id)
+    if id == 185 and skillRank > 0 then return {name="Cooking",rank=skillRank,maxRank=75} end
+end}
+_G.C_TradeSkillUI = {
+    IsTradeSkillLinked=function() return linked end,
+    GetBaseProfessionInfo=function() return {professionID=185,professionName="Cooking",skillLevel=skillRank,maxSkillLevel=75} end,
+    GetAllRecipeIDs=function() return {501,502} end,
+    GetRecipeLink=function(id) if id == 501 then return "|Henchant:501|h[Seaweed Stew]|h" end end,
+    GetRecipeSchematic=function(id, recraft)
+        assert(not recraft)
+        if id == 501 then return {outputItemID=601,reagentSlotSchematics={
+            {required=true,quantityRequired=2,reagents={{itemID=701}}},
+            {required=false,reagentType=2,quantityRequired=1,reagents={{itemID=702}}},
+        }} end
+    end,
+    GetRecipeRequirements=function(id) if id == 501 then return {{name="Cooking Fire",met=false}} end end,
+    GetRecipeInfo=function(id)
+        if id == 501 then return {name="Seaweed Stew",learned=true} end
+        if not partial then return {name="Red Tea",learned=learned} end
+    end,
+}
+local stock, extended, canAfford, unreadable = 1, false, false, false
+_G.C_MerchantFrame = {GetItemInfo=function(index)
+    if index == 2 then return end
+    return {name=names[102],price=120,numAvailable=stock,isPurchasable=true,stackCount=1,hasExtendedCost=extended}
+end}
+_G.CanAffordMerchantItem = function() return canAfford end
+_G.GetMerchantNumItems = function() return unreadable and 2 or 1 end
+_G.GetMerchantItemID = function(index) return index == 1 and 102 or 106 end
+local handlers, callbacks = {}, {}
+C_Timer = {After=function(_, callback) callbacks[#callbacks+1] = callback end}
+function CreateFrame()
+    local frame = {events={}}
+    function frame:RegisterEvent(event) self.events[event] = true end
+    function frame:SetScript(_, handler)
+        for event in pairs(self.events) do handlers[event] = handler end
+    end
+    return frame
+end
+local function flush()
+    local i = 1
+    while i <= #callbacks do
+        callbacks[i]()
+        i = i + 1
+        assert(i < 30, "expected scans to settle")
+    end
+    callbacks = {}
+end
+local function fire(event, ...)
+    handlers[event](nil, event, ...)
+    flush()
+end
+local function inventory(item, bound)
+    return {at=now,containers={{size=16,items={{id=item,count=1,bound=bound}}}}}
+end
+local account = {characters={alt={name="Alt",realm="Realm",professions={
+    [185]={name="Cooking",rank=15,cap=75,scannedAt=now,recipes={[501]={name="Seaweed Stew",learned=true}}},
+}}}}
+storage.Init(account)
+addon.ProfessionKnowledge.Init()
+local current = storage.Current()
+assert(current.professions[185].rank == 22)
+fire("TRADE_SKILL_SHOW")
+assert(not current.professions[185].scannedAt, "Ignore a linked profession window")
+fire("TRADE_SKILL_CLOSE")
+linked, partial = false, true
+fire("TRADE_SKILL_SHOW")
+assert(current.professions[185].recipes[501].learned and not current.professions[185].scannedAt)
+partial = false
+fire("TRADE_SKILL_LIST_UPDATE")
+assert(current.professions[185].scannedAt == now and current.professions[185].recipes[502].learned == false)
+assert(current.professions[185].recipes[501].link == "|Henchant:501|h[Seaweed Stew]|h")
+local crafting = current.professions[185].recipes[501].crafting
+assert(crafting.outputID == 601 and #crafting.materials == 1)
+assert(crafting.materials[1].items[1] == 701 and crafting.materials[1].quantity == 2 and crafting.requirements[1] == "Cooking Fire")
+fire("TRADE_SKILL_CLOSE")
+
+local options, updates = {}, 0
+addon.VendorRoute.Init({}, options, point, function() end)
+recipes.Init(account, options, point, function() return point(10,.24,.2) end, function() updates=updates+1 end)
+local function plan(protect)
+    local route = protect and {ready,objective} or {objective}
+    recipes.Insert(route, player, protect)
+    return route
+end
+assert(plan()[1] == objective and catalogReads == 0, "Recipe routing starts off")
+options.recipeProfessions[185] = true
+assert(plan()[1] == objective)
+flush()
+assert(catalogReads == 1 and updates > 0)
+local route = plan()
+assert(route[1].kind == "recipe" and route[1].label == "Bay Cook" and #route[1].recipeItems == 2)
+current.professions[164] = {name="Blacksmithing",rank=72,cap=150,scannedAt=now}
+options.recipeProfessions[185], options.recipeProfessions[164] = nil, true
+assert(plan()[1] == objective, "Do not suggest Nightclaw plans below Friendly")
+reaction = 5
+fire("UPDATE_FACTION")
+local urgent = point(10,.85,.2)
+urgent.kind, urgent.turnInCount = "turnIn", 1
+route = {urgent, objective}
+recipes.Insert(route, player, true)
+assert(route[1].label == "Vayn Moongaze" and route[2] == urgent, "Visit the nearby seller before a distant urgent turn-in")
+assert(#route[1].recipeItems == 1 and route[1].recipeItems[1].name == names[276957])
+local home = point(10, urgent.x, urgent.y)
+home.name = "Town inn"
+local travel = addon.TravelPlanner.Plan(player, route, addon.TravelPlanner.BuildContext(), home)
+assert(travel.kind == "hearth" and travel.index == 2, "Save the Hearthstone leg until after buying")
+urgent.manualNext = true
+route = {urgent, objective}
+recipes.Insert(route, player, true)
+assert(route[1] == urgent, "Keep a player-chosen waypoint ahead of a nearby recipe stop")
+reaction = 6
+fire("UPDATE_FACTION")
+assert(#plan()[1].recipeItems == 2, "Honored unlocks the additional plans")
+options.recipeProfessions[185], options.recipeProfessions[164] = true, nil
+current.professions[356] = {name="Fishing",rank=140,cap=150}
+options.recipeProfessions[185], options.recipeProfessions[356] = nil, true
+assert(plan()[1].recipeItems[1].name == names[16083], "Expert books use the recipient's skill cap")
+current.professions[356].cap = 225
+assert(plan()[1] == objective, "Skip an already unlocked skill tier")
+options.recipeProfessions[185], options.recipeProfessions[356] = true, nil
+assert(plan(true)[1] == ready and plan(true)[2].kind == "recipe")
+assert(plan()[1].recipeItems[1].recipients[1] == "Player")
+current.bank = inventory(102, false)
+assert(#plan()[1].recipeItems == 1, "Do not buy a copy already in your bank")
+options.recipeCharacters.current, options.recipeCharacters.alt = false, true
+assert(plan()[1] == objective, "An owned transferable copy can supply the alt, and a bind-on-pickup one cannot")
+current.bank = nil
+route = plan()
+assert(#route[1].recipeItems == 1 and route[1].recipeItems[1].recipients[1] == "Alt")
+account.characters.alt.bank = inventory(102, false)
+assert(plan()[1] == objective, "Use the selected alt's own bank to prevent duplicate purchases")
+account.characters.alt.bank = nil
+recipes.Skip(route[1])
+assert(plan()[1] == objective)
+recipes.ResetSkip()
+assert(plan()[1].kind == "recipe")
+
+stock = 0
+fire("MERCHANT_SHOW")
+assert(plan()[1] == objective, "Observed sold-out stock supersedes the database")
+stock, wallet = 1, 50
+fire("MERCHANT_UPDATE")
+assert(plan()[1] == objective, "Use the buyer's money for observed prices")
+wallet = 500
+assert(plan()[1].recipeItems[1].price == 120)
+unreadable = true
+fire("MERCHANT_UPDATE")
+assert(plan()[1].recipeItems[1].price == 120, "Keep a readable recipe on a partially loaded merchant page")
+unreadable = false
+extended = true
+fire("MERCHANT_UPDATE")
+assert(plan()[1] == objective)
+canAfford = true
+fire("MERCHANT_UPDATE")
+assert(plan()[1].recipeItems[1].extended)
+free = 0
+assert(plan()[1] == objective, "A full bag needs a cleanup stop before a separate purchase")
+local vendor = point(10,.24,.2)
+vendor.kind, vendor.label, vendor.vendorGiver = "vendor", "Bay Cook", "1:40"
+route = {vendor,objective}
+recipes.Insert(route, player)
+assert(#route == 2 and #vendor.recipeItems == 1, "Combine buying and cleanup at the same merchant")
+fire("MERCHANT_CLOSED")
+
+free, options.recipeCharacters.current, options.recipeCharacters.alt = 4, nil, false
+learned = true
+fire("NEW_RECIPE_LEARNED", 502)
+assert(current.professions[185].recipes[502].learned and plan()[1] == objective)
+skillRank = 0
+fire("SKILL_LINES_CHANGED")
+assert(not current.professions[185] and account.characters.alt.professions[185].rank == 15)
+print("Verified own profession scans, alt opt-in, recipe ownership and binding, vendor catalog, observed stock and prices, and route priority")

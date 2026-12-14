@@ -1,5 +1,7 @@
 -- Synthetic bank data and quest events. No local SavedVariables are loaded.
 local addon = {}
+assert(loadfile("BankWindow.lua"))("QuestLoom", addon)
+assert(loadfile("CharacterStorage.lua"))("QuestLoom", addon)
 assert(loadfile("QuestItems.lua"))("QuestLoom", addon)
 local ids = {hide=6443, book=209843, use=19433, normal=12334}
 local bagSlots = {[0]=16,[1]=6,[6]=48,[7]=8,[8]=0}
@@ -12,7 +14,8 @@ local bags = {
 local labels = {[ids.hide]="Deviate Hide",[ids.book]="Nar'thalas Almanac",
     [ids.use]="Scrying Orb",[ids.normal]="Unrelated item"}
 local unreadable
-Enum = {BagIndex={Backpack=0,ReagentBag=5,Keyring=-1},BankType={Character=0},ItemClass={Questitem=12}}
+Enum = {BagIndex={Backpack=0,ReagentBag=5,Keyring=-1},BankType={Character=0,Account=1},
+    PlayerInteractionType={CharacterBanker=8},ItemClass={Questitem=12}}
 C_Container = {
     GetContainerNumSlots=function(bag) return bagSlots[bag] or 0 end,
     GetContainerItemInfo=function(bag,slot)
@@ -35,8 +38,17 @@ C_Container = {
 C_Item = {GetItemNameByID=function(id) return id~=ids.hide and labels[id] or nil end,
     GetItemInfoInstant=function(id) return id,nil,nil,nil,22222,id==ids.use and 12 or 7 end}
 local bankViewable = false
+local bankVisible, nativeSlots, bankReads = false, 0, 0
+local function BankVisible() return bankVisible end
+local bankPanel = { bankType=0, currentPage=1, IsVisible=BankVisible,
+    itemButtonPool={GetNumActive=function() return nativeSlots end} }
+_G.BankFrame = { BankPanel=bankPanel, IsVisible=BankVisible }
 C_Bank = {
-    CanViewBank=function(kind) return bankViewable and kind==0 end,
+    CanViewBank=function(kind)
+        assert(bankVisible and nativeSlots > 0, "Leave the bank API alone while the native grid is unpopulated")
+        bankReads = bankReads + 1
+        return bankViewable and kind==0
+    end,
     FetchPurchasedBankTabIDs=function() return {6,7,8} end,
     FetchNumPurchasedBankTabs=function() return 3 end,
     BankBagTypeAndIDToInvSlot=function(_, index) return 60+index end,
@@ -66,11 +78,12 @@ function GetQuestLogSpecialItemInfo(index)
 end
 
 local events, timers, timestamp = {}, {}, 1764520000
+local bankEvents
 C_Timer = {After=function(_,cb) timers[#timers+1]=cb end}
 function GetServerTime() return timestamp end
 function CreateFrame()
-    local frame = {RegisterEvent=function() end,
-        SetScript=function(self, _, handler) self.event = handler end}
+    local frame = {registered={},RegisterEvent=function(self, event) self.registered[event] = true end,
+        SetScript=function(self, script, handler) self[script == "OnEvent" and "event" or script] = handler end}
     events[#events+1] = frame
     return frame
 end
@@ -80,14 +93,24 @@ local function flush()
     timers={}
 end
 local function fire(event, arg)
+    if event == "BANKFRAME_OPENED" then bankVisible, nativeSlots = true, 48
+    elseif event == "BANKFRAME_CLOSED" then bankVisible, nativeSlots = false, 0 end
+    if bankEvents.registered[event] then bankEvents:event(event, arg) end
     local f=events[#events]
-    f:event(event, arg)
+    if f.registered[event] then f:event(event, arg) end
+    if bankEvents.OnUpdate then bankEvents:OnUpdate(.2) end
     flush()
 end
 local function find(state,id)
     for _,item in ipairs(state.items) do if item.id==id then return item end end
 end
 local storage, state = {}
+local currentID, altID = "Player-1-AAAA", "Player-1-BBBB"
+local account = {characters={[altID]={name="Alt",realm="Oldsurname",bags={containers={{items={{id=ids.hide,count=100}}}}}}}}
+function UnitGUID() return currentID end
+function UnitFullName() return "Current", "Surname" end
+_G.GetRealmName = function() return "Test Realm" end
+addon.CharacterStorage.Init(account)
 local onItemTooltip, primaryInfo
 Enum.TooltipDataType = {Item=0}
 Enum.TooltipDataLineType = {QuestTitle=17}
@@ -104,12 +127,30 @@ local function bagTooltip(id, getter, lines, link)
     onItemTooltip(GameTooltip, payload)
     return table.concat(GameTooltip.lines, "\n")
 end
+addon.BankWindow.Init()
+bankEvents = events[#events]
 addon.QuestItems.Init(storage,function(s) state=s end)
 flush()
 assert(state.bagsKnown and state.at==nil and #state.pickups==0)
+local current = account.characters[currentID]
+assert(current.bags.containers[1].items[4].id == ids.hide)
+assert(current.bags.containers[1].size == 16 and #addon.CharacterStorage.Characters() == 2)
+assert(current.realm == "Test Realm" and addon.CharacterStorage.CharacterName(current) == "Current Surname")
+assert(account.characters[altID].realm == "Test Realm" and account.characters[altID].surname == "Oldsurname")
+assert(addon.CharacterStorage.SameRealm(altID, "Oldsurname") and not addon.CharacterStorage.SameRealm("Player-2-BBBB", "Test Realm"))
 assert(find(state,ids.hide).name=="Deviate Hide", "extract a localized name from the hyperlink")
 bankViewable=true
-fire("BANKFRAME_OPENED")
+bankEvents:event("BANKFRAME_OPENED")
+bankEvents:OnUpdate(.2)
+assert(bankReads == 0 and not state.bankLive)
+bankVisible = true
+fire("BANK_TABS_CHANGED")
+fire("BAG_UPDATE_DELAYED")
+assert(bankReads == 0 and storage.bank == nil and addon.BankWindow.IsOpening())
+nativeSlots = 48
+bankEvents:OnUpdate(.2)
+flush()
+assert(bankReads == 1, "Use the first populated native page to start bank reads")
 assert(state.bankLive and state.at==timestamp and #state.pickups==2)
 local hides=find(state,ids.hide)
 assert(hides.icon==11111 and find(state,ids.use).icon==22222, "Prefer bag art and resolve missing snapshot icons by ID")
@@ -125,6 +166,8 @@ issecretvalue = function(value) return value==secret end
 assert(bagTooltip(secret)=="Native use text")
 issecretvalue = nil
 assert(hides.bank==14 and hides.bags==10 and hides.pickup==10)
+assert(current.bank.containers[1].items[25].link:find("item:6443", 1, true))
+assert(account.characters[altID].bags.containers[1].items[1].count == 100, "the alt's snapshot is for display only")
 assert(hides.bagsSlots[1].bag=="Backpack" and hides.bagsSlots[1].slot==4 and hides.bagsSlots[2].bag=="Bag 1")
 assert(hides.bankSlots[1].bag=="Main bank" and hides.bankSlots[1].slot==25)
 assert(hides.bankSlots[2].bag=="Bank bag 1" and hides.bankSlots[2].slot==8)
@@ -204,6 +247,9 @@ fire("QUEST_LOG_UPDATE")
 assert(state.byQuest[1486].items[1].count==4, "seen active quest must survive collapsed log")
 local function newSession()
     local fresh = {}
+    assert(loadfile("BankWindow.lua"))("QuestLoom",fresh)
+    fresh.BankWindow.Init()
+    bankEvents = events[#events]
     assert(loadfile("QuestItems.lua"))("QuestLoom",fresh)
     fresh.QuestItems.Init(storage,function(s) state=s end)
     flush()
@@ -302,3 +348,21 @@ bags[0][4]={ids.hide,1}
 fire("BAG_UPDATE_DELAYED")
 assert(state.abandonedCount==0, "newly looted copies must not reappear after the record is pruned")
 print("Verified explicit abandonment, canceled dialog and turn-in separation, retained bag and bank items, overlap, persistence, re-acceptance and pruning")
+
+do
+    fire("BANKFRAME_CLOSED")
+    local cached, before = storage.bank, bankReads
+    bankEvents:event("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", Enum.PlayerInteractionType.CharacterBanker)
+    assert(bankEvents.OnUpdate)
+    bankVisible, nativeSlots = true, 48
+    bankEvents:OnUpdate(.05)
+    assert(bankReads == before, "Wait past the opening callback even when the prior layout is still visible")
+    bankEvents:event("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", Enum.PlayerInteractionType.CharacterBanker)
+    flush()
+    assert(not bankEvents.OnUpdate and bankReads == before and storage.bank == cached and not state.bankLive)
+    bankEvents:event("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", Enum.PlayerInteractionType.CharacterBanker)
+    bankEvents:OnUpdate(.2)
+    flush()
+    assert(bankReads == before + 1 and state.bankLive)
+end
+print("Verified first-open and interaction-event readiness, cancellation and the last-good bank snapshot")

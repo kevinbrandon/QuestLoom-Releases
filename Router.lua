@@ -255,7 +255,7 @@ function QuestLoomRouter.EstimateGold(id, start, target)
     return estimate
 end
 
-function QuestLoomRouter.EstimateLabel(estimate)
+function QuestLoomRouter.EstimateLabel(estimate, compact)
     local xp = estimate and estimate.xp
     local seconds = estimate and estimate.seconds
     local rate = estimate and estimate.rate
@@ -272,6 +272,7 @@ function QuestLoomRouter.EstimateLabel(estimate)
     else
         text = text .. " · Time unknown"
     end
+    if compact then return seconds and (text .. " total") or text end
     if rate and estimate.gold then return text .. " · ~" .. addon.QuestGold.Coins(rate) .. "/hr" end
     return rate and (text .. " · ~" .. format(math.floor(rate + 0.5)) .. " XP/min") or text
 end
@@ -528,13 +529,21 @@ function QuestLoomRouter.StopReason(stop, sort, completionist)
     if stop.taxiContinuation then return "Continue toward the quest you flew here for" end
     if QuestLoomRouter.UrgentTurnIn(stop) then return "Turn in before this quest goes grey" end
     if stop.fieldStep then return stop.fieldStep.collect and "Required quest item" or "Use the quest item" end
+    if stop.kind == "vendor" then
+        return stop.vendorFree == 0 and "Bags full · sell items" or ("Bags may fill · " .. stop.vendorFree .. " free")
+    end
+    if stop.kind == "recipe" then
+        local count = #stop.recipeItems
+        return (stop.recipeSeenAt and "" or "Possible · ") .. count .. (count == 1 and " recipe to buy" or " recipes to buy")
+    end
     if stop.profession then return "Gathering detour" end
     if stop.xpQuick then return "Quick follow-up near this turn-in" end
+    if stop.chainTravelSaved then return "Turn in now · follow-up on your route" end
     if stop.xpRoutePlan then
         return (stop.xpRoutePlan.travelSaved or 0) >= MIN_XP_ROUTE_GAIN and "Less travel across upcoming quests"
             or "Earlier XP across upcoming quests"
     end
-    if stop.onWaySaving then return "Nearby objective · avoids backtracking" end
+    if stop.onWaySaving then return "Objective on the way · avoids backtracking" end
     if stop.recentFollowUp then
         return stop.pickupCount == stop.possiblePickupCount and "Possible pickup near your turn-in"
             or "Pick up quests near your turn-in"
@@ -596,26 +605,34 @@ local function AccessibleJourney(from, to)
     if seconds and (source or not terrain or not terrain.Blocks(from, to)) then return seconds end
 end
 
+QuestLoomRouter.AccessibleJourney = AccessibleJourney
+
 -- Compare moving one accepted objective to the front with leaving it in its
 -- current slot. Only three directed legs change. Work at each stop cancels.
-function QuestLoomRouter.PromoteNearbyObjective(route, start, differentFloors)
+function QuestLoomRouter.PromoteNearbyObjective(route, start, differentFloors, onWay)
     local first = route[1]
-    if #route < 2 or first.xpRoutePlan or first.xpQuick or first.fieldStep or QuestLoomRouter.UrgentTurnIn(first)
+    if #route < 2 or (first.xpRoutePlan and not onWay) or first.xpQuick or first.fieldStep or QuestLoomRouter.UrgentTurnIn(first)
         or first.difficultyTier > difficultyTiers.normal then return end
+    if onWay and (first.kind ~= "objective" or first.xpGroup) then return end
     local direct = AccessibleJourney(start, first)
     if not direct or direct <= NEARBY_TURN_IN_YARDS * 1.25 / 7 then return end
     local function TravelSaved(index)
         local stop = route[index]
         if stop.kind ~= "objective" or stop.turnInCount > 0 or stop.xpGroup or start.mapID ~= stop.mapID
             or (first.completionStarted and not stop.completionStarted)
-            or Distance(start, stop) > 80 or differentFloors(start, stop) then return end
+            or (not onWay and Distance(start, stop) > 80) or differentFloors(start, stop) then return end
+        if onWay then
+            local work = stop.estimate and stop.estimate.workSeconds
+            if not work then work = QuestLoomRouter.ObjectiveWork(stop.questID) end
+            if not work or work > 75 then return end
+        end
         local approach = AccessibleJourney(start, stop)
-        if not approach or approach > 15 or approach >= direct then return end
+        if not approach or (not onWay and approach > 15) or approach >= direct then return end
         local exit = QuestLoomRouter.Exit(stop)
         local onward = AccessibleJourney(exit, first)
         if not onward then return end
         local extra = approach + onward - direct
-        if extra > 15 then return end
+        if extra > (onWay and 8 or 15) then return end
         local previous, tail = QuestLoomRouter.Exit(route[index - 1]), route[index + 1]
         local oldIn = AccessibleJourney(previous, stop)
         if not oldIn then return end
@@ -623,7 +640,7 @@ function QuestLoomRouter.PromoteNearbyObjective(route, start, differentFloors)
         local oldOut, bypass = AccessibleJourney(exit, tail), AccessibleJourney(previous, tail)
         if oldOut and bypass then return oldIn + oldOut - bypass - extra end
     end
-    local bestIndex, bestSaving = nil, 5
+    local bestIndex, bestSaving = nil, onWay and 20 or 5
     for index = 2, #route do
         if route[index].difficultyTier ~= first.difficultyTier then break end
         local saving = TravelSaved(index)
@@ -633,6 +650,7 @@ function QuestLoomRouter.PromoteNearbyObjective(route, start, differentFloors)
     end
     if bestIndex then
         local stop = table.remove(route, bestIndex)
+        first.xpRoutePlan = nil
         stop.onWaySaving = bestSaving
         table.insert(route, 1, stop)
     end
@@ -793,8 +811,7 @@ function QuestLoomRouter.PlanXPRoute(stops, start, quickPickups)
     end
     local baseline = MeasureXPVisits(sequential, start, tail, totalXP, Travel)
     local visits, score = SolveXPWindow(jobs, start, tail, totalXP, Travel)
-    if not visits or score + MIN_XP_ROUTE_GAIN >= baseline.score then return stops end
-
+    if not visits then return stops end
     local plan = MeasureXPVisits(visits, start, tail, totalXP, Travel)
     plan.count, plan.xp = #jobs, totalXP
     if baseline.travel < math.huge then plan.travelSaved = baseline.travel - plan.travel end
@@ -808,6 +825,7 @@ function QuestLoomRouter.PlanXPRoute(stops, start, quickPickups)
         for _, stop in ipairs(stops) do if stop ~= quick.anchor then ordered[#ordered + 1] = stop end end
         return ordered, nil, quick
     end
+    if score + MIN_XP_ROUTE_GAIN >= baseline.score then return stops end
 
     for _, visit in ipairs(visits) do
         -- Predicted hand-ins are scored here. They become waypoints when the

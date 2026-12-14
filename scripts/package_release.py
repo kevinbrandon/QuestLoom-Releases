@@ -17,8 +17,12 @@ SECRET_PATTERNS = {
     "local user path": r"(?i)(?:/(?:home|Users)/[^/\s\"']+/|\b[A-Z]:\\Users\\[^\\\s\"']+\\)",
     "character GUID": r"\bPlayer-\d+-[A-Fa-f0-9]{8}\b",
 }
-RELEASE_DOCS = ("QuestLoom.toc", "README.md", "LICENSE")
+ADDONS = ("QuestLoom", "LoreAndDisorder")
 LUA_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*\.lua\Z")
+
+
+def addon_source(root: Path, addon: str) -> Path:
+    return root if addon == "QuestLoom" else root.parent / "LoreAndDisorder"
 
 
 def scan_text(name: str, data: bytes) -> None:
@@ -31,11 +35,20 @@ def scan_text(name: str, data: bytes) -> None:
             raise ValueError(f"{name}:{line}: possible {label}")
 
 
-def release_files(root: Path) -> tuple[str, dict[str, bytes]]:
-    manifest = (root / "QuestLoom.toc").read_text(encoding="utf-8")
+def release_files(root: Path, addon: str = "QuestLoom") -> tuple[str, dict[str, bytes]]:
+    source = addon_source(root, addon)
+    if addon == "LoreAndDisorder" and not source.exists():
+        raise ValueError("Check out LoreAndDisorder next to QuestLoom")
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError(f"{addon} must have a regular source directory")
+    manifest_name = f"{addon}.toc"
+    manifest_path = source / manifest_name
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError(f"{manifest_name} must be a regular file in the source directory")
+    manifest = manifest_path.read_text(encoding="utf-8")
     version = re.search(r"(?m)^## Version: (\d+\.\d+\.\d+)[ \t]*$", manifest)
     if not version:
-        raise ValueError("QuestLoom.toc must have a version in major.minor.patch form")
+        raise ValueError(f"{manifest_name} must have a version in major.minor.patch form")
     entries = [line.strip() for line in manifest.splitlines() if line.strip() and not line.lstrip().startswith("#")]
     if not entries or any(not LUA_NAME.fullmatch(name) for name in entries):
         raise ValueError("The manifest may list only top-level addon Lua files")
@@ -43,17 +56,17 @@ def release_files(root: Path) -> tuple[str, dict[str, bytes]]:
         raise ValueError("The manifest lists a Lua file more than once")
 
     # A bundled icon is TOC metadata rather than a Lua load-order entry.
-    icon = re.search(r"(?im)^## IconTexture:[ \t]*Interface\\AddOns\\QuestLoom\\([^\r\n]*)$", manifest)
+    icon = re.search(rf"(?im)^## IconTexture:[ \t]*Interface\\AddOns\\{re.escape(addon)}\\([^\r\n]*)$", manifest)
     icon_name = icon[1].strip() if icon else None
     if icon and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*\.png", icon_name, re.IGNORECASE):
         raise ValueError("The bundled icon must be a top-level PNG")
 
     files = {}
-    names = [*entries, *RELEASE_DOCS]
+    names = [*entries, manifest_name, "README.md", "LICENSE"]
     if icon_name:
         names.append(icon_name)
     for name in names:
-        path = root / name
+        path = source / name
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"{name} must be a regular file in the source directory")
         files[name] = path.read_bytes()
@@ -65,11 +78,11 @@ def release_files(root: Path) -> tuple[str, dict[str, bytes]]:
     return version[1], files
 
 
-def build(root: Path, output_dir: Path) -> tuple[Path, str]:
-    version, files = release_files(root)
+def build(root: Path, output_dir: Path, addon: str = "QuestLoom") -> tuple[Path, str]:
+    version, files = release_files(root, addon)
     output_dir.mkdir(parents=True, exist_ok=True)
-    archive = output_dir / f"QuestLoom-{version}-forever.zip"
-    expected = {f"QuestLoom/{name}": data for name, data in files.items()}
+    archive = output_dir / f"{addon}-{version}-forever.zip"
+    expected = {f"{addon}/{name}": data for name, data in files.items()}
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as output:
         for name, data in expected.items():
             # A fixed ZIP timestamp and permissions make the payload reproducible.
@@ -85,9 +98,10 @@ def build(root: Path, output_dir: Path) -> tuple[Path, str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, default=Path("dist"))
+    parser.add_argument("--addon", choices=ADDONS, default="QuestLoom")
     args = parser.parse_args()
     try:
-        archive, digest = build(Path(__file__).resolve().parents[1], args.output_dir)
+        archive, digest = build(Path(__file__).resolve().parents[1], args.output_dir, args.addon)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Release package rejected: {error}\n")
     print(f"{digest}  {archive}")

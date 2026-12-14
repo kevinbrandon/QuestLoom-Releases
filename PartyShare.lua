@@ -4,7 +4,7 @@ addon.PartyShare = Share
 
 -- Observe the player's native Share click. Only Blizzard sends the invitation.
 local pending, presented, batch, hooked = {}, nil, false, false
-local options, recentAccepts = {}, {}
+local options, filters, recentAccepts = {}, {}, {}
 
 function addon.OpenQuestActions(id)
     if InCombatLockdown() then return false end
@@ -38,19 +38,43 @@ local function CanShare(id)
 end
 
 -- A region is a localized zone's stable UI map ID. A dungeon uses the tracker's catalog key.
+local function ValidFilter(key)
+    return IsID(key) or (Readable(key) and addon.QuestieLocations.DungeonLabel(key) ~= nil)
+end
+
 function Share.Init(savedOptions)
     options = savedOptions
-    local filter = options.partyShareFilter
-    if not IsID(filter) and not addon.QuestieLocations.DungeonLabel(filter) then options.partyShareFilter = nil end
+    filters = {}
+    if type(options.partyShareFilters) == "table" then
+        for key, selected in pairs(options.partyShareFilters) do
+            if selected == true and ValidFilter(key) then filters[key] = true end
+        end
+    elseif ValidFilter(options.partyShareFilter) then
+        filters[options.partyShareFilter] = true
+    end
+    options.partyShareFilters, options.partyShareFilter = filters, nil
+end
+
+function Share.FilterSelected(key)
+    if key == nil then return next(filters) == nil end
+    return filters[key] == true
+end
+
+local function RegionLabel(key)
+    local _, name = addon.QuestieLocations.RegionMap(key)
+    return name or ("Region " .. key)
 end
 
 function Share.FilterLabel()
-    local filter = options.partyShareFilter
-    if IsID(filter) then
-        local _, name = addon.QuestieLocations.RegionMap(filter)
-        return name or ("Region " .. filter)
+    local key = next(filters)
+    if key == nil then return "All quests" end
+    if next(filters, key) then
+        local count = 0
+        for _ in pairs(filters) do count = count + 1 end
+        return count .. " selected"
     end
-    return addon.QuestieLocations.DungeonLabel(filter) or "All quests"
+    if IsID(key) then return RegionLabel(key) end
+    return addon.QuestieLocations.DungeonLabel(key)
 end
 
 local function QuestHeader(id, header)
@@ -63,12 +87,19 @@ local function QuestHeader(id, header)
 end
 
 local function Matches(id, header)
-    local filter = options.partyShareFilter
-    if not filter then return true end
+    if not next(filters) then return true end
     header = QuestHeader(id, header)
     local locations = addon.QuestieLocations
-    if IsID(filter) then return locations.QuestRegionMap(id, header) == filter end
-    return locations.MatchesDungeon(filter, id, header)
+    local region
+    for key in pairs(filters) do
+        if IsID(key) then
+            if region == nil then region = locations.QuestRegionMap(id, header) or false end
+            if region == key then return true end
+        elseif locations.MatchesDungeon(key, id, header) then
+            return true
+        end
+    end
+    return false
 end
 
 local function Enqueue(id, header, missing)
@@ -88,9 +119,16 @@ function Share.Clear()
     pending, presented, batch, recentAccepts = {}, nil, false, {}
 end
 
-function Share.SetFilter(filter)
-    if filter == options.partyShareFilter then return end
-    options.partyShareFilter = filter
+function Share.ToggleFilter(key)
+    if key == nil then
+        if not next(filters) then return end
+        filters = {}
+        options.partyShareFilters = filters
+    elseif ValidFilter(key) then
+        filters[key] = not filters[key] or nil
+    else
+        return
+    end
     local previous, shown, wasBatch = pending, presented, batch
     Share.Clear() -- Invalidate any scheduled advancement for the previous batch.
     for _, quest in ipairs(previous) do
@@ -128,7 +166,9 @@ function Share.Regions()
         end
     end
     if C_Map and C_Map.GetBestMapForUnit then Add(locations.RegionMap(C_Map.GetBestMapForUnit("player"))) end
-    if IsID(options.partyShareFilter) then Add(options.partyShareFilter, Share.FilterLabel()) end
+    for key in pairs(filters) do
+        if IsID(key) then Add(key, RegionLabel(key)) end
+    end
     for _, quest in ipairs(ActiveQuests()) do
         if CanShare(quest.id) then Add(locations.QuestRegionMap(quest.id, QuestHeader(quest.id, quest.header))) end
     end
@@ -139,9 +179,20 @@ function Share.Regions()
     return regions
 end
 
+function Share.OtherDungeons()
+    local locations, entries = addon.QuestieLocations, {}
+    local current = locations.CurrentDungeon()
+    for key in pairs(filters) do
+        if type(key) == "string" and key:match("^instance:") then entries[#entries + 1] = key end
+    end
+    if current and current:match("^instance:") and not filters[current] then entries[#entries + 1] = current end
+    table.sort(entries)
+    return entries
+end
+
 function Share.OnEvent(event, id, autoQueue)
     if event == "QUEST_ACCEPTED" and autoQueue and IsID(id) and InParty() then
-        if not Enqueue(id, nil, addon.PartyProgress.MissingQuestCheck()) and options.partyShareFilter then
+        if not Enqueue(id, nil, addon.PartyProgress.MissingQuestCheck()) and next(filters) then
             -- The log header or map can arrive in the first update after acceptance.
             recentAccepts[id] = true
         end
@@ -216,7 +267,7 @@ function Share.OpenNext()
     presented = pending[1] and pending[1].id
     if not presented then
         batch = false
-        local scope = options.partyShareFilter and (" in " .. Share.FilterLabel()) or ""
+        local scope = next(filters) and " matching the share filter" or ""
         print("QuestLoom: No queued quest" .. scope .. " is confirmed missing for an online party member.")
         return
     end

@@ -101,6 +101,10 @@ local bag = Make("ContainerFrame1", .4)
 bag.protected, bag.bagID, bag.GetBagID = true, 0, function(self) return self.bagID end
 local combined = Make("ContainerFrameCombinedBags")
 local bank = Make("BankFrame")
+local bankSlots = 0
+Enum = {BankType={Character=0, Account=1}}
+bank.BankPanel = { bankType=0, currentPage=1, IsVisible=function() return bank.visible end,
+    itemButtonPool={GetNumActive=function() return bankSlots end} }
 bag.inventory, combined.inventory, bank.inventory = true, true, true
 Native(bank, -560, -160)
 combined:SetShown(false)
@@ -130,18 +134,20 @@ UIParent.GetChildren = function() return bag, map, odd, standalone, hud end
 UIPanelWindows, _G.UISpecialFrames = { GameFullscreen = { area = "full" } }, { "CustomSpecial" }
 
 local addon, options = {}, {}
-local uiCallbacks = {}
-_G.EventRegistry = { RegisterCallback = function(_, event, handler, owner)
-    uiCallbacks[event] = function(...) handler(owner, ...) end
-end }
+assert(loadfile("BankWindow.lua"))("QuestLoom", addon)
+addon.BankWindow.Init()
+local bankEvents = frames[#frames]
+local containers = { bag, combined }
+_G.ContainerFrameUtil_EnumerateContainerFrames = function() return ipairs(containers) end
+_G.EventRegistry = { RegisterCallback = function() error("Use the secure bag layout post-hook") end }
 local function OpenBag(container)
     container:SetShown(true)
-    uiCallbacks["ContainerFrame.OpenBag"](container)
+    finishBagLayout()
     Flush()
 end
 local function CloseBag(container)
-    uiCallbacks["ContainerFrame.CloseBag"](container)
     container:SetShown(false)
+    finishBagLayout()
     Flush()
 end
 assert(loadfile("WindowMover.lua"))("QuestLoom", addon)
@@ -150,8 +156,13 @@ assert(not bag.hooks.OnShow and #timers == 0, "Off by default and idle")
 addon.WindowMover.SetEnabled(true)
 local event = frames[#frames]
 local function Fire(name, ...)
-    assert(event.events[name])
-    event.scripts.OnEvent(event, name, ...)
+    assert(event.events[name] or bankEvents.events[name])
+    if event.events[name] then event.scripts.OnEvent(event, name, ...) end
+    if bankEvents.events[name] then bankEvents.scripts.OnEvent(bankEvents, name, ...) end
+    Flush()
+end
+local function TickBank()
+    bankEvents.scripts.OnUpdate(bankEvents, .2)
     Flush()
 end
 local function TitleGrip(target)
@@ -225,6 +236,7 @@ local lateBag = CreateFrame("Frame", nil, UIParent)
 lateBag.scale, lateBag.GetBagID = .8, function() return 5 end
 lateBag.inventory = true
 Native(lateBag, -400, -140)
+containers[#containers + 1] = lateBag
 OpenBag(lateBag)
 Move(lateBag, -25, -10)
 assert(options.windowPositions["bag:5"], "Can drag an actual opened bag without a legacy global name")
@@ -259,13 +271,20 @@ Native(bag, -25) -- The game's bag chain can re-anchor all open bags.
 finishBagLayout()
 Flush()
 Pos(bag, 800, -87.5)
-bank:SetShown(true)
+options.windowPositions.BankFrame = {x=220,y=-100}
 Fire("BANKFRAME_OPENED")
+bank:SetShown(true)
+finishBagLayout()
+TickBank()
+assert(bank:GetPoint(1) == "TOPRIGHT" and not TitleGrip(bank), "Let the bank build its slots before applying a saved position")
+bankSlots = 48
+TickBank()
+Pos(bank, 220, -100)
 Move(bank, -80, -30)
 local bankPosition = assert(options.windowPositions.BankFrame)
 Native(bank, -560, -160)
-uiCallbacks["BankPanelMixin.PageInfoChanged"]()
-Flush()
+bank.BankPanel.currentPage = 2
+TickBank()
 Pos(bank, bankPosition.x, bankPosition.y)
 bank:SetShown(false)
 Fire("BANKFRAME_CLOSED")
@@ -340,6 +359,9 @@ Control(false)
 AssertIdle()
 assert(bag:GetPoint(1) == "TOPLEFT")
 local fresh, character = {}, {movableWindows = true, windowPositions = options.windowPositions, windowMoveLocked = true}
+assert(loadfile("BankWindow.lua"))("QuestLoom", fresh)
+fresh.BankWindow.Init()
+bankEvents = frames[#frames]
 assert(loadfile("WindowMover.lua"))("QuestLoom", fresh)
 local reopened = Make("ContainerFrame1", .4)
 reopened.GetBagID = bag.GetBagID

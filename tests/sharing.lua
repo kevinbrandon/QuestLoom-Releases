@@ -99,18 +99,20 @@ C_QuestLog.GetNextWaypoint = function(id)
 end
 local regions = share.Regions()
 assert(#regions==2 and regions[1].id==22 and regions[2].id==21 and indexBuilds==1)
-share.SetFilter(21)
-assert(opts.partyShareFilter==21 and share.FilterLabel()=="West Vale")
+share.ToggleFilter(21)
+assert(opts.partyShareFilters[21] and share.FilterLabel()=="West Vale")
 assert(share.StartAll()==101 and share.Count()==2, "Exclude a different zone, a dungeon and an unknown region")
 onNativeClick(2)
 assert(#deferred==1)
-share.SetFilter("deadmines")
-assert(share.Count()==0 and opts.partyShareFilter=="deadmines")
+share.ToggleFilter(21)
+share.ToggleFilter("deadmines")
+assert(share.Count()==0 and opts.partyShareFilters.deadmines)
 local openings = #opened
 table.remove(deferred,1)()
 assert(#opened==openings, "A scheduled offer from an old filter must not open")
 assert(share.StartAll()==103 and share.Count()==1, "Collapsed dungeon quest matches its alias without QuestieDB")
-share.SetFilter(22)
+share.ToggleFilter("deadmines")
+share.ToggleFilter(22)
 assert(not QuestLogPopupDetailFrame:IsShown() and share.Count()==0)
 assert(share.StartAll()==102 and share.Count()==1)
 share.Clear()
@@ -125,19 +127,30 @@ C_QuestLog.GetHeaderIndexForQuest = function(id) if id==102 then return 20 end e
 C_QuestLog.GetInfo = function(index) if index==20 then return {title="East Vale", isHeader=true} end return getInfo(index) end
 share.OnEvent("QUEST_ACCEPTED", 102, true)
 assert(share.Count()==1 and share.OpenNext()==102, "Use the native heading immediately when available")
-share.SetFilter(nil)
+share.ToggleFilter(nil)
 assert(share.Count()==1 and share.StartAll()==102 and share.Count()==5, "All quests restores unclassified pickups")
 share.Clear()
+share.ToggleFilter(21)
+share.ToggleFilter("deadmines")
+assert(share.FilterLabel()=="2 selected")
+assert(share.StartAll()==101 and share.Count()==3, "Queue the union of selected regions and dungeons")
+share.ToggleFilter("deadmines")
+assert(share.Count()==2 and share.FilterSelected(21) and not share.FilterSelected("deadmines"))
+share.ToggleFilter(21)
+assert(share.FilterSelected(nil) and share.Count()==2, "Clearing the last checkbox restores all quests")
+share.Clear()
 -- Cold login with a selected scope and no inventory cache uses PartyProgress' log fallback.
-opts.partyShareFilter = "deadmines"
+opts = {partyShareFilter="deadmines"}
 share.Init(opts)
+assert(opts.partyShareFilter == nil and opts.partyShareFilters.deadmines, "Migrate the previous single selection")
 addon.QuestItems = nil
 addon.PartyProgress.ActiveQuests = function() return {{id=103,header="The Deadmines"}} end
 assert(share.FilterLabel()=="The Deadmines" and share.StartAll()==103)
 share.Clear()
-opts.partyShareFilter = "bad dungeon key"
+opts = {partyShareFilters={["bad dungeon key"]=true, [21]=true, ["instance:Unlisted hall"]=true}}
 share.Init(opts)
-assert(not opts.partyShareFilter and indexBuilds==1)
+assert(share.FilterSelected(21) and share.FilterSelected("instance:Unlisted hall") and indexBuilds==1)
+assert(not share.FilterSelected("bad dungeon key") and share.OtherDungeons()[1]=="instance:Unlisted hall")
 -- Database categories work from outside a region or dungeon, including quests with a remote destination.
 LibQuestieDB = {
     RequireContract=function(n) return n==4 end, flavor={name="Forever"},
