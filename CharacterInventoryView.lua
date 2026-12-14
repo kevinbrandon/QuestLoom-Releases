@@ -327,7 +327,7 @@ local function DrawTabs(characters, width)
             tab.entry = entry
             tab:SetPoint("TOPLEFT", frame, "TOPLEFT", 15 + (index - 1) * (TAB_WIDTH + 3), -42)
             tab:SetText(entry.record.name)
-            tab:SetEnabled(entry.key ~= selected)
+            tab:SetEnabled(entry.record ~= frame.character)
             tab:Show()
         elseif tab then
             tab:Hide()
@@ -346,7 +346,6 @@ Render = function()
     for _, character in ipairs(characters) do
         if character.key == selected then entry = character break end
     end
-    selected = entry and entry.key
     local current = storage.Current()
     local record = entry and entry.record or {}
     frame.character, frame.currentRealm = record, current and current.realm
@@ -469,9 +468,11 @@ end
 
 function View.Show()
     if not frame then CreatePanel() end
+    if not frame:IsShown() then selected, tabPage = nil, 1 end
     frame:SetSize(math.min(790, UIParent:GetWidth() - 30), math.min(543, UIParent:GetHeight() - 30))
     frame:Show()
     Render()
+    if addon.QuestItems and addon.QuestItems.RefreshInventory then addon.QuestItems.RefreshInventory() end
 end
 
 storage.Listen(Render)

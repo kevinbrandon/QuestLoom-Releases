@@ -113,6 +113,8 @@ C_Timer.NewTicker=function(_,tick) TerrainTick=tick return {Cancel=none} end
 local routedDistanceSq, hearthHint
 QL.Tracker={
     AddStopEntries=QL.Tracker.AddStopEntries,
+    PartySettingsChanged=none,
+    PartyAreas=none,
     Init=function(options, actions)
         options.partyQuestSort, options.minimapInterests="xp",false
         TerrainActions=actions
@@ -2421,9 +2423,10 @@ do
     QL.QuestieLocations.GetPickups = function() return {} end
     QL.QuestieLocations.RouteQuestReason = function() return true end
     local preferences = QuestLoomDB.options
-    preferences.partyRoute, preferences.terrainRouting, preferences.routeTrailLegs = true, false, 2
-    plan.SettingsChanged()
+    preferences.terrainRouting, preferences.routeTrailLegs = false, 2
     SlashCmdList.QUESTLOOM("rebuild")
+    preferences.partyRoute = true
+    plan.SettingsChanged()
     flush(Timers)
     assert(TerrainRoute[1].questID == ownID)
     TerrainTick()
@@ -2431,6 +2434,10 @@ do
     local relay
     for _, frame in ipairs(TerrainFrames) do if frame.registered.CHAT_MSG_ADDON then relay = frame break end end
     assert(relay, "The manifest loads a party plan listener")
+    relay:OnEvent("CHAT_MSG_ADDON", prefix, "S" .. header .. ":80c,xp,1500,1,0,0,,", "PARTY", "Skye Vale")
+    flush(Timers)
+    assert(plan.LeaderOptions().partyQuestSort == "xp" and plan.ControlsLocked())
+    assert(preferences.routeTrailLegs == 2)
     local row = ("%x,%x,%03x%03x,t2"):format(peerID, map, math.floor(.52 * 4095 + .5), 2048)
     relay:OnEvent("CHAT_MSG_ADDON", prefix, "P" .. header .. ":" .. row, "PARTY", "Skye Vale")
     flush(Timers)

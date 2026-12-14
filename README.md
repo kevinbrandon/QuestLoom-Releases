@@ -66,6 +66,7 @@ Profession and Camping pickups use your learned skills and the quest’s recorde
 - `/ql rebuild` — clear skipped stops and recalculate
 - `/ql next` — skip the current stop
 - `/ql party` — open the tracker to see shared quest progress
+- `/ql party debug` — copy the recent party proposals and the leader's itinerary
 - `/ql share`, `/ql share all` — resume sharing or check all quests matching your party share filter
 - `/ql say` — open the queued sayings in Funny mode or post the next Standard completion
 - `/ql items` — view quest items in your bags and personal bank
@@ -142,11 +143,11 @@ Enable **Options → Route & map → Suggest an inn to bind at** to mark the rec
 
 ### Coordinate a party route
 
-On each participating character, including the party leader, enable **Options → Party route → Coordinate party route**. QuestLoom combines up to eight upcoming objectives, ready turn-ins, and confirmed pickups across the participating players. The leader's client sets the order and can skip a stop. Reopen **Party route** to see the ordered itinerary and who needs each stop.
+Click the gold party icon beside **QuestLoom** on each participating client, including the leader. The icon appears when you are in a party. QuestLoom combines up to eight upcoming objectives, ready turn-ins, and confirmed pickups. The leader sets the route order and the shared route options. Followers can see the selected values in the tracker, **Options**, and **Config**, with those controls greyed out. Click the icon again to restore your own settings.
 
-On both maps, the leg leading to a stop needed by one player uses that player's color. Shared stops use the usual quest trail color. Hover a numbered pin to see who needs it. The plan updates as players complete their steps, including when one player is ready to turn in and another still needs the objective. Leaving the party or turning off coordination resumes your personal plan.
+On both maps and along the left edge of matching tracker rows, a stop needed by one player uses that player's color. Shared stops use the usual quest trail color. Hover a pin or row to see who needs it, or open **Options → Party route** for the itinerary with portraits. Two players with the same unfinished objectives on the same map can share a stop even when their clients chose different starting points. Players at different steps can still have separate stops.
 
-The shared itinerary uses quest destinations that can be reached in the leader's current map space. Each player draws walking directions from their own location. QuestLoom exchanges quest IDs, step types, and destination coordinates through WoW's party addon messages while coordination is enabled. The option is saved per character and the itinerary lasts for the party session.
+The shared itinerary uses quest destinations in the leader's current map space. Each player draws walking directions from their own location. Update QuestLoom on both clients to share route settings and match unfinished objectives. To report a routing issue, open **Options → Party route → Copy pairing debug** or type `/ql party debug`. The leader's report includes the proposals it received and the selected stops. The report keeps the latest 12 changes across reloads and has a Clear button.
 
 To post quest updates in party chat, turn on **Options → Quest tools → Party sharing → Announce completions and reply with progress**. This is off by default for each character. When a quest becomes ready to turn in, your party sees `QL: [Quest name]<COMPLETED>`. If a teammate announces the same quest while you are still working on it, QuestLoom replies with your unfinished objectives, for example `QL: [Quest name] 3/5 foo, 2/6 bar needed.` The counts show your progress so far. Joining a party or enabling the option starts silently.
 

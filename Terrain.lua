@@ -69,7 +69,8 @@ local function CrossesRiver(a, b)
 end
 
 function Terrain.Enabled()
-    return options and (options.terrainRouting ~= false or options.stickToRoads == true)
+    local routing = addon.PartyPlan and addon.PartyPlan.RouteOptions(options) or options
+    return routing and (routing.terrainRouting ~= false or routing.stickToRoads == true)
 end
 
 function Terrain.Blocks(a, b)
@@ -358,7 +359,8 @@ function Terrain.Plan(a, b, requestMap)
     local row = cache[a]
     if not requestMap and row and row[b] ~= nil then return row[b] or nil end
     local crossing = CrossesRiver(a, b)
-    local preferRoads = options.stickToRoads == true and not (a.floorNumber or b.floorNumber or a.indoors or b.indoors)
+    local routing = addon.PartyPlan and addon.PartyPlan.RouteOptions(options) or options
+    local preferRoads = routing.stickToRoads == true and not (a.floorNumber or b.floorNumber or a.indoors or b.indoors)
     local plan = not crossing and addon.GroundPaths and addon.GroundPaths.Plan(a, b, requestMap, preferRoads)
     if a.mapID == b.mapID and (not plan or (preferRoads and not plan.usesRoad)) then
         plan = Learned(a, b, Yards(a, b), crossing, preferRoads) or plan

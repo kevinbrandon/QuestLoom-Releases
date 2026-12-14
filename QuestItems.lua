@@ -512,6 +512,10 @@ function QuestItems.BagMarksChanged()
     if saved then Queue(true, false) end
 end
 
+function QuestItems.RefreshInventory()
+    if saved then Queue(true, true) end
+end
+
 local function ObserveAbandons()
     if not (hooksecurefunc and C_QuestLog and C_QuestLog.SetAbandonQuest and C_QuestLog.AbandonQuest
         and C_QuestLog.IsOnQuest) then return end

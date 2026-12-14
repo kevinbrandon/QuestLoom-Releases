@@ -153,6 +153,7 @@ function widget:StopMovingOrSizing() self.gesture = nil end
 function widget.GetStringHeight() return 12 end
 function widget:GetStringWidth() return self.text and #self.text * 6 or 0 end
 function widget:SetTexture(texture) self.texture=texture end
+function widget:SetAtlas(atlas) self.atlas = atlas end
 local portraitCalls={}
 function SetPortraitTexture(texture,unit)
     portraitCalls[unit]=(portraitCalls[unit] or 0)+1
@@ -165,6 +166,8 @@ function widget:Update()
     if self.Text then self.Text:SetText(self.text) end
 end
 function widget:GenerateMenu() self.menuGenerations = (self.menuGenerations or 0) + 1 end
+function widget:IsMenuOpen() return self.menuOpen == true end
+function widget:CloseMenu() self.menuOpen = false end
 function widget:SetOwner(owner) self.owner = owner end
 function widget:IsOwned(owner) return self.owner == owner end
 function widget:AddLine(text) self.lines = self.lines or {}; self.lines[#self.lines+1] = text end
@@ -218,12 +221,14 @@ local function menu()
         self.order[#self.order+1]=label
         local child = menu()
         child.action = action
+        function child.SetEnabled(description, enabled) description.enabled = enabled end
         self.children[label] = child
         return child
     end
     function container:CreateCheckbox(label, state, action, data)
         self.order[#self.order+1]=label
         local item = {selected=function() return state(data) end, click=function() action(data) end,
+            SetEnabled=function(description, enabled) description.enabled = enabled end,
             SetSelectionIgnored=function(description) description.selectionIgnored = true end}
         self.children[label] = item
         return item
@@ -2524,32 +2529,110 @@ end
 print("Verified item icons on counted objectives, no repeated names, and preserved bank hover and withdrawal hints")
 
 do
+    local leader = { guid = "Test-leader", name = "Test member", color = { .83, .62, 1 } }
+    local other = { guid = "Test-other", name = "Northshore Longsurname", color = { .53, .94, .48 } }
+    local absent = { guid = "Test-absent", name = "Riverwatch Brightforest", color = { 1, .64, .26 } }
     local partyStop = { kind = "turnIn", questID = 2, title = "Teammate hand-in", label = "Turn in Teammate hand-in",
         questIDs = {}, questNames = { "Teammate hand-in" }, mapName = "Test zone", pickupCount = 0,
-        partyMembers = "Test member", partyColor = { .83, .62, 1 } }
-    local configured
-    addon.PartyPlan = {
-        SettingsChanged = function() configured = true end,
-        Status = function() return "Plan led by Test member" end,
-        Current = function() return { partyStop } end,
-        CanSkip = function() return false end,
-    }
+        partyMembers = leader.name, partyMemberDetails = { leader }, partyColor = leader.color }
+    local shared = { label = "Shared objective", partyMemberDetails = { leader, other, absent } }
+    local configured, preferences, following
+    local options = { partyQuestSort = "log", includeDungeonQuests = true }
+    assert(loadfile("PartyQuestChat.lua"))("QuestLoom", addon)
+    assert(loadfile("PartyPlan.lua"))("QuestLoom", addon)
+    local partyPlan = addon.PartyPlan
+    partyPlan.Init(options, noop, noop)
+    partyPlan.SettingsChanged = function() configured = true end
+    partyPlan.Status = function() return "Plan led by", leader end
+    partyPlan.Current = function() return { partyStop, shared } end
+    partyPlan.CanSkip = function() return false end
+    partyPlan.ControlsLocked = function() return following and options.partyRoute == true end
+    partyPlan.LeaderOptions = function() return following and options.partyRoute and preferences or nil end
     assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
-    local options = { partyQuestSort = "log" }
-    InitManualDetails(options, {})
+    grouped = true
+    quests = { { questID = 2, title = "Solo quest", level = 6 } }
+    InitManualDetails(options, { terrainChanged = noop, gatheringChanged = noop, dungeonsChanged = noop })
     local partyTracker = currentTracker()
     addon.Tracker.SetRouteState(true, { partyStop }, 50, {}, {})
     flush()
     assert(partyTracker.focusKind.text == "Party route · Turn in" and partyTracker.nextLabel.text == partyStop.title)
     assert(partyTracker.routeDetail.text:find("For Test member", 1, true) and partyTracker.nextLabel.textColor[1] == .83)
     assert(not partyTracker.focusID and not partyTracker.skip.enabled, "A teammate's hand-in does not become a personal quest")
+    local memberLine
+    for _, questRow in ipairs(partyTracker.rows) do
+        if questRow.header.questID == partyStop.questID then memberLine = questRow.rule.color end
+    end
+    assert(memberLine and memberLine[1] == leader.color[1] and memberLine[2] == leader.color[2],
+        "A tracker row for the teammate's quest uses the incoming leg's color")
     GameTooltip.lines = {}
     addon.Tracker.AddStopEntries(GameTooltip, partyStop, { compact = true, titleShown = true })
     assert(GameTooltip.lines[1] == "For Test member")
     OpenSettings()
     local party = context.children["Party route"]
-    assert(party.children["#Plan led by Test member"] and party.children["#1. Turn in Teammate hand-in · Test member"])
-    party.children["Coordinate party route"].click()
+    local tokens = { [leader.guid] = "party2", [other.guid] = "player" }
+    _G.UnitTokenFromGUID = function(id) return tokens[id] end
+    local function DrawEntry(text)
+        local frame, names, portraits = CreateFrame("Frame"), {}, {}
+        frame.fontString = frame:CreateFontString()
+        frame.fontString:SetText(text)
+        frame.fontString:SetSize(frame.fontString:GetStringWidth(), 20)
+        function frame.AttachFontString(owner)
+            local label = owner:CreateFontString()
+            function label:SetTextToFit(value) self:SetText(value) self:SetWidth(self:GetStringWidth()) end
+            names[#names + 1] = label
+            return label
+        end
+        function frame:AttachTexture()
+            local portrait = self:CreateTexture()
+            portraits[#portraits + 1] = portrait
+            return portrait
+        end
+        local width, height = party.children["#" .. text].initializers[1](frame)
+        return names, portraits, width, height
+    end
+    local leadNames, leadPortraits, _, leadHeight = DrawEntry("Plan led by")
+    assert(leadNames[1].text == leader.name and leadPortraits[1].portraitUnit == "party2" and leadHeight == 20)
+    local nextNames, nextPortraits, _, nextHeight = DrawEntry("1. Turn in Teammate hand-in")
+    assert(nextNames[1].text == leader.name and nextPortraits[1].portraitUnit == "party2" and nextHeight == 40)
+    tokens[leader.guid] = "party4"
+    local names, portraits, width, height = DrawEntry("2. Shared objective")
+    assert(#names == 3 and names[1].textColor[1] == leader.color[1] and names[2].textColor[1] == other.color[1])
+    assert(portraits[1].portraitUnit == "party4" and portraits[2].portraitUnit == "player")
+    assert(not portraits[3].portraitUnit and portraits[3].texture == "Interface\\Icons\\INV_Misc_QuestionMark")
+    assert(width <= 420 and height > nextHeight and portraits[3].anchors.TOPLEFT[5] < portraits[1].anchors.TOPLEFT[5])
+    assert(not party.children["Coordinate party route"] and party.children["Copy pairing debug"])
+    local pairing = partyTracker.partyPairing
+    assert(pairing:IsShown() and pairing.icon.atlas == "quickjoin-button-friendslist-up")
+    pairing:Click()
     assert(configured and options.partyRoute)
+    following = true
+    partyTracker.sortDropdown.menuOpen = true
+    preferences = { partyQuestSort = "xp", partyNearbyOnly = true, partyNearbyRange = 2000, stickToRoads = true,
+        areas = {}, routeTrailLegs = 1, gatheringTypes = {}, recipeProfessions = {}, includeDungeonQuests = false }
+    addon.Tracker.PartySettingsChanged()
+    flush()
+    local expectedSort = partyTracker.sortDropdown.questLoomCompact and "XP/min" or "XP per minute"
+    assert(not partyTracker.sortDropdown.enabled and not partyTracker.sortDropdown:IsMenuOpen()
+        and partyTracker.sortDropdown.selectionText() == expectedSort)
+    assert(not partyTracker.locationButton.enabled and not partyTracker.nearby.enabled and partyTracker.nearby:GetChecked())
+    assert(not partyTracker.recalculate.enabled and not partyTracker.skip.enabled and not partyTracker.roadButton.enabled)
+    assert(partyTracker.roadButton.selectedWash:IsShown())
+    OpenSettings()
+    local nearbyRange = context.children["Nearby range · 2000 yd"].children["2000 yd"]
+    assert(nearbyRange.selected() and not nearbyRange.enabled())
+    nearbyRange.click()
+    assert(options.partyNearbyRange == 1000)
+    local dungeons = context.children["Route & map"].children["Include dungeon quests"]
+    assert(not dungeons.selected() and not dungeons.enabled())
+    local road = ConfigMenu().Travel.children["Stick to roads"]
+    assert(road.selected() and not road.enabled())
+    road.click()
+    assert(not options.stickToRoads)
+    pairing:Click()
+    flush()
+    assert(not options.partyRoute and partyTracker.sortDropdown.enabled and not partyTracker.roadButton.selectedWash:IsShown())
+    grouped = false
+    addon.Tracker.PartySettingsChanged()
+    assert(not pairing:IsShown())
 end
-print("Verified party itinerary menu, member names and colors, and personal quest controls")
+print("Verified party itinerary portraits, matching member colors, wrapping, and personal quest controls")

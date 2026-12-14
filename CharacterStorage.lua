@@ -2,7 +2,7 @@ local _, addon = ...
 local Storage = {}
 addon.CharacterStorage = Storage
 
-local account, current, currentKey
+local account, current, currentKey, verifiedRealm
 local listeners = {}
 
 local function Text(value)
@@ -18,25 +18,17 @@ function Storage.CharacterName(record)
 end
 
 function Storage.Init(saved)
-    account, current, currentKey = saved, nil, nil
+    account, current, currentKey, verifiedRealm = saved, nil, nil, nil
     if type(account.characters) ~= "table" then account.characters = {} end
 end
 
-function Storage.Current()
-    if current then return current, currentKey end
-    if not account then return end
-    local key = UnitGUID and UnitGUID("player")
-    local name, surname
-    if UnitFullName then name, surname = UnitFullName("player") end
-    if not Text(name) and UnitName then name, surname = UnitName("player") end
-    -- The second unit-name field is the surname in Forever.
+local function UpdateRealm(record, key)
+    if verifiedRealm then return end
     local realm = _G.GetRealmName and _G.GetRealmName()
-    if not Text(key) or not Text(name) then return end
-    if _G.GetRealmName and not Text(realm) then return end
-    local record = account.characters[key]
-    if type(record) ~= "table" then record = {} account.characters[key] = record end
+    if not Text(realm) then return end
+    record.realm, record.realmVerified, verifiedRealm = realm, true, realm
     local realmID = RealmID(key)
-    if realmID and Text(realm) then
+    if realmID then
         for guid, alt in pairs(account.characters) do
             if guid ~= key and RealmID(guid) == realmID and type(alt) == "table" then
                 if not alt.realmVerified and not alt.surname and Text(alt.realm) and alt.realm ~= realm then
@@ -46,8 +38,25 @@ function Storage.Current()
             end
         end
     end
+end
+
+function Storage.Current()
+    if current then
+        UpdateRealm(current, currentKey)
+        return current, currentKey
+    end
+    if not account then return end
+    local key = UnitGUID and UnitGUID("player")
+    local name, surname
+    if UnitFullName then name, surname = UnitFullName("player") end
+    if not Text(name) and UnitName then name, surname = UnitName("player") end
+    if not Text(key) or not Text(name) then return end
+    local record = account.characters[key]
+    if type(record) ~= "table" then record = {} account.characters[key] = record end
+    -- Forever returns the surname in the second unit-name field.
     record.name, record.surname = name, Text(surname) and surname or nil
-    record.realm, record.realmVerified = Text(realm) and realm or record.realm or "", Text(realm)
+    if not record.realmVerified then record.realm = "" end
+    UpdateRealm(record, key)
     local faction = UnitFactionGroup and UnitFactionGroup("player")
     if Text(faction) then record.faction = faction end
     current, currentKey = record, key
@@ -57,9 +66,10 @@ end
 function Storage.SameRealm(guid, realm)
     local player, key = Storage.Current()
     if not player then return false end
+    if guid == key then return true end
     local first, second = RealmID(guid), RealmID(key)
     if first and second then return first == second end
-    return player.realm == realm
+    return player.realmVerified == true and player.realm == realm
 end
 
 function Storage.Characters()

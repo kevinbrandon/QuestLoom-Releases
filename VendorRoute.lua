@@ -91,7 +91,8 @@ local function CanMakeRoom(bags)
 end
 
 function Vendor.InventoryChanged()
-    if not (options and options.vendorRouting and forecast) then return end
+    local routing = addon.PartyPlan and addon.PartyPlan.RouteOptions(options) or options
+    if not (routing and routing.vendorRouting and forecast) then return end
     local free = GeneralBags()
     if forecast.free <= forecast.needed or (free and free <= forecast.needed) then changed() end
 end
@@ -259,7 +260,8 @@ end
 
 function Vendor.Insert(route, candidates, player, protectFirst, home, travel, canInclude)
     forecast = nil
-    if not options.vendorRouting or not Mapped(player) then return end
+    local routing = addon.PartyPlan and addon.PartyPlan.RouteOptions(options) or options
+    if not routing.vendorRouting or not Mapped(player) then return end
     local free, bags = GeneralBags()
     if not free then return end
     local deadline, expected = BagDeadline(route, candidates, player, free)

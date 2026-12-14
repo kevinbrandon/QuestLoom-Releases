@@ -19,7 +19,8 @@ local function Stop(id, kind, x, map)
 end
 
 local function Client(index)
-    local client = { options = {}, dirty = false, route = {}, requests = {}, start = Position(9000, .1, .2) }
+    local client = { options = {}, dirty = false, route = {}, requests = {}, objectives = {}, history = {},
+        start = Position(9000, .1, .2) }
     local env, addon = setmetatable({}, { __index = _G }), {}
     env._G = env
     local units = { player = index }
@@ -30,6 +31,8 @@ local function Client(index)
         slot = slot + 1
     end
     env.GetTime = function() return now end
+    env.GetServerTime = function() return now end
+    env.date = os.date
     env.LE_PARTY_CATEGORY_HOME, env.LE_PARTY_CATEGORY_INSTANCE = 1, 2
     env.IsInGroup = function(category) return not client.solo and (category ~= 2 or instance) end
     env.IsInRaid = function() return false end
@@ -48,6 +51,7 @@ local function Client(index)
     env.C_QuestLog = {
         GetTitleForQuestID = function(id) return id ~= 104 and ("Test quest " .. id) or client.loadedTitle end,
         RequestLoadQuestByID = function(id) client.requests[id] = (client.requests[id] or 0) + 1 end,
+        GetQuestObjectives = function(id) return client.objectives[id] end,
     }
     env.C_ChatInfo = {
         RegisterAddonMessagePrefix = function(prefix) client.prefix = prefix return 0 end,
@@ -64,11 +68,17 @@ local function Client(index)
     env.CreateFrame = function()
         return { RegisterEvent = function() end, SetScript = function(_, _, callback) client.event = callback end }
     end
-    for _, file in ipairs({ "Router.lua", "PartyQuestChat.lua", "PartyPlan.lua" }) do
+    for _, file in ipairs({ "Router.lua", "QuestieLocations.lua", "Gathering.lua", "ProfessionKnowledge.lua",
+        "PartyQuestChat.lua", "PartyPlan.lua" }) do
         setfenv(assert(loadfile(file)), env)("QuestLoom", addon)
     end
     client.plan = addon.PartyPlan
-    client.plan.Init(client.options, Position, function() client.dirty = true end)
+    addon.ShowCopyableReport = function(title, report, onClear)
+        client.reportTitle, client.report, client.clear = title, report, onClear
+    end
+    client.plan.Init(client.options, Position, function() client.dirty = true end, function()
+        client.settingsChanges = (client.settingsChanges or 0) + 1
+    end, function() return client.dungeon, client.areas end, client.history)
     client.plan.SetActive(true)
     return client
 end
@@ -127,6 +137,12 @@ clients = { alpha, beta, gamma }
 alpha.route = { Stop(101, "objective", .18), Stop(102, "turnIn", .36), Stop(109, "possiblePickup", .13) }
 beta.route = { Stop(101, "objective", .183), Stop(103, "objective", .24), Stop(108, "turnIn", .14, 900) }
 gamma.route = { Stop(104, "pickup", .28) }
+alpha.options.partyQuestSort, alpha.options.partyNearbyOnly, alpha.options.partyNearbyRange = "xp", true, 2000
+alpha.options.stickToRoads, alpha.options.terrainRouting, alpha.options.routeTrailLegs = true, false, "all"
+alpha.options.vendorRouting, alpha.options.gatheringDetours, alpha.options.includeDungeonQuests = true, true, false
+alpha.options.gatheringTypes, alpha.options.recipeProfessions = { ore = true }, { [185] = true }
+alpha.dungeon, alpha.areas = "shadowfangkeep", { [9000] = true, shadowfangkeep = true }
+beta.options.partyNearbyRange = 250
 assert(#Step(3) == 0 and not alpha.prefix and not alpha.plan.Current(), "Sharing is off by default")
 
 SetEnabled(alpha, true)
@@ -137,17 +153,39 @@ local proposals = Step(2)
 assert(#proposals == 2 and proposals[1][2]:sub(1, 1) == "Q", "The party channel can work with the general chat flag set")
 assert(not proposals[1][2]:find("Bela", 1, true) and not proposals[1][2]:find("Test%-GUID"))
 local shared = Step(2)
-assert(#shared == 1 and shared[1][2]:sub(1, 1) == "P")
+assert(#shared == 2 and shared[1][2]:sub(1, 1) == "P" and shared[2][2]:sub(1, 1) == "S")
 CheckOrder(alpha, beta)
 CheckOrder(beta, gamma)
 assert(#alpha.plan.Current() == 4)
 assert(Find(alpha, 101).partyMembers == "Adel River, Bela Vale" and not Find(alpha, 101).partyColor)
 assert(Find(alpha, 103).partyMembers == "Bela Vale" and Find(alpha, 103).partyColor)
+local contributors = Find(alpha, 101).partyMemberDetails
+local status, coordinator = beta.plan.Status()
+assert(#contributors == 2 and contributors[2].guid == people[2].guid and contributors[2].color == Find(alpha, 103).partyColor)
+assert(status == "Plan led by" and coordinator.guid == people[1].guid and coordinator.name == contributors[1].name)
 assert(not Find(alpha, 103).partyForYou and #Find(alpha, 103).questIDs == 0)
 assert(Find(beta, 103).partyForYou and Find(beta, 103).questIDs[1] == 103)
 assert(Find(beta, 104).kind == "pickup" and Find(beta, 104).pickupCount == 1 and not Find(beta, 104).pickups)
 assert(Find(gamma, 104).pickups[1].questID == 104)
 assert(not Find(alpha, 108) and not Find(alpha, 109), "Other continents and speculative pickups stay out")
+local synced = assert(beta.plan.LeaderOptions())
+assert(beta.plan.ControlsLocked() and gamma.plan.ControlsLocked() and not alpha.plan.ControlsLocked())
+assert(synced.partyQuestSort == "xp" and synced.partyNearbyOnly and synced.partyNearbyRange == 2000)
+assert(synced.stickToRoads and synced.terrainRouting == false and synced.routeTrailLegs == "all")
+assert(synced.vendorRouting and synced.gatheringDetours and not synced.includeDungeonQuests)
+assert(synced.gatheringTypes.ore and not synced.gatheringTypes.herb and synced.recipeProfessions[185])
+assert(synced.dungeonFocus == "shadowfangkeep" and synced.areas[9000] and synced.areas.shadowfangkeep)
+assert(beta.options.partyNearbyRange == 250 and beta.options.stickToRoads == nil)
+local forged = shared[2][2]:gsub(",2000,", ",5000,")
+beta.event(nil, "CHAT_MSG_ADDON", shared[2][1], forged, "PARTY", "Bela Hill")
+beta.event(nil, "CHAT_MSG_ADDON", shared[2][1], forged:gsub(",5000,", ",9999,"), "PARTY", shared[2][4])
+assert(beta.settingsChanges == 1, "Only the leader can set controls")
+alpha.areas = {}
+for map = 0x40000, 0x40027 do alpha.areas[map] = true end
+Step(2)
+assert(beta.plan.LeaderOptions() == synced, "A partial settings snapshot does not change selections")
+Step(2)
+assert(beta.plan.LeaderOptions().areas[0x40000] and beta.plan.LeaderOptions().areas[0x40027])
 
 assert(Find(alpha, 104).title == "Quest 104" and alpha.requests[104] == 1)
 alpha.loadedTitle = "A loaded quest"
@@ -178,6 +216,33 @@ Step(2)
 Step(2)
 assert(not Find(alpha, 101, "objective") and Find(alpha, 101, "turnIn"))
 
+alpha.route[#alpha.route + 1], beta.route[#beta.route + 1] = Stop(110, "objective", .2), Stop(110, "objective", .4)
+alpha.objectives[110] = { { finished = false }, { finished = false } }
+beta.objectives[110] = { { finished = false }, { finished = false } }
+Render(alpha)
+Render(beta)
+Step(2)
+Step(2)
+assert(Find(beta, 110).partyMembers == "Adel River, Bela Vale", "The same objective set shares a stop across distant entries")
+beta.objectives[110][1].finished = true
+Render(beta)
+Step(2)
+Step(2)
+local stages = 0
+for _, stop in ipairs(alpha.plan.Current()) do if stop.questID == 110 then stages = stages + 1 end end
+assert(stages == 2, "Different unfinished objectives can have different stops")
+alpha.plan.Skip(Find(alpha, 110))
+Render(alpha)
+Step(2)
+assert(Find(beta, 110), "Skipping one objective set keeps the other player's distinct stop")
+alpha.plan.ResetSkips()
+Render(alpha)
+Step(2)
+local report = alpha.plan.Report()
+assert(report:find("Your proposal", 1, true) and report:find("Proposal from member 2", 1, true)
+    and report:find("Test quest 110", 1, true) and report:find("remaining objectives 2", 1, true))
+assert(#alpha.history <= 12 and not report:find("Test-GUID", 1, true))
+
 beta.plan.Skip(Find(beta, 103))
 assert(not beta.dirty and Find(beta, 103), "Followers cannot skip an agreed stop for the group")
 alpha.plan.Skip(Find(alpha, 103))
@@ -193,14 +258,18 @@ SetEnabled(gamma, false)
 Deliver()
 Step(2)
 assert(not gamma.plan.Current() and not Find(alpha, 104), "Opting out withdraws the member's stops")
+assert(not gamma.plan.LeaderOptions())
 leader, instance = 2, true
 for _, client in ipairs(clients) do client.event(nil, "PARTY_LEADER_CHANGED") Render(client) end
 beta.event(nil, "CHAT_MSG_ADDON", unpack(valid))
 assert(not beta.plan.Current(), "Packets from the old roster and channel do not restore a plan")
+assert(not beta.plan.LeaderOptions() and not alpha.plan.LeaderOptions())
 Step(2)
 Step(2)
 CheckOrder(alpha, beta)
 assert(beta.plan.CanSkip() and not alpha.plan.CanSkip())
+assert(alpha.plan.LeaderOptions().partyNearbyRange == 250)
+assert(beta.plan.RouteOptions(beta.options) == beta.options)
 
 alpha.sendResult = 3
 Step(8)
@@ -222,5 +291,10 @@ alpha.solo = true
 alpha.event(nil, "GROUP_ROSTER_UPDATE")
 Render(alpha)
 assert(not alpha.plan.Current())
+assert(alpha.plan.RouteOptions(alpha.options) == alpha.options and not alpha.plan.ControlsLocked())
 assert(alpha.plan.Status() == "Join a party to coordinate")
+alpha.plan.ShowDiagnostics()
+assert(alpha.reportTitle == "QuestLoom party pairing" and alpha.report:find("Leader's itinerary", 1, true))
+alpha.clear()
+assert(#alpha.history == 0 and alpha.report:find("No party pairing activity", 1, true))
 print("Verified opt-in party sync, roster and leader changes, member colors, stage progress, native send errors, and retry")

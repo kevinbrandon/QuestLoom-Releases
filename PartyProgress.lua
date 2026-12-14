@@ -228,6 +228,14 @@ function PartyProgress.Roster()
     return (CurrentParty())
 end
 
+function PartyProgress.DrawPortrait(portrait, unit)
+    portrait:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
+    local exists = unit and (not UnitExists or UnitExists(unit))
+    if SetPortraitTexture and IsReadable(exists) and exists then
+        pcall(SetPortraitTexture, portrait, unit)
+    end
+end
+
 -- Capture the roster once for a batch, but check native membership per quest.
 function PartyProgress.MissingQuestCheck()
     local members, names = CurrentParty()

@@ -6,6 +6,7 @@ local router = addon.Router
 local PREFIX = "QuestLoomPlan1"
 local MAX_STOPS, MAP_SCALE, MAX_MESSAGE = 8, 0xfff, 255
 local SEND_INTERVAL, HEARTBEAT, EXPIRE_AFTER = 2, 8, 24
+local SETTINGS_FRAGMENT, MAX_FRAGMENTS = 233, 16
 local CODES = { objective = "o", turnIn = "t", pickup = "p" }
 local KINDS = { o = "objective", t = "turnIn", p = "pickup" }
 local COLORS = { { 1, .64, .26 }, { .83, .62, 1 }, { .53, .94, .48 }, { 1, .55, .75 }, { .50, .71, 1 } }
@@ -15,9 +16,23 @@ local EMPTY = {}
 
 local options, project, refresh, registered
 local active, roster, lastRosterCheck, sendFailure
-local offers, received, localOffer, ordered, orderKey, published, current
+local offers, received, localOffer, localStages, ordered, orderKey, published, current
 local skipped, requested = {}, {}
 local lastSent, sentAt, nextSend
+local sharedSettings, settingsSent, settingsSentAt, nextSettingsSend
+local outgoingSettings, incomingSettings
+local refreshSettings, readSelections
+local diagnostics, diagnosticKey
+local DIAGNOSTICS_LIMIT = 12
+
+-- Keep the bit positions stable. Only route preferences travel over the wire.
+local FLAGS = {
+    { "partyNearbyOnly" }, { "completionist" }, { "includeDungeonQuests", true },
+    { "stickToRoads" }, { "terrainRouting", true }, { "hearthstoneRouting", true }, { "flightRouting", true },
+    { "vendorRouting" }, { "hearthstoneBindSuggestions" }, { "gatheringDetours" },
+    { "keepQuestAreaHighlights", true }, { "autoDungeonFocus", true },
+}
+local SORTS = { log = true, route = true, distance = true, xp = true, gold = true, name = true, teammates = true }
 
 local function Readable(value, kind)
     return (not issecretvalue or not issecretvalue(value)) and type(value) == kind
@@ -35,36 +50,159 @@ local function Includes(mask, bit)
     return math.floor(mask / bit) % 2 == 1
 end
 
+local function Checksum(key)
+    local hash = 0
+    for index = 1, #key do hash = (hash * 31 + key:byte(index)) % 0x100000000 end
+    return ("%08x"):format(hash)
+end
+
+local function DungeonKey(key)
+    if not Readable(key, "string") or #key > 64 or key:find("[,/%c|]") then return end
+    local locations = addon.QuestieLocations
+    if locations and locations.DungeonLabel(key) then return key end
+end
+
+local function EncodeSettings()
+    local flags, professions, gathering = 0, 0, 0
+    for index, field in ipairs(FLAGS) do
+        local value = options[field[1]]
+        if value == true or (value == nil and field[2]) then flags = flags + 2 ^ (index - 1) end
+    end
+    for index, id in pairs(addon.ProfessionKnowledge and addon.ProfessionKnowledge.RecipeSkills or EMPTY) do
+        if options.recipeProfessions and options.recipeProfessions[id] then professions = professions + 2 ^ (index - 1) end
+    end
+    for index, kind in ipairs(addon.Gathering and addon.Gathering.Types or EMPTY) do
+        if options.gatheringTypes and options.gatheringTypes[kind] then gathering = gathering + 2 ^ (index - 1) end
+    end
+    local dungeon, locations
+    if readSelections then dungeon, locations = readSelections() end
+    local areas = {}
+    for key in pairs(locations or EMPTY) do
+        if ID(key) then areas[#areas + 1] = ("%x"):format(key)
+        elseif key == "other" or DungeonKey(key) then areas[#areas + 1] = "_" .. key end
+    end
+    table.sort(areas)
+    local trail = router.NormalizeTrailLegs(options.routeTrailLegs)
+    return ("%x,%s,%d,%x,%x,%x,%s,%s"):format(flags, SORTS[options.partyQuestSort] and options.partyQuestSort or "route",
+        options.partyNearbyRange or 1000, trail == "all" and 11 or trail, professions, gathering,
+        dungeon and DungeonKey(dungeon) or "", table.concat(areas, "/"))
+end
+
+local function DecodeSettings(body)
+    local flags, sort, range, trail, professions, gathering, dungeon, areas =
+        body:match("^(%x+),(%a+),(%d+),(%x),(%x+),(%x),([^,]*),([^,]*)$")
+    if not sort or not SORTS[sort] then return end
+    flags, range, trail = tonumber(flags, 16), tonumber(range), tonumber(trail, 16)
+    professions, gathering = tonumber(professions, 16), tonumber(gathering, 16)
+    if flags >= 2 ^ #FLAGS or range < 250 or range > 5000 or trail > 11 or professions >= 0x10000
+        or gathering > 7 or (dungeon ~= "" and not DungeonKey(dungeon)) then return end
+    local values = { partyQuestSort = sort, partyNearbyRange = range, routeTrailLegs = trail == 11 and "all" or trail,
+        dungeonFocus = dungeon ~= "" and dungeon or false, recipeProfessions = {}, gatheringTypes = {}, areas = {} }
+    for index, field in ipairs(FLAGS) do values[field[1]] = Includes(flags, 2 ^ (index - 1)) end
+    for index, id in pairs(addon.ProfessionKnowledge and addon.ProfessionKnowledge.RecipeSkills or EMPTY) do
+        if Includes(professions, 2 ^ (index - 1)) then values.recipeProfessions[id] = true end
+    end
+    for index, kind in ipairs(addon.Gathering and addon.Gathering.Types or EMPTY) do
+        values.gatheringTypes[kind] = Includes(gathering, 2 ^ (index - 1))
+    end
+    if areas ~= "" then
+        for token in (areas .. "/"):gmatch("([^/]*)/") do
+            local key = token:match("^_(.+)$")
+            if key then
+                if key ~= "other" and not DungeonKey(key) then return end
+            else
+                key = token:match("^%x+$") and tonumber(token, 16)
+                if not ID(key) then return end
+            end
+            values.areas[key] = true
+        end
+    end
+    return values
+end
+
+function PartyPlan.LeaderOptions()
+    return sharedSettings and sharedSettings.values
+end
+
+function PartyPlan.RouteOptions(saved)
+    return PartyPlan.LeaderOptions() or saved
+end
+
+local function SetSharedSettings(snapshot)
+    local previous = PartyPlan.LeaderOptions()
+    sharedSettings = snapshot
+    if refreshSettings and (previous or snapshot) then
+        refreshSettings(previous or options, PartyPlan.RouteOptions(options))
+    end
+end
+
 local function StepKey(stop)
     return stop.questID .. ":" .. stop.kind
 end
 
-local function Encode(stops)
+local function ObjectiveMask(stop)
+    if stop.kind ~= "objective" or stop.fieldStep then return 0 end
+    local api = _G.C_QuestLog
+    if not (api and api.GetQuestObjectives) then return 0 end
+    local ok, objectives = pcall(api.GetQuestObjectives, stop.questID)
+    if not ok or not Readable(objectives, "table") or (_G.issecrettable and _G.issecrettable(objectives))
+        or #objectives > 16 then return 0 end
+    local mask = 0
+    for index, objective in ipairs(objectives) do
+        if not Readable(objective, "table") or (_G.issecrettable and _G.issecrettable(objective)) then return 0 end
+        local have, need, _, finished = router.ObjectiveProgress(objective)
+        if finished ~= true and not (need and need > 0 and have and have >= need) then
+            if type(finished) ~= "boolean" and not (have and need and need > 0) then return 0 end
+            mask = mask + 2 ^ (index - 1)
+        end
+    end
+    return mask
+end
+
+local function Encode(stops, withObjectives)
     local rows = {}
     for index, stop in ipairs(stops) do
         rows[index] = string.format("%x,%x,%03x%03x,%s%x", stop.questID, stop.mapID,
-            math.floor(stop.x * MAP_SCALE + .5), math.floor(stop.y * MAP_SCALE + .5), CODES[stop.kind], stop.owners or 0)
+            math.floor(stop.x * MAP_SCALE + .5), math.floor(stop.y * MAP_SCALE + .5), CODES[stop.kind],
+            withObjectives and ObjectiveMask(stop) or stop.owners or 0)
     end
     return table.concat(rows, ";")
 end
 
-local function Decode(body, maxOwners)
+local function Decode(body, maxOwners, withObjectives)
     local stops = {}
     if body == "" then return stops end
     -- One packet carries a whole snapshot. Reject partial records and unsupported kinds.
     for row in (body .. ";"):gmatch("([^;]*);") do
-        local id, map, x, y, code, owners = row:match("^(%x+),(%x+),(%x%x%x)(%x%x%x),([otp])(%x%x?)$")
-        id, map, owners = id and tonumber(id, 16), map and tonumber(map, 16), owners and tonumber(owners, 16)
-        if not (ID(id) and ID(map) and owners and owners <= maxOwners and (maxOwners == 0 or owners > 0))
-            or #stops == MAX_STOPS then return end
+        local id, map, x, y, code, mask = row:match("^(%x+),(%x+),(%x%x%x)(%x%x%x),([otp])(%x+)$")
+        id, map, mask = id and tonumber(id, 16), map and tonumber(map, 16), mask and tonumber(mask, 16)
+        if not (ID(id) and ID(map) and mask) or #stops == MAX_STOPS then return end
+        if withObjectives then
+            if mask > 0xffff or (code ~= "o" and mask ~= 0) then return end
+        elseif mask > maxOwners or (maxOwners > 0 and mask == 0) then return end
         stops[#stops + 1] = { questID = id, mapID = map, x = tonumber(x, 16) / MAP_SCALE,
-            y = tonumber(y, 16) / MAP_SCALE, kind = KINDS[code], owners = owners }
+            y = tonumber(y, 16) / MAP_SCALE, kind = KINDS[code], owners = withObjectives and 0 or mask,
+            objectives = withObjectives and mask > 0 and mask or nil }
     end
     return stops
 end
 
 local function Enabled()
     return active and options and options.partyRoute == true
+end
+
+function PartyPlan.ControlsLocked()
+    if not Enabled() then return false end
+    if roster then return roster.player ~= roster.leader end
+    local channel = addon.PartyQuestChat.PartyChannel()
+    if not channel then return false end
+    local category = channel == "INSTANCE_CHAT" and LE_PARTY_CATEGORY_INSTANCE or _G.LE_PARTY_CATEGORY_HOME
+    local leading = _G.UnitIsGroupLeader and _G.UnitIsGroupLeader("player", category)
+    return not (Readable(leading, "boolean") and leading)
+end
+
+function PartyPlan.CanEdit()
+    return not PartyPlan.ControlsLocked()
 end
 
 local function RegisteredSender()
@@ -97,6 +235,45 @@ local function Send(kind, body)
     if ok and Readable(result, "number") then return result end
     if ok and Readable(result, "boolean") and result then return SendResult.Success end
     return SendResult.GeneralError
+end
+
+local function SendSettings(body)
+    if #body <= MAX_MESSAGE - 10 then
+        outgoingSettings = nil
+        return Send("S", body), true
+    end
+    local count = math.ceil(#body / SETTINGS_FRAGMENT)
+    if count > MAX_FRAGMENTS then return SendResult.GeneralError end
+    if not outgoingSettings or outgoingSettings.body ~= body then
+        outgoingSettings = { body = body, checksum = Checksum(body), index = 1 }
+    end
+    local index = outgoingSettings.index
+    local fragment = body:sub((index - 1) * SETTINGS_FRAGMENT + 1, index * SETTINGS_FRAGMENT)
+    local result = Send("F", ("%s%02x%02x%s"):format(outgoingSettings.checksum, index, count, fragment))
+    if result == SendResult.Success then
+        if index == count then outgoingSettings = nil
+        else outgoingSettings.index = index + 1 end
+    end
+    return result, index == count
+end
+
+local function CollectSettings(body)
+    local checksum, index, count, part = body:match("^(%x%x%x%x%x%x%x%x)(%x%x)(%x%x)(.+)$")
+    index, count = index and tonumber(index, 16), count and tonumber(count, 16)
+    if not index or count < 2 or count > MAX_FRAGMENTS or index < 1 or index > count
+        or #part > SETTINGS_FRAGMENT or (index < count and #part ~= SETTINGS_FRAGMENT) then return end
+    local pending = incomingSettings
+    if not pending or pending.checksum ~= checksum or pending.count ~= count then
+        pending = { checksum = checksum, count = count, parts = {}, received = 0 }
+        incomingSettings = pending
+    end
+    if not pending.parts[index] then pending.received = pending.received + 1 end
+    pending.parts[index] = part
+    if pending.received == count then
+        incomingSettings = nil
+        local snapshot = table.concat(pending.parts)
+        if Checksum(snapshot) == checksum then return snapshot end
+    end
 end
 
 local function Throttled()
@@ -144,21 +321,24 @@ local function ReadRoster()
     table.sort(members, function(a, b) return a.guid < b.guid end)
     local identifiers = { channel, leader.guid }
     for index, member in ipairs(members) do
-        member.bit, member.color = 2 ^ (index - 1), COLORS[index]
+        member.bit, member.color, member.slot = 2 ^ (index - 1), COLORS[index], index
         identifiers[#identifiers + 1] = member.guid
     end
     -- Slot indexes are derived locally. The packet includes a roster checksum so
     -- a delayed snapshot cannot assign its colors to a different group.
-    local hash, key = 0, table.concat(identifiers, "/")
-    for index = 1, #key do hash = (hash * 31 + key:byte(index)) % 0x100000000 end
-    return { key = key, signature = ("%08x"):format(hash), channel = channel, leader = leader, player = player,
+    local key = table.concat(identifiers, "/")
+    return { key = key, signature = Checksum(key), channel = channel, leader = leader, player = player,
         members = members, aliases = aliases }
 end
 
 local function Reset()
     offers, skipped, requested = {}, {}, {}
-    received, localOffer, ordered, orderKey, published, current = nil, nil, nil, nil, nil, nil
+    received, localOffer, localStages, ordered, orderKey, published, current = nil, nil, nil, nil, nil, nil, nil
     lastSent, sentAt, nextSend, sendFailure = nil, nil, 0, nil
+    settingsSent, settingsSentAt, nextSettingsSend = nil, nil, 0
+    outgoingSettings, incomingSettings = nil, nil
+    diagnosticKey = nil
+    SetSharedSettings(nil)
 end
 
 local function UpdateRoster()
@@ -202,14 +382,25 @@ end
 local function MakePoint(row)
     local point = project(row.mapID, row.x, row.y)
     point.questID, point.kind, point.owners = row.questID, row.kind, row.owners
+    point.objectives = row.objectives
     point.label = StepKey(point)
     point.turnInCount = point.kind == "turnIn" and 1 or 0
     return point
 end
 
 local function NearbySameStep(a, b)
+    if a.questID ~= b.questID or a.kind ~= b.kind or a.mapID ~= b.mapID then return false end
+    -- A sweep's entry can differ for two players working on the same objectives.
+    if a.objectives and b.objectives then return a.objectives == b.objectives end
     local radius = a.kind == "objective" and 40 or 8
-    return a.questID == b.questID and a.kind == b.kind and a.mapID == b.mapID and router.Distance(a, b) <= radius
+    return router.Distance(a, b) <= radius
+end
+
+local function IsSkipped(point)
+    for _, skippedStop in ipairs(skipped[StepKey(point)] or EMPTY) do
+        if NearbySameStep(skippedStop, point) then return true end
+    end
+    return false
 end
 
 local function BuildOrder(start, own, manual)
@@ -225,9 +416,9 @@ local function BuildOrder(start, own, manual)
     for index = 1, MAX_STOPS do
         for _, list in ipairs(lists) do
             local row = list.rows[index]
-            if row and not skipped[StepKey(row)] then
+            if row then
                 local point = MakePoint(row)
-                if InSameSpace(start, point) then
+                if InSameSpace(start, point) and not IsSkipped(point) then
                     local match
                     for _, prior in ipairs(distinct) do
                         if NearbySameStep(prior, point) then match = prior break end
@@ -280,15 +471,16 @@ local function DisplayPlan(rows, localStops)
         local ok, map = pcall(C_Map.GetMapInfo, row.mapID)
         if not ok or not Readable(map, "table") then return end
         local stop = MakePoint(row)
-        local names, color = {}, nil
+        local names, members = {}, {}
         for _, member in ipairs(roster.members) do
             if Includes(row.owners, member.bit) then
                 names[#names + 1] = member.name
-                color = member.color
+                members[#members + 1] = member
             end
         end
         stop.partyMembers = table.concat(names, ", ")
-        stop.partyColor = #names == 1 and color or nil
+        stop.partyMemberDetails = members
+        stop.partyColor = #members == 1 and members[1].color or nil
         local localStop = localStops[StepKey(row)]
         stop.partyForYou = localStop ~= nil and Includes(row.owners, roster.player.bit)
         stop.title = QuestTitle(stop.questID, localStop, pending)
@@ -307,9 +499,10 @@ end
 function PartyPlan.Apply(route, priorities, start)
     current = nil
     if not (Enabled() and roster and RegisteredSender()) then return end
-    if not start then localOffer, published, orderKey = nil, nil, nil return end
+    if not start then localOffer, localStages, published, orderKey = "", nil, nil, nil return end
     local own = LocalGoals(route, priorities, start)
     localOffer = Encode(own)
+    localStages = Encode(own, true)
     local rows, manual
     if roster.player == roster.leader then
         if not next(offers) then ordered, orderKey, published = nil, nil, nil return end
@@ -320,14 +513,15 @@ function PartyPlan.Apply(route, priorities, start)
             end
         end
         local space = start.continentID and ("world" .. start.continentID) or ("map" .. start.mapID)
-        local parts = { space, localOffer, manual and StepKey(manual) or "" }
+        local parts = { space, localStages, manual and StepKey(manual) or "",
+            tostring(options.stickToRoads == true), tostring(options.terrainRouting ~= false) }
         for _, member in ipairs(roster.members) do
             local offer = offers[member.guid]
-            parts[#parts + 1] = offer and ("Q" .. offer.body) or ""
+            parts[#parts + 1] = offer and (offer.kind .. offer.body) or ""
         end
         local key = table.concat(parts, ":")
         if orderKey ~= key then
-            ordered = BuildOrder(start, Decode(localOffer, 0), manual)
+            ordered = BuildOrder(start, Decode(localStages, 0, true), manual)
             published, orderKey = Encode(ordered), key
         end
         rows = ordered
@@ -359,12 +553,15 @@ end
 
 function PartyPlan.Skip(stop)
     if not PartyPlan.CanSkip() then return end
-    skipped[StepKey(stop)], orderKey = true, nil
+    local key = StepKey(stop)
+    local stops = skipped[key] or {}
+    stops[#stops + 1] = stop
+    skipped[key], orderKey = stops, nil
     refresh()
 end
 
 function PartyPlan.ResetSkips()
-    skipped, orderKey = {}, nil
+    if PartyPlan.CanEdit() then skipped, ordered, orderKey = {}, nil, nil end
 end
 
 function PartyPlan.Status()
@@ -379,10 +576,148 @@ function PartyPlan.Status()
         if Throttled() then return "Party messages throttled · retrying" end
         return "Party addon message rejected · code " .. sendFailure
     end
-    if current then return "Plan led by " .. roster.leader.name end
+    if current then return "Plan led by", roster.leader end
     if roster.player == roster.leader and not next(offers) then return "Waiting for another QuestLoom player" end
     if roster.player ~= roster.leader and not received then return "Waiting for " .. roster.leader.name .. " to share a plan" end
     return "No shared quest stops here"
+end
+
+local function RecordDiagnostics()
+    if not (diagnostics and roster) then return end
+    local body = published or (received and received.body)
+    local parts = { localStages or localOffer or "-", body or "-", tostring(sendFailure), sharedSettings and "S" or "-" }
+    for _, member in ipairs(roster.members) do
+        local offer = offers[member.guid]
+        parts[#parts + 1] = offer and offer.kind .. offer.body or "-"
+    end
+    local key = table.concat(parts, "/")
+    if key == diagnosticKey then return end
+    diagnosticKey = key
+
+    local at = GetServerTime and GetServerTime()
+    if not Readable(at, "number") then at = time() end
+    local lines = {
+        ("%s · %s · You are member %d · Leader is member %d"):format(
+            date("!%Y-%m-%d %H:%M:%S UTC", at), roster.channel, roster.player.slot, roster.leader.slot),
+    }
+    if sendFailure then lines[#lines + 1] = "Addon send result " .. sendFailure end
+    local function AddRows(label, rows, plan)
+        lines[#lines + 1] = label
+        if #rows == 0 then lines[#lines + 1] = "  No stops" end
+        for index, row in ipairs(rows) do
+            local getter = _G.C_QuestLog and _G.C_QuestLog.GetTitleForQuestID
+            local title = getter and getter(row.questID)
+            if not Readable(title, "string") or title == "" then title = "Quest " .. row.questID end
+            local detail = ""
+            if plan then
+                local members = {}
+                for _, member in ipairs(roster.members) do
+                    if Includes(row.owners, member.bit) then members[#members + 1] = member.slot end
+                end
+                detail = " · members " .. table.concat(members, ", ")
+            elseif row.objectives then
+                local remaining = {}
+                for objective = 1, 16 do
+                    if Includes(row.objectives, 2 ^ (objective - 1)) then remaining[#remaining + 1] = objective end
+                end
+                detail = " · remaining objectives " .. table.concat(remaining, ", ")
+            end
+            lines[#lines + 1] = ("  %d. %s · ID %d · %s · map %d %.1f, %.1f%s"):format(index,
+                title:gsub("[%c|]", " "), row.questID, row.kind, row.mapID, row.x * 100, row.y * 100, detail)
+        end
+    end
+    AddRows("Your proposal", localStages and Decode(localStages, 0, true)
+        or localOffer and Decode(localOffer, 0) or EMPTY)
+    for _, member in ipairs(roster.members) do
+        local offer = offers[member.guid]
+        if offer then AddRows("Proposal from member " .. member.slot, offer.rows) end
+    end
+    AddRows("Leader's itinerary", body and Decode(body, 2 ^ #roster.members - 1) or EMPTY, true)
+    if #diagnostics >= DIAGNOSTICS_LIMIT then table.remove(diagnostics, 1) end
+    diagnostics[#diagnostics + 1] = table.concat(lines, "\n")
+end
+
+function PartyPlan.Report()
+    local lines = { "QuestLoom party pairing" }
+    if _G.GetBuildInfo then
+        local version, build = _G.GetBuildInfo()
+        lines[#lines + 1] = "WoW " .. version .. " · build " .. build
+    end
+    if not diagnostics or #diagnostics == 0 then
+        lines[#lines + 1] = "No party pairing activity recorded on this character."
+    else
+        for index = #diagnostics, 1, -1 do lines[#lines + 1] = "\n" .. diagnostics[index] end
+    end
+    return table.concat(lines, "\n")
+end
+
+function PartyPlan.ShowDiagnostics()
+    RecordDiagnostics()
+    addon.ShowCopyableReport("QuestLoom party pairing", PartyPlan.Report(), function()
+        if diagnostics then for index = #diagnostics, 1, -1 do diagnostics[index] = nil end end
+        PartyPlan.ShowDiagnostics()
+    end)
+end
+
+local function AddItineraryRow(menu, text, members, inline)
+    menu:CreateTitle(text):AddInitializer(function(frame)
+        local limit = math.min(420, math.max(160, UIParent:GetWidth() - 40))
+        local portraitSize, gutter = 15, 10
+        local title = frame.fontString
+        local lineHeight = math.max(title:GetHeight(), portraitSize + 3)
+        local width = math.min(limit, math.ceil(title:GetWidth()))
+        title:ClearAllPoints()
+        title:SetPoint("TOPLEFT", frame, "TOPLEFT")
+        title:SetWidth(width)
+        title:SetMaxLines(0)
+        title:SetWordWrap(true)
+        title:SetHeight(0)
+        local titleHeight = math.max(lineHeight, math.ceil(title:GetStringHeight()))
+        title:SetHeight(titleHeight)
+
+        local indent = inline and 0 or 12
+        local x, y = inline and width + gutter or indent, inline and 0 or titleHeight
+        local iconWidth = portraitSize + 4
+        for _, member in ipairs(members) do
+            local name = frame:AttachFontString()
+            name:SetFontObject(GameFontHighlightSmall)
+            name:SetTextColor(unpack(member.color))
+            name:SetTextToFit(member.name)
+            local nameWidth = math.min(limit - indent - iconWidth, math.ceil(name:GetWidth()))
+            name:SetWidth(nameWidth)
+            name:SetHeight(lineHeight)
+            local memberWidth = iconWidth + nameWidth
+            if x + memberWidth > limit then x, y = indent, y + lineHeight end
+
+            local portrait = frame:AttachTexture()
+            portrait:SetSize(portraitSize, portraitSize)
+            portrait:SetPoint("TOPLEFT", frame, "TOPLEFT", x, -y - (lineHeight - portraitSize) / 2)
+            local unit = _G.UnitTokenFromGUID and _G.UnitTokenFromGUID(member.guid)
+            addon.PartyProgress.DrawPortrait(portrait, Readable(unit, "string") and unit or nil)
+            name:SetPoint("LEFT", portrait, "RIGHT", 4, 0)
+
+            width = math.max(width, x + memberWidth)
+            x = x + memberWidth + gutter
+        end
+        return width, y + lineHeight
+    end)
+end
+
+function PartyPlan.Describe(menu)
+    if not options then return end
+    local party = menu:CreateButton("Party route")
+    local status, leader = PartyPlan.Status()
+    if leader then AddItineraryRow(party, status, { leader }, true)
+    else party:CreateTitle(status or "Use the party button beside QuestLoom to pair routes.") end
+    party:CreateButton("Copy pairing debug", PartyPlan.ShowDiagnostics)
+    local stops = PartyPlan.Current()
+    if stops then
+        party:CreateDivider()
+        for index, stop in ipairs(stops) do
+            AddItineraryRow(party, index .. ". " .. stop.label, stop.partyMemberDetails)
+        end
+        party:SetScrollMode(math.min(380, .7 * UIParent:GetHeight()))
+    end
 end
 
 function PartyPlan.Tick()
@@ -398,21 +733,38 @@ function PartyPlan.Tick()
         if now - offer.at >= EXPIRE_AFTER then offers[guid], expired = nil, true end
     end
     if received and now - received.at >= EXPIRE_AFTER then received, expired = nil, true end
+    if sharedSettings and now - sharedSettings.at >= EXPIRE_AFTER then SetSharedSettings(nil) end
     if expired then refresh() end
     local leading = roster.player == roster.leader
     local body = leading and published or not leading and localOffer
-    if not body then sendFailure = nil return end
-    if now >= nextSend and (sendFailure or body ~= lastSent or now - sentAt >= HEARTBEAT) then
+    local kind = leading and "P" or "Q"
+    -- Older leaders still read Q. A settings snapshot confirms N support.
+    if not leading and sharedSettings and localStages and #localStages <= MAX_MESSAGE - 10 then
+        kind, body = "N", localStages
+    end
+    if not body then sendFailure = nil end
+    local snapshot = body and kind .. body
+    if body and now >= nextSend and (sendFailure or snapshot ~= lastSent or now - sentAt >= HEARTBEAT) then
         local wasBlocked = SendingBlocked()
-        local result = Send(leading and "P" or "Q", body)
+        local result = Send(kind, body)
         if result == SendResult.Success then
-            lastSent, sentAt, sendFailure = body, now, nil
+            lastSent, sentAt, sendFailure = snapshot, now, nil
         else
             sendFailure = result
         end
         nextSend = now + (sendFailure and HEARTBEAT or SEND_INTERVAL)
         if wasBlocked ~= SendingBlocked() then refresh() end
     end
+    if leading and next(offers) and not sendFailure and now >= nextSettingsSend then
+        local settings = EncodeSettings()
+        if settings ~= settingsSent or now - settingsSentAt >= HEARTBEAT then
+            local result, complete = SendSettings(settings)
+            local sent = result == SendResult.Success
+            if sent and complete then settingsSent, settingsSentAt = settings, now end
+            nextSettingsSend = now + (sent and (complete and SEND_INTERVAL or 1) or HEARTBEAT)
+        end
+    end
+    RecordDiagnostics()
 end
 
 local function Receive(prefix, message, channel, sender)
@@ -425,19 +777,32 @@ local function Receive(prefix, message, channel, sender)
         if Readable(short, "string") then author = roster.aliases[short:lower()] end
     end
     if not author or author == roster.player then return end
-    local kind, signature, body = message:match("^([QPL])(%x+):(.*)$")
+    local kind, signature, body = message:match("^([QNPLSF])(%x+):(.*)$")
     if signature ~= roster.signature then return end
 
     local leading = roster.player == roster.leader
     if kind == "L" and body == "" then
         if leading and offers[author.guid] then offers[author.guid] = nil refresh()
-        elseif author == roster.leader and received then received = nil refresh() end
-    elseif (kind == "Q" and leading) or (kind == "P" and author == roster.leader) then
+        elseif author == roster.leader then
+            received, incomingSettings = nil, nil
+            SetSharedSettings(nil)
+            refresh()
+        end
+    elseif (kind == "S" or kind == "F") and author == roster.leader then
+        if kind == "F" then
+            body = CollectSettings(body)
+            if not body then return end
+        else incomingSettings = nil end
+        local now = GetTime()
+        if sharedSettings and sharedSettings.body == body then sharedSettings.at = now return end
+        local values = DecodeSettings(body)
+        if values then SetSharedSettings({ body = body, values = values, at = now }) end
+    elseif ((kind == "Q" or kind == "N") and leading) or (kind == "P" and author == roster.leader) then
         local prior = leading and offers[author.guid] or received
-        if prior and prior.body == body then prior.at = GetTime() return end
-        local rows = Decode(body, leading and 0 or 2 ^ #roster.members - 1)
+        if prior and prior.kind == kind and prior.body == body then prior.at = GetTime() return end
+        local rows = Decode(body, leading and 0 or 2 ^ #roster.members - 1, kind == "N")
         if rows then
-            local snapshot = { body = body, rows = rows, at = GetTime() }
+            local snapshot = { kind = kind, body = body, rows = rows, at = GetTime() }
             if leading then offers[author.guid] = snapshot else received = snapshot end
             refresh()
         end
@@ -454,8 +819,16 @@ function PartyPlan.SetActive(value)
     if Enabled() then Register() UpdateRoster() else StopSharing() end
 end
 
-function PartyPlan.Init(saved, mapPosition, changed)
+function PartyPlan.Init(saved, mapPosition, changed, settingsChanged, selections, history)
     options, project, refresh = saved, mapPosition, changed
+    refreshSettings, readSelections = settingsChanged, selections
+    diagnostics = history
+    if diagnostics then
+        for index = #diagnostics, 1, -1 do
+            if not Readable(diagnostics[index], "string") then table.remove(diagnostics, index) end
+        end
+        while #diagnostics > DIAGNOSTICS_LIMIT do table.remove(diagnostics, 1) end
+    end
     Reset()
     local events = CreateFrame("Frame")
     for _, event in ipairs({ "CHAT_MSG_ADDON", "GROUP_ROSTER_UPDATE", "PARTY_LEADER_CHANGED", "PLAYER_ENTERING_WORLD",

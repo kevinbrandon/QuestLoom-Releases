@@ -41,8 +41,13 @@ local function CurrentStanding(faction)
     if Valid(reaction, "number") then return reaction end
 end
 
+local function SelectedProfessions()
+    local routing = addon.PartyPlan and addon.PartyPlan.RouteOptions(settings) or settings
+    return routing and routing.recipeProfessions or EMPTY
+end
+
 function Recipes.Enabled()
-    return settings and next(settings.recipeProfessions) ~= nil
+    return next(SelectedProfessions()) ~= nil
 end
 
 local function Owned(record)
@@ -65,12 +70,13 @@ end
 
 local function SelectedTargets()
     local targets = {}
+    local professions = SelectedProfessions()
     for _, entry in ipairs(storage.Characters()) do
         local selected = settings.recipeCharacters[entry.key]
         if storage.SameRealm(entry.key, entry.record.realm) and ((entry.current and selected ~= false) or selected == true) then
             local target = { name = storage.CharacterName(entry.record), current = entry.current, skills = {} }
             for id, skill in pairs(entry.record.professions or EMPTY) do
-                if settings.recipeProfessions[id] then
+                if professions[id] then
                     local names, spells = {}, {}
                     for spell, recipe in pairs(skill.recipes or EMPTY) do
                         if recipe.learned then
@@ -139,6 +145,7 @@ end
 
 local function NeedsAt(site, targets, carried, gold, now, missing, buyer, observedIDs)
     local offers = {}
+    local professions = SelectedProfessions()
     local standings, locations = {}, addon.QuestieLocations
     for _, recipe in ipairs(site.recipes) do
         local seenAt = recipe.seenAt or site.at
@@ -150,7 +157,7 @@ local function NeedsAt(site, targets, carried, gold, now, missing, buyer, observ
             or (not reaction and supplyIsRecent and recipe.purchasable == true)
         local standingChanged = reaction and site.standing and reaction ~= site.standing
         local extraCostCovered = not recipe.extended or (supplyIsRecent and site.buyer == buyer and recipe.costCovered)
-        if settings.recipeProfessions[recipe.skill] and not (observedIDs and observedIDs[recipe.id])
+        if professions[recipe.skill] and not (observedIDs and observedIDs[recipe.id])
             and purchaseAllowed and extraCostCovered
             and (not recipe.price or not gold or recipe.price <= gold)
             and (not supplyIsRecent or (recipe.stock ~= 0 and (recipe.purchasable ~= false or standingChanged))) then
@@ -424,24 +431,32 @@ function Recipes.Describe(menu, inConfig)
     for _, id in pairs(knowledge.RecipeSkills) do choices[#choices + 1] = { id = id, label = knowledge.SkillLabel(id) } end
     table.sort(choices, function(a, b) return a.label < b.label end)
     category:CreateTitle("Buy recipes for these professions")
+    local plan = addon.PartyPlan
     for _, row in ipairs(choices) do
-        category:CreateCheckbox(row.label, function(id) return settings.recipeProfessions[id] == true end,
-            function(id) settings.recipeProfessions[id] = not settings.recipeProfessions[id] or nil rerank() end, row.id)
+        local choice = category:CreateCheckbox(row.label, function(id) return SelectedProfessions()[id] == true end,
+            function(id)
+                if plan and plan.ControlsLocked() then return end
+                settings.recipeProfessions[id] = not settings.recipeProfessions[id] or nil
+                rerank()
+            end, row.id)
+        if plan and choice and choice.SetEnabled then choice:SetEnabled(plan.CanEdit) end
     end
     category:CreateDivider()
-    category:CreateTitle("Buy recipes for these characters")
+    category:CreateTitle(plan and plan.ControlsLocked() and "Your saved recipe recipients" or "Buy recipes for these characters")
     local count = 0
     for _, entry in ipairs(storage.Characters()) do
         if storage.SameRealm(entry.key, entry.record.realm) then
             count = count + 1
-            category:CreateCheckbox(storage.CharacterName(entry.record) .. (entry.current and " (current)" or ""), function(target)
+            local choice = category:CreateCheckbox(storage.CharacterName(entry.record) .. (entry.current and " (current)" or ""), function(target)
                 local selected = settings.recipeCharacters[target.key]
                 return selected == true or (target.current and selected ~= false)
             end, function(target)
+                if plan and plan.ControlsLocked() then return end
                 local selected = settings.recipeCharacters[target.key]
                 settings.recipeCharacters[target.key] = not (selected == true or (target.current and selected ~= false))
                 rerank()
             end, entry)
+            if plan and choice and choice.SetEnabled then choice:SetEnabled(plan.CanEdit) end
         end
     end
     category:CreateButton("Characters bank and inventories", addon.CharacterInventoryView.Show)

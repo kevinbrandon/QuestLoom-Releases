@@ -26,11 +26,15 @@ function List:CreateButton(label, action)
     return children
 end
 function List:CreateCheckbox(label, checked, action, data)
-    self[#self + 1] = { kind = "checkbox", label = label, checked = checked, action = action, data = data }
+    local item = { kind = "checkbox", label = label, checked = checked, action = action, data = data,
+        SetEnabled = function(control, enabled) control.enabled = enabled end }
+    self[#self + 1] = item
+    return item
 end
 function List:CreateRadio(label, checked, action, data)
-    self:CreateCheckbox(label, checked, action, data)
-    self[#self].kind = "radio"
+    local item = self:CreateCheckbox(label, checked, action, data)
+    item.kind = "radio"
+    return item
 end
 
 local function Run(item, refresh)
@@ -44,14 +48,16 @@ local function Populate(menu, list, refresh)
         elseif item.kind == "divider" then menu:CreateDivider()
         else
             local activate = item.action and function() Run(item, refresh) end
+            local control
             if item.kind == "checkbox" then
-                menu:CreateCheckbox(item.label, function() return item.checked(item.data) end, activate)
+                control = menu:CreateCheckbox(item.label, function() return item.checked(item.data) end, activate)
             elseif item.kind == "radio" then
-                menu:CreateRadio(item.label, function() return item.checked(item.data) end, activate)
+                control = menu:CreateRadio(item.label, function() return item.checked(item.data) end, activate)
             else
                 local sub = menu:CreateButton(item.label, activate)
                 Populate(sub, item.children, refresh)
             end
+            if item.enabled then control:SetEnabled(item.enabled) end
         end
     end
 end
@@ -144,6 +150,9 @@ Render = function()
         elseif item.kind == "checkbox" then
             row.check.Text:SetText(item.label)
             row.check:SetChecked(item.checked(item.data))
+            local enabled = not item.enabled or item.enabled()
+            row.check:SetEnabled(enabled)
+            row.check.Text:SetAlpha(enabled and 1 or .62)
         elseif item.kind == "button" then
             row.action:SetText(item.label)
             row.action.menuArrow:SetShown(#item.children > 0)
@@ -156,6 +165,8 @@ Render = function()
     for index = #list + 1, #rows do rows[index]:Hide() end
     content:SetHeight(y + 10)
 end
+
+Config.Refresh = Render
 
 function Config.Open()
     if not category then return false end

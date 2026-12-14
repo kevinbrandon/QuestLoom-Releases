@@ -109,7 +109,8 @@ local currentID, altID = "Player-1-AAAA", "Player-1-BBBB"
 local account = {characters={[altID]={name="Alt",realm="Oldsurname",bags={containers={{items={{id=ids.hide,count=100}}}}}}}}
 function UnitGUID() return currentID end
 function UnitFullName() return "Current", "Surname" end
-_G.GetRealmName = function() return "Test Realm" end
+local realmName
+_G.GetRealmName = function() return realmName end
 addon.CharacterStorage.Init(account)
 local onItemTooltip, primaryInfo
 Enum.TooltipDataType = {Item=0}
@@ -135,6 +136,10 @@ assert(state.bagsKnown and state.at==nil and #state.pickups==0)
 local current = account.characters[currentID]
 assert(current.bags.containers[1].items[4].id == ids.hide)
 assert(current.bags.containers[1].size == 16 and #addon.CharacterStorage.Characters() == 2)
+assert(not current.realmVerified and addon.CharacterStorage.Characters()[1].current,
+    "Register the current character and bags before the realm name is ready")
+realmName = "Test Realm"
+assert(addon.CharacterStorage.Current() == current)
 assert(current.realm == "Test Realm" and addon.CharacterStorage.CharacterName(current) == "Current Surname")
 assert(account.characters[altID].realm == "Test Realm" and account.characters[altID].surname == "Oldsurname")
 assert(addon.CharacterStorage.SameRealm(altID, "Oldsurname") and not addon.CharacterStorage.SameRealm("Player-2-BBBB", "Test Realm"))
