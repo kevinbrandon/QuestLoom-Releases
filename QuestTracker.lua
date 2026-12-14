@@ -547,7 +547,7 @@ local function UpdateRoadControl()
 end
 
 local function ToggleRoadPreference(actions)
-    options.stickToRoads = not (options.stickToRoads == true)
+    options.stickToRoads = options.stickToRoads ~= true
     UpdateRoadControl()
     actions.terrainChanged()
 end
