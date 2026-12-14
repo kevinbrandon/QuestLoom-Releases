@@ -18,7 +18,7 @@ local function Stop(id, kind, x, map)
     return stop
 end
 
-local function Client(index)
+local function Client(index, prerequisites)
     local client = { options = {}, dirty = false, route = {}, requests = {}, objectives = {}, history = {},
         start = Position(9000, .1, .2) }
     local env, addon = setmetatable({}, { __index = _G }), {}
@@ -53,6 +53,17 @@ local function Client(index)
         RequestLoadQuestByID = function(id) client.requests[id] = (client.requests[id] or 0) + 1 end,
         GetQuestObjectives = function(id) return client.objectives[id] end,
     }
+    if prerequisites then
+        env.LibQuestieDB = {
+            RequireContract = function() return true end,
+            flavor = { name = "Forever" },
+            Support = { Get = function() return { private = { areaIdToUiMapId = "return {}" } } end },
+            Quest = { GetAll = function(id, fields)
+                local quest = prerequisites[id] or {}
+                return { quest[fields[1]], quest[fields[2]] }
+            end },
+        }
+    end
     env.C_ChatInfo = {
         RegisterAddonMessagePrefix = function(prefix) client.prefix = prefix return 0 end,
         AreOutgoingAddonChatMessagesRestricted = function() return true end,
@@ -73,6 +84,7 @@ local function Client(index)
         setfenv(assert(loadfile(file)), env)("QuestLoom", addon)
     end
     client.plan = addon.PartyPlan
+    client.locations = addon.QuestieLocations
     addon.ShowCopyableReport = function(title, report, onClear)
         client.reportTitle, client.report, client.clear = title, report, onClear
     end
@@ -209,6 +221,7 @@ Render(alpha)
 Step(2)
 assert(Find(beta, 101, "objective").partyMembers == "Bela Vale")
 assert(Find(beta, 101, "turnIn").partyMembers == "Adel River")
+assert(beta.plan.Current()[1] == Find(beta, 101, "objective"), "One player's objective comes before another's turn-in")
 assert(not Find(beta, 101, "turnIn").partyForYou, "The same quest can have different steps for different players")
 table.remove(beta.route, 1)
 Render(beta)
@@ -231,6 +244,7 @@ Step(2)
 local stages = 0
 for _, stop in ipairs(alpha.plan.Current()) do if stop.questID == 110 then stages = stages + 1 end end
 assert(stages == 2, "Different unfinished objectives can have different stops")
+assert(Find(alpha, 110).partyMembers == "Adel River", "A teammate with more unfinished objectives gets the first stop")
 alpha.plan.Skip(Find(alpha, 110))
 Render(alpha)
 Step(2)
@@ -298,3 +312,67 @@ assert(alpha.reportTitle == "QuestLoom party pairing" and alpha.report:find("Lea
 alpha.clear()
 assert(#alpha.history == 0 and alpha.report:find("No party pairing activity", 1, true))
 print("Verified opt-in party sync, roster and leader changes, member colors, stage progress, native send errors, and retry")
+
+do
+    leader, instance = 1, false
+    local chains = {
+        [424] = { preQuestSingle = { 423 } },
+        [99] = { preQuestSingle = { 424 } },
+        [98298] = { preQuestSingle = { 99 } },
+        [201] = { preQuestSingle = { 424, 98298 } },
+        [202] = { preQuestSingle = { -424 } },
+        [203] = { preQuestGroup = { 99, 204 } },
+    }
+    local ahead, behind = Client(1, chains), Client(2, chains)
+    clients = { ahead, behind }
+    local locations = ahead.locations
+    local revision = locations.PrerequisiteRevision()
+    local ancestors = locations.RequiredQuestAncestors(98298, revision)
+    assert(ancestors[99] and ancestors[424] and ancestors[423] and not ancestors[98298])
+    assert(not next(locations.RequiredQuestAncestors(201, revision)), "An either-or dependency is not a mandatory step")
+    assert(not next(locations.RequiredQuestAncestors(202, revision)), "An active-quest requirement is not a completion dependency")
+    local group = locations.RequiredQuestAncestors(203, revision)
+    assert(group[204] and group[99] and group[424], "An all-of group includes every required predecessor")
+
+    ahead.route = { Stop(451, "objective", .11), Stop(98298, "objective", .16), Stop(516, "objective", .18) }
+    behind.route = { Stop(451, "objective", .11) }
+    SetEnabled(ahead, true)
+    SetEnabled(behind, true)
+    Step(2)
+    Step(2)
+    assert(ahead.plan.Current()[1].questID == 451, "Start with the nearest shared objective")
+    -- Give the earlier stage the eighth slot in the member's proposal. It
+    -- would fall outside the eight-stop combined itinerary in round-robin order.
+    for id = 301, 306 do behind.route[#behind.route + 1] = Stop(id, "objective", .2) end
+    behind.route[8] = Stop(424, "objective", .55)
+    Render(behind)
+    Step(2)
+    Step(2)
+    CheckOrder(ahead, behind)
+    assert(ahead.plan.Current()[1].questID == 424 and Find(ahead, 98298),
+        "Admit the linked stages and put catch-up ahead of the previously pinned objective")
+    assert(ahead.plan.Current()[#ahead.plan.Current()].questID == 98298,
+        "The later Arugal's Folly stage waits behind the party's available work")
+
+    behind.route[8] = Stop(424, "turnIn", .12)
+    Render(behind)
+    Step(2)
+    Step(2)
+    assert(ahead.plan.Current()[1].questID == 424 and ahead.plan.Current()[1].kind == "turnIn")
+    behind.route[8] = Stop(99, "pickup", .12)
+    Render(behind)
+    Step(2)
+    Step(2)
+    assert(ahead.plan.Current()[1].questID == 99 and ahead.plan.Current()[1].kind == "pickup")
+
+    ahead.objectives[98298], behind.objectives[98298] = { { finished = false } }, { { finished = false } }
+    behind.route[8] = Stop(98298, "objective", .39)
+    Render(ahead)
+    Render(behind)
+    Step(2)
+    Step(2)
+    CheckOrder(ahead, behind)
+    assert(Find(ahead, 98298).partyMembers == "Adel River, Bela Vale" and not Find(ahead, 99),
+        "Both players converge on the same point once they reach the same stage")
+end
+print("Verified prerequisite-based catch-up from Arugal's Folly through a turn-in and confirmed follow-up")

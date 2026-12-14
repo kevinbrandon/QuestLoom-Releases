@@ -1789,6 +1789,7 @@ local function UpdateDisplay(player)
         end
         for _, waypoint in ipairs(route) do
             local routedDistance = WorldDistanceSq(player, waypoint)
+            if waypoint.partyMembers then routedDistances[waypoint] = routedDistance end
             for _, id in ipairs(waypoint.questIDs) do routedDistances[id] = routedDistance end
             for _, pickup in ipairs(waypoint.pickups or {}) do
                 waypointDistances[pickup.questID] = WorldDistanceSq(player, pickup)

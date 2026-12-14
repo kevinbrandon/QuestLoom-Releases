@@ -2532,8 +2532,14 @@ do
     local leader = { guid = "Test-leader", name = "Test member", color = { .83, .62, 1 } }
     local other = { guid = "Test-other", name = "Northshore Longsurname", color = { .53, .94, .48 } }
     local absent = { guid = "Test-absent", name = "Riverwatch Brightforest", color = { 1, .64, .26 } }
-    local partyStop = { kind = "turnIn", questID = 2, title = "Teammate hand-in", label = "Turn in Teammate hand-in",
+    local partyStop = { kind = "turnIn", questID = 70080, title = "Teammate hand-in", label = "Turn in Teammate hand-in",
         questIDs = {}, questNames = { "Teammate hand-in" }, mapName = "Test zone", pickupCount = 0,
+        partyMembers = leader.name, partyMemberDetails = { leader }, partyColor = leader.color }
+    local personal = { kind = "objective", questID = 2, title = "Solo quest", label = "Solo quest",
+        questIDs = { 2 }, questNames = { "Solo quest" }, mapName = "Test zone", pickupCount = 0,
+        partyMembers = other.name, partyMemberDetails = { other }, partyColor = other.color, partyForYou = true }
+    local later = { kind = "turnIn", questID = 2, title = "Solo quest", label = "Turn in Solo quest",
+        questIDs = {}, questNames = { "Solo quest" }, mapName = "Test zone", pickupCount = 0,
         partyMembers = leader.name, partyMemberDetails = { leader }, partyColor = leader.color }
     local shared = { label = "Shared objective", partyMemberDetails = { leader, other, absent } }
     local configured, preferences, following
@@ -2553,7 +2559,8 @@ do
     quests = { { questID = 2, title = "Solo quest", level = 6 } }
     InitManualDetails(options, { terrainChanged = noop, gatheringChanged = noop, dungeonsChanged = noop })
     local partyTracker = currentTracker()
-    addon.Tracker.SetRouteState(true, { partyStop }, 50, {}, {})
+    local route = { partyStop, personal, later }
+    addon.Tracker.SetRouteState(true, route, 50, {}, {}, { [partyStop] = 50^2, [personal] = 75^2, [later] = 900^2 })
     flush()
     assert(partyTracker.focusKind.text == "Party route · Turn in" and partyTracker.nextLabel.text == partyStop.title)
     assert(partyTracker.routeDetail.text:find("For Test member", 1, true) and partyTracker.nextLabel.textColor[1] == .83)
@@ -2564,6 +2571,20 @@ do
     end
     assert(memberLine and memberLine[1] == leader.color[1] and memberLine[2] == leader.color[2],
         "A tracker row for the teammate's quest uses the incoming leg's color")
+    local firstRow, ownRow, laterRow = unpack(partyTracker.rows)
+    assert(firstRow.header.label.text:find("NOW|r") and firstRow.header.label.text:find("1.|r", 1, true))
+    assert(firstRow.header.label.text:find("50 yd") and firstRow.header.party.text == "For " .. leader.name)
+    assert(firstRow.header.partyOnly and not firstRow.disclosure:IsShown())
+    assert(not ownRow.header.partyOnly and ownRow.disclosure:IsShown() and ownRow.header.label.text:find("2.|r", 1, true))
+    assert(laterRow.header.partyOnly and laterRow.header.questID == ownRow.header.questID
+        and laterRow.header.label.text:find("3.|r", 1, true) and laterRow.header.label.text:find("900 yd", 1, true))
+    local oldClick, opened = QuestMapFrame_OpenToQuestDetails
+    QuestMapFrame_OpenToQuestDetails = function(id) opened = id end
+    laterRow.header.scripts.OnClick(laterRow.header, "LeftButton")
+    assert(not opened, "A teammate's step never opens the personal quest log")
+    ownRow.header.scripts.OnClick(ownRow.header, "LeftButton")
+    assert(opened == 2)
+    QuestMapFrame_OpenToQuestDetails = oldClick
     GameTooltip.lines = {}
     addon.Tracker.AddStopEntries(GameTooltip, partyStop, { compact = true, titleShown = true })
     assert(GameTooltip.lines[1] == "For Test member")
@@ -2608,7 +2629,7 @@ do
     following = true
     partyTracker.sortDropdown.menuOpen = true
     preferences = { partyQuestSort = "xp", partyNearbyOnly = true, partyNearbyRange = 2000, stickToRoads = true,
-        areas = {}, routeTrailLegs = 1, gatheringTypes = {}, recipeProfessions = {}, includeDungeonQuests = false }
+        areas = { [9020] = true }, routeTrailLegs = 1, gatheringTypes = {}, recipeProfessions = {}, includeDungeonQuests = false }
     addon.Tracker.PartySettingsChanged()
     flush()
     local expectedSort = partyTracker.sortDropdown.questLoomCompact and "XP/min" or "XP per minute"
@@ -2617,6 +2638,7 @@ do
     assert(not partyTracker.locationButton.enabled and not partyTracker.nearby.enabled and partyTracker.nearby:GetChecked())
     assert(not partyTracker.recalculate.enabled and not partyTracker.skip.enabled and not partyTracker.roadButton.enabled)
     assert(partyTracker.roadButton.selectedWash:IsShown())
+    assert(firstRow:IsShown() and ownRow:IsShown() and laterRow:IsShown(), "All numbered party stops survive the local view filters")
     OpenSettings()
     local nearbyRange = context.children["Nearby range · 2000 yd"].children["2000 yd"]
     assert(nearbyRange.selected() and not nearbyRange.enabled())

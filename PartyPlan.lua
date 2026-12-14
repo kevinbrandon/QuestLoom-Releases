@@ -9,6 +9,7 @@ local SEND_INTERVAL, HEARTBEAT, EXPIRE_AFTER = 2, 8, 24
 local SETTINGS_FRAGMENT, MAX_FRAGMENTS = 233, 16
 local CODES = { objective = "o", turnIn = "t", pickup = "p" }
 local KINDS = { o = "objective", t = "turnIn", p = "pickup" }
+local STAGE = { pickup = 1, objective = 2, turnIn = 3 }
 local COLORS = { { 1, .64, .26 }, { .83, .62, 1 }, { .53, .94, .48 }, { 1, .55, .75 }, { .50, .71, 1 } }
 local SendResult = Enum and Enum.SendAddonMessageResult
     or { Success = 0, AddonMessageThrottle = 3, ChannelThrottle = 8, GeneralError = 9, AddOnMessageLockdown = 11 }
@@ -403,7 +404,7 @@ local function IsSkipped(point)
     return false
 end
 
-local function BuildOrder(start, own, manual)
+local function CollectStops(start, own)
     local distinct, lists = {}, {}
     lists[1] = { member = roster.player, rows = own }
     for _, member in ipairs(roster.members) do
@@ -411,8 +412,8 @@ local function BuildOrder(start, own, manual)
         if offer then lists[#lists + 1] = { member = member, rows = offer.rows } end
     end
 
-    -- Admit proposals round-robin so the leader's log cannot fill the whole
-    -- itinerary before other players get a stop. Combine nearby copies of a quest step.
+    -- Combine proposals in round-robin order. Keep the full set long enough
+    -- to find a prerequisite even when it falls beyond the first eight stops.
     for index = 1, MAX_STOPS do
         for _, list in ipairs(lists) do
             local row = list.rows[index]
@@ -425,7 +426,7 @@ local function BuildOrder(start, own, manual)
                     end
                     if match then
                         if not Includes(match.owners, list.member.bit) then match.owners = match.owners + list.member.bit end
-                    elseif #distinct < MAX_STOPS then
+                    else
                         point.owners = list.member.bit
                         distinct[#distinct + 1] = point
                     end
@@ -433,19 +434,110 @@ local function BuildOrder(start, own, manual)
             end
         end
     end
+    return distinct
+end
 
-    -- Keep the current target while it still needs work. A leader's explicit
-    -- next-stop choice can move a stop ahead of it.
-    local fixed = manual or ordered and ordered[1]
-    local first
-    if fixed then
-        for index, point in ipairs(distinct) do
-            if NearbySameStep(point, fixed) then first = table.remove(distinct, index) break end
+local function EarlierStage(a, b, ancestors)
+    if a.questID ~= b.questID then
+        return ancestors[b.questID][a.questID] and not ancestors[a.questID][b.questID]
+    end
+    if a.kind ~= b.kind then return STAGE[a.kind] < STAGE[b.kind] end
+    if not (a.objectives and b.objectives and a.objectives > b.objectives) then return false end
+    local bit = 1
+    while bit <= b.objectives do
+        if Includes(b.objectives, bit) and not Includes(a.objectives, bit) then return false end
+        bit = bit * 2
+    end
+    return true
+end
+
+local function CatchUpLinks(stops, revision)
+    local ancestors, waiting, catchUp = {}, {}, {}
+    for _, stop in ipairs(stops) do
+        local id = stop.questID
+        if not ancestors[id] then
+            ancestors[id] = revision > 0 and addon.QuestieLocations.RequiredQuestAncestors(id, revision) or EMPTY
         end
     end
-    local nextOrder = router.Optimize(distinct, first or start, router.RouteDistance)
-    if first then table.insert(nextOrder, 1, first) end
-    return nextOrder
+    for _, earlier in ipairs(stops) do
+        for _, later in ipairs(stops) do
+            if earlier.owners ~= later.owners and EarlierStage(earlier, later, ancestors) then
+                for _, member in ipairs(roster.members) do
+                    if Includes(earlier.owners, member.bit) and not Includes(later.owners, member.bit) then
+                        local prerequisites = waiting[later] or {}
+                        prerequisites[#prerequisites + 1] = earlier
+                        waiting[later], catchUp[earlier] = prerequisites, true
+                        break
+                    end
+                end
+            end
+        end
+    end
+    return waiting, catchUp
+end
+
+local function ParentsIncluded(parents, included)
+    for _, stop in ipairs(parents or EMPTY) do
+        if not included[stop] then return false end
+    end
+    return true
+end
+
+local function BuildOrder(start, own, manual, revision)
+    local distinct = CollectStops(start, own)
+    local waiting, catchUp = CatchUpLinks(distinct, revision)
+    local selected, admitted, route, placed = {}, {}, {}, {}
+    if manual then
+        for _, stop in ipairs(distinct) do
+            if NearbySameStep(stop, manual) then
+                selected[1], admitted[stop], route[1], placed[stop] = stop, true, stop, true
+                break
+            end
+        end
+    end
+    -- Give linked stages room in the itinerary before filling it with ordinary work.
+    local function Admit(priority)
+        local added
+        repeat
+            added = false
+            for _, stop in ipairs(distinct) do
+                if #selected == MAX_STOPS then return end
+                local tier = catchUp[stop] and 1 or waiting[stop] and 2 or 3
+                if tier == priority and not admitted[stop] and ParentsIncluded(waiting[stop], admitted) then
+                    selected[#selected + 1], admitted[stop], added = stop, true, true
+                end
+            end
+        until not added
+    end
+    Admit(1)
+    Admit(2)
+    Admit(3)
+
+    local previous = ordered and ordered[1]
+    while #route < #selected do
+        local wave, best = {}, math.huge
+        for _, stop in ipairs(selected) do
+            if not placed[stop] and ParentsIncluded(waiting[stop], placed) then
+                local priority = catchUp[stop] and 1 or waiting[stop] and 3 or 2
+                if priority < best then wave, best = {}, priority end
+                if priority == best then wave[#wave + 1] = stop end
+            end
+        end
+        if #wave == 0 then break end
+        -- Keep the current target if it still belongs in the earliest group.
+        if #route == 0 and previous then
+            for index, stop in ipairs(wave) do
+                if NearbySameStep(stop, previous) then
+                    route[1], placed[stop] = table.remove(wave, index), true
+                    break
+                end
+            end
+        end
+        for _, stop in ipairs(router.Optimize(wave, route[#route] or start, router.RouteDistance)) do
+            route[#route + 1], placed[stop] = stop, true
+        end
+    end
+    return route
 end
 
 local function QuestTitle(id, localStop, pending)
@@ -513,15 +605,17 @@ function PartyPlan.Apply(route, priorities, start)
             end
         end
         local space = start.continentID and ("world" .. start.continentID) or ("map" .. start.mapID)
+        local locations = addon.QuestieLocations
+        local revision = locations and locations.PrerequisiteRevision and locations.PrerequisiteRevision() or 0
         local parts = { space, localStages, manual and StepKey(manual) or "",
-            tostring(options.stickToRoads == true), tostring(options.terrainRouting ~= false) }
+            tostring(options.stickToRoads == true), tostring(options.terrainRouting ~= false), revision }
         for _, member in ipairs(roster.members) do
             local offer = offers[member.guid]
             parts[#parts + 1] = offer and (offer.kind .. offer.body) or ""
         end
         local key = table.concat(parts, ":")
         if orderKey ~= key then
-            ordered = BuildOrder(start, Decode(localStages, 0, true), manual)
+            ordered = BuildOrder(start, Decode(localStages, 0, true), manual, revision)
             published, orderKey = Encode(ordered), key
         end
         rows = ordered

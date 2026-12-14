@@ -14,6 +14,8 @@ local SPECIAL_REQUIREMENTS = { "requiredSkill", "requiredMinRep", "requiredMaxRe
     "requiredSpell", "requiredSpecialization", "requiredRanks", "parentQuest" }
 local CHAIN_REQUIREMENTS = { "preQuestSingle", "preQuestGroup", "exclusiveTo", "availableStartingWith",
     "availableUntilCompleted", "disabledByQuest", "breadcrumbForQuestId" }
+local PREREQUISITE_FIELDS = { "preQuestSingle", "preQuestGroup" }
+local prerequisiteCache = { {}, {} }
 local MAX_SUGGESTED_LEVEL_GAP = 4
 -- The library milestone records omit the number of books already handed in.
 local LIVE_OFFER_ONLY = { [78150] = true, [79536] = true, [82208] = true, [84394] = true }
@@ -577,6 +579,42 @@ function Locations.KnownPrerequisites(id)
         end
     end
     return names
+end
+
+function Locations.PrerequisiteRevision()
+    if not LoadProvider() or not provider.Quest.GetAll then return 0 end
+    return indexed and 2 or 1
+end
+
+-- Party plans need completion dependencies that hold for every member.
+-- Multiple alternatives and active quest gates do not prove a prerequisite.
+function Locations.RequiredQuestAncestors(id, revision)
+    local cache = prerequisiteCache[revision]
+    if not cache then return EMPTY end
+    if cache[id] then return cache[id] end
+    local queue, seen, cursor = { id }, { [id] = true }, 1
+    while queue[cursor] do
+        local step = queue[cursor]
+        cursor = cursor + 1
+        local fields = provider.Quest.GetAll(step, PREREQUISITE_FIELDS)
+        if fields then
+            local alternatives, required = fields[1] or EMPTY, fields[2] or EMPTY
+            if #alternatives > 0 then
+                required = #alternatives == 1 and alternatives or EMPTY
+            elseif #required == 0 and revision == 2 then
+                local previous = priorSteps[step]
+                required = previous and #previous == 1 and previous or EMPTY
+            end
+            for _, earlier in ipairs(required) do
+                if type(earlier) == "number" and earlier > 0 and not seen[earlier] then
+                    seen[earlier], queue[#queue + 1] = true, earlier
+                end
+            end
+        end
+    end
+    seen[id] = nil
+    cache[id] = seen
+    return seen
 end
 local reviewNodes, reviewEdges, reviewLineParents, reviewCallbacks, routeUnlocks
 local gearDrops, gearRewards, gearListeners

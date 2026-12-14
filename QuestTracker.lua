@@ -233,7 +233,7 @@ end
 
 local function EnterQuestRow(row)
     local id = row.header.questID
-    if not id or layoutGesture or not IsMouseOverQuestRow(row) then return end
+    if not id or row.header.partyOnly or layoutGesture or not IsMouseOverQuestRow(row) then return end
     local previous = panel.questHover
     if previous and previous.row == row and previous.questID == id then return end
     panel.questHover = { row = row, questID = id }
@@ -876,7 +876,7 @@ end
 
 local function ReadQuestUseItem(quest, complete)
     local index = quest.logIndex
-    if bankOnly or quest.pickup or not GetQuestLogSpecialItemInfo or not Readable(index)
+    if bankOnly or quest.partyOnly or quest.pickup or not GetQuestLogSpecialItemInfo or not Readable(index)
         or type(index) ~= "number" or not (index >= 1 and index < math.huge) then return end
     local ok, link, texture, charges, showWhenComplete = pcall(GetQuestLogSpecialItemInfo, index)
     if not ok or not Readable(link) or type(link) ~= "string" or not Readable(texture)
@@ -999,6 +999,7 @@ local function CreateQuestRow()
     row.header.partyChips = {}
     row.header:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     row.header:SetScript("OnClick", function(self, button)
+        if self.partyOnly then return end
         if button == "RightButton" then
             if inspectActions and self.questID then Tracker.ShowQuestInspector(self.questID, self.questTitle) end
         elseif not self.pickup and self.questID and QuestMapFrame_OpenToQuestDetails then
@@ -1012,6 +1013,13 @@ local function CreateQuestRow()
         GameTooltip:AddLine("Party route · " .. stop.partyMembers, color[1], color[2], color[3], true)
     end
     row.header:SetScript("OnEnter", function(self)
+        if self.partyOnly then
+            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+            GameTooltip:SetText(self.questTitle)
+            AddPartyStop(self)
+            GameTooltip:Show()
+            return
+        end
         EnterQuestRow(row)
         if self.pickup then
             local pickup = self.pickup
@@ -1126,41 +1134,49 @@ local function LayoutParty(row, members, headerHeight)
 end
 
 local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
-    local pickup = quest.pickup
-    if row.header.questID ~= quest.id or row.header.pickup ~= pickup then HideTooltip(row.header) end
+    local pickup, partyOnly = quest.pickup, quest.partyOnly
+    if row.header.questID ~= quest.id or row.header.pickup ~= pickup or row.header.partyOnly ~= partyOnly then
+        HideTooltip(row.header)
+    end
     row.header.questID = quest.id
     row.header.pickup = pickup
-    row.header.partyStop = partyStop
+    row.header.partyStop, row.header.partyOnly = partyStop, partyOnly
     row.header.questTitle, row.header.partyLines = quest.title, quest.partyLines
-    local waypointDistance = stopNumber and routedDistances and routedDistances[quest.id]
+    local waypointDistance = routedDistances and (partyStop and routedDistances[partyStop]
+        or not partyOnly and stopNumber and routedDistances[quest.id])
     local displayDistance = (not stopNumber and quest.distanceSq) or waypointDistance
     row.header.routedDistanceSq = waypointDistance
-    row.header.gameDistanceSq = stopNumber and not pickup and addon.PartyProgress.QuestDistanceSq(quest.id) or nil
+    row.header.gameDistanceSq = stopNumber and not partyOnly and not pickup and addon.PartyProgress.QuestDistanceSq(quest.id) or nil
     local title = quest.title
     if quest.level and quest.level > 0 then title = string.format("[%d] %s", quest.level, title) end
     if stopNumber then title = string.format("%s%d.|r  %s", ColorCode("accent"), stopNumber, title) end
-    local current = quest.id == panel.focusID and stopNumber == 1
+    local current = stopNumber == 1 and (partyOnly or quest.id == panel.focusID)
     if current then title = ColorCode("accent") .. "NOW|r   " .. title end
-    local complete = not pickup and C_QuestLog.IsComplete(quest.id)
+    local complete = not partyOnly and not pickup and C_QuestLog.IsComplete(quest.id)
     complete = Readable(complete) and complete
     local iconHeight = LayoutQuestUseIcon(row, quest, complete)
     local detailDistance, hadWaypoint
-    local currentObjective = current and not complete and not pickup
-    if panel.detailRadiusSq and not bankOnly then
+    local currentObjective = current and not partyOnly and not complete and not pickup
+    if panel.detailRadiusSq and not bankOnly and not partyOnly then
         hadWaypoint = NearestDetailDistance(quest.id) ~= nil
         local native = row.header.gameDistanceSq or not stopNumber and quest.distanceSq
         detailDistance = DetailDistance(quest.id, pickup, currentObjective, native, not stopNumber)
     end
-    local expanded, automatic, near = QuestDetailsExpanded(quest.id, detailDistance, complete,
-        inventory and inventory.bankQuests[quest.id])
+    local expanded, automatic, near
+    if not partyOnly then
+        expanded, automatic, near = QuestDetailsExpanded(quest.id, detailDistance, complete,
+            inventory and inventory.bankQuests[quest.id])
+    end
     row.detailsNear, row.hadDetailWaypoint, row.currentObjective = near, hadWaypoint, currentObjective
     local hover = panel.questHover
-    local preview = not expanded and hover and hover.row == row and hover.questID == quest.id and not hover.dismissed
+    local preview = not partyOnly and not expanded and hover and hover.row == row
+        and hover.questID == quest.id and not hover.dismissed
     local collapsed = not (expanded or preview)
     if row.detailsExpanded ~= expanded then
         row.disclosure:SetNormalTexture(expanded and "Interface\\Buttons\\UI-MinusButton-UP" or "Interface\\Buttons\\UI-PlusButton-UP")
         row.disclosure.tooltip = expanded and "Hide quest details" or "Keep quest details open"
     end
+    row.disclosure:SetShown(not partyOnly)
     row.detailsExpanded, row.autoExpanded = expanded, automatic
     row.previewExpanded, row.collapsed = preview, collapsed
     row.readyPrefix, row.readySuffix, row.readyObjective, row.readyPulsing = nil, nil, nil, nil
@@ -1191,6 +1207,17 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     end
     local headerHeight = math.max(16, row.header.label:GetStringHeight())
     headerHeight = LayoutParty(row, not collapsed and quest.sharedMembers, headerHeight)
+    if partyOnly then
+        local owners = row.header.party
+        owners:ClearAllPoints()
+        owners:SetPoint("TOPLEFT", row.header, "TOPLEFT", 0, -headerHeight - 3)
+        owners:SetPoint("TOPRIGHT", row.header, "TOPRIGHT", 0, -headerHeight - 3)
+        owners:SetText("For " .. partyStop.partyMembers)
+        local color = partyStop.partyColor
+        if color then owners:SetTextColor(color[1], color[2], color[3]) else TextColor(owners, "detail") end
+        owners:Show()
+        headerHeight = headerHeight + 3 + math.ceil(owners:GetStringHeight())
+    end
     row.header:SetHeight(headerHeight)
 
     row.focusWash:SetShown(current)
@@ -1497,10 +1524,10 @@ local function Refresh()
     UpdateNearbyControl()
     LayoutSortControl()
     local routing = Tracker.RouteOptions()
-    local routePositions, partyStops = {}, {}
+    local routePositions, hasPartyRoute = {}, false
     for index, stop in ipairs(routeStops) do
         for _, id in ipairs(stop.questIDs) do routePositions[id] = routePositions[id] or index end
-        if stop.partyMembers then partyStops[stop.questID] = partyStops[stop.questID] or stop end
+        if stop.partyMembers then hasPartyRoute = true end
     end
     local inventory = addon.QuestItems and addon.QuestItems.Get()
     local focus = GetDungeonFocus()
@@ -1512,7 +1539,7 @@ local function Refresh()
     UpdatePartySummary(statuses)
     UpdateHeaderLayout()
     local partyFiltered = #members > 0
-    if not partyFiltered then
+    if not partyFiltered and (not hasPartyRoute or bankOnly) then
         quests = WithPickupRows(quests, routePositions, nearbyOnly)
     end
     local groups, areas, showLocations = GroupQuestLocations(quests, routePositions, focus)
@@ -1541,24 +1568,55 @@ local function Refresh()
     end
     local top = offset
     local usedRows, usedHeaders, displayed = 0, 0, 0
+    local function DrawRow(quest, index, partyStop)
+        usedRows, displayed = usedRows + 1, displayed + 1
+        local row = panel.rows[usedRows] or CreateQuestRow()
+        panel.rows[usedRows] = row
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", panel.content, "TOPLEFT", 0, -offset)
+        row:SetWidth(width)
+        offset = offset + LayoutQuest(row, quest, index, inventory, partyStop) + 8
+        row:Show()
+    end
+    local inItinerary = {}
+    if hasPartyRoute and not bankOnly then
+        local personal = {}
+        for _, quest in ipairs(quests) do personal[quest.id] = quest end
+        usedHeaders = usedHeaders + 1
+        offset = LayoutLocationHeader(usedHeaders, "Party route", offset)
+        for index, stop in ipairs(routeStops) do
+            if stop.partyMembers then
+                local id = stop.questID
+                local quest
+                if stop.partyForYou then
+                    local pickup = stop.pickups and stop.pickups[1]
+                    local candidate = pickup or routePriorities and routePriorities[id]
+                    quest = not pickup and personal[id] or {
+                        id = id, title = stop.title, pickup = pickup,
+                        level = candidate and candidate.level, difficulty = candidate and candidate.difficulty,
+                    }
+                    inItinerary[id] = true
+                else
+                    quest = { id = id, title = stop.label, partyOnly = true }
+                end
+                DrawRow(quest, index, stop)
+            end
+        end
+    end
     for _, group in ipairs(groups) do
         if not areas or areas[group.key] then
-            displayed = displayed + #group.quests
-            if showLocations then
-                usedHeaders = usedHeaders + 1
-                offset = LayoutLocationHeader(usedHeaders, group.name, offset)
-            end
+            local headed
             for _, quest in ipairs(group.quests) do
-                usedRows = usedRows + 1
-                local row = panel.rows[usedRows] or CreateQuestRow()
-                panel.rows[usedRows] = row
-                row:ClearAllPoints()
-                row:SetPoint("TOPLEFT", panel.content, "TOPLEFT", 0, -offset)
-                row:SetWidth(width)
-                local index = routePositions[quest.id]
-                local stop = index and routeStops[index] or partyStops[quest.id]
-                offset = offset + LayoutQuest(row, quest, index, inventory, stop and stop.partyMembers and stop) + 8
-                row:Show()
+                if not inItinerary[quest.id] then
+                    if showLocations and not headed then
+                        usedHeaders = usedHeaders + 1
+                        offset = LayoutLocationHeader(usedHeaders, group.name, offset)
+                        headed = true
+                    end
+                    local index = routePositions[quest.id]
+                    local stop = routeStops[index]
+                    DrawRow(quest, index, stop and stop.partyMembers and stop)
+                end
             end
         end
     end
