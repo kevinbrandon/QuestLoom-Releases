@@ -9,10 +9,12 @@ local SEND_INTERVAL, HEARTBEAT, EXPIRE_AFTER = 2, 8, 24
 local CODES = { objective = "o", turnIn = "t", pickup = "p" }
 local KINDS = { o = "objective", t = "turnIn", p = "pickup" }
 local COLORS = { { 1, .64, .26 }, { .83, .62, 1 }, { .53, .94, .48 }, { 1, .55, .75 }, { .50, .71, 1 } }
+local SendResult = Enum and Enum.SendAddonMessageResult
+    or { Success = 0, AddonMessageThrottle = 3, ChannelThrottle = 8, GeneralError = 9, AddOnMessageLockdown = 11 }
 local EMPTY = {}
 
 local options, project, refresh, registered
-local active, roster, lastRosterCheck, messagesAvailable
+local active, roster, lastRosterCheck, sendFailure
 local offers, received, localOffer, ordered, orderKey, published, current
 local skipped, requested = {}, {}
 local lastSent, sentAt, nextSend
@@ -65,14 +67,9 @@ local function Enabled()
     return active and options and options.partyRoute == true
 end
 
-local function CanSend()
+local function RegisteredSender()
     local api = _G.C_ChatInfo
-    if not (registered and api and api.SendAddonMessage) then return false end
-    if api.AreOutgoingAddonChatMessagesRestricted then
-        local ok, restricted = pcall(api.AreOutgoingAddonChatMessagesRestricted)
-        return ok and Readable(restricted, "boolean") and not restricted
-    end
-    return true
+    return registered and api and api.SendAddonMessage
 end
 
 local function Register()
@@ -82,15 +79,32 @@ local function Register()
     -- Forever reports success or a previously registered prefix using enum values 0 and 1.
     registered = ok and ((Readable(result, "number") and (result == 0 or result == 1))
         or (Readable(result, "boolean") and result))
+    if not registered and api.IsAddonMessagePrefixRegistered then
+        local checked, present = pcall(api.IsAddonMessagePrefixRegistered, PREFIX)
+        registered = checked and Readable(present, "boolean") and present
+    end
+    return registered
 end
 
 local function Send(kind, body)
-    if not (roster and CanSend()) then return false end
+    local send = RegisteredSender()
+    if not (roster and send) then return SendResult.GeneralError end
     local message = kind .. roster.signature .. ":" .. body
-    if #message > MAX_MESSAGE then return false end
-    local ok, result = pcall(_G.C_ChatInfo.SendAddonMessage, PREFIX, message, roster.channel)
-    return ok and ((Readable(result, "number") and result == 0)
-        or (Readable(result, "boolean") and result))
+    if #message > MAX_MESSAGE then return SendResult.GeneralError end
+    -- Use the result for this channel. Forever's realm-wide chat flag can be set
+    -- while direct addon messages still work.
+    local ok, result = pcall(send, PREFIX, message, roster.channel)
+    if ok and Readable(result, "number") then return result end
+    if ok and Readable(result, "boolean") and result then return SendResult.Success end
+    return SendResult.GeneralError
+end
+
+local function Throttled()
+    return sendFailure ~= nil and (sendFailure == SendResult.AddonMessageThrottle or sendFailure == SendResult.ChannelThrottle)
+end
+
+local function SendingBlocked()
+    return sendFailure ~= nil and not Throttled()
 end
 
 local function AddAlias(aliases, name, member)
@@ -144,7 +158,7 @@ end
 local function Reset()
     offers, skipped, requested = {}, {}, {}
     received, localOffer, ordered, orderKey, published, current = nil, nil, nil, nil, nil, nil
-    lastSent, sentAt, nextSend = nil, nil, 0
+    lastSent, sentAt, nextSend, sendFailure = nil, nil, 0, nil
 end
 
 local function UpdateRoster()
@@ -292,7 +306,7 @@ end
 
 function PartyPlan.Apply(route, priorities, start)
     current = nil
-    if not (Enabled() and roster and CanSend()) then return end
+    if not (Enabled() and roster and RegisteredSender()) then return end
     if not start then localOffer, published, orderKey = nil, nil, nil return end
     local own = LocalGoals(route, priorities, start)
     localOffer = Encode(own)
@@ -320,7 +334,7 @@ function PartyPlan.Apply(route, priorities, start)
     else
         rows = received and received.rows
     end
-    if not rows then return end
+    if not rows or SendingBlocked() then return end
     local localStops = {}
     local function Remember(stop)
         if stop then localStops[StepKey(stop)] = stop end
@@ -356,8 +370,15 @@ end
 function PartyPlan.Status()
     if not (options and options.partyRoute == true) then return end
     if not active then return "Quest routing is paused" end
-    if not CanSend() then return "Party addon messages unavailable" end
-    if not roster then return "Join a party to coordinate" end
+    if not roster then
+        return addon.PartyQuestChat.PartyChannel() and "Waiting for the party roster" or "Join a party to coordinate"
+    end
+    if not RegisteredSender() then return "Party addon message prefix unavailable" end
+    if sendFailure then
+        if sendFailure == SendResult.AddOnMessageLockdown then return "WoW paused party addon messages" end
+        if Throttled() then return "Party messages throttled · retrying" end
+        return "Party addon message rejected · code " .. sendFailure
+    end
     if current then return "Plan led by " .. roster.leader.name end
     if roster.player == roster.leader and not next(offers) then return "Waiting for another QuestLoom player" end
     if roster.player ~= roster.leader and not received then return "Waiting for " .. roster.leader.name .. " to share a plan" end
@@ -367,11 +388,11 @@ end
 function PartyPlan.Tick()
     if not Enabled() then return end
     local now = GetTime()
-    if now - lastRosterCheck >= HEARTBEAT then UpdateRoster() end
-    if not roster then return end
-    local available = CanSend()
-    if available ~= messagesAvailable then messagesAvailable = available refresh() end
-    if not available then return end
+    if now - lastRosterCheck >= HEARTBEAT then
+        if Register() then refresh() end
+        UpdateRoster()
+    end
+    if not (roster and RegisteredSender()) then return end
     local expired
     for guid, offer in pairs(offers) do
         if now - offer.at >= EXPIRE_AFTER then offers[guid], expired = nil, true end
@@ -380,9 +401,17 @@ function PartyPlan.Tick()
     if expired then refresh() end
     local leading = roster.player == roster.leader
     local body = leading and published or not leading and localOffer
-    if body and now >= nextSend and (body ~= lastSent or now - sentAt >= HEARTBEAT) then
-        nextSend = now + SEND_INTERVAL
-        if Send(leading and "P" or "Q", body) then lastSent, sentAt = body, now end
+    if not body then sendFailure = nil return end
+    if now >= nextSend and (sendFailure or body ~= lastSent or now - sentAt >= HEARTBEAT) then
+        local wasBlocked = SendingBlocked()
+        local result = Send(leading and "P" or "Q", body)
+        if result == SendResult.Success then
+            lastSent, sentAt, sendFailure = body, now, nil
+        else
+            sendFailure = result
+        end
+        nextSend = now + (sendFailure and HEARTBEAT or SEND_INTERVAL)
+        if wasBlocked ~= SendingBlocked() then refresh() end
     end
 end
 

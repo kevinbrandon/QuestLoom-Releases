@@ -19,7 +19,7 @@ local function Stop(id, kind, x, map)
 end
 
 local function Client(index)
-    local client = { options = {}, dirty = false, restricted = false, route = {}, requests = {}, start = Position(9000, .1, .2) }
+    local client = { options = {}, dirty = false, route = {}, requests = {}, start = Position(9000, .1, .2) }
     local env, addon = setmetatable({}, { __index = _G }), {}
     env._G = env
     local units = { player = index }
@@ -51,10 +51,11 @@ local function Client(index)
     }
     env.C_ChatInfo = {
         RegisterAddonMessagePrefix = function(prefix) client.prefix = prefix return 0 end,
-        AreOutgoingAddonChatMessagesRestricted = function() return client.restricted end,
+        AreOutgoingAddonChatMessagesRestricted = function() return true end,
         SendAddonMessage = function(prefix, message, channel)
             assert(prefix == client.prefix and #message <= 255)
             assert(channel == (instance and "INSTANCE_CHAT" or "PARTY"))
+            if client.sendResult then return client.sendResult end
             local name = people[index].first .. " " .. people[index].last
             packets[#packets + 1] = { prefix, message, channel, name .. "-TestRealm", index = index }
             return 0
@@ -133,7 +134,7 @@ assert(#Step(3) == 0 and not alpha.plan.Current(), "Keep solo routing while peer
 SetEnabled(beta, true)
 SetEnabled(gamma, true)
 local proposals = Step(2)
-assert(#proposals == 2 and proposals[1][2]:sub(1, 1) == "Q")
+assert(#proposals == 2 and proposals[1][2]:sub(1, 1) == "Q", "The party channel can work with the general chat flag set")
 assert(not proposals[1][2]:find("Bela", 1, true) and not proposals[1][2]:find("Test%-GUID"))
 local shared = Step(2)
 assert(#shared == 1 and shared[1][2]:sub(1, 1) == "P")
@@ -201,14 +202,18 @@ Step(2)
 CheckOrder(alpha, beta)
 assert(beta.plan.CanSkip() and not alpha.plan.CanSkip())
 
-alpha.restricted = true
-Step(2)
-assert(not alpha.plan.Current(), "Addon-message lockdown returns to solo routing")
+alpha.sendResult = 3
+Step(8)
+assert(alpha.plan.Current() and alpha.plan.Status():find("throttled", 1, true), "Throttling keeps the current party plan")
+alpha.sendResult = 11
+Step(8)
+assert(not alpha.plan.Current() and alpha.plan.Status():find("paused", 1, true),
+    "A lockdown reported by the native send returns to solo routing")
 now = now + 25
 beta.plan.Tick()
 Deliver()
 assert(not beta.plan.Current(), "A stale member snapshot expires without a departure packet")
-alpha.restricted = false
+alpha.sendResult = nil
 Step(2)
 Step(2)
 CheckOrder(alpha, beta)
@@ -217,4 +222,5 @@ alpha.solo = true
 alpha.event(nil, "GROUP_ROSTER_UPDATE")
 Render(alpha)
 assert(not alpha.plan.Current())
-print("Verified opt-in party sync, roster and leader checks, stable waypoint order and member colors, overrides, stage progress, and expiry")
+assert(alpha.plan.Status() == "Join a party to coordinate")
+print("Verified opt-in party sync, roster and leader changes, member colors, stage progress, native send errors, and retry")

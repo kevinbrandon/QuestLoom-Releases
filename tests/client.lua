@@ -2400,6 +2400,7 @@ do
     local prefix, proposal
     _G.C_ChatInfo = {
         RegisterAddonMessagePrefix = function(name) prefix = name return 0 end,
+        AreOutgoingAddonChatMessagesRestricted = function() return true end,
         SendAddonMessage = function(_, message, channel)
             assert(channel == "PARTY")
             if message:sub(1, 1) == "Q" then proposal = message end
