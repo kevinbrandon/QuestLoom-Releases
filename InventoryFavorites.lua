@@ -330,8 +330,11 @@ local function CouldContainFavorite(guid, bag, slot)
 end
 
 local function RefreshContainer(container, alt, blockRightClick, seen)
-    if not (Visible(container) and container.EnumerateValidItems) then return end
-    for _, button in container:EnumerateValidItems() do
+    if not Visible(container) then return end
+    local items, count = BankWindow.BagSlots(container)
+    if not items then return end
+    for index = 1, count do
+        local button = items[index]
         if Visible(button) then
             local bag, slot = button:GetBagID(), button:GetID()
             local guid = ItemAt(bag, slot)
@@ -372,15 +375,7 @@ Refresh = function()
     local hasJunk = atMerchant and (HasFavoriteJunk() or (cleanup and cleanup.hasJunk))
     local seen = {}
     if alt or next(favorites) then
-        local enumerate = _G.ContainerFrameUtil_EnumerateContainerFrames
-        if enumerate then
-            for _, container in enumerate() do RefreshContainer(container, alt, blockRightClick, seen) end
-        else
-            RefreshContainer(_G.ContainerFrameCombinedBags, alt, blockRightClick, seen)
-            for i = 1, _G.NUM_CONTAINER_FRAMES or LastBag() + 1 do
-                RefreshContainer(_G["ContainerFrame" .. i], alt, blockRightClick, seen)
-            end
-        end
+        BankWindow.ForEachBag(RefreshContainer, alt, blockRightClick, seen)
     end
     for button, marker in pairs(markers) do
         if not seen[button] then

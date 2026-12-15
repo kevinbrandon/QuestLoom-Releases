@@ -2692,3 +2692,98 @@ do
     assert(not pairing:IsShown())
 end
 print("Verified party itinerary portraits, matching member colors, wrapping, and personal quest controls")
+
+do
+    local profiles = {
+        { name = "Test Mage", tag = "Example#12001", accountKey = "example#12001", zone = "Test Forest",
+            level = 18, xpText = "75% · 750 / 1000 XP", percent = 75, maximum = 1000,
+            skills = { "Alchemy 145/225" }, live = true, looking = true, match = "1 shared quest" },
+        { name = "Test Smith", tag = "Example#12001", accountKey = "example#12001", zone = "Test Town",
+            level = 20, xpText = "50% · 500 / 1000 XP", percent = 50, maximum = 1000,
+            skills = { "Blacksmithing 150/225" }, goals = { { id = 24, stage = "o" } }, live = false, age = 140 },
+    }
+    local shared, account, seeking, watching, requests, whisper
+    addon.GuildFinder = {
+        OwnBattleTag = function() return "Local#12002" end,
+        OwnProfile = function()
+            return { name = "Test Player", tag = account and "Local#12002" or nil, zone = "Test Forest",
+                level = 18, xpText = "20% · 200 / 1000 XP", percent = 20, maximum = 1000,
+                skills = { "Cooking 35/75" }, looking = seeking,
+                goals = seeking and { { id = 23, stage = "t" } } or {},
+                shareStatus = shared and "Sent to guild" or "Private preview" }
+        end,
+        Status = function() return "Test Guild", shared, account, seeking end,
+        SetSharing = function(value) shared = value addon.GuildFinderView.Refresh() end,
+        SetAccountSharing = function(value) account = value addon.GuildFinderView.Refresh() end,
+        SetSeeking = function(value) seeking = value addon.GuildFinderView.Refresh() end,
+        SetWatching = function(value) watching = value end,
+        Request = function() requests = (requests or 0) + 1 end,
+        Profiles = function(search, looking)
+            if search == "blacksmithing" then return { profiles[2] } end
+            assert(search == "")
+            return looking and { profiles[1] } or profiles
+        end,
+    }
+    _G.ChatFrameUtil = { SendTell = function(name) whisper = name end }
+    assert(loadfile("GuildFinderView.lua"))("QuestLoom", addon)
+    OpenSettings()
+    context.children["Guild Match Maker"].action()
+    local finder
+    for _, widgetFrame in ipairs(created) do
+        if widgetFrame.name == "QuestLoomGuildFinder" then finder = widgetFrame end
+    end
+    assert(finder and finder:IsShown() and watching and requests == 1)
+    assert(not finder.share:GetChecked() and not finder.account.enabled and not finder.seeking.enabled)
+    assert(finder.own:IsShown() and finder.own.heading.text == "You  ·  Test Player")
+    assert(finder.own.shareStatus.text == "Private preview" and finder.own.xpBar:GetValue() == 20)
+    assert(finder.own.skills.text == "Cooking 35/75" and not finder.own.whisper)
+    assert(finder.rows[1].heading.text == "Example#12001  ·  Test Mage")
+    assert(finder.rows[2].heading.text == "Test Smith" and finder.rows[2].meta.text:find("Last shared"))
+    local oldQuestTitle, oldQuestRequest = C_QuestLog.GetTitleForQuestID, C_QuestLog.RequestLoadQuestByID
+    local loadedTitle, requestedID
+    C_QuestLog.GetTitleForQuestID = function(id) if id == 24 then return loadedTitle end end
+    C_QuestLog.RequestLoadQuestByID = function(id) requestedID = id end
+    GameTooltip.lines = {}
+    finder.rows[2].scripts.OnEnter(finder.rows[2])
+    assert(requestedID == 24 and GameTooltip.lines[#GameTooltip.lines - 1] == "Last known quest goals"
+        and GameTooltip.lines[#GameTooltip.lines] == "Quest 24 · Objectives")
+    loadedTitle = "Saved Quest"
+    GameTooltip.lines = {}
+    finder.scripts.OnEvent(finder, "QUEST_DATA_LOAD_RESULT", 24, true)
+    flush()
+    assert(GameTooltip.lines[#GameTooltip.lines] == "Saved Quest · Objectives")
+    finder.rows[2].scripts.OnLeave()
+    C_QuestLog.GetTitleForQuestID, C_QuestLog.RequestLoadQuestByID = oldQuestTitle, oldQuestRequest
+    assert(finder.rows[1].xpBar:GetValue() == 75 and finder.rows[1].skills.text == "Alchemy 145/225")
+    finder.rows[1].whisper.scripts.OnClick()
+    assert(whisper == "Test Mage" and not finder.rows[2].whisper.enabled)
+    finder.share:SetChecked(true)
+    finder.share.scripts.OnClick(finder.share)
+    flush()
+    assert(shared and finder.account.enabled and finder.seeking.enabled)
+    finder.account:SetChecked(true)
+    finder.account.scripts.OnClick(finder.account)
+    flush()
+    assert(account and not seeking)
+    assert(finder.own.heading.text == "You  ·  Local#12002  ·  Test Player"
+        and finder.own.shareStatus.text == "Sent to guild")
+    finder.seeking:SetChecked(true)
+    finder.seeking.scripts.OnClick(finder.seeking)
+    flush()
+    assert(finder.own.meta.text:find("1 quest goal", 1, true))
+    GameTooltip.lines = {}
+    finder.own.scripts.OnEnter(finder.own)
+    assert(GameTooltip.lines[#GameTooltip.lines] == "Quest 23 · Ready to turn in")
+    finder.own.scripts.OnLeave()
+    finder.search:SetText("blacksmithing")
+    assert(finder.rows[1].heading.text == "Example#12001  ·  Test Smith"
+        and finder.rows[1].xpBar:GetValue() == 50 and not finder.rows[2]:IsShown())
+    assert(finder.own:IsShown(), "The guildmate search leaves the player's own contribution visible")
+    finder.search:SetText("")
+    finder.onlyLooking:SetChecked(true)
+    finder.onlyLooking.scripts.OnClick(finder.onlyLooking)
+    assert(finder.rows[1].heading.text:find("Test Mage") and not finder.rows[2]:IsShown())
+    finder:Hide()
+    assert(not watching and not finder.search.focused)
+end
+print("Verified Guild Match Maker opens from Options, filters profiles, and shows BattleTags, XP and professions")

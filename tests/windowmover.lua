@@ -42,6 +42,7 @@ function frame:ClearAllPoints()
     self.points = {}
 end
 function frame:GetName() return self.name end
+function frame:GetID() return self.bagID end
 function frame:IsShown() return self.visible end
 function frame:GetNumPoints() return #self.points end
 function frame:GetPoint(i) return unpack(self.points[i], 1, 5) end
@@ -75,14 +76,11 @@ function CreateFrame(kind, name, parent)
     frames[#frames + 1] = f
     return f
 end
-local finishBagLayout
+local inventoryHookAttempts = 0
 hooksecurefunc = function(f, method, action)
-    if f == "UpdateContainerFrameAnchors" then
-        finishBagLayout = method
-    else
-        assert(method == "SetPoint" and not f.inventory, "Only hook individual non-inventory anchors")
-        f.anchorHook = action
-    end
+    if type(f) == "string" or f.inventory then inventoryHookAttempts = inventoryHookAttempts + 1 end
+    assert(type(f) == "table" and method == "SetPoint" and not f.inventory, "Only hook individual non-inventory anchors")
+    f.anchorHook = action
 end
 
 UIParent = CreateFrame("Frame", "UIParent")
@@ -137,32 +135,37 @@ local addon, options = {}, {}
 assert(loadfile("BankWindow.lua"))("QuestLoom", addon)
 addon.BankWindow.Init()
 local bankEvents = frames[#frames]
-local containers = { bag, combined }
-_G.ContainerFrameUtil_EnumerateContainerFrames = function() return ipairs(containers) end
-_G.EventRegistry = { RegisterCallback = function() error("Use the secure bag layout post-hook") end }
+local containers = { bag }
+_G.ContainerFrameContainer = { ContainerFrames = containers }
+local cacheTouches = 0
+_G.ContainerFrameUtil_EnumerateContainerFrames = function()
+    cacheTouches = cacheTouches + 1
+    return ipairs(containers)
+end
+_G.EventRegistry = { RegisterCallback = function() error("Observe the inventory outside native callbacks") end }
+local function TickInventory()
+    bankEvents.scripts.OnUpdate(bankEvents, .2)
+    Flush()
+end
 local function OpenBag(container)
     container:SetShown(true)
-    finishBagLayout()
-    Flush()
+    TickInventory()
 end
 local function CloseBag(container)
     container:SetShown(false)
-    finishBagLayout()
-    Flush()
+    TickInventory()
 end
 assert(loadfile("WindowMover.lua"))("QuestLoom", addon)
 addon.WindowMover.Init(options)
 assert(not bag.hooks.OnShow and #timers == 0, "Off by default and idle")
 addon.WindowMover.SetEnabled(true)
 local event = frames[#frames]
+local observedLayouts = 0
+addon.BankWindow.ListenBagLayout(function() observedLayouts = observedLayouts + 1 end)
 local function Fire(name, ...)
     assert(event.events[name] or bankEvents.events[name])
     if event.events[name] then event.scripts.OnEvent(event, name, ...) end
     if bankEvents.events[name] then bankEvents.scripts.OnEvent(bankEvents, name, ...) end
-    Flush()
-end
-local function TickBank()
-    bankEvents.scripts.OnUpdate(bankEvents, .2)
     Flush()
 end
 local function TitleGrip(target)
@@ -214,8 +217,16 @@ end
 Flush()
 AssertIdle()
 OpenBag(combined)
-finishBagLayout()
-Flush()
+local openedLayouts = observedLayouts
+TickInventory()
+assert(observedLayouts == openedLayouts, "An unchanged inventory sample does not trigger refreshes")
+combined.Items = {}
+combined.size = 16
+TickInventory()
+assert(observedLayouts == openedLayouts + 1, "Observe a new native slot grid at the same position")
+combined.size = 20
+TickInventory()
+assert(observedLayouts == openedLayouts + 2, "Observe a resized native slot grid that reuses the same button array")
 addon.WindowMover.Enable()
 addon.WindowMover.Enable()
 Flush()
@@ -236,18 +247,16 @@ local lateBag = CreateFrame("Frame", nil, UIParent)
 lateBag.scale, lateBag.GetBagID = .8, function() return 5 end
 lateBag.inventory = true
 Native(lateBag, -400, -140)
-containers[#containers + 1] = lateBag
+containers[3] = lateBag
 OpenBag(lateBag)
 Move(lateBag, -25, -10)
 assert(options.windowPositions["bag:5"], "Can drag an actual opened bag without a legacy global name")
 local restoreTop = bag.GetTop
 bag.GetTop = function() return nil end
-finishBagLayout()
-Flush()
+TickInventory()
 local relativeGrip = assert(TitleGrip(bag), "Show the grip before screen bounds are available")
 bag.GetTop = restoreTop
-finishBagLayout()
-Flush()
+TickInventory()
 assert(TitleGrip(bag) == relativeGrip)
 Move(bag, -100, -50)
 Pos(bag, 800, -87.5)
@@ -259,8 +268,6 @@ Native(combined)
 Flush()
 assert(not TitleGrip(combined))
 OpenBag(combined)
-finishBagLayout()
-Flush()
 assert(TitleGrip(combined))
 Pos(combined, combinedPosition.x, combinedPosition.y)
 Move(map, 2000, -2000)
@@ -268,29 +275,33 @@ Pos(map, 450, -420)
 Move(popup, -30, -20)
 assert(options.windowPositions["popup:FIRST"])
 Native(bag, -25) -- The game's bag chain can re-anchor all open bags.
-finishBagLayout()
-Flush()
+TickInventory()
 Pos(bag, 800, -87.5)
 options.windowPositions.BankFrame = {x=220,y=-100}
 Fire("BANKFRAME_OPENED")
 bank:SetShown(true)
-finishBagLayout()
-TickBank()
+Native(bag, -30) -- The stock bank reflows the bags before trying the first tab.
+local layoutsBeforeBank = observedLayouts
+TickInventory()
 assert(bank:GetPoint(1) == "TOPRIGHT" and not TitleGrip(bank), "Let the bank build its slots before applying a saved position")
+assert(bag:GetPoint(1) == "TOPRIGHT" and observedLayouts == layoutsBeforeBank,
+    "Leave the carried bags at their native anchors during the first bank open")
 bankSlots = 48
-TickBank()
+TickInventory()
 Pos(bank, 220, -100)
+Pos(bag, 800, -87.5)
 Move(bank, -80, -30)
 local bankPosition = assert(options.windowPositions.BankFrame)
 Native(bank, -560, -160)
 bank.BankPanel.currentPage = 2
-TickBank()
+TickInventory()
 Pos(bank, bankPosition.x, bankPosition.y)
 bank:SetShown(false)
 Fire("BANKFRAME_CLOSED")
 assert(not TitleGrip(bank))
 assert(next(bank.hooks) == nil and next(combined.hooks) == nil and next(bag.hooks) == nil)
 assert(not bank.anchorHook and not combined.anchorHook and not bag.anchorHook)
+assert(inventoryHookAttempts == 0, "No hooks on the global bag layout or native inventory frames")
 map.maximized = true
 Native(map)
 map.hooks.OnSizeChanged(map)
@@ -367,6 +378,7 @@ local reopened = Make("ContainerFrame1", .4)
 reopened.GetBagID = bag.GetBagID
 reopened.bagID = 0
 reopened.inventory = true
+_G.ContainerFrameContainer = nil
 fresh.WindowMover.Init(character)
 event = frames[#frames]
 Flush()
@@ -377,4 +389,5 @@ Control(true)
 assert(TitleGrip(reopened), "Ctrl-drag and placement survive reload without a permanent grip")
 Control(false)
 AssertIdle()
-print("Verified saved bag and bank positions from native events, no inventory frame hooks, Ctrl drags and combat reset")
+assert(cacheTouches == 0, "Inventory observation and window discovery must never initialize Blizzard's bag cache")
+print("Verified deferred bag and bank layout observation, first-open isolation, saved positions, Ctrl drags and combat reset")

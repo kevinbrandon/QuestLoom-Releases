@@ -2,15 +2,14 @@ local addon, timers, subscriptions = {}, {}, {}
 local events, combat, reads = nil, false, 0
 local requests, priceReads = {}, {}
 local bankPhase, bankChange, bagLayout
-addon.BankWindow = {
-    IsOpening=function() return bankPhase == "opening" end,
-    GetPersonalPanel=function()
-        local bank = _G.BankFrame and _G.BankFrame.BankPanel
-        if bankPhase == "ready" and bank and bank.visible and bank.bankType == Enum.BankType.Character then return bank end
-    end,
-    Listen=function(callback) bankChange = callback end,
-    ListenBagLayout=function(callback) bagLayout = callback end,
-}
+assert(loadfile("BankWindow.lua"))("QuestLoom", addon)
+addon.BankWindow.IsOpening = function() return bankPhase == "opening" end
+addon.BankWindow.GetPersonalPanel = function()
+    local bank = _G.BankFrame and _G.BankFrame.BankPanel
+    if bankPhase == "ready" and bank and bank.visible and bank.bankType == Enum.BankType.Character then return bank end
+end
+addon.BankWindow.Listen = function(callback) bankChange = callback end
+addon.BankWindow.ListenBagLayout = function(callback) bagLayout = callback end
 
 function InCombatLockdown() return combat end
 function CreateFrame(kind)
@@ -116,8 +115,9 @@ end
 local function Container(visible, ...)
     local container = { visible = visible, items = {} }
     for i, address in ipairs({ ... }) do container.items[i] = Button(container, unpack(address)) end
+    container.Items, container.size = container.items, #container.items
     function container:IsVisible() return self.visible end
-    function container:EnumerateValidItems() return ipairs(self.items) end
+    function container.EnumerateValidItems() error("Bag slot iteration can initialize native state") end
     return container
 end
 
@@ -125,8 +125,10 @@ local combined = Container(false, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {0, 5}, {0, 6}
     {0, 8}, {0, 9}, {0, 10}, {0, 11}, {0, 12}, {0, 13}, {5, 1})
 local separate = Container(false, {0, 1}, {0, 2})
 local bank = Container(true, { -1, 1 }, { 7, 1 })
-local containers = { combined, separate, bank }
-function _G.ContainerFrameUtil_EnumerateContainerFrames() return ipairs(containers) end
+local containers = { separate, bank }
+_G.ContainerFrameCombinedBags = combined
+_G.ContainerFrameContainer = { ContainerFrames = containers }
+function _G.ContainerFrameUtil_EnumerateContainerFrames() error("Bag discovery must leave the native cache alone") end
 
 Put(0, 1, 101, 20)              -- Median wins even though the minimum loses.
 Put(0, 2, 102, 1)               -- A tie is not a win.
@@ -173,12 +175,21 @@ Flush()
 assert(reads == 0 and not events.scripts.OnUpdate, "Closed player bags need no slot reads or per-frame polling")
 
 combined.visible = true
+combined.size = nil
 bagLayout()
 Fire("BAG_UPDATE_DELAYED")
 assert(#timers == 1, "Open and item update should share one deferred scan")
 Flush()
+assert(reads == 0 and combined.size == nil, "Wait for the game to initialize the bag size")
+combined.size = #combined.Items - 1
+bagLayout()
+Flush()
+ExpectLit(combined, 1, 4, 11, 12)
+combined.size = #combined.Items
+bagLayout()
+Flush()
 ExpectLit(combined, 1, 4, 11, 12, 14)
-assert(priceReads[101] == 1 and requests[106] == 1 and next(requests) == 106)
+assert(priceReads[101] == 2 and requests[106] == 1 and next(requests) == 106)
 local border = combined.items[1].textures
 assert(#border == 2 and border[1].blend == "ADD" and border[1].group.loop == "BOUNCE")
 assert(border[1].path:find("ActionButton-Border", 1, true) and border[1].color[2] > border[1].color[3])

@@ -2371,7 +2371,7 @@ local function InspectQuest(id)
 end
 
 local function PrintHelp()
-    print("QuestLoom: /ql options, /ql config, /ql windows [on|off|status], /ql show, /ql hide, /ql start, /ql stop, /ql rebuild, /ql next, /ql party, /ql share [all], /ql say, /ql items, /ql gear, /ql abandon, /ql review, /ql hearth, /ql flights, /ql tracker [on|off], /ql xp reset, /ql reset-skips, /ql profile, /ql debug, /ql errors")
+    print("QuestLoom: /ql options, /ql config, /ql windows [on|off|status], /ql show, /ql hide, /ql start, /ql stop, /ql rebuild, /ql next, /ql guild, /ql party, /ql share [all], /ql say, /ql items, /ql gear, /ql abandon, /ql review, /ql hearth, /ql flights, /ql tracker [on|off], /ql xp reset, /ql reset-skips, /ql profile, /ql debug, /ql errors")
 end
 
 local function DescribeTable(value)
@@ -2444,6 +2444,7 @@ SlashCmdList.QUESTLOOM = function(message)
     elseif command == "next" then SkipCurrentStop()
     elseif command == "party" then addon.Tracker.Show()
     elseif command == "party debug" then PartyPlan.ShowDiagnostics()
+    elseif command == "guild" then addon.GuildFinderView.Show()
     elseif command == "share" and PartyShare then PartyShare.OpenNext()
     elseif command == "share all" and PartyShare then PartyShare.StartAll()
     elseif command == "say" and addon.QuestCompletionVoice then addon.QuestCompletionVoice.SayNext()
@@ -2643,6 +2644,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             if type(DB.questInventory) ~= "table" then DB.questInventory = {} end
             addon.QuestItems.Init(DB.questInventory, addon.Tracker.InventoryChanged)
         end
+        addon.GuildFinder.Init(DB.options, function() return routeCandidates end, addon.GuildFinderView.Refresh)
         addon.PartyQuestChat.SetEnabled(DB.options.partyQuestChat)
         if addon.QuestCompletionVoice then addon.QuestCompletionVoice.Init(DB.options) end
         if DB.options.routePaused then

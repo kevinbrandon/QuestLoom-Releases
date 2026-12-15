@@ -3,7 +3,7 @@
 ## IconTexture: Interface\AddOns\QuestLoom\QuestLoom.png
 ## Notes: Shortens backtracking through your active quests and points to the next stop.
 ## Author: OpenAI
-## Version: 0.26.2
+## Version: 0.27.0
 ## OptionalDeps: QuestieDB, AuctionDB
 ## SavedVariables: QuestLoomAccount
 ## SavedVariablesPerCharacter: QuestLoomDB
@@ -33,6 +33,9 @@ ProfessionKnowledge.lua
 QuestItems.lua
 PartyQuestChat.lua
 PartyPlan.lua
+GuildRoster.lua
+GuildFinder.lua
+GuildFinderView.lua
 QuestCompletionVoice.lua
 QuestSayPicker.lua
 XPMonitor.lua

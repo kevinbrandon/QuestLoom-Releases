@@ -1,0 +1,399 @@
+local time, wire, clients = 100, {}, {}
+local zones = { [1421] = "Silverpine Forest", [1420] = "Tirisfal Glades" }
+local names = { [171] = "Alchemy", [197] = "Tailoring" }
+
+local function Client(name, guild, tag, map, quests, known)
+    local client = { name = name, guid = "Test-GUID-" .. name, guild = guild, tag = tag,
+        map = map, quests = quests, skills = known or {}, saved = {}, level = 18, xp = 750, maximum = 1000 }
+    client.record = { name = name, professions = client.skills }
+    local env, addon = setmetatable({}, { __index = _G }), {}
+    env._G = env
+    env.GetTime = function() return time end
+    env.GetServerTime = function() return 1765000000 + time end
+    env.IsInGuild = function() return client.guild ~= nil end
+    env.GetGuildInfo = function() return client.guild end
+    env.BNGetInfo = function() return 1234, client.tag end
+    env.UnitGUID = function() return client.guid end
+    env.UnitFullName = function() return client.name:match("^(%S+) (.+)$") end
+    env.UnitLevel = function() return client.level end
+    env.UnitXP = function() return client.xp end
+    env.UnitXPMax = function() return client.maximum end
+    env.GetMaxPlayerLevel = function() return 60 end
+    env.C_Map = {
+        GetBestMapForUnit = function() return client.map end,
+        GetMapInfo = function(id) return zones[id] and { name = zones[id] } end,
+    }
+    env.C_QuestLog = {
+        IsComplete = function(id) return client.quests[id].ready == true end,
+        GetQuestObjectives = function(id) return client.quests[id].objectives end,
+    }
+    env.C_ChatInfo = {
+        RegisterAddonMessagePrefix = function(prefix)
+            assert(prefix == "QuestLoomGuild1")
+            client.registered = true
+            return 0
+        end,
+        InChatMessagingLockdown = function() return client.locked == true end,
+        SendAddonMessage = function(prefix, body, channel)
+            assert(client.registered and client.guild and channel == "GUILD")
+            assert(#body <= 255 and not body:find("Test%-GUID") and not body:find("Private recipe", 1, true))
+            if client.throttled then return 3 end
+            wire[#wire + 1] = { prefix = prefix, body = body, channel = channel, sender = client.name,
+                guid = client.guid, guild = client.guild }
+            return 0
+        end,
+    }
+    env.C_GuildInfo = { GuildRoster = function() client.rosterRequests = (client.rosterRequests or 0) + 1 end }
+    env.GetNumGuildMembers = function() return #(client.legacyRoster or {}) end
+    env.GetGuildRosterInfo = function(index)
+        local member = client.legacyRoster[index]
+        return member.name, nil, nil, member.level, nil, member.zone, nil, nil, member.online,
+            nil, nil, nil, nil, nil, nil, nil, member.guid
+    end
+    env.C_Club = {
+        GetGuildClubId = function() return client.roster and 42 end,
+        GetClubMembers = function(id)
+            assert(id == 42)
+            local ids = {}
+            for i = 1, #client.roster do ids[i] = i end
+            return ids
+        end,
+        GetMemberInfo = function(id, index)
+            assert(id == 42)
+            return client.roster[index]
+        end,
+    }
+    env.CreateFrame = function()
+        return {
+            RegisterEvent = function() end,
+            SetScript = function(_, event, callback) if event == "OnEvent" then client.event = callback end end,
+        }
+    end
+    env.C_Timer = { NewTicker = function(delay, callback)
+        assert(delay == 5 and not client.tick)
+        client.tick = callback
+        return { Cancel = function() client.tick = nil end }
+    end }
+    addon.CharacterStorage = {
+        Current = function() return client.record end,
+        CharacterName = function(record) return record.name end,
+        Characters = function() return client.characters or { { key = client.guid, record = client.record } } end,
+    }
+    addon.ProfessionKnowledge = {
+        SkillLabel = function(id) return names[id] end,
+        List = function(record)
+            local rows = {}
+            for id, skill in pairs(record.professions) do rows[#rows + 1] = { id = id, name = names[id], skill = skill } end
+            return rows
+        end,
+        RankLabel = function(skill) return skill.cap and (skill.rank .. "/" .. skill.cap) or tostring(skill.rank) end,
+    }
+    addon.QuestItems = {
+        GetActiveQuests = function() return client.quests end,
+    }
+    addon.QuestieLocations = {
+        PrerequisiteRevision = function() return 2 end,
+        RequiredQuestAncestors = function(id) return id == 424 and { [98298] = true } or {} end,
+    }
+    setfenv(assert(loadfile("Router.lua")), env)("QuestLoom", addon)
+    setfenv(assert(loadfile("GuildRoster.lua")), env)("QuestLoom", addon)
+    setfenv(assert(loadfile("GuildFinder.lua")), env)("QuestLoom", addon)
+    client.finder = addon.GuildFinder
+    client.finder.Init(client.saved, function() return { { questID = 9999 }, { questID = 424 } } end, function() end)
+    clients[#clients + 1] = client
+    client.event(nil, "PLAYER_ENTERING_WORLD")
+    return client
+end
+
+local function Receive(client, packet, channel, sender, prefix, body)
+    client.event(nil, "CHAT_MSG_ADDON", prefix or packet.prefix, body or packet.body, channel or packet.channel,
+        sender or packet.sender, nil, nil, nil, nil, nil)
+end
+
+local function Deliver()
+    local packets = wire
+    wire = {}
+    for _, packet in ipairs(packets) do
+        for _, client in ipairs(clients) do
+            if client.registered and client.guild == packet.guild then Receive(client, packet) end
+        end
+    end
+    return packets
+end
+
+local objective = { numFulfilled = 0, numRequired = 1 }
+local alpha = Client("Adel River", "Sample Guild", "Finder#12001", 1421, { [424] = { objectives = { objective } } })
+local beta = Client("Bela Vale", "Sample Guild", "Crafting#12002", 1421, { [424] = { objectives = { objective } } },
+    { [171] = { rank = 145, cap = 225, recipes = { { name = "Private recipe" } } } })
+local alt = Client("Dara Brook", "Sample Guild", "Crafting#12002", 1421, { [98298] = { objectives = { objective } } },
+    { [197] = { rank = 99, cap = 150 } })
+local outsider = Client("Elli Hill", "Different Guild", "Crafting#12002", 1421, {})
+assert(#wire == 0 and beta.registered and not beta.tick, "Guild profile sharing starts in receive-only mode")
+local own = beta.finder.OwnProfile()
+assert(own.name == beta.name and own.shareStatus == "Private preview" and own.tag == nil)
+assert(own.zone == "Silverpine Forest" and own.percent == 75 and own.skills[1] == "Alchemy 145/225")
+assert(#wire == 0 and not beta.record.guildMatchProfile, "The local preview never shares or saves a profile")
+
+alpha.finder.SetWatching(true)
+alpha.finder.Request()
+assert(#wire == 1 and wire[1].body == "?", "Browsing requests profiles without publishing the viewer's data")
+Deliver()
+beta.finder.SetSharing(true)
+local initial = assert(Deliver()[1])
+own = beta.finder.OwnProfile()
+assert(own.shareStatus == "Sent to guild" and own.tag == nil and #own.goals == 0)
+local rows = alpha.finder.Profiles("alchemy silverpine 75%")
+assert(#rows == 1 and rows[1].name == beta.name and rows[1].xp == 750 and rows[1].maximum == 1000)
+assert(rows[1].skills[1] == "Alchemy 145/225" and rows[1].tag == nil)
+assert(#outsider.finder.Profiles("") == 0 and #beta.finder.Profiles("") == 0)
+assert(#alpha.finder.Profiles("Crafting#12002") == 0 and #alpha.finder.Profiles("", true) == 0)
+
+beta.finder.SetAccountSharing(true)
+beta.finder.SetSeeking(true)
+alt.finder.SetSharing(true)
+alt.finder.SetAccountSharing(true)
+alt.finder.SetSeeking(true)
+Deliver()
+rows = alpha.finder.Profiles("crafting#12002", true)
+assert(#rows == 2 and rows[1].accountKey == rows[2].accountKey)
+assert(rows[1].name == beta.name and rows[1].match == "1 shared quest")
+assert(rows[2].name == alt.name and rows[2].match == "Catch up on a shared quest chain")
+assert(#alpha.finder.Profiles("crafting#12002 tailoring") == 1)
+assert(#alpha.finder.Profiles("crafting#12002 tailoring 25%") == 0)
+own = beta.finder.OwnProfile()
+assert(own.tag == "Crafting#12002" and own.looking and #own.goals == 1
+    and own.goals[1].id == 424 and own.goals[1].mask == 1)
+
+for _, channel in ipairs({ "PARTY", "INSTANCE_CHAT", "WHISPER", "CHANNEL" }) do
+    Receive(alpha, initial, channel, "Outside sender")
+end
+Receive(alpha, initial, nil, "Outside sender", "QuestLoomPlan1")
+Receive(alpha, initial, nil, "Outside sender", nil, "P12,58d,500,1,0,;00ab0910e1;")
+Receive(alpha, initial, nil, "Outside sender", nil, initial.body .. string.rep("A", 256))
+assert(#alpha.finder.Profiles("outside") == 0, "Reject non-guild packets, other prefixes, and malformed profiles")
+
+alt.event(nil, "PLAYER_LOGOUT")
+Deliver()
+rows = alpha.finder.Profiles("tailoring")
+assert(#rows == 1 and not rows[1].live and #alpha.finder.Profiles("tailoring", true) == 0)
+assert(rows[1].match == "Catch up on a shared quest chain", "Keep a recent match distinct from live availability")
+assert(#alpha.finder.Profiles("crafting#12002") == 2, "Recent alts stay grouped with the account")
+
+time = 110
+beta.map, beta.xp = 1420, 920
+assert(beta.finder.OwnProfile().percent == 75, "The self card reflects the last submitted profile")
+beta.tick()
+Deliver()
+assert(beta.finder.OwnProfile().percent == 92)
+assert(#alpha.finder.Profiles("tirisfal 92% alchemy") == 1)
+assert(#alpha.finder.Profiles("silverpine alchemy") == 0)
+beta.locked = true
+beta.finder.SetAccountSharing(false)
+assert(#wire == 0 and #alpha.finder.Profiles("crafting#12002 alchemy") == 1)
+assert(beta.finder.OwnProfile().tag == "Crafting#12002", "Show what was last submitted while updates are paused")
+beta.locked = false
+time = 120
+beta.tick()
+Deliver()
+assert(beta.finder.OwnProfile().tag == nil)
+assert(#alpha.finder.Profiles("crafting#12002 alchemy") == 0 and #alpha.finder.Profiles("bela alchemy") == 1)
+
+beta.level = 60
+time = 132
+beta.tick()
+Deliver()
+assert(#alpha.finder.Profiles("max level bela") == 1)
+beta.throttled = true
+beta.finder.SetSharing(false)
+assert(#wire == 0 and beta.tick)
+assert(select(5, beta.finder.Status()) == "Guild channel busy")
+assert(beta.finder.OwnProfile().shareStatus == "Withdrawal pending")
+time = 140
+beta.throttled = false
+beta.tick()
+assert(not beta.tick and Deliver()[1].body == "X")
+assert(#alpha.finder.Profiles("bela") == 0, "Withdrawing after a throttle removes the profile")
+assert(beta.finder.OwnProfile().shareStatus == "Private preview")
+
+beta.finder.SetSharing(true)
+Deliver()
+beta.guild = "Different Guild"
+beta.event(nil, "PLAYER_GUILD_UPDATE")
+assert(not beta.tick and not select(2, beta.finder.Status()) and #wire == 0)
+assert(#beta.finder.Profiles("") == 0 and #outsider.finder.Profiles("") == 0,
+    "A new guild needs a fresh opt-in")
+time = 270
+assert(#alpha.finder.Profiles("bela") == 1 and not alpha.finder.Profiles("bela")[1].live)
+time = 1050
+assert(#alpha.finder.Profiles("") == 0, "Recent profiles expire during the session")
+alpha.guild = nil
+alpha.event(nil, "PLAYER_GUILD_UPDATE")
+assert(not alpha.finder.Status() and not alpha.tick and #wire == 0)
+
+print("Verified guild-only opt-in profiles, search, quest matches, withdrawal, and the player's preview and submitted profile")
+
+local owner = Client("Avery Ash", "Roster Guild", "Roster#12011", 1421, {})
+local viewer = Client("Casey Birch", "Roster Guild", "Viewer#12012", 1421, {})
+local otherGuild = Client("Dana Cedar", "Other Guild", "Other#12013", 1421, {})
+local roster = {
+    { name = "Avery-Ash", guid = owner.guid, level = 18, zone = "Silverpine Forest", presence = 1 },
+    { name = "Avery-Elm", guid = "Test-GUID-Alt", level = 21, zone = "Tirisfal Glades", presence = 3,
+        profession1Name = "Alchemy", profession1Rank = 145 },
+    { name = "Casey-Birch", guid = viewer.guid, level = 24, zone = "Silverpine Forest", presence = 1 },
+    { name = "Dana-Maple", guid = "Test-GUID-OtherAlt", level = 34, presence = 3 },
+}
+owner.roster, viewer.roster = roster, roster
+owner.characters = {
+    { key = owner.guid },
+    { key = "Test-GUID-Alt", record = { professions = { [171] = { rank = 198, cap = 225 } } } },
+    { key = "Test-GUID-NotInGuild" },
+}
+viewer.finder.SetWatching(true)
+viewer.finder.Request()
+Deliver()
+assert(viewer.rosterRequests == 2 and #viewer.finder.Profiles("") == 3)
+rows = viewer.finder.Profiles("alchemy tirisfal")
+assert(#rows == 1 and rows[1].fromRoster and rows[1].online == false and rows[1].xpText == "XP unavailable")
+rows = owner.finder.Profiles("", false, true)
+assert(#rows == 1 and rows[1].name == "Avery-Elm" and rows[1].alt and not rows[1].contactable)
+rows = owner.finder.Profiles("alchemy 198/225", false, true)
+assert(#rows == 1 and rows[1].savedSkills and rows[1].skills[1] == "Alchemy 198/225",
+    "Switching characters still shows the existing local profession scan")
+assert(#viewer.finder.Profiles("", false, true) == 0, "Other guildmates' characters are not listed as your alts")
+
+owner.finder.SetSharing(true)
+owner.finder.SetAccountSharing(true)
+Deliver()
+assert(#viewer.finder.Profiles("roster#12011") == 1, "BattleTag sharing alone never links offline alts")
+owner.finder.SetAltSharing(true)
+local links = Deliver()
+assert(#links == 2 and links[2].body == "A+;avery elm;", "Share only account characters confirmed on the current guild roster")
+rows = viewer.finder.Profiles("roster#12011")
+assert(#rows == 2 and rows[1].name == "Avery Ash" and rows[2].name == "Avery-Elm"
+    and rows[1].accountKey == rows[2].accountKey and rows[2].xpText == "XP unavailable")
+assert(rows[2].skills[1] == "Alchemy 145" and not rows[2].savedSkills,
+    "Linking alts does not broadcast their locally scanned professions")
+assert(#otherGuild.finder.Profiles("roster#12011") == 0)
+owner.finder.SetAltSharing(false)
+Deliver()
+assert(#viewer.finder.Profiles("roster#12011") == 1, "An updated live profile withdraws the alt links")
+owner.finder.SetAltSharing(true)
+Deliver()
+owner.event(nil, "PLAYER_LOGOUT")
+Deliver()
+assert(#viewer.finder.Profiles("roster#12011") == 1 and #viewer.finder.Profiles("alchemy") == 1)
+
+local fresh = Client("Casey Birch", "Roster Guild", nil, 1421, {})
+fresh.roster = {
+    { name = "Casey-Birch", isSelf = true, level = 24, zone = "Silverpine Forest", presence = 1 },
+    { name = "Avery-Elm", level = 21, presence = 3, profession1Name = "Alchemy", profession1Rank = 145 },
+}
+fresh.legacyRoster = {
+    { name = "Avery-Elm", level = 21, zone = "Tirisfal Glades", online = false },
+    { name = "Avery-Ash", level = 18, zone = "Silverpine Forest", online = true },
+}
+fresh.event(nil, "GUILD_ROSTER_UPDATE")
+rows = fresh.finder.Profiles("alchemy tirisfal")
+assert(#rows == 1 and rows[1].fromRoster and rows[1].tag == nil)
+rows = fresh.finder.Profiles("avery ash")
+assert(#rows == 1 and rows[1].fromRoster and rows[1].contactable, "Legacy roster fills missing club entries")
+assert(#fresh.finder.Profiles("roster#12011") == 0, "WoW's roster is available after reload without saving a directory")
+viewer.guild, viewer.roster = "New Guild", {}
+viewer.event(nil, "PLAYER_GUILD_UPDATE")
+assert(#viewer.finder.Profiles("") == 0, "Changing guilds clears both roster and linked profiles")
+Deliver()
+print("Verified native roster status, known guild alts, opt-in live BattleTag links, and roster access without shared files")
+
+local main = Client("Robin Flint", "Switch Guild", "Switch#12025", 1421, { [424] = { objectives = { objective } } },
+    { [171] = { rank = 35, cap = 75 } })
+local guildmate = Client("Birch Cloud", "Switch Guild", nil, 1421, {})
+local otherCharacterGUID = "Test-GUID-Robin Vale"
+local switchRoster = {
+    { name = "Robin-Flint", level = 18, guid = main.guid, presence = 1 },
+    { name = "Robin-Vale", level = 18, guid = otherCharacterGUID, presence = 3 },
+    { name = "Birch-Cloud", level = 18, guid = guildmate.guid, presence = 1 },
+}
+main.roster, guildmate.roster = switchRoster, switchRoster
+main.finder.SetSharing(true)
+main.finder.SetAccountSharing(true)
+main.finder.SetSeeking(true)
+local mainLive = Deliver()
+main.xp = 842
+main.event(nil, "PLAYER_LOGOUT")
+Deliver()
+switchRoster[1].presence = 3
+guildmate.event(nil, "GUILD_ROSTER_UPDATE")
+local savedProfile = main.record.guildMatchProfile
+assert(savedProfile and not savedProfile.body:find(main.tag, 1, true)
+    and savedProfile.body:find(",1,;;", 1, true))
+assert(not guildmate.record.guildMatchProfile, "Never save received guild profiles to the account")
+time = time + 1800
+rows = guildmate.finder.Profiles("robin flint 84%")
+assert(#rows == 1 and not rows[1].live and rows[1].xp == 842 and rows[1].goals[1].id == 424
+    and rows[1].goals[1].mask == 1 and #guildmate.finder.Profiles("robin flint", true) == 0,
+    "A guildmate can open the finder after logout and see the last received XP and quest goals")
+
+local switched = Client("Robin Vale", "Switch Guild", main.tag, 1420, {})
+local later = Client("Larch Reed", "Switch Guild", nil, 1420, {})
+switchRoster[2].presence = 1
+switched.roster, later.roster = switchRoster, switchRoster
+switched.characters = {
+    { key = switched.guid, record = switched.record },
+    { key = main.guid, record = main.record },
+}
+rows = switched.finder.Profiles("robin flint 84%", false, true)
+assert(#rows == 1 and rows[1].localSnapshot and rows[1].xp == 842 and rows[1].goals[1].id == 424
+    and rows[1].rosterSkills[1] == "Alchemy 35/75", "Switching reconstructs the offline card from the account")
+assert(#later.finder.Profiles("robin flint 84%") == 0, "A fresh guildmate has no retained peer data on disk")
+
+switched.finder.SetSharing(true)
+switched.finder.SetAccountSharing(true)
+Deliver()
+assert(#later.finder.Profiles("robin flint 84%") == 0)
+switched.finder.SetAltSharing(true)
+local switchPackets = Deliver()
+assert(#switchPackets == 3 and switchPackets[3].body:find("^Srobin flint;"))
+rows = later.finder.Profiles("switch#12025 robin flint 84%")
+assert(#rows == 1 and not rows[1].live and rows[1].goals[1].id == 424 and not rows[1].localSnapshot)
+assert(#later.finder.Profiles("robin flint 84%", true) == 0)
+assert(#otherGuild.finder.Profiles("switch#12025") == 0)
+
+switched.throttled = true
+switched.finder.SetAltSharing(false)
+switched.finder.SetSeeking(true)
+switched.throttled = false
+time = time + 5
+switched.tick()
+Deliver()
+assert(#later.finder.Profiles("robin flint 84%") == 0 and #guildmate.finder.Profiles("robin flint 84%") == 1,
+    "Disabling alt links withdraws their snapshots and leaves separately received profiles intact")
+
+switched.finder.SetAltSharing(true)
+Deliver()
+switched.event(nil, "PLAYER_LOGOUT")
+Deliver()
+time = time + 1800
+assert(#later.finder.Profiles("robin flint 84%") == 1, "Received alt snapshots remain visible after both characters log out")
+Receive(later, mainLive[1], nil, nil, nil, "X")
+assert(#later.finder.Profiles("robin flint 84%") == 0, "A withdrawal removes a character's archived data")
+Receive(later, switchPackets[1])
+Receive(later, switchPackets[2])
+Receive(later, switchPackets[3])
+assert(#later.finder.Profiles("robin flint 84%") == 0, "A delayed snapshot cannot revive a withdrawn profile")
+
+local returned = Client(main.name, main.guild, main.tag, 1421, main.quests)
+returned.record = main.record
+returned.roster = switchRoster
+returned.xp = 900
+returned.saved.guildFinderGuild = main.saved.guildFinderGuild
+returned.event(nil, "PLAYER_ENTERING_WORLD")
+Deliver()
+assert(not returned.finder.OwnProfile().looking and #returned.finder.OwnProfile().goals == 0
+    and returned.record.guildMatchProfile.body:find(",1,;;", 1, true),
+    "A new session retains the archived goals without advertising them as active")
+returned.finder.SetSeeking(false)
+assert(returned.record.guildMatchProfile.body:find(",0,;;", 1, true),
+    "Explicitly turning off quest sharing clears the saved goals")
+returned.finder.SetSharing(false)
+assert(not returned.record.guildMatchProfile, "Turning off profile sharing clears the saved profile")
+print("Verified own account snapshots, background guild delivery, offline XP and quests, linked alt sharing, and withdrawal")

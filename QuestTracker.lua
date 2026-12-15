@@ -3770,6 +3770,7 @@ local function DescribeOptions(menu, actions)
     Tracker.RouteControl(trails:CreateRadio(TrailLabel("all"), IsTrailLimit, SetTrailLimit, "all"))
 
     if addon.PartyPlan then addon.PartyPlan.Describe(menu) end
+    if addon.GuildFinderView then menu:CreateButton("Guild Match Maker", addon.GuildFinderView.Show) end
 
     local gathering = menu:CreateButton("Gathering")
     ToggleOption(gathering, "Add gathering detours", "gatheringDetours", actions.gatheringChanged, true)

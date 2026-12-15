@@ -65,6 +65,7 @@ Profession and Camping pickups use your learned skills and the quest’s recorde
 - `/ql stop` — pause routing and hide QuestLoom route pins and trails until you resume
 - `/ql rebuild` — clear skipped stops and recalculate
 - `/ql next` — skip the current stop
+- `/ql guild` — find guildmates by shared BattleTag, profession, zone, or XP progress
 - `/ql party` — open the tracker to see shared quest progress
 - `/ql party debug` — copy the recent party proposals and the leader's itinerary
 - `/ql share`, `/ql share all` — resume sharing or check all quests matching your party share filter
@@ -142,6 +143,18 @@ Only learned stations with game-confirmed tickets are used in the route. Undisco
 **Hearthstone** advice compares the next eight route legs using walking, available flights, and one use of your ready regular Hearthstone. It includes cast and loading time and can recommend saving the stone for a later leg or hearthing to reach a flight master. Use the stone normally once, or set your bind at an innkeeper, so QuestLoom can learn its coordinates. Changing binds invalidates the old point. When Hearthstone is suggested for stop 1, look for its icon beside your arrow and the destination label on the world map. The tracker also names the flight if one follows. Walking dots begin at your bind point, and the route refreshes after arrival.
 
 Enable **Options → Route & map → Suggest an inn to bind at** to mark the recommended inn with a pulsing Hearthstone on both maps. Hover over it to see where to fit the bind into the route, which stop benefits from the return, and the estimated savings after the detour. QuestLoom compares inns you've encountered through the game's bind prompt and, optionally, innkeepers reported by QuestieDB. The checkbox is off by default. Use `/ql hearth` for a one-time recommendation in chat.
+
+### Find guildmates to play with
+
+Open **Options → Guild Match Maker** or type `/ql guild`. The WoW guild roster supplies names, levels, and any zone and profession details Blizzard has for online and offline characters. Search by character name, profession and rank, zone, level, shared BattleTag, or shared XP percentage. **Whisper** opens a draft for a reachable character.
+
+Your profile is pinned above the search. It shows a private preview before you opt in and the latest profile submitted to the guild once sharing is active. Hover any card to see the quest goals included in that profile.
+
+Turn on **Share my guild profile** on a character to share their zone, XP bar, and profession ranks with the guild. QuestLoom remembers your own last-known XP and any shared quest goals across character switches. **Share my BattleTag** groups shared characters under your BattleTag. With both enabled, **Link my guild alts** sends the saved XP and quest goals for known characters on this guild’s roster. Open **My guild alts** to see your saved profiles and last scanned profession ranks. The sharing choices are off by default for each character.
+
+Enable **Looking for quest partners** when you are ready to group and want to share your quest goals. QuestLoom ranks shared objectives first, then known catch-up steps in the same zone, then guildmates at a similar level in the area. **Show only quest partners** filters the list to current offers.
+
+Guildmates who receive your profile through WoW’s guild addon channel can see the last shared update for the rest of their session after you log off. A guildmate who starts a fresh session while your whole account is offline gets Blizzard’s roster details until you come back online and share again. After forming a group, use the party icon to coordinate the route.
 
 ### Coordinate a party route
 

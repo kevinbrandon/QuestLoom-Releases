@@ -141,15 +141,17 @@ local function Container(addresses)
         function button:GetID() return self.slot end
         buttons[index] = button
     end
-    function container.EnumerateValidItems() return ipairs(buttons) end
+    container.Items, container.size = buttons, #buttons
+    function container.EnumerateValidItems() error("Bag slot iteration can initialize native state") end
     return container, buttons
 end
 
 local separate, separateSlots = Container({ {0, 1}, {0, 2}, {0, 3} })
 local combined, slots = Container({ {0, 1}, {0, 2}, {0, 3}, {0, 4}, {5, 1}, {6, 1}, {-1, 1} })
 separate:Hide()
-local containers = { combined, separate }
-function _G.ContainerFrameUtil_EnumerateContainerFrames() return ipairs(containers) end
+_G.ContainerFrameCombinedBags = combined
+_G.ContainerFrameContainer = { ContainerFrames = { separate } }
+function _G.ContainerFrameUtil_EnumerateContainerFrames() error("Favorite scans must leave the native bag cache alone") end
 
 MerchantFrame, AuctionHouseFrame = Frame(), Frame()
 _G.MerchantSellAllJunkButton = Frame(MerchantFrame)
@@ -180,13 +182,11 @@ end
 
 local refreshPrices = 0
 local bankOpening, bankChange, bagLayout
-local addon = { BagAuctionHighlights = { FavoritesChanged = function() refreshPrices = refreshPrices + 1 end },
-    BankWindow = {
-        IsOpening = function() return bankOpening end,
-        Listen = function(callback) bankChange = callback end,
-        ListenBagLayout = function(callback) bagLayout = callback end,
-    },
-}
+local addon = { BagAuctionHighlights = { FavoritesChanged = function() refreshPrices = refreshPrices + 1 end } }
+assert(loadfile("BankWindow.lua"))("QuestLoom", addon)
+addon.BankWindow.IsOpening = function() return bankOpening end
+addon.BankWindow.Listen = function(callback) bankChange = callback end
+addon.BankWindow.ListenBagLayout = function(callback) bagLayout = callback end
 local saved = {}
 local function Load()
     assert(loadfile("InventoryFavorites.lua"))("QuestLoom", addon)
@@ -379,7 +379,8 @@ assert(PickupGuard(separateSlots[2]):IsVisible() and ClickBag(separateSlots[2], 
 Fire("PLAYER_LOGOUT")
 assert(not locked["Item-copy-a"] and saved.inventoryFavorites["Item-copy-a"] and locked["Item-copy-b"])
 separate, separateSlots = Container({ {0, 1}, {0, 2}, {0, 3} })
-containers = { separate }
+_G.ContainerFrameCombinedBags = nil
+_G.ContainerFrameContainer.ContainerFrames = { separate }
 favorites = Load()
 assert(PickupGuard(separateSlots[2]):IsVisible() and favorites.IsFavorite(0, 2), "Restore favorite protection after reload")
 ClickStar(separateSlots[2])
@@ -388,7 +389,8 @@ assert(not next(saved.inventoryFavorites) and not locked["Item-copy-a"] and lock
 -- The native sort receives the genuine button click and preserves both favorites and other native locks.
 Fire("PLAYER_LOGOUT")
 combined, slots = Container({ {0, 1}, {0, 2}, {0, 3}, {0, 4}, {0, 5}, {0, 6} })
-containers = { combined }
+_G.ContainerFrameCombinedBags = combined
+_G.ContainerFrameContainer.ContainerFrames = {}
 MerchantFrame = Frame()
 MerchantFrame:Hide()
 _G.MerchantSellAllJunkButton = Frame(MerchantFrame)

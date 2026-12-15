@@ -12,7 +12,7 @@ local TITLE_HEIGHT = 19
 
 -- Bags and several popup families are not managed by ShowUIPanel.
 local extras = {
-    "ContainerFrameCombinedBags", "BankFrame", "LootFrame", "StackSplitFrame",
+    "BankFrame", "LootFrame", "StackSplitFrame",
     "GossipFrame", "QuestFrame", "TaxiFrame", "MerchantFrame", "MailFrame", "OpenMailFrame",
     "TradeFrame", "TradeSkillFrame", "ClassTrainerFrame", "AuctionFrame", "GuildBankFrame",
     "QuestLogFrame", "WorldMapFrame", "CharacterFrame", "SpellBookFrame", "TalentFrame",
@@ -351,20 +351,14 @@ Register = function(name)
     if type(name) == "string" then Refresh(name .. " discovery", RegisterFrame, _G[name], name) end
 end
 
+local function DiscoverBag(frame)
+    if windows[frame] or not CanTouch(frame) then return end
+    local name = frame:GetName() or "Bag container"
+    Refresh(name .. " discovery", RegisterFrame, frame, name, true)
+end
+
 DiscoverBags = function()
-    Register("ContainerFrameCombinedBags")
-    for i = 1, _G.NUM_CONTAINER_FRAMES or 16 do Register("ContainerFrame" .. i) end
-    -- Forever also owns a native container list. It can include bags that
-    -- were not registered under a global ContainerFrameN name.
-    local enumerate = _G.ContainerFrameUtil_EnumerateContainerFrames
-    if type(enumerate) == "function" then
-        for i, frame in enumerate() do
-            if frame and not windows[frame] and CanTouch(frame) then
-                local name = frame:GetName() or ("Bag container " .. i)
-                Refresh(name .. " discovery", RegisterFrame, frame, name, true)
-            end
-        end
-    end
+    BankWindow.ForEachBag(DiscoverBag)
 end
 
 local function RegisterDialog(child)

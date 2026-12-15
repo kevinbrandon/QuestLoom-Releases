@@ -39,7 +39,7 @@ local function InBagClick(trace)
         and trace:find("%f[%w_]UseContainerItem%f[^%w_]")
 end
 
-local function BagClickTaint()
+local function InventoryTaint(bankPurchase)
     if not _G.issecurevariable then return end
     local findings, checked = {}, 0
     local function Check(object, key, label)
@@ -53,10 +53,6 @@ local function BagClickTaint()
         end
     end
 
-    Check(_G, "ContainerFrameItemButton_OnClick")
-    Check(_G, "C_Container")
-    Check(_G.C_Container, "UseContainerItem", "C_Container.UseContainerItem")
-    Check(_G.ItemButtonUtil, "MarkItemSelectionFromBag", "ItemButtonUtil.MarkItemSelectionFromBag")
     local bank = _G.BankFrame
     Check(_G, "BankFrame")
     Check(bank, "GetActiveBankType", "BankFrame.GetActiveBankType")
@@ -65,15 +61,29 @@ local function BagClickTaint()
     Check(panel, "GetActiveBankType", "BankFrame.BankPanel.GetActiveBankType")
     Check(panel, "bankType", "BankFrame.BankPanel.bankType")
 
-    local ok, foci
-    if _G.GetMouseFoci then ok, foci = pcall(_G.GetMouseFoci) end
-    if ok and PublicTable(foci) then
-        for _, focus in ipairs(foci) do
-            if PublicTable(focus) and PublicTable(focus.containerFrame) then
-                Check(focus, "bagID", "Bag button.bagID")
-                Check(focus, "GetBagID", "Bag button.GetBagID")
-                Check(focus, "GetID", "Bag button.GetID")
-                break
+    if bankPurchase then
+        Check(_G, "ShowUIPanel")
+        Check(_G, "OpenAllBags")
+        Check(_G, "UpdateContainerFrameAnchors")
+        Check(_G.C_Bank, "PurchaseBankTab", "C_Bank.PurchaseBankTab")
+        Check(bank, "SetTab", "BankFrame.SetTab")
+        Check(bank, "PurchaseFirstSlot", "BankFrame.PurchaseFirstSlot")
+        Check(panel, "SetBankType", "BankFrame.BankPanel.SetBankType")
+    else
+        Check(_G, "ContainerFrameItemButton_OnClick")
+        Check(_G, "C_Container")
+        Check(_G.C_Container, "UseContainerItem", "C_Container.UseContainerItem")
+        Check(_G.ItemButtonUtil, "MarkItemSelectionFromBag", "ItemButtonUtil.MarkItemSelectionFromBag")
+        local ok, foci
+        if _G.GetMouseFoci then ok, foci = pcall(_G.GetMouseFoci) end
+        if ok and PublicTable(foci) then
+            for _, focus in ipairs(foci) do
+                if PublicTable(focus) and PublicTable(focus.containerFrame) then
+                    Check(focus, "bagID", "Bag button.bagID")
+                    Check(focus, "GetBagID", "Bag button.GetBagID")
+                    Check(focus, "GetID", "Bag button.GetID")
+                    break
+                end
             end
         end
     end
@@ -93,23 +103,28 @@ function Log.Record(event, blamed, action)
     local combat = InCombatLockdown and InCombatLockdown()
     combat = Readable(combat) and (combat == true or combat == 1)
     local bank, trace = addon.BankWindow.Status(), Stack()
-    local taint, bankTaintPhase
+    local bagClickTaint, bankPurchaseTaint, bankTaintPhase
     if InBagClick(trace) then
-        local ok, snapshot = pcall(BagClickTaint)
-        if ok then taint = snapshot end
+        local ok, snapshot = pcall(InventoryTaint)
+        if ok then bagClickTaint = snapshot end
         bankTaintPhase = Log.ObserveBankType("blocked right-click")
+    elseif action == "PurchaseBankTab()" or (trace and trace:find("PurchaseFirstSlot", 1, true)) then
+        local ok, snapshot = pcall(InventoryTaint, true)
+        if ok then bankPurchaseTaint = snapshot end
+        bankTaintPhase = Log.ObserveBankType("blocked bank tab purchase")
     end
     local at = GetServerTime and GetServerTime()
     if not Readable(at) or type(at) ~= "number" then at = time() end
     local last = entries[#entries]
     if last and at >= last.at and at - last.at <= 1 and last.action == action and last.event == event and last.stack == trace
-        and last.combat == combat and last.bank == bank and last.bagClickTaint == taint
-        and last.bankTaintPhase == bankTaintPhase then
+        and last.combat == combat and last.bank == bank and last.bagClickTaint == bagClickTaint
+        and last.bankPurchaseTaint == bankPurchaseTaint and last.bankTaintPhase == bankTaintPhase then
         last.at, last.count = at, last.count + 1
     else
         if #entries >= LIMIT then table.remove(entries, 1) end
         entries[#entries + 1] = { event = event, action = action, stack = trace,
-            at = at, count = 1, combat = combat, bank = bank, bagClickTaint = taint, bankTaintPhase = bankTaintPhase }
+            at = at, count = 1, combat = combat, bank = bank, bagClickTaint = bagClickTaint,
+            bankPurchaseTaint = bankPurchaseTaint, bankTaintPhase = bankTaintPhase }
     end
 end
 
@@ -134,6 +149,7 @@ function Log.Report()
         lines[#lines + 1] = entry.action .. " · " .. (entry.combat and "in combat lockdown" or "outside combat lockdown")
             .. " · bank " .. entry.bank
         if entry.bagClickTaint then lines[#lines + 1] = "Bag click taint · " .. entry.bagClickTaint end
+        if entry.bankPurchaseTaint then lines[#lines + 1] = "Bank tab taint · " .. entry.bankPurchaseTaint end
         if entry.bankTaintPhase then lines[#lines + 1] = "Bank type taint first observed · " .. entry.bankTaintPhase end
         lines[#lines + 1] = entry.stack or "WoW provided no readable call stack."
         lines[#lines + 1] = ""

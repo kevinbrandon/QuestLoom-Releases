@@ -331,9 +331,11 @@ local function MarkSlot(button, info, seen, cache, house, bag, slot)
 end
 
 local function CollectBags(container, seen, cache, house, lastBag)
-    if not container or (container.IsForbidden and container:IsForbidden()) or not container:IsVisible()
-        or not container.EnumerateValidItems then return end
-    for _, button in container:EnumerateValidItems() do
+    if (container.IsForbidden and container:IsForbidden()) or not container:IsVisible() then return end
+    local items, count = BankWindow.BagSlots(container)
+    if not items then return end
+    for index = 1, count do
+        local button = items[index]
         if button and button:IsVisible() then
             local bag, slot = button:GetBagID(), button:GetID()
             if Number(bag, 0) and bag <= lastBag and Number(slot, 1)
@@ -416,15 +418,7 @@ local function Refresh()
     end
     local lastBag = _G.NUM_TOTAL_BAG_FRAMES or (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or NUM_BAG_SLOTS or 4
     local seen, house = {}, cache.house
-    local enumerate = _G.ContainerFrameUtil_EnumerateContainerFrames
-    if enumerate then
-        for _, container in enumerate() do CollectBags(container, seen, cache, house, lastBag) end
-    else
-        CollectBags(_G.ContainerFrameCombinedBags, seen, cache, house, lastBag)
-        for i = 1, _G.NUM_CONTAINER_FRAMES or lastBag + 1 do
-            CollectBags(_G["ContainerFrame" .. i], seen, cache, house, lastBag)
-        end
-    end
+    BankWindow.ForEachBag(CollectBags, seen, cache, house, lastBag)
     CollectBank(seen, cache, house)
     if addon.CharacterInventoryView then addon.CharacterInventoryView.RefreshAuction() end
     ClearUnseen(seen)

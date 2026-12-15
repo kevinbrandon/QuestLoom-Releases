@@ -245,13 +245,18 @@ end
 
 do
     local opened, openConfig = nil, QL.SettingsPanel.Open
+    local openGuild = QL.GuildFinderView.Show
     QL.Tracker.OpenOptions = function() opened = "quick options" end
     QL.SettingsPanel.Open = function() opened = "config" return true end
+    QL.GuildFinderView.Show = function() opened = "guild finder" end
     SlashCmdList.QUESTLOOM("options")
     assert(opened == "quick options")
     SlashCmdList.QUESTLOOM("config")
     assert(opened == "config")
+    SlashCmdList.QUESTLOOM("guild")
+    assert(opened == "guild finder")
     QL.SettingsPanel.Open, QL.Tracker.OpenOptions = openConfig, nil
+    QL.GuildFinderView.Show = openGuild
 end
 
 do
@@ -2402,8 +2407,21 @@ do
     assert(newest.count == 1 and newest.bagClickTaint:find("all report secure", 1, true))
     QL.ActionLog.Init(QuestLoomDB)
     assert(QL.ActionLog.Report():find("Bag button.bagID (BagAddon)", 1, true))
+
+    bankStatus = "opening"
+    tainted = { [panel] = { bankType = "BankAddon" }, [_G] = { UpdateContainerFrameAnchors = "BagAddon" } }
+    _G.GetMouseFoci = function() error("A bank open does not need bag mouse focus") end
+    _G.debugstack = function()
+        return "[C]: in function 'PurchaseBankTab'\n[BankFrame.lua]:204: in function 'PurchaseFirstSlot'"
+    end
+    events:OnEvent("ADDON_ACTION_FORBIDDEN", "QuestLoom", "PurchaseBankTab()")
+    events:OnEvent("ADDON_ACTION_FORBIDDEN", "QuestLoom", "PurchaseBankTab()")
+    newest = QuestLoomDB.blockedUIActions[12]
+    assert(newest.count == 2 and newest.bankPurchaseTaint:find("UpdateContainerFrameAnchors (BagAddon)", 1, true))
+    assert(not newest.bagClickTaint and newest.bankTaintPhase == "blocked bank tab purchase")
+    assert(QL.ActionLog.Report():find("Bank tab taint · BankFrame.BankPanel.bankType (BankAddon)", 1, true))
 end
-print("Verified copyable blocked-action reports, bag click taint snapshots, repeat counts, bounded history and reloads")
+print("Verified copyable blocked-action reports, bag and bank taint snapshots, repeat counts, bounded history and reloads")
 
 do
     local plan = QL.PartyPlan
