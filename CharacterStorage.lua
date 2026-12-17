@@ -113,3 +113,5 @@ function Storage.RecordInventory(bags, bank)
     end
     if updated then Storage.Changed("inventory") end
 end
+
+function Storage.Account() return account end

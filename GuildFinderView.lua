@@ -1,337 +1,334 @@
 local _, addon = ...
 local View = {}
 addon.GuildFinderView = View
+local ui, present, finder = addon.GuildWorkspace, addon.GuildPresentation, addon.GuildFinder
+local EMPTY = {}
+local classes = { 1, 2, 3, 4, 5, 7, 8, 9, 11 }
 
-local finder = addon.GuildFinder
-local WHITE = "Interface\\Buttons\\WHITE8X8"
-local ROW_HEIGHT, PROFILE_TOP, SEARCH_TOP, LIST_TOP, FOOTER = 85, 100, 190, 224, 44
-local frame, queued, page, hovered = nil, nil, 1, nil
-local requestedQuests = {}
-local Render
+local function Label(value, missing) return value ~= nil and tostring(value) or missing or "Unavailable" end
 
-local function Text(parent, font, r, g, b)
-    local line = parent:CreateFontString(nil, "OVERLAY", font)
-    line:SetTextColor(r or .86, g or .87, b or .83)
-    line:SetJustifyH("LEFT")
-    return line
+local function Select(state, key)
+    state.selected = key
+    state.detailAnchor = {}
 end
 
-local function Button(parent, text, width, click)
-    local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-    button:SetSize(width, 22)
-    button:SetText(text)
-    button:SetScript("OnClick", click)
-    return button
+local function Header(rows, label, button, page)
+    rows[#rows + 1] = { key = "section:" .. label, title = label, heading = true,
+        button = button, action = page and function() ui.Open(page) end }
 end
 
-local function Check(parent, text, click, tooltip)
-    local button = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
-    button:SetSize(23, 23)
-    button.label = Text(parent, "GameFontHighlightSmall")
-    button.label:SetPoint("LEFT", button, "RIGHT", 3, 0)
-    button.label:SetText(text)
-    button:SetHitRectInsets(0, -button.label:GetStringWidth() - 4, 0, 0)
-    button:SetScript("OnClick", function(self) click(not not self:GetChecked()) end)
-    if tooltip then
-        button:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:SetText(tooltip(), .9, .9, .86, true)
-            GameTooltip:Show()
-        end)
-        button:SetScript("OnLeave", function() GameTooltip:Hide() end)
-        button:SetScript("OnHide", function()
-            if GameTooltip:IsOwned(button) then GameTooltip:Hide() end
-        end)
+local function Open(label, page, hint)
+    return present.Action(label, function() ui.Open(page) end, hint)
+end
+
+local function GearCount(note)
+    local scored, empty = 0, 0
+    for _, code in ipairs(note and note.gear or EMPTY) do
+        if code == 0 then empty = empty + 1 elseif code < 63 then scored = scored + 1 end
     end
-    return button
+    return scored, empty
 end
 
-local function SetCheck(button, checked, enabled)
-    button:SetChecked(checked == true)
-    button:SetEnabled(enabled == true)
-    button.label:SetAlpha(enabled and 1 or .48)
+local function Seen(row)
+    return row.observedAt or row.snapshotAt or row.snapshot and row.snapshot.observedAt
 end
 
-local function CanWhisper(profile)
-    return not profile.alt and (profile.live or profile.contactable) == true
-end
-
-local function Whisper(profile)
-    if not CanWhisper(profile) then return end
-    local chat = _G.ChatFrameUtil
-    local box = chat and chat.GetActiveWindow and chat.GetActiveWindow()
-    local text = box and box:GetText()
-    if (issecretvalue and issecretvalue(text)) or (text and text ~= "") then
-        print("QuestLoom · Finish your current chat draft first.")
-        return
-    end
-    local tell = chat and chat.SendTell or _G.ChatFrame_SendTell
-    if tell then pcall(tell, profile.name) end
-end
-
-local function AddGoalDetails(profile, own)
-    if not profile.goals or #profile.goals == 0 then return end
-    local heading = (own or profile.live) and "Quest goals" or "Last known quest goals"
-    GameTooltip:AddLine(heading, 1, .83, .35)
-    local api = C_QuestLog
-    local title = api and api.GetTitleForQuestID
-    for _, goal in ipairs(profile.goals) do
-        local ok, name
-        if title then ok, name = pcall(title, goal.id) end
-        if not ok or (issecretvalue and issecretvalue(name)) or type(name) ~= "string" or name == "" then
-            if api and api.RequestLoadQuestByID and not requestedQuests[goal.id] then
-                requestedQuests[goal.id] = true
-                pcall(api.RequestLoadQuestByID, goal.id)
-            end
-            name = "Quest " .. goal.id
+local function Builds(rows,profile,class)
+    for group=1,2 do
+        local active = profile.active or profile.talentActive
+        local title = active == 0 and group == 1 and "Current outfit" or group == 1 and "Primary" or "Secondary"
+        if group == active then title = title.." · Active at scan" end
+        local build = profile.builds[group]
+        local totals = profile.trees[group]
+        local ranks = profile.ranks[group]
+        rows[#rows+1] = {title=title, meta=build and ("Gear · "..present.Age(build.observedAt)) or "Gear private or unscanned",
+            right=totals and table.concat(totals," / ") or "Totals unknown"}
+        if build then
+            local scored,empty = GearCount(build)
+            rows[#rows+1] = {title=present.Build(class,build.tree),meta=("%d scored · %d empty · %d unknown"):format(scored,empty,17-scored-empty)}
         end
-        GameTooltip:AddLine(name .. (goal.stage == "t" and " · Ready to turn in" or " · Objectives"), .86, .87, .83, true)
-    end
-end
-
-local function MakeRow(index, own)
-    local row = CreateFrame("Frame", nil, frame, "BackdropTemplate")
-    row:SetHeight(ROW_HEIGHT - 4)
-    local y = own and -PROFILE_TOP or -LIST_TOP - ROW_HEIGHT * (index - 1)
-    row:SetPoint("TOPLEFT", 15, y)
-    row:SetPoint("TOPRIGHT", -15, y)
-    row:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
-    row:SetBackdropColor(.12, .13, .13, 1)
-    row.heading = Text(row, "GameFontNormal", 1, .83, .35)
-    row.heading:SetPoint("TOPLEFT", 10, -8)
-    row.heading:SetWordWrap(false)
-    if own then
-        row:SetBackdropBorderColor(.44, .37, .25, 1)
-        row.heading:SetPoint("TOPRIGHT", -182, -8)
-        row.shareStatus = Text(row, "GameFontHighlightSmall", .71, .79, .80)
-        row.shareStatus:SetPoint("TOPRIGHT", -10, -9)
-    else
-        row:SetBackdropBorderColor(.24, .23, .19, 1)
-        row.heading:SetPoint("TOPRIGHT", -96, -8)
-        row.whisper = Button(row, "Whisper", 76, function() Whisper(row.profile) end)
-        row.whisper:SetPoint("TOPRIGHT", -9, -5)
-    end
-    row.xpBar = CreateFrame("StatusBar", nil, row)
-    row.xpBar:SetSize(162, 14)
-    row.xpBar:SetPoint("TOPRIGHT", -10, -31)
-    row.xpBar:SetStatusBarTexture(WHITE)
-    row.xpBar:SetStatusBarColor(.25, .31, .68)
-    row.xpBar:SetMinMaxValues(0, 100)
-    local background = row.xpBar:CreateTexture(nil, "BACKGROUND")
-    background:SetAllPoints()
-    background:SetColorTexture(.055, .075, .095, 1)
-    row.xp = Text(row.xpBar, "GameFontHighlightSmall")
-    row.xp:SetPoint("CENTER")
-    row.meta = Text(row, "GameFontHighlightSmall")
-    row.meta:SetPoint("TOPLEFT", 10, -31)
-    row.meta:SetPoint("TOPRIGHT", -182, -31)
-    row.meta:SetWordWrap(false)
-    row.skills = Text(row, "GameFontHighlightSmall", .71, .79, .80)
-    row.skills:SetPoint("TOPLEFT", 10, -51)
-    row.skills:SetPoint("TOPRIGHT", -10, -51)
-    row.skills:SetMaxLines(2)
-    row:EnableMouse(true)
-    row:SetScript("OnEnter", function(self)
-        local profile = self.profile
-        if not profile then return end
-        hovered = self
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:AddLine(profile.name, 1, .83, .35)
-        if profile.tag then GameTooltip:AddLine(profile.tag) end
-        if profile.savedSkills then GameTooltip:AddLine("Last scanned professions", .71, .79, .80) end
-        for _, skill in ipairs(profile.rosterSkills or profile.skills) do GameTooltip:AddLine(skill, .71, .79, .80) end
-        AddGoalDetails(profile, own)
-        GameTooltip:Show()
-    end)
-    row:SetScript("OnLeave", function()
-        if hovered == row then hovered = nil end
-        if GameTooltip:IsOwned(row) then GameTooltip:Hide() end
-    end)
-    row:SetScript("OnHide", row:GetScript("OnLeave"))
-    return row
-end
-
-local function ProfileAge(age)
-    if age < 60 then return "just now" end
-    if age < 3600 then return ("%d min ago"):format(math.floor(age / 60)) end
-    if age < 86400 then return ("%d hr ago"):format(math.floor(age / 3600)) end
-    local days = math.floor(age / 86400)
-    return days == 1 and "1 day ago" or ("%d days ago"):format(days)
-end
-
-local function DrawRow(row, profile, heading)
-    row.profile = profile
-    local account = heading and profile.tag and profile.tag .. "  ·  " or ""
-    local prefix = row.shareStatus and "You  ·  " or profile.alt and "Your alt  ·  " or ""
-    row.heading:SetText(prefix .. account .. profile.name)
-    local status = profile.match
-    if row.shareStatus then
-        row.shareStatus:SetText(profile.shareStatus)
-    elseif profile.fromRoster then
-        local source = profile.online == true and "Guild roster · Online"
-            or profile.online == false and "Guild roster · Offline" or "Guild roster"
-        status = status and source .. "  ·  " .. status or source
-    elseif not profile.live then
-        local last = (profile.localSnapshot and "Last saved " or "Last shared ") .. ProfileAge(profile.age)
-        status = status and last .. "  ·  " .. status or last
-    elseif profile.looking and not status then status = "Looking for quest partners" end
-    if profile.goals and #profile.goals > 0 then
-        local count = #profile.goals == 1 and "1 quest goal" or ("%d quest goals"):format(#profile.goals)
-        status = status and status .. "  ·  " .. count or count
-    end
-    row.meta:SetText("Level " .. profile.level .. "  ·  " .. profile.zone .. (status and "  ·  " .. status or ""))
-    row.xpBar:SetValue(profile.percent or (profile.maximum == 0 and 100 or 0))
-    row.xp:SetText(profile.xpText)
-    local skills = profile.rosterSkills or profile.skills
-    row.skills:SetText(#skills > 0 and table.concat(skills, "  ·  ") or "Professions unavailable")
-    if row.whisper then row.whisper:SetEnabled(CanWhisper(profile)) end
-    row:Show()
-end
-
-Render = function()
-    if not frame or not frame:IsShown() then return end
-    local profiles = finder.Profiles(frame.search:GetText(), frame.onlyLooking:GetChecked(), frame.onlyAlts:GetChecked())
-    local guild, shared, account, seeking, sendStatus, linking = finder.Status()
-    frame.guild:SetText(guild or "")
-    SetCheck(frame.share, shared, guild ~= nil)
-    SetCheck(frame.account, account, shared and finder.OwnBattleTag() ~= nil)
-    SetCheck(frame.linkAlts, linking, account and finder.OwnBattleTag() ~= nil)
-    SetCheck(frame.seeking, seeking, shared)
-    frame.refresh:SetEnabled(guild ~= nil)
-    local own = finder.OwnProfile()
-    if own then DrawRow(frame.own, own, true) else frame.own:Hide() end
-    local size = math.max(1, math.floor((frame:GetHeight() - LIST_TOP - FOOTER) / ROW_HEIGHT))
-    local pages = math.max(1, math.ceil(#profiles / size))
-    page = math.min(page, pages)
-    local first = (page - 1) * size + 1
-    local last = math.min(first + size - 1, #profiles)
-    local accountKey
-    for index = 1, last - first + 1 do
-        local row = frame.rows[index] or MakeRow(index)
-        local profile = profiles[first + index - 1]
-        frame.rows[index] = row
-        DrawRow(row, profile, profile.accountKey ~= accountKey)
-        accountKey = profile.accountKey
-    end
-    for index = last - first + 2, #frame.rows do frame.rows[index]:Hide() end
-    local message = not guild and "Join a guild to use Guild Match Maker."
-        or frame.search:GetText() ~= "" and "No profiles match your search."
-        or frame.onlyLooking:GetChecked() and "No guildmates are looking for quest partners."
-        or frame.onlyAlts:GetChecked() and "No saved characters found on this guild's roster."
-        or "Waiting for the WoW guild roster or QuestLoom profiles."
-    frame.empty:SetText(#profiles == 0 and message or "")
-    frame.count:SetText(sendStatus
-        or (#profiles > 0 and ("%d–%d of %d characters"):format(first, last, #profiles) or ""))
-    frame.prev:SetEnabled(page > 1)
-    frame.next:SetEnabled(page < pages)
-end
-
-function View.Refresh()
-    if queued or not frame or not frame:IsShown() then return end
-    queued = true
-    C_Timer.After(.15, function()
-        queued = nil
-        Render()
-    end)
-end
-
-local function CreatePanel()
-    frame = CreateFrame("Frame", "QuestLoomGuildFinder", UIParent, "BackdropTemplate")
-    frame:SetPoint("CENTER")
-    frame:SetFrameStrata("DIALOG")
-    frame:SetClampedToScreen(true)
-    frame:RegisterEvent("QUEST_DATA_LOAD_RESULT")
-    frame:SetScript("OnEvent", function(_, _, id, success)
-        if issecretvalue and (issecretvalue(id) or issecretvalue(success)) then return end
-        if not success or not requestedQuests[id] or not hovered then return end
-        local row = hovered
-        C_Timer.After(0, function()
-            if hovered == row and frame:IsShown() and GameTooltip:IsOwned(row) then
-                row:GetScript("OnEnter")(row)
+        if totals then
+            for t,n in ipairs(totals) do rows[#rows+1] = {title=present.Build(class,t),right=n.." points"} end
+        end
+        if ranks and ranks.class == class then
+            for t,tree in ipairs(addon.GuildTalentCatalog[class]) do
+                rows[#rows+1] = present.Action("Inspect "..present.Build(class,t),function()
+                    local talents = {}
+                    for i,node in ipairs(tree) do
+                        local name,icon = present.Recipe(node.spell)
+                        local prereq = node.parent > 0 and present.Recipe(tree[node.parent].spell)
+                        talents[#talents+1] = {title=name,icon=icon,right=ranks.trees[t][i][3].."/"..node.max,
+                            meta=prereq and "Requires "..prereq or "Row "..node.row,hint=name.." · Row "..node.row.." · Column "..node.col}
+                    end
+                    ui.Popup(title.." · "..present.Build(class,t),talents)
+                end)
             end
-        end)
-    end)
-    frame:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
-    frame:SetBackdropColor(.075, .085, .087, .98)
-    frame:SetBackdropBorderColor(.44, .37, .25, 1)
-    frame:EnableMouse(true)
-    frame:Hide()
-    frame.rows = {}
-    local title = Text(frame, "GameFontNormalLarge", 1, .83, .31)
-    title:SetPoint("TOPLEFT", 16, -13)
-    title:SetText("Guild Match Maker")
-    frame.guild = Text(frame, "GameFontHighlight")
-    frame.guild:SetPoint("TOPRIGHT", -35, -15)
-    local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
-    close:SetPoint("TOPRIGHT", -2, -1)
-    close:SetScript("OnClick", function() frame:Hide() end)
-
-    frame.share = Check(frame, "Share my guild profile", finder.SetSharing, function()
-        return "Share your character's XP, zone, level, and professions with your guild. "
-            .. "QuestLoom remembers your last-known XP and any shared quest goals on this account."
-    end)
-    frame.share:SetPoint("TOPLEFT", 13, -40)
-    frame.account = Check(frame, "Share my BattleTag", finder.SetAccountSharing, function()
-        local tag = finder.OwnBattleTag()
-        return tag and ("Share " .. tag .. " so guildmates can group your shared characters.") or "BattleTag unavailable."
-    end)
-    frame.account:SetPoint("TOPLEFT", 220, -40)
-    frame.linkAlts = Check(frame, "Link my guild alts", finder.SetAltSharing, function()
-        return "Link your guild alts to your BattleTag and share their saved XP and quest goals while you're online."
-    end)
-    frame.linkAlts:SetPoint("TOPLEFT", 426, -40)
-    frame.seeking = Check(frame, "Looking for quest partners", finder.SetSeeking, function()
-        return "Share a few of your active quest goals. Guildmates can see the last update after you log out."
-    end)
-    frame.seeking:SetPoint("TOPLEFT", 13, -68)
-    frame.onlyLooking = Check(frame, "Show only quest partners", function(checked)
-        if checked then frame.onlyAlts:SetChecked(false) end
-        page = 1
-        Render()
-    end)
-    frame.onlyLooking:SetPoint("TOPLEFT", 220, -68)
-    frame.onlyAlts = Check(frame, "My guild alts", function(checked)
-        if checked then frame.onlyLooking:SetChecked(false) end
-        page = 1
-        Render()
-    end)
-    frame.onlyAlts:SetPoint("TOPLEFT", 426, -68)
-    frame.own = MakeRow(1, true)
-
-    frame.search = CreateFrame("EditBox", nil, frame, "SearchBoxTemplate")
-    frame.search:SetAutoFocus(false)
-    frame.search:SetMaxLetters(90)
-    frame.search:SetHeight(22)
-    frame.search:SetPoint("TOPLEFT", 16, -SEARCH_TOP)
-    frame.search:SetPoint("TOPRIGHT", -105, -SEARCH_TOP)
-    if frame.search.Instructions then
-        frame.search.Instructions:SetText("Search BattleTag, character, profession, zone, or XP")
+        end
     end
-    frame.search:HookScript("OnTextChanged", function() page = 1 Render() end)
-    frame.search:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-    frame.refresh = Button(frame, "Refresh", 77, finder.Request)
-    frame.refresh:SetPoint("TOPRIGHT", -16, -SEARCH_TOP)
-    frame.empty = Text(frame, "GameFontHighlight")
-    frame.empty:SetPoint("TOPLEFT", 16, -LIST_TOP - 13)
-    frame.empty:SetPoint("TOPRIGHT", -16, -LIST_TOP - 13)
+end
 
-    frame.count = Text(frame, "GameFontHighlightSmall")
-    frame.count:SetPoint("BOTTOMLEFT", 16, 16)
-    frame.next = Button(frame, "Next", 67, function() page = page + 1 Render() end)
-    frame.next:SetPoint("BOTTOMRIGHT", -16, 10)
-    frame.prev = Button(frame, "Previous", 77, function() page = page - 1 Render() end)
-    frame.prev:SetPoint("RIGHT", frame.next, "LEFT", -5, 0)
-    frame:SetScript("OnHide", function()
-        frame.search:ClearFocus()
-        finder.SetWatching(false)
+local function CharacterDetail(row)
+    local note = row.snapshot
+    local class = present.Class(row.classID)
+    local rows = {
+        { title = ("Level %s %s · %s"):format(Label(row.level), class, present.Presence(row)), meta = row.zone, wrap = true },
+        { title = row.xpText or "XP unavailable",
+            meta = row.live and "Live guild profile" or row.fromRoster and "Guild roster" or "Last shared profile",
+            right = present.Age(Seen(row)), meter = row.percent and row.percent / 100 },
+    }
+    if addon.GuildOutfit then addon.GuildOutfit.Character(rows,row) end
+    if row.ownerAlias or row.tag then rows[#rows + 1] = { title = "Linked owner · " .. (row.ownerAlias or row.tag) } end
+    for _, profession in ipairs(row.rosterSkills or row.skills or EMPTY) do rows[#rows + 1] = { title = profession } end
+    if note and note.builds then
+        rows[#rows+1] = {title=note.source,meta=note.unverified and "Confirm with the owner before making plans." or
+            note.origin ~= row.identity and note.ownerName and "Alt claimed by "..note.ownerName or nil}
+        for _,key in ipairs(addon.GuildWire.order) do
+            local when = note.times[key]
+            if when and key ~= "outfit" then rows[#rows+1] = {title=addon.GuildWire.sections[key][1],right=present.Age(when)} end
+        end
+        if note.incomplete then rows[#rows+1] = {title="Partial coverage · some pages unavailable"} end
+        Builds(rows,note,row.classID)
+    elseif note then
+        local scored, empty = GearCount(note)
+        rows[#rows + 1] = { title = ("%d scored equipment slots · %d empty · %d unknown"):format(scored, empty, 17 - scored - empty),
+            meta = "Shared profile · " .. addon.GuildProfile.Age(note) }
+        for tree, value in ipairs(note.talents or EMPTY) do
+            if value ~= 63 then rows[#rows + 1] = { title = present.Build(row.classID, tree), right = value .. " points" } end
+        end
+        if note.coverage then rows[#rows + 1] = { title = #note.coverage.order .. " covered quest completions" } end
+    else rows[#rows + 1] = { title = "Equipment coverage unknown", meta = "This roster member has no shared equipment profile." } end
+    local function QuestAction(id, completed)
+        return present.Action(present.Quest(id), function() addon.GuildQuestsView.Show(id) end, completed)
+    end
+    if note and note.blocks and note.blocks.F then
+        for _,id in ipairs(note.blocks.F.quests) do rows[#rows+1]=QuestAction(id,"Pinned interest") end
+    end
+    for i, goal in ipairs(row.displayGoals or EMPTY) do
+        if i > 8 then break end
+        rows[#rows + 1] = QuestAction(goal.id, row.live and "Shared active goal" or "Last shared quest goal")
+    end
+    rows[#rows + 1] = present.Action("Copy name", function() ui.Copy("Copy character name", row.name) end)
+    if not row.localView and present.CanWhisper(row) then rows[#rows + 1] = present.Action("Whisper", function() present.Whisper(row) end) end
+    if addon.GuildPermissions then addon.GuildPermissions.Forget(rows,row) end
+    return { title = row.name, rows = rows }
+end
+
+local function CharacterFilters(state)
+    local classChoices = { { label = "Any class", value = false } }
+    for _, id in ipairs(classes) do classChoices[#classChoices + 1] = { label = present.Class(id), value = id } end
+    local filters = {
+        { key = "status", label = "Status", choices = { { label = "Any status", value = false }, { label = "Online", value = "online" },
+            { label = "Offline", value = "offline" }, { label = "Owner online", value = "owner" }, { label = "Offline alts", value = "alts" } } },
+        { key = "class", label = "Class", choices = classChoices },
+        { key = "role", label = "Role", choices = { { label = "Any role", value = false },
+            { label = "Tank", value = "tank" }, { label = "Healer", value = "healer" }, { label = "Damage", value = "damage" } } },
+        { key = "level", label = "Level", choices = { { label = "Any level", value = false },
+            { label = "Levels 1–20", value = "1-20" }, { label = "Levels 21–40", value = "21-40" }, { label = "Levels 41–60", value = "41-60" } } },
+    }
+    local controls, activeFilters = {}, {}
+    for _, filter in ipairs(filters) do
+        local label = filter.label
+        for _, choice in ipairs(filter.choices) do
+            choice.checked = (state[filter.key] or false) == choice.value
+            if choice.checked and choice.value then label = choice.label activeFilters[#activeFilters + 1] = label end
+        end
+        controls[#controls + 1] = { label = label, filter = true, selected = state[filter.key], action = function()
+            ui.Picker(filter.label, filter.choices, function(value)
+                state[filter.key], state.anchor = value or nil, {}
+            end)
+        end }
+    end
+    controls[#controls + 1] = { label = "My guild alts", selected = state.mine, action = function() state.mine = not state.mine or nil end,
+        hint = state.mine and "Showing your own known guild alts." or "Show your own known guild alts." }
+    controls[#controls + 1] = { label = "Clear filters", filter = true, action = function() ui.Clear(state) end }
+    if state.mine then activeFilters[#activeFilters + 1] = "My guild alts" end
+    return controls, activeFilters
+end
+
+local function Characters(state)
+    local controls, filters = CharacterFilters(state)
+    local terms = state.query or ""
+    for _, key in ipairs({ "class", "role", "level" }) do
+        if state[key] then terms = terms .. " " .. key .. ":" .. (key == "class" and addon.GuildParties.Class(state[key]).name or state[key]) end
+    end
+    local rows, chosen = {}, nil
+    if #filters > 0 then rows[#rows + 1] = { title = table.concat(filters, " · "), wrap = true } end
+    local own = finder.OwnProfile()
+    if own then
+        own.localView = true
+        rows[#rows + 1] = present.Result("my-profile", "You · " .. own.name,
+            (own.shareStatus or "Private preview") .. " · " .. (own.zone or "Location unknown"),
+            function() Select(state, "my-profile") end, { selfPortrait = true, right = own.xpText, selected = state.selected == "my-profile" })
+        if state.selected == "my-profile" then chosen = own end
+    end
+    controls[#controls+1] = {filter=true,selected=state.fresh,label="Hide stale",action=function() state.fresh = not state.fresh end}
+    local found = false
+    local displayedOwner
+    for _, row in ipairs(finder.Profiles(terms, state.mine)) do
+        local mode = state.status
+        local owner = row.ownerAlias or row.tag
+        local ownerOnline = row.availableNow or row.availableThrough
+        local key = row.identity or row.key or row.name
+        if (not state.fresh or not row.snapshot or (addon.GuildProfile.ServerTime() or math.huge)-row.snapshot.observedAt < 604800) and (not mode or mode == "online" and row.availableNow or mode == "offline" and not row.availableNow
+            or mode == "owner" and ownerOnline or mode == "alts" and not row.availableNow and (row.alt or row.ownerID or row.availableThrough)) then
+            if owner and owner ~= displayedOwner then
+                rows[#rows + 1] = { key = "owner:" .. key, title = owner, color = { .72, .84, 1 } }
+            end
+            displayedOwner = owner
+            found = true
+            local class, color = present.Class(row.classID)
+            local description = ("Level %s %s · %s · %s"):format(Label(row.level), class, row.zone or "Location unknown", present.Presence(row))
+            rows[#rows + 1] = present.Result(key, row.name, description, function() Select(state, key) end,
+                { portraitGUID = row.identity, classID = row.classID, color = color, right = present.Age(Seen(row)), selected = key == state.selected,
+                    hint = row.live and "Shared live profile" or row.snapshot and (row.snapshot.source or "Shared profile").." · "..present.Age(Seen(row)) or "Roster only" })
+            if key == state.selected then chosen = row end
+        end
+    end
+    if not found then rows[#rows + 1] = { title = "No characters match these filters.", meta = "Clear filters or refresh the roster." } end
+    controls[#controls + 1] = { label = "Refresh", action = finder.Request }
+    return { search = "Search character, class, zone, profession or BattleTag", controls = controls, rows = rows,
+        detail = chosen and CharacterDetail(chosen) }
+end
+
+local function Alts()
+    local scope, members = finder.GuildRoster()
+    local byGUID = {}
+    for _, member in pairs(members or EMPTY) do
+        if member.identity and not member.ambiguous then byGUID[member.identity] = member end
+    end
+    local result = {}
+    for _, entry in ipairs(addon.CharacterStorage.Characters()) do
+        local record = entry.record
+        local history = record.guildServiceHistory
+        local observation = history and history.version == 1 and history.guilds and history.guilds[scope] or EMPTY
+        local xp, maximum = observation.xp, observation.xpMax
+        if not maximum and finder.LocalXP then xp, maximum = finder.LocalXP(record) end
+        local age = observation.at or record.bags and record.bags.at
+        result[#result + 1] = { key = entry.key, name = addon.CharacterStorage.CharacterName(record), observation = observation,
+            member = byGUID[entry.key], record = record, current = entry.current, at = age, xp = xp, maximum = maximum }
+    end
+    return result
+end
+
+local function AltRow(alt, action, selected)
+    local o = alt.observation
+    local rested = o.rested and o.rested < 31 and o.rested * 5
+    local xp = alt.xp and alt.maximum and alt.maximum > 0 and alt.xp / alt.maximum
+    local level = o.level or alt.member and alt.member.level
+    local facts = {}
+    if level then facts[#facts + 1] = "Level " .. level end
+    if rested then facts[#facts + 1] = rested .. "% rested" end
+    if o.free then facts[#facts + 1] = o.free .. " free bag slots" end
+    if not o.level then facts[#facts + 1] = "Log in to update" end
+    if alt.at then facts[#facts + 1] = present.Age(alt.at) end
+    local meta = table.concat(facts, " · ")
+    local xpText = xp and ("%d%% XP"):format(math.floor(xp * 100)) or alt.maximum == 0 and "Max level" or "XP unavailable"
+    return present.Result(alt.key, alt.name, meta, action, { right = xpText,
+        meter = xp, selected = selected, selfPortrait = alt.current, classID = alt.member and alt.member.classID })
+end
+
+local function Inventory(alt, recipes)
+    if addon.CharacterInventoryView then ui.Suspend() addon.CharacterInventoryView.Show(alt.key, recipes) end
+end
+
+local function Recommendations(profiles)
+    local scope = finder.GuildRoster()
+    local entries = {}
+    if scope then
+        for index, suggestion in ipairs(addon.GuildCrafting.Dashboard(scope, profiles)) do
+            entries[suggestion.key] = { rank = index, reason = table.concat(suggestion.reasons, " · ") }
+        end
+    end
+    return entries
+end
+
+local function MyCharacters(state)
+    local rows, detail = {}, nil
+    for _, alt in ipairs(Alts()) do
+        if present.NameMatches(state.query, alt.name) then
+            rows[#rows + 1] = AltRow(alt, function() Select(state, alt.key) end, state.selected == alt.key)
+            if state.selected == alt.key then
+                local facts = alt.observation
+                local destination = facts.hearthName or "Destination unknown"
+                local reason = Recommendations(finder.Profiles(""))[alt.key]
+                detail = { title = alt.name, rows = {
+                    AltRow(alt), { title = "Hearthstone · " .. destination,
+                        meta = not facts.hearthName and present.Zone(facts.hearth) or nil },
+                    { title = "Last observation · " .. present.Age(alt.at), meta = "Saved observations from your own character." },
+                    present.Action("View bank and bags", function() Inventory(alt, false) end),
+                    present.Action("View recipes", function() Inventory(alt, true) end),
+                } }
+                if reason and reason.reason ~= "" then
+                    table.insert(detail.rows, 4, { title = "Guild opportunities", meta = reason.reason, wrap = true })
+                end
+            end
+        end
+    end
+    if #rows == 0 then rows[1] = { title = "No local character scans match.", meta = "Play a character and open its inventory to record a scan." } end
+    return { search = "Search my characters", rows = rows, detail = detail,
+        controls = { { label = "Clear filters", action = function() ui.Clear(state) end } } }
+end
+
+local function Overview()
+    local rows = {}
+    Header(rows, "Find a group", "View all groups", "Find Group")
+    local own = finder.OwnProfile()
+    local level = own and own.level
+    local groups, busy, profiles = finder.SuggestParties(nil, "", ui.Refresh,
+        level and { minimum = level - 3, maximum = level + 3 } or {}, "overview")
+    for i = 1, math.min(3, #groups) do
+        local group = groups[i]
+        local names = {}
+        for _, member in ipairs(group.members) do names[#names + 1] = member.name end
+        rows[#rows + 1] = { key = group.key, title = table.concat(names, ", "),
+            meta = ("%d shared quests · Levels %d–%d"):format(#group.shared, group.low, group.high) }
+    end
+    if #groups == 0 then
+        rows[#rows + 1] = { title = busy and "Looking for nearby groups…" or "No nearby group within three levels.",
+            button = "Widen level range", action = function() ui.State("Find Group").range = 6 ui.Open("Find Group") end }
+        rows[#rows + 1] = present.Action("Include offline plans", function()
+            ui.State("Find Group").mode = "planning" ui.Open("Find Group")
+        end, "Planning ahead? Include guildmates who are offline.")
+    end
+    Header(rows, "Loot")
+    rows[#rows + 1] = present.Action("Check a drop", function() addon.GuildLootView.Recipients() end, addon.GuildLootView.Summary() or "Link an item to see who could use it.")
+    local equipment = addon.GuildLootView.Equipment()
+    if equipment and equipment.unresolved > 0 then
+        rows[#rows + 1] = present.Action("Review gear", function() addon.GuildLootView.Equipped() end,
+            ("%s · %d empty slots · %d to review"):format(equipment.summary, equipment.empty, equipment.unresolved))
+    end
+    local sharing = finder.GuildSettings()
+    for _,reminder in pairs(sharing and sharing.reminders or EMPTY) do
+        rows[#rows+1] = present.Action("Review drop",function() addon.GuildLootView.Show(reminder.link) end,reminder.name.." · "..reminder.link)
+    end
+    Header(rows, "My characters", "View all characters", "My Characters")
+    local alts = Alts()
+    local suggestions = Recommendations(profiles or EMPTY)
+    table.sort(alts, function(a, b)
+        local first = suggestions[a.key] and suggestions[a.key].rank or math.huge
+        local second = suggestions[b.key] and suggestions[b.key].rank or math.huge
+        if first ~= second then return first < second end
+        if a.current ~= b.current then return a.current == true end
+        return a.name < b.name
     end)
+    for i = 1, math.min(3, #alts) do
+        local alt = alts[i]
+        local row = AltRow(alt, function() ui.State("My Characters").selected = alt.key ui.Open("My Characters") end)
+        local suggestion = suggestions[alt.key]
+        if suggestion and suggestion.reason ~= "" then row.hint = suggestion.reason end
+        rows[#rows + 1] = row
+    end
+    if #alts == 0 then rows[#rows + 1] = { title = "No local character scans yet." } end
+    if sharing and not (sharing.grants and next(sharing.grants)) then
+        Header(rows, "Privacy")
+        rows[#rows + 1] = Open("Sharing", "Sharing", "Quest history is private.")
+    end
+    return { title = "Today", rows = rows, controls = { { label = "Refresh", action = finder.Request } } }
 end
 
-function View.Show()
-    if not frame then CreatePanel() end
-    frame:SetSize(math.min(780, UIParent:GetWidth() - 30), math.min(705, UIParent:GetHeight() - 30))
-    finder.SetWatching(true)
-    frame:Show()
-    finder.Request()
-    Render()
-end
+ui.Register("Overview", Overview)
+ui.Register("Characters", Characters)
+ui.Register("My Characters", MyCharacters)
+
+function View.Show(fromConfig) ui.Open(nil, fromConfig == true) end
+function View.Refresh() ui.Refresh() end

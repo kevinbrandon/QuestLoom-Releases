@@ -35,7 +35,10 @@ end
 
 function Roster.Request()
     local guild = _G.C_GuildInfo
-    Call(guild and guild.GuildRoster or _G.GuildRoster)
+    local request = guild and guild.GuildRoster or _G.GuildRoster
+    if not request then return false end
+    local ok, result = pcall(request)
+    return ok and (not Readable(result, "boolean") or result)
 end
 
 local function AddSkill(skills, name, rank)
@@ -43,23 +46,53 @@ local function AddSkill(skills, name, rank)
     if name then skills[#skills + 1] = name .. (Number(rank) and " " .. rank or "") end
 end
 
-local function Add(members, name, level, zone, online, guid, skills, current)
+local function Add(members, name, level, zone, online, guid, skills, current, classID, legacy)
     local key = Roster.Key(name)
-    if not key or not Number(level) then return end
+    if not key or not Number(level) then return false end
+    guid = Text(guid)
     local prior = members[key]
+    if prior and (prior.ambiguous or (prior.guid and guid and prior.guid ~= guid)
+        or ((not prior.guid or not guid) and prior.name:lower() ~= name:lower())) then
+        -- Unqualified names and Forever surnames can normalize to the same key.
+        -- Keep the rows independent and leave the wire alias unresolved.
+        if not prior.ambiguous then
+            prior.ambiguous = true
+            members[key .. "\0311"], members[key] = prior, { ambiguous = true, collision = true, count = 1 }
+        end
+        local collision = members[key]
+        if guid then
+            for i = 1, collision.count do
+                local candidateKey = key .. "\031" .. i
+                if members[candidateKey].guid == guid then key, prior = candidateKey, members[candidateKey] break end
+            end
+        end
+        if key == Roster.Key(name) then
+            collision.count = collision.count + 1
+            key, prior = key .. "\031" .. collision.count, nil
+        end
+    end
     if prior then
         -- The legacy roster can fill a missing value while club data loads.
+        if Readable(current, "boolean") and current then prior.current = true end
         prior.zone = prior.zone or Text(zone)
         prior.guid = prior.guid or Text(guid)
+        prior.classID = prior.classID or Number(classID)
         if prior.online == nil and Readable(online, "boolean") then prior.online = online end
-        return
+    else
+        prior = { name = name, level = level, zone = Text(zone), guid = guid, skills = skills,
+            classID = Number(classID), current = Readable(current, "boolean") and current,
+            ambiguous = key:find("\031", 1, true) ~= nil }
+        members[key] = prior
+        if Readable(online, "boolean") then prior.online = online end
     end
-    members[key] = { name = name, level = level, zone = Text(zone), guid = Text(guid), skills = skills,
-        current = Readable(current, "boolean") and current }
-    if Readable(online, "boolean") then members[key].online = online end
+    if legacy then
+        if prior.legacyIndex then prior.ambiguous = true end
+        prior.legacyIndex = legacy.index
+    end
+    return true
 end
 
-local function ReadClub(members)
+local function ReadClub(members, player)
     local id = Roster.ClubID()
     if not id then return end
     local club = _G.C_Club
@@ -79,7 +112,13 @@ local function ReadClub(members)
             local skills = {}
             AddSkill(skills, info.profession1Name, info.profession1Rank)
             AddSkill(skills, info.profession2Name, info.profession2Rank)
-            Add(members, info.name, info.level, info.zone, online, info.guid, skills, info.isSelf)
+            if (Readable(info.isRemoteChat, "boolean") and info.isRemoteChat)
+                or (Readable(status, "number") and presence.OnlineMobile == status) then online = false end
+            -- Bind the club's explicit self row before merging legacy names.
+            -- Forever can use a space in one source and a hyphen in the other.
+            local current = Readable(info.isSelf, "boolean") and info.isSelf
+            local guid = Text(info.guid) or (current and player)
+            Add(members, info.name, info.level, info.zone, online, guid, skills, current, info.classID)
         end
     end
 end
@@ -87,10 +126,40 @@ end
 local function ReadLegacy(members)
     local count = Number(Call(_G.GetNumGuildMembers))
     if not count or not _G.GetGuildRosterInfo then return end
+    local complete = true
     for index = 1, count do
-        local ok, name, _, _, level, _, zone, _, _, online, _, _, _, _, _, _, _, guid = pcall(_G.GetGuildRosterInfo, index)
-        if ok then Add(members, name, level, zone, online, guid, {}) end
+        local ok, name, _, _, level, className, zone, _, _, online, _, class, _, _, mobile, _, _, guid =
+            pcall(_G.GetGuildRosterInfo, index)
+        if ok then
+            if Readable(mobile, "boolean") and mobile then online = false end
+            local classID = Text(class) and addon.GuildParties.ClassID(class) or nil
+            classID = classID or (Text(className) and addon.GuildParties.ClassID(className:upper()))
+            local legacy = { index = index }
+            if not Add(members, name, level, zone, online, guid, {}, nil, classID, legacy) then complete = false end
+        else complete = false end
     end
+    return complete
+end
+
+-- Some Forever roster rows arrive without a GUID. Only resolve our own
+-- full character name or the club's self marker, never another player's ID.
+local function ResolvePlayer(members, player)
+    if not player then return "Player ID unavailable" end
+    local record, key = addon.CharacterStorage.Current()
+    if not record or key and key ~= player then return "Character data unavailable" end
+    local name = Roster.Key(addon.CharacterStorage.CharacterName(record))
+    local candidate, conflict
+    for _, member in pairs(members) do
+        if member.current or member.guid == player or (name and Roster.Key(member.name) == name) then
+            if member.ambiguous or candidate or (member.guid and member.guid ~= player) then conflict = true end
+            candidate = member
+        end
+    end
+    if conflict then return "Conflicting entries for your character" end
+    if not candidate then return next(members) and "Your character is missing from the roster" or "WoW returned an empty roster" end
+    local method = candidate.current and "Club self marker" or candidate.guid and "Player ID" or "Full character name"
+    candidate.current, candidate.guid = true, player
+    return nil, method
 end
 
 function Roster.Read()
@@ -99,22 +168,51 @@ function Roster.Read()
     for _, entry in ipairs(addon.CharacterStorage.Characters()) do
         own[entry.key] = entry
     end
-    ReadClub(members)
-    ReadLegacy(members)
-    for _, member in pairs(members) do
-        member.current = member.current or (player ~= nil and player == member.guid)
-        local entry = own[member.guid]
-        member.alt = not member.current and entry ~= nil
-        if member.alt and entry.record then
-            local knowledge = addon.ProfessionKnowledge
-            local skills = {}
-            for _, row in ipairs(knowledge.List(entry.record)) do
-                skills[#skills + 1] = row.name .. " " .. knowledge.RankLabel(row.skill)
+    ReadClub(members, player)
+    local complete = ReadLegacy(members)
+    local realm = _G.GetRealmName and Text(_G.GetRealmName())
+    local issue, method = ResolvePlayer(members, player)
+    if issue or method == "Full character name" then complete = false end
+    local stats = { total = 0, guids = 0, ambiguous = 0, issue = issue, method = method }
+    for key, member in pairs(members) do
+        if member.ambiguous or not member.guid then complete = false end
+        if member.collision then
+            members[key] = nil
+        else
+            stats.total = stats.total + 1
+            if member.guid then stats.guids = stats.guids + 1 end
+            if issue and (member.current or player and member.guid == player) then member.ambiguous = true end
+            if member.ambiguous then stats.ambiguous = stats.ambiguous + 1 end
+            local entry = own[member.guid]
+            member.alt = not member.current and not member.ambiguous and entry ~= nil
+            if member.alt and entry.record then
+                local knowledge = addon.ProfessionKnowledge
+                local skills = {}
+                for _, row in ipairs(knowledge.List(entry.record)) do
+                    skills[#skills + 1] = row.name .. " " .. knowledge.RankLabel(row.skill)
+                end
+                if #skills > 0 then member.savedSkills = skills end
+                member.savedProfile = entry.record.guildMatchProfile
             end
-            if #skills > 0 then member.savedSkills = skills end
-            member.savedProfile = entry.record.guildMatchProfile
+            member.identity = member.guid or (not member.ambiguous and realm and ("name:" .. realm .. ":" .. member.name:lower()))
+            member.identityGUID = member.guid
+            member.guid = nil
         end
-        member.guid = nil
     end
-    return members
+    return members, complete, stats
 end
+
+function Roster.Self(members)
+    local player = UnitGUID and Text(UnitGUID("player"))
+    if not player then return end
+    local found
+    for _, member in pairs(members) do
+        if member.identityGUID == player then
+            if member.ambiguous or found then return end
+            found = member
+        end
+    end
+    return found
+end
+
+if addon.Profiler then Roster.Read = addon.Profiler.Wrap("Read guild roster", Roster.Read) end

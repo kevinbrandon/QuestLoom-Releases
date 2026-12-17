@@ -282,6 +282,14 @@ local function CreateRow(content)
     end
     row:SetScript("OnLeave", HideTip)
     row:SetScript("OnHide", HideTip)
+    if addon.GuildLootView then
+        row:SetScript("OnMouseUp", function(self, button)
+            local item = self.lootItem
+            if not item then return end
+            if button == "RightButton" then addon.GuildLootView.Show("item:" .. item.id, true, self.guildDungeon)
+            elseif _G.IsShiftKeyDown and _G.IsShiftKeyDown() then addon.GuildLootView.InsertLink("item:" .. item.id, true, self.guildDungeon) end
+        end)
+    end
     return row
 end
 
@@ -558,6 +566,7 @@ function Drawer.Attach(owner, keepVisible, options)
             local itemID = item and item.id
             if GameTooltip:IsOwned(row) and row.lootItem ~= item then GameTooltip:Hide() end
             row.itemID, row.lootItem = itemID, item
+            row.guildDungeon = mode == "dungeon" and dungeon or nil
             row:SetScript("OnClick", action)
             row:EnableMouse(action ~= nil or itemID ~= nil)
             row:ClearAllPoints()

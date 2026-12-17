@@ -1,0 +1,361 @@
+local _, addon = ...
+local View = {}
+addon.GuildLootView = View
+local ui, gear, present = addon.GuildWorkspace, addon.GuildGear, addon.GuildPresentation
+local settings, tooltipRows, tooltipCache = nil, {}, {}
+local tooltipJob, tooltipKeys, rosterQueued, registered = nil, {}, nil, nil
+local labels = { clear = "Clear score upgrade", possible = "Possible upgrade", none = "No score gain", review = "Needs review" }
+local Plain = ui.Plain
+
+local function Bags()
+    local rows = {}
+    local api = C_Container
+    if not (api and api.GetContainerNumSlots and api.GetContainerItemInfo) then return rows end
+    for bag = 0, (NUM_BAG_SLOTS or 4) do
+        local slots = api.GetContainerNumSlots(bag)
+        for slot = 1, Plain(slots, "number") and slots or 0 do
+            local item = api.GetContainerItemInfo(bag, slot)
+            if Plain(item, "table") and (not _G.issecrettable or not _G.issecrettable(item)) and gear.ItemID(item.hyperlink) then
+                rows[#rows + 1] = { link = item.hyperlink, bound = Plain(item.isBound, "boolean") and item.isBound == true or nil,
+                    unbound = Plain(item.isBound, "boolean") and item.isBound == false,
+                    name = Plain(item.itemName, "string") and item.itemName or present.Item(gear.ItemID(item.hyperlink)),
+                    icon = Plain(item.iconFileID, "number") and item.iconFileID or nil, bag = bag, slot = slot }
+            end
+        end
+    end
+    return rows
+end
+
+local function Binding(state, link)
+    if state.source == link and state.fromDrop then return false end
+    local bound, found
+    for _, item in ipairs(Bags()) do
+        if item.link == link and (not state.bag or state.bag == item.bag and state.slot == item.slot) then
+            local value = item.bound
+            if item.unbound then value = false end
+            if value == nil or (found and bound ~= value) then return end
+            bound, found = value, true
+        end
+    end
+    return bound
+end
+
+local function Source(result)
+    if result.exactAt then return "Authorized gear · " .. present.Age(result.exactAt) end
+    local snapshot = result.row.snapshot
+    return snapshot and (snapshot.source or "Shared profile").." · gear scanned "..present.Age(result.at or snapshot.observedAt) or "Equipment details unavailable"
+end
+
+local function SaleContext(item, results)
+    local values = {}
+    if type(item.vendorPrice) == "number" and item.vendorPrice > 0 then
+        values[#values + 1] = "Vendor " .. addon.QuestGold.Coins(item.vendorPrice)
+    end
+    local price, at
+    if gear.Transfer(item) == "transferable" then price, at = addon.GuildCrafting.Price(item.id) end
+    local now = addon.GuildProfile.ServerTime()
+    if price and price > 0 and now and at and at <= now then
+        values[#values + 1] = ("AH base item %s · %d h ago"):format(addon.QuestGold.Coins(price), math.floor((now - at) / 3600))
+    end
+    for _, result in ipairs(results) do
+        if not result.future and (result.state == "clear" or result.state == "possible") then
+            values[#values + 1] = "Save a copy before selling or disenchanting."
+            break
+        end
+    end
+    return table.concat(values, " · ")
+end
+
+local function Detail(result,item)
+    local row, interval, reason = result.row, result.interval, result.reason
+    if result.state == "clear" then
+        reason = reason == "Confirmed empty slot" and "Fills a verified empty slot."
+            or "The modeled score exceeds the entire equipped range."
+    elseif result.state == "possible" then reason = "The modeled score overlaps the equipped range." end
+    local rows = {
+        { title = labels[result.state], meta = reason, wrap = true },
+        { title = Source(result), meta = present.Presence(row), wrap = true },
+        { title = present.Build(row.classID, result.tree), meta = result.slot or "Slot unknown",
+            right = result.level and "Level " .. result.level or nil },
+    }
+    if row.ownerAlias or row.tag then rows[#rows + 1] = { title = "Owner · " .. (row.ownerAlias or row.tag) } end
+    if interval then
+        rows[#rows + 1] = { title = ("Equipped score range · %d–%d"):format(interval.min, interval.max),
+            meta = ("Drop score · %s"):format(result.score or "Unknown") }
+    end
+    if result.transfer == "transferable" and not (row.snapshot and row.snapshot.unverified) then
+        local saved = addon.GuildFinder.GuildSettings()
+        if saved and row.identity then
+            local reminders = saved.reminders or {}
+            local key = row.identity.."|"..item.link
+            rows[#rows+1] = present.Check("Keep a local reminder",reminders[key],function()
+                saved.reminders = reminders
+                reminders[key] = not reminders[key] and {name=row.name,link=item.link} or nil
+            end)
+        end
+        local e = addon.GuildExchange and addon.GuildExchange.Current()
+        local owner = row.snapshot and row.snapshot.origin or row.identity
+        if e and e.peers[owner] and e.members[owner] and row.identity then
+            rows[#rows+1] = present.Action("Check live",function()
+                if not e.members[owner] or not e.Valid(owner) then return end
+                ui.Confirm("Ask for a comparison?", "This sends the rolled item link to "..e.members[owner].name..".", "Send request",function()
+                    if addon.GuildExchange.Current() == e then e.Check(row.identity,owner,item.link) end
+                end)
+            end,e.Reply(row.identity,item.link) or "Ask the owner’s addon to compare this item.")
+        end
+        rows[#rows + 1] = present.Action("Copy name", function() ui.Copy("Copy recipient name", row.name) end)
+        if present.CanWhisper(row) then rows[#rows + 1] = present.Action("Whisper", function() present.Whisper(row) end) end
+        local mail, address = _G.MailFrame, _G.SendMailNameEditBox
+        if mail and mail:IsShown() and address then
+            local current = address:GetText()
+            rows[#rows + 1] = present.Action("Prepare mail", function()
+                local value = address:GetText()
+                if mail:IsShown() and Plain(value, "string") and value == "" then address:SetText(row.name) end
+            end, "Fills an empty address. You attach the item and send it yourself.", not Plain(current, "string") or current ~= "")
+        end
+    end
+    return { title = row.name, rows = rows }
+end
+
+function View.Equipment()
+    local state = ui.State("Equipment")
+    local saved = addon.GuildFinder.GuildSettings()
+    local draft = addon.GuildProfile.Identity(nil, saved)
+    local exchange = addon.GuildExchange and addon.GuildExchange.Current()
+    local scan = exchange and addon.GuildExchange.Scans()[exchange.origin]
+    local active = scan and scan.builds[scan.active==2 and 2 or 1]
+    if active then draft.tree=active.tree end
+    local share = true
+    local token = table.concat({ ui.EquipmentRevision(), draft.level, draft.combo, draft.tree, share and 1 or 0 }, ":")
+    if state.token ~= token then
+        state.token = token
+        state.result = gear.Equipment(draft, addon.GuildManifest.latest, share, true)
+    end
+    return state.result
+end
+
+function View.Equipped()
+    local state = ui.State("Loot")
+    state.tab, state.selected, state.anchor = "equipped", nil, {}
+    ui.Open("Loot")
+end
+
+function View.Summary()
+    return ui.State("Loot").summary
+end
+
+local function ChangeTab(state, tab)
+    state.tab, state.selected, state.anchor = tab, nil, {}
+end
+
+function View.Recipients()
+    ChangeTab(ui.State("Loot"), "drop")
+    ui.Open("Loot")
+end
+
+local function Loot(state)
+    local rows, detail = {}, nil
+    local equipped = state.tab == "equipped"
+    local controls = {
+        { label = "Find recipients", selected = not equipped and state.tab ~= "outfit", action = function() ChangeTab(state, "drop") end },
+        { label = "Equipped", selected = equipped, action = function() ChangeTab(state, "equipped") end },
+    }
+    if addon.GuildOutfit then
+        controls[#controls+1] = { label = "Dressing Room", selected = state.tab == "outfit",
+            action = function() ChangeTab(state, "outfit") end }
+        if state.tab == "outfit" then return addon.GuildOutfit.Page(state,controls) end
+    end
+    if equipped then
+        local equipment = View.Equipment()
+        rows[#rows + 1] = { title = equipment.summary, meta = "Hover over an item for scoring details.", heading = true, right = ("%d empty slots"):format(equipment.empty) }
+        if equipment.unobserved > 0 then rows[#rows + 1] = { title = ("%d slots could not be read"):format(equipment.unobserved) } end
+        for _, row in ipairs(equipment.rows) do
+            local item = row.item
+            rows[#rows + 1] = { key = row.slot, title = item and (row.name .. " · " .. item.name) or row.name,
+                hint = row.reason, right = row.state, icon = item and item.icon or row.id and "Interface\\Icons\\INV_Misc_QuestionMark",
+                link = row.link, wrap = true }
+        end
+        controls[#controls + 1] = { label = "Rescan", action = function()
+            gear.Rescan()
+            if addon.GuildExchange then addon.GuildExchange.Mark("gear") addon.GuildExchange.Scan() end
+            ui.InvalidateEquipment()
+        end }
+        controls[#controls + 1] = { label = "Personal gear planner", action = addon.Tracker.ShowGear }
+        controls[#controls + 1] = { label = "Equipment sharing", action = function()
+            local sharing = ui.State("Sharing")
+            sharing.panel,sharing.anchor = "Character data",{}
+            ui.Open("Sharing")
+        end }
+        return { title = "Equipped gear", rows = rows, controls = controls }
+    end
+
+    controls[#controls + 1] = { label = "Choose from bags", action = function()
+        local choices = {}
+        for _, item in ipairs(Bags()) do
+            choices[#choices + 1] = { label = item.name, icon = item.icon, link = item.link, value = item,
+                meta = item.bound and "Already bound" or "Bag " .. item.bag .. " · Slot " .. item.slot }
+        end
+        ui.Picker("Choose an item from your bags", choices, function(item)
+            View.InsertLink(item.link, false, nil, item.bag, item.slot)
+        end)
+    end }
+    local mode = state.filter or "Now"
+    controls[#controls + 1] = { label = mode, action = function()
+        local choices = {}
+        for _, label in ipairs({ "Now", "Future levels", "Needs review", "All results" }) do
+            choices[#choices + 1] = { label = label, value = label, checked = label == mode }
+        end
+        ui.Picker("Loot results", choices, function(value) state.filter, state.selected, state.anchor = value, nil, {} end)
+    end }
+    controls[#controls + 1] = { label = "Clear filters", filter = true, action = function() state.filter, state.selected, state.anchor, state.liveOnly, state.fresh = nil, nil, {}, nil, nil end }
+    controls[#controls+1] = { label = "Live only", filter = true, selected = state.liveOnly,action=function() state.liveOnly = not state.liveOnly end }
+    controls[#controls+1] = { label = "Hide stale", filter = true, selected = state.fresh,action=function() state.fresh = not state.fresh end }
+    local ref = state.query or ""
+    if ref ~= state.source then state.fromDrop, state.dungeon, state.bag, state.slot = nil, nil, nil, nil end
+    local binding = gear.ItemID(ref) and Binding(state, ref)
+    local item, failure, itemState, partial = gear.Read(ref, binding, true)
+    state.item, state.summary = item, nil
+    if not item then
+        rows[1] = { title = partial and partial.name or (ref ~= "" and itemState or "Find an upgrade for a guildmate"),
+            meta = ref ~= "" and failure or "Paste or Shift-click an item link, or choose a copy from your bags.",
+            wrap = true, link = gear.ItemID(ref) and ref or nil, icon = partial and partial.icon }
+    else
+        local transfer, transferText = gear.Transfer(item)
+        local quality = _G.ITEM_QUALITY_COLORS and _G.ITEM_QUALITY_COLORS[item.quality or -1]
+        rows[1] = { key = "drop", title = item.name, link = item.link, icon = item.icon,
+            color = quality and { quality.r, quality.g, quality.b },
+            meta = ("Required level %s · %s"):format(item.required or "unknown", transferText), wrap = true }
+        local candidates = {}
+        for _,candidate in ipairs(addon.GuildFinder.Profiles("")) do
+            if not state.liveOnly or candidate.availableNow then candidates[#candidates+1] = candidate end
+        end
+        local results, counts = gear.Candidates(item,candidates,state.fresh)
+        if transfer == "bound" then
+            rows[#rows + 1] = { title = "Cannot transfer", meta = transferText }
+        elseif counts.evaluated == 0 then
+            rows[#rows + 1] = { title = "No comparable equipment data",
+                meta = ("%d guild characters have no gear scores for this drop."):format(counts.unknown + counts.unresolved), wrap = true }
+        elseif counts.upgrades == 0 then rows[#rows + 1] = { title = "No upgrades found in the evaluated set." } end
+        rows[#rows + 1] = { title = ("%d evaluated · %d excluded · %d unresolved · %d without gear"):format(
+            counts.evaluated, counts.excluded, counts.unresolved, counts.unknown), wrap = true }
+        state.summary = counts.upgrades > 0 and ("%d potential recipients for %s"):format(counts.upgrades, item.name)
+            or counts.unresolved > 0 and ("%s needs equipment review."):format(item.name) or item.name
+        if settings and settings.guildLootSaleValues then
+            local context = SaleContext(item, results)
+            if context ~= "" then rows[#rows + 1] = { title = "Sale values", meta = context, wrap = true } end
+        end
+        for _, result in ipairs(results) do
+            if mode == "All results" or mode == "Future levels" and result.future
+                or mode == "Needs review" and result.state == "review" and not result.future
+                or mode == "Now" and not result.future and (result.state == "clear" or result.state == "possible") then
+                local person = result.row
+                local key = (person.identity or person.key or person.name)..":"..(result.group or 0)
+                local class, color = present.Class(person.classID)
+                rows[#rows + 1] = present.Result(key, person.name,
+                    ("Level %s %s · %s · %s"):format(result.level or person.level or "?", class,
+                        present.Build(person.classID, result.tree), (result.slot or "Slot unknown").." · "..Source(result)), function()
+                        state.selected, state.detailAnchor = key, {}
+                    end, { color = color, right = result.future and "Future level" or labels[result.state],
+                        hint = Source(result), selected = state.selected == key })
+                if state.selected == key then detail = Detail(result,item) end
+            end
+        end
+    end
+    return { title = "Loot", search = "Paste or Shift-click an item link", controls = controls, rows = rows, detail = detail }
+end
+
+ui.Register("Loot", Loot)
+
+function View.InsertLink(link, drop, dungeon, bag, slot)
+    if not gear.ItemID(link) then return end
+    ui.SyncContext()
+    local state = ui.State("Loot")
+    state.source, state.fromDrop, state.dungeon, state.bag, state.slot = link, drop, dungeon, bag, slot
+    state.query, state.typed = link, link
+    ChangeTab(state, "drop")
+    ui.SetQuery("Loot", link)
+    if ui.Visible() and ui.Current() == "Loot" then ui.Draw() end
+    return true
+end
+
+function View.Show(ref, drop, dungeon)
+    if ref then View.InsertLink(ref, drop, dungeon) end
+    ui.Open("Loot")
+end
+
+function View.GearOpportunity(profile, dungeon)
+    local state = ui.State("Loot")
+    if not state.item or (dungeon and state.dungeon ~= dungeon) then return end
+    local result = gear.Candidates(state.item,{profile})[1]
+    if result and result.state ~= "review" then
+        return result.state == "clear" and 1 or result.state == "possible" and .5 or 0
+    end
+end
+
+function View.UpdateRoster()
+    tooltipRows = settings and settings.guildLootTooltips and addon.GuildFinder.Profiles("") or {}
+    tooltipCache, tooltipKeys, tooltipJob = {}, {}, nil
+end
+
+function View.RosterChanged()
+    if rosterQueued or not (settings and settings.guildLootTooltips) then return end
+    rosterQueued = true
+    C_Timer.After(.15, function() rosterQueued = nil View.UpdateRoster() end)
+end
+local function ScanTooltip(tooltip, ref, bound)
+    if not (C_Timer and C_Timer.After) then return end
+    local job, cursor = {}, 1
+    tooltipJob = job
+    local item = gear.Read(ref, bound)
+    if not item then return end
+    local function Continue()
+        if tooltipJob ~= job then return end
+        local result
+        for i = cursor, math.min(#tooltipRows, cursor + 7) do
+            local match = gear.Candidates(item,{tooltipRows[i]})[1]
+            if match and (match.state == "clear" or match.state == "possible") then result = match break end
+        end
+        cursor = cursor + 8
+        if not result and cursor <= #tooltipRows then C_Timer.After(0, Continue) return end
+        local key = ref .. tostring(bound)
+        tooltipCache[key], tooltipKeys[#tooltipKeys + 1], tooltipJob = result or false, key, nil
+        if #tooltipKeys > 64 then tooltipCache[table.remove(tooltipKeys, 1)] = nil end
+        local _, link
+        if tooltip.GetItem and tooltip:IsShown() and (not tooltip.IsForbidden or not tooltip:IsForbidden()) then _, link = tooltip:GetItem() end
+        if result and Plain(link, "string") and link == ref then
+            tooltip:AddLine(labels[result.state] .. " · " .. result.row.name, 1, .82, .35, true)
+            tooltip:Show()
+        end
+    end
+    C_Timer.After(0, Continue)
+end
+
+function View.Init(options)
+    settings = options
+    if registered then return end
+    registered = true
+    if hooksecurefunc and _G.ChatFrameUtil and _G.ChatFrameUtil.InsertLink then
+        hooksecurefunc(_G.ChatFrameUtil, "InsertLink", function(link)
+            if ui.PickerLink(link) or not ui.HasFocusedSearch() then return end
+            if ui.Current() == "Loot" then View.InsertLink(link, nil)
+            elseif addon.GuildServiceView and addon.GuildServiceView.InsertLink then addon.GuildServiceView.InsertLink(link) end
+        end)
+    end
+    local processor = TooltipDataProcessor
+    local kind = Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item
+    if not (processor and processor.AddTooltipPostCall and kind) then return end
+    processor.AddTooltipPostCall(kind, function(self, data)
+        if not settings.guildLootTooltips or self ~= GameTooltip or #tooltipRows == 0
+            or not Plain(data, "table") or (_G.issecrettable and _G.issecrettable(data)) then return end
+        if self.IsForbidden and self:IsForbidden() then return end
+        local ref = data.hyperlink
+        if not Plain(ref, "string") then return end
+        local bound = Plain(data.isBound, "boolean") and data.isBound
+        if not Plain(data.isBound, "boolean") then bound = nil end
+        local result = tooltipCache[ref .. tostring(bound)]
+        if result == nil then
+            ScanTooltip(self, ref, bound)
+        end
+        if result then self:AddLine(labels[result.state] .. " · " .. result.row.name, 1, .82, .35, true) end
+    end)
+end

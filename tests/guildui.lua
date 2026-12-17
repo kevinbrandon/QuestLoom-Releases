@@ -1,0 +1,559 @@
+local frames = {}
+local widget = {}
+function widget:SetPoint(...) self.anchor = { ... } end
+function widget:ClearAllPoints() self.anchor = nil end
+function widget:SetSize(w, h) self.w, self.h = w, h end
+function widget:SetWidth(w) self.w = w end
+function widget:SetHeight(h) self.h = h end
+function widget:GetWidth() return self.w or 1 end
+function widget:GetHeight() return self.h or 1 end
+function widget:SetText(text) self.text = text end
+function widget:GetText() return self.text or "" end
+function widget:GetStringWidth() return #(self.text or "") * 6 end
+function widget:SetScript(key, callback) self.scripts[key] = callback end
+function widget:HookScript(key, callback)
+    local before = self.scripts[key]
+    self.scripts[key] = function(...) if before then before(...) end callback(...) end
+end
+function widget:SetShown(shown)
+    if self.shown == shown then return end
+    self.shown = shown
+    local callback = self.scripts[shown and "OnShow" or "OnHide"]
+    if callback then callback(self) end
+end
+function widget:Show() self:SetShown(true) end
+function widget:Hide() self:SetShown(false) end
+function widget:IsShown() return self.shown end
+function widget:IsVisible() return self.shown and (not self.parent or self.parent:IsVisible()) end
+function widget:SetFocus() self.focus = true end
+function widget:HasFocus() return self.focus end
+function widget:ClearFocus() self.focus = false end
+function widget:SetEnabled(enabled) self.enabled = enabled end
+function widget:SetTexture(image) self.image = image end
+function widget:SetVerticalScroll(value)
+    self.offset = value
+    if self.scripts.OnVerticalScroll then self.scripts.OnVerticalScroll(self, value) end
+end
+function widget:GetVerticalScroll() return self.offset or 0 end
+function widget.GetFrameLevel() return 1 end
+function widget:SetMovable(value) self.movable = value end
+function widget:StartMoving() assert(self.movable) self.dragging = true end
+function widget:StopMovingOrSizing() self.dragging = nil end
+local function Noop() end
+function CreateFrame(kind, name, parent, template)
+    local frame = setmetatable({ kind = kind, name = name, parent = parent, template = template, scripts = {}, shown = true },
+        { __index = function(_, key) return widget[key] or ((key:match("^Set") or key:match("^Enable")
+            or key == "RegisterForDrag" or key == "HighlightText") and Noop or nil) end })
+    frames[#frames + 1] = frame
+    return frame
+end
+function widget:CreateFontString() return CreateFrame("Text", nil, self) end
+function widget:CreateTexture() return CreateFrame("Texture", nil, self) end
+UIParent = CreateFrame("Frame")
+UIParent:SetSize(1280, 720)
+local timers = {}
+C_Timer = { After = function(_, fn) timers[#timers + 1] = fn end }
+local function Tick()
+    local pending = timers
+    timers = {}
+    for _, callback in ipairs(pending) do callback() end
+end
+
+local addon = {}
+local function Load(files) for _, name in ipairs(files) do assert(loadfile(name .. ".lua"))("QuestLoom", addon) end end
+Load({ "GearPlanner", "GuildParties", "GuildFlags", "GuildManifest", "GuildGearCatalog", "GuildGearCardinality",
+    "GuildGearModel", "GuildGear", "GuildQuestCatalog", "GuildQuestHistory", "GuildQuestCoverage",
+    "GuildServices", "GuildTalentCatalog", "GuildBuildReader", "GuildOwners", "GuildGroups", "GuildSync", "GuildProfile", "GuildCrafting",
+    "GuildWorkspace", "GuildPresentation" })
+local time, bankOpen, sent, watching = 1767225600 + 103 * 86400, false, 0, nil
+local scope, player = "Fixture Guild", "Fixture-Self"
+GetServerTime = function() return time end
+GetTime = function() return 100 end
+UnitRace = function() return "Undead", "Scourge", 5 end
+UnitFactionGroup = function() return "Horde" end
+UnitClass = function() return "Mage", "MAGE", 8 end
+UnitLevel = function() return 33 end
+GetInventoryItemID = function(_, slot) if slot ~= 2 and slot ~= 17 then return 290000 + slot end end
+_G.GetInventoryItemLink = function() return nil end
+C_Map = { GetMapInfo = function(id) return { name = id == 1421 and "Silverpine Forest" or "Fixture District " .. id } end }
+C_QuestLog = { GetTitleForQuestID = function(id) return id == 451 and "A Recipe For Death" or "Fixture quest " .. id end }
+_G.C_Spell = { GetSpellName = function(id) return id == 2963 and "Bolt of Linen Cloth" or "Fixture recipe " .. id end }
+_G.C_Reputation = { GetFactionDataByID = function() return { reaction = 5 } end }
+C_Item = {
+    GetItemInfo = function(ref)
+        if tostring(ref):find("6682", 1, true) then return "Fixture Mage Robe", ref, 3, 31, 26, nil, nil, nil, "INVTYPE_CHEST", 1234, nil, nil, nil, 2 end
+        return "Linen Cloth", ref, 1, 1, 1, nil, nil, nil, "", 123, 12, nil, nil, 0
+    end,
+    GetItemStats = function() return { ITEM_MOD_INTELLECT_SHORT = 11, ITEM_MOD_STAMINA_SHORT = 4,
+        ITEM_MOD_HEALING_DONE_SHORT = 20, ITEM_MOD_SPELL_POWER_SHORT = 7 } end,
+    GetItemNameByID = function(id) return id == 2589 and "Linen Cloth" or "Fixture item" end,
+}
+local function Containers(count) return { at = time, containers = { { items = { { id = 2589, count = count } } } } } end
+local recipe = { name = "Bolt of Linen Cloth", learned = true, crafting = {
+    outputID = 2996, yieldMin = 1, yieldMax = 1, materials = { { items = { 2589 }, quantity = 2 } },
+} }
+local record = { name = "Fixture Mage of the Long Unicode Realm · Έλενα", bags = Containers(1), bank = Containers(5),
+    professions = { [197] = { name = "Tailoring", rank = 80, recipes = { [2963] = recipe } } },
+    guildServiceHistory = { version = 1, guilds = { [scope] = { at = time, level = 33, rested = 15,
+        xp = 50, xpMax = 100, hearthName = "The Sepulcher", free = 0, map = 1421 } } } }
+addon.CharacterStorage = { Current = function() return record, player end,
+    CharacterName = function(row) return row.name end, Characters = function() return { { record = record, key = player, current = true } } end }
+addon.ProfessionKnowledge = {
+    List = function() return { { id = 197, name = "Tailoring", skill = record.professions[197] } } end,
+    RankLabel = function() return "80/150" end, SkillLabel = function() return "Tailoring" end,
+    RecipeLink = function() return "spell:2963" end,
+}
+addon.QuestItems = { Get = function() return { bankLive = bankOpen } end, GetActiveQuests = function() return {} end }
+addon.QuestGold = { Coins = function(copper) return tostring(copper) end }
+addon.Tracker = { ShowGear = Noop, ShowQuestReview = Noop }
+local saved, prefs = {}, {}
+local offline = { observedAt = time, blocks = {}, source = "Direct",
+    revision = 1, level = 33, combo = addon.GuildManifest.Combo("Scourge", 5, "Horde", 8),
+    gear = { 63, 63, 63, 0, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63 },
+    talents = { 63, 63, 63 }, professions = { { id = 15, skill = 511 }, { id = 15, skill = 511 } },
+    tree = 0, flags = 0, zone = 0 }
+local roster = {
+    { key = "offline", identity = "Fixture-A", name = "Fixture offline alt Äñe", level = 33, zone = "Silverpine Forest",
+        classID = 8, snapshot = offline, skills = {}, xpText = "XP unavailable", availableThrough = "Linked owner" },
+    { key = "roster", identity = "Fixture-B", name = "Fixture roster only", level = 33, zone = "Zone unknown",
+        classID = 1, fromRoster = true, skills = {}, xpText = "XP unavailable" },
+    { key = "leveling", identity = "Fixture-C", name = "Fixture leveling guildmate", level = 34, zone = "Silverpine Forest",
+        map = 1421, classID = 3, live = true, availableNow = true, skills = {} },
+}
+local own = { key = "self", name = record.name, level = 33, classID = 8, displayGoals = {}, skills = {},
+    xpText = "50% · 50 / 100 XP", zone = "Silverpine Forest", shareStatus = "Private preview" }
+addon.GuildFinder = {
+    UIContext = function() return scope, player end,
+    GuildRoster = function() return scope, {} end, GuildSettings = function() return saved end,
+    Status = function() return scope, saved.live end,
+    OwnProfile = function() return own end, Profiles = function() return roster end, SuggestParties = function() return {}, false, roster end,
+    Request = Noop, SetWatching = function(value) watching = value end, ObservedQuestOffer = Noop,
+}
+Load({ "GuildLootView", "GuildQuestsView", "GuildGroupsView", "GuildSharingView", "GuildServiceView", "GuildFinderView" })
+local ui = addon.GuildWorkspace
+ui.Init(prefs)
+addon.GuildLootView.Init(prefs)
+
+local function Find(rows, text)
+    for _, row in ipairs(rows or {}) do if row.title == text or row.label == text then return row end end
+end
+local function Action(rows, text)
+    local entry = assert(Find(rows, text), "Missing action " .. text)
+    entry.action()
+    ui.Draw()
+end
+local function Window(name)
+    for _, frame in ipairs(frames) do if frame.name == name then return frame end end
+end
+
+ui.Open()
+assert(ui.Current() == "Overview" and watching and prefs.guildView == "Overview")
+local today = ui.CurrentModel()
+assert(Find(today.rows, "No nearby group within three levels.") and Find(today.rows, "My characters"))
+assert(Find(today.rows, "Review gear").meta:find("0 of 15 equipped items scored", 1, true))
+Action(today.rows, "Review gear")
+local equipment = ui.CurrentModel()
+assert(equipment.title == "Equipped gear" and #equipment.rows == 18)
+local resultsList
+for _, frame in ipairs(frames) do
+    if frame.parent == Window("QuestLoomGuildFinder") and frame.kind == "ScrollFrame" and frame:IsShown() then resultsList = frame break end
+end
+assert(resultsList)
+resultsList.scripts.OnMouseWheel(resultsList, -2)
+local offset = resultsList:GetVerticalScroll()
+assert(offset > 0)
+ui.Draw()
+assert(resultsList:GetVerticalScroll() == offset, "A visible refresh retains the scroll anchor")
+Action(equipment.controls, "Find recipients")
+assert(addon.GuildLootView.InsertLink("item:6682:0:0:0:0:0:0", true))
+local recipient = assert(Find(ui.CurrentModel().rows, roster[1].name))
+assert(recipient.right == "Clear score upgrade")
+recipient.action()
+ui.Draw()
+assert(ui.CurrentModel().detail.title == roster[1].name)
+Action(ui.CurrentModel().detail.rows, "Copy name")
+ui.Escape()
+assert(ui.CurrentModel().detail)
+ui.Escape()
+assert(not ui.CurrentModel().detail)
+ui.Open("Characters")
+assert(Find(ui.CurrentModel().rows, "Fixture roster only"))
+ui.Open("My Characters")
+local alt = assert(Find(ui.CurrentModel().rows, record.name))
+assert(alt.meta:find("0 free bag slots", 1, true) and alt.right == "50% XP")
+alt.action()
+ui.Draw()
+assert(Find(ui.CurrentModel().detail.rows, "Hearthstone · The Sepulcher"))
+assert(Find(ui.CurrentModel().detail.rows, "Guild opportunities").meta == "Guildmate leveling in the last seen zone")
+ui.Open("Crafting")
+Action(ui.CurrentModel().rows, recipe.name)
+assert(Find(ui.CurrentModel().detail.rows, "Linen Cloth").right == "1 missing")
+bankOpen = true
+Action(ui.CurrentModel().detail.rows, "Use open bank")
+assert(Find(ui.CurrentModel().detail.rows, "Linen Cloth").right == "0 missing")
+local searchInput, quantityInput
+for _, frame in ipairs(frames) do
+    if frame.kind == "EditBox" and frame:IsVisible() then
+        if frame.template == "SearchBoxTemplate" then searchInput = frame end
+        if frame.w == 37 then quantityInput = frame end
+    end
+end
+assert(searchInput and quantityInput)
+searchInput:SetFocus()
+searchInput.scripts.OnTabPressed(searchInput)
+assert(quantityInput:HasFocus() and not searchInput:HasFocus())
+quantityInput:SetText("2")
+quantityInput.scripts.OnEnterPressed(quantityInput)
+bankOpen = false
+ui.Refresh()
+Tick()
+assert(Find(ui.CurrentModel().detail.rows, "Linen Cloth").right == "3 missing" and ui.State("Crafting").count == 2)
+local stockPlan = addon.GuildCrafting.Plan(recipe.crafting, 2, addon.GuildCrafting.Sources(record, false))
+local delta = addon.GuildCrafting.ShoppingDelta(saved, 2963, stockPlan.deficits)
+addon.GuildCrafting.AcceptDelta(saved, delta)
+addon.GuildCrafting.AcceptDelta(saved, delta)
+assert(#addon.GuildCrafting.ShoppingDelta(saved, 2963, stockPlan.deficits) == 0)
+assert(saved.shopping["recipe:2963:2589"].quantity == 3)
+
+-- Forever returns a class specialization named Mage. Its talent headings
+-- belong to three separate trait groups, whose currency order can differ.
+_G.C_SpecializationInfo = { GetSpecializationInfo = function() return 1482, "Mage", nil, nil, nil, nil, 0 end }
+local active, staged = 12, false
+local headers = { { groupID = 42, displayName = "Arcane" }, { groupID = 8, displayName = "Fire" },
+    { groupID = 27, displayName = "Frost" } }
+local points = { [42] = 22, [8] = 0, [27] = 2 }
+_G.C_ClassTalents = { GetActiveConfigID = function() return active end }
+_G.C_Traits = {
+    GetConfigInfo = function(config) assert(config == active) return { treeIDs = { 501 } } end,
+    GetGroupDisplayInfoByTreeID = function(tree) assert(tree == 501) return headers end,
+    ConfigHasStagedChanges = function(config) assert(config == active) return staged end,
+    GetGroupCurrencyInfo = function(config, ids)
+        assert(config == active and table.concat(ids, ",") == "42,8,27")
+        local result = {}
+        for _, id in ipairs({ 8, 27, 42 }) do
+            result[#result + 1] = { traitNodeGroupID = id, currencyInfos = { { spent = points[id] } } }
+        end
+        return result
+    end,
+}
+assert(addon.GuildPresentation.Build(8, 1) == "Arcane")
+local specs, traits = _G.C_SpecializationInfo, _G.C_Traits
+local tab = 1
+specs.GetActiveSpecGroup = function() return tab end
+specs.GetCombatConfigIDForSpecGroup = function(group) return group + 11 end
+_G.C_ClassTalents.GetActiveConfigID = function() return 999 end
+local function ProposedTalents() return table.concat(addon.GuildServices.Talents(), ",") end
+assert(ProposedTalents() == "22,0,2")
+local currencies = traits.GetGroupCurrencyInfo
+traits.GetGroupCurrencyInfo = function()
+    return {
+        { traitNodeGroupID = 42, currencyInfos = { { spent = 0 } } },
+        { traitNodeGroupID = 8, currencyInfos = { { spent = 0 } } },
+        { traitNodeGroupID = 27, currencyInfos = { { spent = 0 } } },
+    }
+end
+traits.GetTreeNodes = function(tree) assert(tree == 501) return { 101, 102, 103, 104 } end
+local nodes = {
+    [101] = { groupIDs = { 900, 42 }, ranksPurchased = 4 },
+    [102] = { groupIDs = { 42 }, ranksPurchased = 1 },
+    [103] = { groupIDs = { 8 }, ranksPurchased = 0, activeRank = 1 },
+    [104] = { groupIDs = { 27 }, ranksPurchased = 2 },
+}
+traits.GetNodeInfo = function(config, id) assert(config == active) return nodes[id] end
+ui.Draw()
+assert(ProposedTalents() == "5,0,2", "Use purchased ranks when all currency totals are zero")
+traits.GetGroupCurrencyInfo = nil
+assert(table.concat(addon.GuildServices.Talents(), ",") == "5,0,2")
+nodes[101].groupIDs = { 42, 8 }
+assert(table.concat(addon.GuildServices.Talents(), ",") == "63,63,63", "Never double-count ambiguous ranks")
+traits.GetTreeNodes, traits.GetNodeInfo, traits.GetGroupCurrencyInfo = nil, nil, currencies
+ui.Draw()
+assert(ProposedTalents() == "22,0,2")
+staged = true
+assert(ProposedTalents() == "63,63,63", "Unapplied changes stay out of the public draft")
+staged, active, tab, points[42], points[8] = false, 13, 2, 1, 21
+ui.Draw()
+assert(ProposedTalents() == "1,21,2")
+points[8] = nil
+assert(ProposedTalents() == "1,63,2", "Missing group data must not become zero")
+specs.GetActiveSpecGroup = nil
+_G.C_ClassTalents.GetActiveConfigID = function() return active end
+active = nil
+assert(ProposedTalents() == "63,63,63")
+active, headers[1].displayName, points[8] = 12, "Arcanes", 21
+assert(ProposedTalents() == "1,21,2")
+assert(addon.GuildPresentation.Build(8, 1) == "Arcanes" and addon.GuildPresentation.Build(1, 1) == "Arms")
+ui.Open("Reputation")
+Action(ui.CurrentModel().rows, "Argent Dawn")
+Action(ui.CurrentModel().detail.rows, "Track this faction")
+assert(saved.reputationTargets[529])
+
+for _, page in ipairs({ "Overview", "Characters", "Find Group", "Quests", "Loot", "Crafting", "Materials", "Reputation", "My Characters",
+    "Sharing", "Settings" }) do ui.Open(page) assert(#ui.CurrentModel().rows > 0 and ui.Current() == page) end
+offline.times = {active=time-100,materials=time-200}
+offline.goals = {{id=451, stage="o"}}
+offline.coverage = {facts={[7]=true}}
+offline.blocks.F = {quests={451}}
+assert(addon.GuildQuestsView.Evidence(7,roster[1])=="Completed at scan")
+local quests = ui.State("Quests")
+quests.grey, quests.mode = true, "Shared"
+addon.GuildQuestsView.Show(451)
+assert(Find(ui.CurrentModel().detail.rows, roster[1].name).meta:find("at scan"))
+Action(ui.CurrentModel().detail.rows,"Pin quest")
+assert(saved.questPins[451])
+quests.selected, quests.mode = nil,"Pinned"
+ui.Draw()
+assert(Find(ui.CurrentModel().rows,"A Recipe For Death"))
+local materials = ui.State("Materials")
+materials.mine = true
+ui.Open("Materials")
+for i=1,3 do
+    materials.item,materials.quantity = addon.GuildManifest.latest.materials[i],127+i
+    ui.Draw()
+    Action(ui.CurrentModel().detail.rows,"Save request")
+end
+assert(#saved.materialRequests==3 and saved.requestsAt==time)
+offline.blocks.E = {priority=3,requests={{id=1,quantity=127}}}
+local request = addon.GuildCrafting.MaterialRequests(roster)[1]
+assert(request.quantity==127 and not request.capped and request.at==time-200)
+-- Exercise the real saved-scan adapter with the window closed. No guild traffic is required.
+Load({"GuildWire","GuildCache","GuildCapture","GuildTransport","GuildConsent","GuildExchange","GuildRelay",
+    "GuildCompare","GuildPermissions","GuildOutfit"})
+local X=addon.GuildExchange
+local account={}
+addon.CharacterStorage.Account=function() return account end
+local clubID
+addon.GuildRoster={ClubID=function() return clubID end}
+addon.GuildFinder.PrivateQuestGoals=function() return {{id=451,stage="o"}} end
+local me={name=record.name,identity=player,level=33,current=true,classID=8}
+local scan=record.professions[197]
+scan.scannedAt=time-100
+scan.recipePageScan={at=time-100,learned={[2963]=true,[2964]=false}}
+X.Init(Noop)
+specs.GetActiveSpecGroup=function() return tab end
+tab,points[42],points[8]=1,22,0
+local attempts = 0
+addon.GuildFinder.RosterStatus = function() return "Roster check "..attempts,"Local check","Player ID" end
+addon.GuildFinder.RetryRoster = function() attempts = attempts+1 end
+local oldRoster = addon.GuildFinder.GuildRoster
+addon.GuildFinder.GuildRoster = function() return scope,{me} end
+_G.GetRealmName = nil
+X.Roster(scope,{me},true)
+assert(not X.Current())
+ui.Open("Sharing")
+Action(ui.CurrentModel().controls,"Character data")
+local pending = "Character sharing is waiting for roster verification"
+assert(Find(ui.CurrentModel().rows,pending).meta:find("realm"))
+Action(ui.CurrentModel().controls,"Audience preview")
+Action(ui.CurrentModel().rows,pending)
+assert(Find(ui.CurrentModel().rows,"Roster check 1"))
+local report = ui.CurrentModel().rows[2]
+assert(report.button=="Copy report")
+report.action()
+local reportText = Window("QuestLoomGuildFinder").modal.input:GetText()
+assert(reportText:find("realm") and not reportText:find(player,1,true))
+ui.Escape()
+Action(ui.CurrentModel().controls,"Character data")
+-- The club becomes available while both realm names remain unavailable.
+clubID=777
+X.Tick()
+addon.GuildFinder.GuildRoster = oldRoster
+local engine=assert(X.Current())
+assert(not engine.scanError and not next(engine.inventory))
+local observed=assert(X.Snapshot(me))
+assert(observed.trees[1] and table.concat(observed.trees[1],",")=="22,0,2")
+assert(observed.recipes[2963]==197 and not observed.recipes[2964] and observed.recipeTimes[2963]==time-100)
+assert(observed.goals[1].id==451 and observed.blocks.E.requests[3].quantity==130)
+assert(observed.builds[1].gear[1]==63 and observed.builds[1].gear[2]==0 and not observed.builds[2])
+tab,active,points[42],points[8],time=2,13,1,21,time+10
+X.Mark("gear")
+X.Scan()
+observed=X.Snapshot(me)
+assert(observed.active==2 and observed.builds[1].observedAt==time-10 and observed.builds[2].observedAt==time)
+assert(observed.trees[1][1]==22 and observed.trees[2][2]==21)
+local copy={guildScan={dictionary=addon.GuildWire.dictionary,combo=record.guildScan.combo,
+    sections={gear=record.guildScan.sections.gear,recipes={[1]={at="broken"}},exact=false}}}
+local clean=addon.GuildCapture.Saved(copy,time)
+assert(clean.builds[1].at==time-10 and clean.builds[2].at==time and not clean.sections.exact and not next(clean.sections.recipes))
+ui.Open("Sharing")
+assert(Find(ui.CurrentModel().rows,"Both equipment scores").right=="Private")
+Action(ui.CurrentModel().controls,"Audience preview")
+assert(Find(ui.CurrentModel().rows,"Audience preview") and not Find(ui.CurrentModel().rows,"Both equipment scores"))
+Action(ui.CurrentModel().controls,"Live profile")
+assert(Find(ui.CurrentModel().rows,"Share my guild profile"))
+ui.Open("Settings")
+assert(Find(ui.CurrentModel().rows,"Remember shared guild profiles") and Find(ui.CurrentModel().rows,"Copy report"))
+assert(not table.concat(addon.GuildPermissions.Report(engine)):find(player,1,true))
+assert(not saved.forward and not saved.accept and not saved.sendRelay and not saved.hints)
+Action(ui.CurrentModel().rows,"Experimental relay")
+assert(Find(ui.CurrentModel().rows,"Offer guild-wide sharing"))
+Action(ui.CurrentModel().rows,"Experimental relay")
+local window = assert(Window("QuestLoomGuildFinder"))
+do
+    local outfit = addon.GuildOutfit
+    local raw = "0,100001,100001,100002,100003,100004,0,100005,100006,100007,100008,100009,100010,-1,0,0,0,0"
+    local command = "/customset v1 "..raw
+    assert(outfit.Parse(command)==raw and outfit.Parse(" "..command.." ")==raw)
+    for _,invalid in ipairs({command.."\n/run bad",command.."|T",command..",0",command:sub(1,-3),
+        "/customset v2 "..raw,"/run "..raw,raw,"/customset v1 "..raw:gsub("%-1","-2"),
+        command:gsub("100001","2147483648"), command:gsub("100001",""),
+        (command:gsub("100001","001"))}) do
+        assert(not outfit.Parse(invalid))
+    end
+    local native,called
+    _G.SlashCmdList = {CUSTOMSET=function(value) called=value end}
+    _G.SLASH_CUSTOMSET1 = "/customset"
+    _G.InCombatLockdown = function() return true end
+    outfit.Preview(raw)
+    assert(not called and window.modal:IsShown())
+    ui.Escape()
+    _G.InCombatLockdown = nil
+    _G.GetInventoryItemLink = function() return "item:6682" end
+    _G.DressUpItemLink = function(link) native=link end
+    ui.Open("Loot")
+    Action(ui.CurrentModel().controls,"Dressing Room")
+    Action(ui.CurrentModel().rows,"Open Dressing Room")
+    assert(native=="item:6682" and not ui.Visible())
+    _G.GetInventoryItemLink = function() end
+    ui.Open("Loot")
+    local function Paste(text)
+        Action(ui.CurrentModel().rows,"Paste custom set")
+        local input=window.modal.input
+        input:SetText(text)
+        input.scripts.OnTextChanged(input,true)
+        Action(window.modal.list.rows,"Review set")
+    end
+    Paste(command.."|Hbad")
+    assert(ui.State("Loot").error and not saved.outfit)
+    Paste(command)
+    assert(not called and not saved.outfit and not next(engine.inventory))
+    Action(ui.CurrentModel().rows,"Preview set")
+    assert(called=="v1 "..raw and not ui.Visible())
+    ui.Open("Loot")
+    _G.SLASH_CUSTOMSET1 = nil
+    called=nil
+    Action(ui.CurrentModel().rows,"Preview set")
+    assert(not called and window.modal.input:GetText()==command)
+    ui.Escape()
+    Action(ui.CurrentModel().rows,"Save privately")
+    assert(saved.outfit.raw==raw and X.Snapshot(me).outfit==raw and not next(engine.inventory))
+    Action(ui.CurrentModel().rows,"Set sharing")
+    assert(#window.modal.list.rows==3)
+    Action(window.modal.list.rows,"Direct · session only")
+    assert(not next(engine.inventory))
+    Action(window.modal.list.rows,"Allow sharing")
+    local _,offer = next(engine.inventory)
+    assert(offer.section=="outfit" and offer.audience=="S")
+    local replacement = command:gsub("100001","123")
+    Paste(replacement)
+    Action(ui.CurrentModel().rows,"Save privately")
+    assert(saved.outfit.raw==raw)
+    Action(window.modal.list.rows,"Replace")
+    assert(saved.outfit.raw==outfit.Parse(replacement) and not next(engine.inventory))
+    Action(ui.CurrentModel().rows,"Remove set")
+    Action(window.modal.list.rows,"Remove")
+    assert(not saved.outfit and not X.Snapshot(me).outfit)
+    _G.SlashCmdList=nil
+    local live="Fixture-A"
+    _G.UnitGUID=function(unit) if unit=="target" then return live end end
+    function widget:SetUnit(unit) self.unit=unit end
+    function widget:TryOn(link) self.tried=link end
+    local rows={}
+    outfit.Character(rows,{name="Guildmate",identity=live,snapshot={outfit=raw,times={outfit=time},
+        exact={{at=time,value={[4]="item:6682",[5]="?",[6]=false}}}}})
+    Action(rows,"View character")
+    local actor=window.modal.actor
+    assert(actor.unit=="target")
+    live="Different"
+    actor.scripts.OnUpdate(actor,1)
+    assert(not window.modal:IsShown())
+    Action(rows,"Try primary gear")
+    assert(actor.unit=="player" and actor.tried=="item:6682")
+    ui.Escape()
+    function widget.TryOn() return false end
+    Action(rows,"Try primary gear")
+    assert(window.modal.list.rows[1].title=="Model unavailable" and window.modal.list.rows[2].link=="item:6682")
+    ui.Escape()
+    Action(rows,"Copy set")
+    assert(window.modal.input:GetText()==command)
+    ui.Escape()
+    rows={}
+    outfit.Character(rows,{name="Guildmate",snapshot={unverified=true,outfit=raw}})
+    assert(#rows==0)
+    _G.UnitGUID=nil
+end
+for _,page in ipairs({"Characters", "Quests", "Find Group", "Crafting"}) do
+    ui.Open(page)
+    local state = ui.State(page)
+    local before = ui.Controls(ui.CurrentModel(),state)
+    local filter = before[#before]
+    assert(filter.label:find("^Filters") and not Find(before,"Clear filters"))
+    filter.action()
+    ui.Draw()
+    local after = ui.Controls(ui.CurrentModel(),state)
+    assert(#after == #ui.CurrentModel().controls+1 and Find(after,"Clear filters"))
+    assert(after[#before+1].newLine)
+    state.filtersOpen = nil
+end
+assert(window.navigation.Crafting.mark:IsShown() and not window.navigation.Overview.mark:IsShown())
+_G.UnitGUID = function(unit) if unit == "target" then return "Fixture-A" end end
+assert(ui.VisibleUnit("Fixture-A") == "target" and not ui.VisibleUnit("Fixture-B"))
+_G.UnitGUID = nil
+for _, case in ipairs({ { 1024, 768, 1.8 }, { 1280, 720, 1.38 }, { 1920, 1080, 1 }, { 1024, 768, 1 } }) do
+    local width, height = case[1] / case[3], case[2] / case[3]
+    UIParent:SetSize(width, height)
+    ui.Open("Characters")
+    local layout = ui.Layout(width, height, true)
+    assert(window.w == layout.width and window.h == layout.height and window.w <= width - 32 and window.h <= height - 32)
+    for _, node in ipairs(frames) do
+        if node.parent == window and node.kind == "ScrollFrame" and node:IsShown() then
+            assert(node.anchor[2] + node.w <= layout.width, "Results stay in the guild window")
+        end
+    end
+end
+for _, frame in ipairs(frames) do
+    if frame.parent == window and frame.scripts.OnDragStart then
+        frame.scripts.OnDragStart()
+        assert(window.dragging)
+        frame.scripts.OnDragStop()
+        assert(not window.dragging)
+    end
+end
+for _ = 1, 3 do ui.Open("Characters") ui.Close() end
+local allocated = #frames
+for _ = 1, 15 do ui.Open("Characters") ui.Close() end
+assert(#frames == allocated and not watching)
+ui.Open()
+assert(ui.Current() == "Characters", "Last ordinary view is kept")
+assert(sent == 0, "No UI navigation, preview, or editing writes to the guild")
+print("Verified all eleven guild views, clean offline loot, 17-slot review, responsive layout, bank-sensitive crafting, and safe drafts")
+local capture = os.getenv("QUESTLOOM_GUILD_FIXTURE")
+if capture then
+    local output = assert(io.open(capture, "w"))
+    local function Field(value) return (tostring(value or ""):gsub("[%c]+", " ")) end
+    local function Export(id, width, height, key)
+        UIParent:SetSize(width, height)
+        ui.Open(id)
+        local model = ui.CurrentModel()
+        local layout = ui.Layout(width, height, model.detail ~= nil)
+        output:write(("VIEW\t%s\t%s\t%d\t%d\t%s\n"):format(key or id, Field(model.title), layout.width, layout.height,
+            layout.desktop and "sidebar" or "dropdown"))
+        if model.search then output:write("SEARCH\t" .. model.search .. "\n") end
+        for _, control in ipairs(ui.Controls(model,ui.State(id))) do
+            output:write("CONTROL\t" .. Field(control.label) .. "\t" .. Field(control.selected) .. "\n")
+        end
+        for _, row in ipairs(model.rows) do
+            output:write(table.concat({ "ROW", Field(row.title), Field(row.meta), Field(row.right or row.checked ~= nil and (row.checked and "On" or "Off")), Field(row.button), Field(row.heading) }, "\t") .. "\n")
+        end
+    end
+    scope = "Fixture Guild"
+    Export("Overview", 1280, 720)
+    Export("Sharing",1920,1080)
+    Export("Settings",1024/1.25,768/1.25)
+    Export("Characters",1280/1.15,720/1.15)
+    addon.GuildLootView.Equipped()
+    Export("Loot", 640, 590)
+    addon.GuildOutfit.Open()
+    Export("Loot",1280,720,"Outfit")
+    output:close()
+end

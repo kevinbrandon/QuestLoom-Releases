@@ -2644,7 +2644,13 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             if type(DB.questInventory) ~= "table" then DB.questInventory = {} end
             addon.QuestItems.Init(DB.questInventory, addon.Tracker.InventoryChanged)
         end
+        addon.GuildProfile.Migrate(DB.options, QuestLoomAccount)
         addon.GuildFinder.Init(DB.options, function() return routeCandidates end, addon.GuildFinderView.Refresh)
+        addon.GuildFinder.SetLocalPosition(PlayerPosition)
+        addon.GuildFinder.SetObservedQuestOffer(function(id)
+            local offer = questOffers[id]
+            return offer and offer.expiresAt > GetTime() and offer.pickupGiverName or nil
+        end)
         addon.PartyQuestChat.SetEnabled(DB.options.partyQuestChat)
         if addon.QuestCompletionVoice then addon.QuestCompletionVoice.Init(DB.options) end
         if DB.options.routePaused then

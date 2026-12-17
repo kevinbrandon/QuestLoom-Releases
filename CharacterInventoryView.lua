@@ -455,6 +455,7 @@ local function CreatePanel()
             Render()
         end)
         recipes:SetPoint("BOTTOMRIGHT", -15, 12)
+        frame.recipes = recipes
     end
     frame:SetScript("OnHide", function()
         if frame.recipeSearch then frame.recipeSearch:ClearFocus() end
@@ -466,9 +467,16 @@ local function CreatePanel()
     end)
 end
 
-function View.Show()
+function View.Show(character, recipes)
     if not frame then CreatePanel() end
     if not frame:IsShown() then selected, tabPage = nil, 1 end
+    if type(character) == "string" then
+        selected, tabPage = character, 1
+        if frame.recipes then
+            frame.showRecipes = recipes == true
+            frame.recipes:SetText(frame.showRecipes and "View inventory" or "View recipes")
+        end
+    end
     frame:SetSize(math.min(790, UIParent:GetWidth() - 30), math.min(543, UIParent:GetHeight() - 30))
     frame:Show()
     Render()

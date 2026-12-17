@@ -3591,6 +3591,7 @@ local function DescribeConfig(menu, actions)
     end
 
     menu:CreatePanel("Appearance", Tracker.CreateAppearanceEditor)
+    if addon.GuildServiceView then addon.GuildServiceView.DescribeConfig(menu, options) end
 
     local mover, bagHighlights = addon.WindowMover, addon.BagAuctionHighlights
     if mover then

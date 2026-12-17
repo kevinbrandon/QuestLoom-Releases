@@ -98,6 +98,10 @@ function widget:SetText(value)
 end
 function widget:GetText() return self.text or "" end
 function widget:ClearFocus() self.focused = false end
+function widget:SetFocus() self.focused = true end
+function widget:HasFocus() return self.focused == true end
+function widget:HighlightText() self.highlighted = true end
+function widget:GetVerticalScroll() return self.scroll or 0 end
 function widget:SetNormalTexture(value) self.texture = value end
 function widget:SetFontObject(font) self.fontObject = font end
 function widget:RegisterForClicks(...) self.clicks = { ... } end
@@ -177,7 +181,7 @@ local noop = function() end
 function CreateFrame(kind, name, parent)
     local frame = setmetatable({kind=kind, name=name, parent=parent, scripts={}, visible=true}, {
         __index = function(_, key)
-            return widget[key] or (key:find("^Set") or key == "EnableMouse" or key == "RegisterForDrag"
+            return widget[key] or (key:find("^Set") or key == "EnableMouse" or key == "EnableMouseWheel" or key == "EnableKeyboard" or key == "RegisterForDrag"
                 or key == "RegisterEvent" or key == "UnregisterAllEvents" or key == "ClearAllPoints") and noop or nil
         end,
     })
@@ -2696,94 +2700,100 @@ print("Verified party itinerary portraits, matching member colors, wrapping, and
 do
     local profiles = {
         { name = "Test Mage", tag = "Example#12001", accountKey = "example#12001", zone = "Test Forest",
-            level = 18, xpText = "75% · 750 / 1000 XP", percent = 75, maximum = 1000,
-            skills = { "Alchemy 145/225" }, live = true, looking = true, match = "1 shared quest" },
+            level = 18, classID = 8, xpText = "75% · 750 / 1000 XP", percent = 75, maximum = 1000,
+            skills = { "Alchemy 145/225" }, live = true },
         { name = "Test Smith", tag = "Example#12001", accountKey = "example#12001", zone = "Test Town",
             level = 20, xpText = "50% · 500 / 1000 XP", percent = 50, maximum = 1000,
-            skills = { "Blacksmithing 150/225" }, goals = { { id = 24, stage = "o" } }, live = false, age = 140 },
+            skills = { "Blacksmithing 150/225" }, displayGoals = { { id = 24, stage = "o" } }, live = false, age = 140 },
     }
-    local shared, account, seeking, watching, requests, whisper
+    local warrior = { name = "Test Warrior", classID = 1, level = 20 }
+    local priest = { name = "Test Priest", classID = 5, level = 19, availableThrough = "Test Main" }
+    local guildSettings = {}
+    local shared, account, sharingQuests, watching, requests, whisper
     addon.GuildFinder = {
         OwnBattleTag = function() return "Local#12002" end,
         OwnProfile = function()
             return { name = "Test Player", tag = account and "Local#12002" or nil, zone = "Test Forest",
                 level = 18, xpText = "20% · 200 / 1000 XP", percent = 20, maximum = 1000,
-                skills = { "Cooking 35/75" }, looking = seeking,
-                goals = seeking and { { id = 23, stage = "t" } } or {},
+                skills = { "Cooking 35/75" },
+                displayGoals = sharingQuests and { { id = 23, stage = "t" } } or {},
                 shareStatus = shared and "Sent to guild" or "Private preview" }
         end,
-        Status = function() return "Test Guild", shared, account, seeking end,
+        Status = function() return "Test Guild", shared, account, sharingQuests end,
+        GuildSettings = function() return guildSettings end,
+        GuildRoster = noop,
         SetSharing = function(value) shared = value addon.GuildFinderView.Refresh() end,
         SetAccountSharing = function(value) account = value addon.GuildFinderView.Refresh() end,
-        SetSeeking = function(value) seeking = value addon.GuildFinderView.Refresh() end,
+        SetQuestSharing = function(value) sharingQuests = value addon.GuildFinderView.Refresh() end,
         SetWatching = function(value) watching = value end,
         Request = function() requests = (requests or 0) + 1 end,
-        Profiles = function(search, looking)
+        Profiles = function(search)
             if search == "blacksmithing" then return { profiles[2] } end
             assert(search == "")
-            return looking and { profiles[1] } or profiles
+            return profiles
+        end,
+        SuggestParties = function(size, search)
+            if search ~= "" then return {} end
+            local members = size == 2 and { warrior, priest } or { warrior, priest, profiles[1] }
+            return { { low = size == 2 and 19 or 18, high = 20, members = members, both = true,
+                shared = { { id = 24, count = 2, sameStep = true } } } }
         end,
     }
     _G.ChatFrameUtil = { SendTell = function(name) whisper = name end }
-    assert(loadfile("GuildFinderView.lua"))("QuestLoom", addon)
+    local seeking = false
+    addon.GuildSync = { Seeking = function() return seeking end }
+    addon.GuildServices = { Record = noop }
+    addon.GuildCrafting = { MaterialRequests = function() return {} end }
+    addon.GuildLootView = { Equipment = function() return { unresolved = 15, empty = 2, summary = "0 of 15 equipped items scored" } end,
+        Summary = noop, Equipped = noop }
+    addon.CharacterStorage = { Characters = function() return {} end }
+    addon.GuildProfile = { ServerTime = function() return 1770000000 end, Age = function() return "Today" end }
+    for _, module in ipairs({ "GuildParties", "GuildFlags", "GuildOwners", "GuildWorkspace", "GuildPresentation",
+        "GuildFinderView" }) do assert(loadfile(module .. ".lua"))("QuestLoom", addon) end
+
+    local ui = addon.GuildWorkspace
+    ui.Init({})
     OpenSettings()
     context.children["Guild Match Maker"].action()
-    local finder
+    local finderWindow
     for _, widgetFrame in ipairs(created) do
-        if widgetFrame.name == "QuestLoomGuildFinder" then finder = widgetFrame end
+        if widgetFrame.name == "QuestLoomGuildFinder" then finderWindow = widgetFrame end
     end
-    assert(finder and finder:IsShown() and watching and requests == 1)
-    assert(not finder.share:GetChecked() and not finder.account.enabled and not finder.seeking.enabled)
-    assert(finder.own:IsShown() and finder.own.heading.text == "You  ·  Test Player")
-    assert(finder.own.shareStatus.text == "Private preview" and finder.own.xpBar:GetValue() == 20)
-    assert(finder.own.skills.text == "Cooking 35/75" and not finder.own.whisper)
-    assert(finder.rows[1].heading.text == "Example#12001  ·  Test Mage")
-    assert(finder.rows[2].heading.text == "Test Smith" and finder.rows[2].meta.text:find("Last shared"))
-    local oldQuestTitle, oldQuestRequest = C_QuestLog.GetTitleForQuestID, C_QuestLog.RequestLoadQuestByID
-    local loadedTitle, requestedID
-    C_QuestLog.GetTitleForQuestID = function(id) if id == 24 then return loadedTitle end end
-    C_QuestLog.RequestLoadQuestByID = function(id) requestedID = id end
-    GameTooltip.lines = {}
-    finder.rows[2].scripts.OnEnter(finder.rows[2])
-    assert(requestedID == 24 and GameTooltip.lines[#GameTooltip.lines - 1] == "Last known quest goals"
-        and GameTooltip.lines[#GameTooltip.lines] == "Quest 24 · Objectives")
-    loadedTitle = "Saved Quest"
-    GameTooltip.lines = {}
-    finder.scripts.OnEvent(finder, "QUEST_DATA_LOAD_RESULT", 24, true)
-    flush()
-    assert(GameTooltip.lines[#GameTooltip.lines] == "Saved Quest · Objectives")
-    finder.rows[2].scripts.OnLeave()
-    C_QuestLog.GetTitleForQuestID, C_QuestLog.RequestLoadQuestByID = oldQuestTitle, oldQuestRequest
-    assert(finder.rows[1].xpBar:GetValue() == 75 and finder.rows[1].skills.text == "Alchemy 145/225")
-    finder.rows[1].whisper.scripts.OnClick()
-    assert(whisper == "Test Mage" and not finder.rows[2].whisper.enabled)
-    finder.share:SetChecked(true)
-    finder.share.scripts.OnClick(finder.share)
-    flush()
-    assert(shared and finder.account.enabled and finder.seeking.enabled)
-    finder.account:SetChecked(true)
-    finder.account.scripts.OnClick(finder.account)
-    flush()
-    assert(account and not seeking)
-    assert(finder.own.heading.text == "You  ·  Local#12002  ·  Test Player"
-        and finder.own.shareStatus.text == "Sent to guild")
-    finder.seeking:SetChecked(true)
-    finder.seeking.scripts.OnClick(finder.seeking)
-    flush()
-    assert(finder.own.meta.text:find("1 quest goal", 1, true))
-    GameTooltip.lines = {}
-    finder.own.scripts.OnEnter(finder.own)
-    assert(GameTooltip.lines[#GameTooltip.lines] == "Quest 23 · Ready to turn in")
-    finder.own.scripts.OnLeave()
-    finder.search:SetText("blacksmithing")
-    assert(finder.rows[1].heading.text == "Example#12001  ·  Test Smith"
-        and finder.rows[1].xpBar:GetValue() == 50 and not finder.rows[2]:IsShown())
-    assert(finder.own:IsShown(), "The guildmate search leaves the player's own contribution visible")
-    finder.search:SetText("")
-    finder.onlyLooking:SetChecked(true)
-    finder.onlyLooking.scripts.OnClick(finder.onlyLooking)
-    assert(finder.rows[1].heading.text:find("Test Mage") and not finder.rows[2]:IsShown())
-    finder:Hide()
-    assert(not watching and not finder.search.focused)
+    assert(finderWindow and finderWindow:IsShown() and watching and requests == 1)
+    assert(ui.Current() == "Overview" and finderWindow.movable)
+    local overview = ui.CurrentModel()
+    assert(overview.title == "Today")
+    local equipmentReview
+    for _, entry in ipairs(overview.rows) do if entry.title == "Review gear" then equipmentReview = entry end end
+    assert(equipmentReview and equipmentReview.meta:find("0 of 15 equipped items scored", 1, true))
+
+    ui.Open("Characters")
+    local characters = ui.CurrentModel()
+    assert(characters.rows[1].title == "You · Test Player" and characters.rows[1].meta:find("Private preview", 1, true))
+    assert(characters.rows[1].right == "20% · 200 / 1000 XP")
+    assert(characters.rows[2].title == "Example#12001")
+
+    local state = ui.State("Characters")
+    state.query = "blacksmithing"
+    ui.Draw()
+    local matching = ui.CurrentModel()
+    assert(matching.rows[1].title == "You · Test Player" and matching.rows[#matching.rows].title == "Test Smith")
+    matching.rows[#matching.rows].action()
+    local requested
+    C_QuestLog.RequestLoadQuestByID = function(id) requested = id end
+    ui.Draw()
+    assert(requested == 24 and ui.CurrentModel().detail.title == "Test Smith")
+    ui.Escape()
+    assert(not ui.CurrentModel().detail and state.query == "blacksmithing")
+    state.query = nil
+
+    ui.Draw()
+    for _, entry in ipairs(ui.CurrentModel().rows) do if entry.title == "Test Mage" then entry.action() break end end
+    ui.Draw()
+    for _, entry in ipairs(ui.CurrentModel().detail.rows) do if entry.title == "Whisper" then entry.action() break end end
+    assert(whisper == "Test Mage")
+    ui.Escape()
+    ui.Close()
+    assert(not watching and not finderWindow:IsShown())
 end
-print("Verified Guild Match Maker opens from Options, filters profiles, and shows BattleTags, XP and professions")
+print("Verified QuestLoom opens the unified guild window, preserves search and displays manual contact")

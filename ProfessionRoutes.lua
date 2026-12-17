@@ -28,6 +28,10 @@ local function RecipeName(name)
     return (name:gsub("’", "'"):lower():gsub("[%s%p]", ""))
 end
 
+local function ShortRecipeName(name)
+    return RecipeName(name:gsub("：", ":"):match("^[^:]+:%s*(.+)$") or name)
+end
+
 local function CurrentMoney()
     local money = GetMoney and GetMoney()
     if Valid(money, "number") then return money end
@@ -114,7 +118,7 @@ end
 local function MissingCopies(item, targets, carried)
     local localized = C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(item.id)
     local name = Valid(localized, "string") and localized ~= "" and localized or item.name
-    local short = RecipeName(name:gsub("：", ":"):match("^[^:]+:%s*(.+)$") or name)
+    local short = ShortRecipeName(name)
     local full = RecipeName(name)
     local trainingCap = knowledge.TrainingCaps[item.id]
     local offeredTo, spare, reserve = {}, nil, 0
@@ -418,6 +422,26 @@ end
 
 function Recipes.Skip(stop)
     skipped[stop.vendorGiver] = true
+end
+
+function Recipes.KnownOffers(name)
+    local found = {}
+    if not Valid(name, "string") or name == "" then return found end
+    local player = storage.Current()
+    if not player then return found end
+    local query = ShortRecipeName(name)
+    for _, vendor in pairs(merchants or EMPTY) do
+        if vendor.realm == player.realm and (not vendor.faction or vendor.faction == player.faction) then
+            for _, item in ipairs(vendor.recipes or EMPTY) do
+                if ShortRecipeName(item.name) == query then
+                    found[#found + 1] = { name = vendor.name, item = item.id, at = item.seenAt or vendor.at, price = item.price,
+                        mapID = vendor.mapID, x = vendor.x, y = vendor.y }
+                end
+            end
+        end
+    end
+    table.sort(found, function(a, b) return (a.at or 0) > (b.at or 0) end)
+    return found
 end
 
 function Recipes.ResetSkip()

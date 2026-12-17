@@ -3,7 +3,7 @@
 ## IconTexture: Interface\AddOns\QuestLoom\QuestLoom.png
 ## Notes: Shortens backtracking through your active quests and points to the next stop.
 ## Author: OpenAI
-## Version: 0.27.0
+## Version: 0.28.0
 ## OptionalDeps: QuestieDB, AuctionDB
 ## SavedVariables: QuestLoomAccount
 ## SavedVariablesPerCharacter: QuestLoomDB
@@ -33,8 +33,43 @@ ProfessionKnowledge.lua
 QuestItems.lua
 PartyQuestChat.lua
 PartyPlan.lua
+GuildParties.lua
+GuildFlags.lua
+GuildManifest.lua
+GuildGearCatalog.lua
+GuildGearCardinality.lua
+GuildGearModel.lua
+GuildGear.lua
+GuildQuestCatalog.lua
+GuildQuestHistory.lua
+GuildQuestCoverage.lua
+GuildServices.lua
+GuildTalentCatalog.lua
+GuildBuildReader.lua
 GuildRoster.lua
+GuildOwners.lua
+GuildGroups.lua
+GuildSync.lua
+GuildProfile.lua
+GuildWire.lua
+GuildCache.lua
+GuildCapture.lua
+GuildTransport.lua
+GuildConsent.lua
+GuildExchange.lua
+GuildRelay.lua
+GuildCompare.lua
+GuildCrafting.lua
 GuildFinder.lua
+GuildWorkspace.lua
+GuildPresentation.lua
+GuildPermissions.lua
+GuildOutfit.lua
+GuildSharingView.lua
+GuildLootView.lua
+GuildQuestsView.lua
+GuildGroupsView.lua
+GuildServiceView.lua
 GuildFinderView.lua
 QuestCompletionVoice.lua
 QuestSayPicker.lua

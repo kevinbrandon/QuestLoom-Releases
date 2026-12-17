@@ -60,6 +60,13 @@ assert(loadfile("Profiler.lua"))("QuestLoom", addon)
 assert(loadfile("ProfilerDashboard.lua"))("QuestLoom", addon)
 assert(loadfile("SettingsPanel.lua"))("QuestLoom", addon)
 local saved = {}
+local guildSettings, inGuild, guildWindow, lootRefreshes = {}, true, nil, 0
+addon.GuildFinder = { GuildSettings = function() return inGuild and guildSettings or nil end }
+addon.GuildFinderView = { Show = function(fromConfig) if fromConfig then guildWindow = "finder" end end }
+assert(loadfile("GuildWorkspace.lua"))("QuestLoom", addon)
+assert(loadfile("GuildServiceView.lua"))("QuestLoom", addon)
+addon.GuildServiceView.Show = function(mode) guildWindow = mode end
+addon.GuildLootView = { UpdateRoster = function() lootRefreshes = lootRefreshes + 1 end }
 local nesting, insideClick, editor, editorBuilds
 MenuUtil = { CreateContextMenu = function(owner, build)
     assert(owner and canvas:IsShown())
@@ -80,6 +87,7 @@ addon.SettingsPanel.Init(saved, function(root)
     root:CreateButton("Tracker"):CreateButton("Range"):CreateRadio("All", function() return true end,
         function() insideClick = true end)
     root:CreateButton("Tools"):CreateButton("Appearance", Noop)
+    addon.GuildServiceView.DescribeConfig(root, saved)
     root:CreatePanel("Editor", function(parent)
         editorBuilds = (editorBuilds or 0) + 1
         editor = CreateFrame("Frame", nil, parent)
@@ -113,7 +121,27 @@ local social, profiler = Find("Button", "Social"), Find("Button", "Profiler")
 assert(social.point[3] == -77 and profiler.point[3] == social.point[3]
     and profiler.point[2] + profiler:GetWidth() <= canvas:GetWidth(), "Keep the added tabs inside Config")
 assert(Find("ScrollFrame").point[3] == -117, "Move the settings below both tab rows")
-canvas:SetWidth(800)
+local guild = Find("Button", "Guild")
+guild:Click()
+assert(not guild.enabled and Find("FontString", "Guild Match Maker"):IsShown())
+assert(guild.point[2] + guild:GetWidth() <= canvas:GetWidth())
+local login, loot = Find("CheckButton", "Show guild overview at login"),
+    Find("CheckButton", "Show guild loot suggestions in item tooltips")
+assert(not login.checked and not loot.checked)
+login:Click()
+loot:Click()
+assert(login.checked and loot.checked and guildSettings.loginSummary and saved.guildLootTooltips and lootRefreshes == 1)
+for label, mode in pairs({ ["Open Guild Match Maker"] = "finder", ["Guild overview"] = "overview",
+    ["Sharing permissions"] = "configuration" }) do
+    Find("Button", label):Click()
+    assert(guildWindow == mode and canvas:IsShown())
+end
+inGuild = false
+addon.SettingsPanel.Refresh()
+assert(not login.enabled and not login.checked)
+inGuild = true
+Find("Button", "Minimap"):Click()
+canvas:SetWidth(860)
 canvas.scripts.OnSizeChanged(canvas)
 assert(profiler.point[3] == -48 and Find("ScrollFrame").point[3] == -88, "Use one row when it fits")
 launcher.scripts.OnDragStart(launcher)
@@ -176,7 +204,7 @@ assert(editor:IsShown() and editorBuilds == 1 and not dashboard.scripts.OnUpdate
 canvas:Hide()
 assert(not editor:IsShown())
 assert(addon.SettingsPanel.Open() and editor:IsShown() and editorBuilds == 1)
-print("Verified native Settings, movable launcher, embedded panels, and live profiler dashboard")
+print("Verified native Settings, movable launcher, the Guild tab, embedded panels, and live profiler dashboard")
 
 do
     assert(loadfile("ActionLog.lua"))("QuestLoom", addon)

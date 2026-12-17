@@ -191,6 +191,9 @@ fire("MERCHANT_UPDATE")
 assert(plan()[1] == objective, "Use the buyer's money for observed prices")
 wallet = 500
 assert(plan()[1].recipeItems[1].price == 120)
+local offer = assert(recipes.KnownOffers("Red Tea")[1])
+assert(offer.name == "Bay Cook" and offer.item == 102 and offer.price == 120 and offer.at == now)
+assert(#recipes.KnownOffers("Smuggler's Salt") == 0, "Only observed offers from an eligible vendor are shown")
 unreadable = true
 fire("MERCHANT_UPDATE")
 assert(plan()[1].recipeItems[1].price == 120, "Keep a readable recipe on a partially loaded merchant page")

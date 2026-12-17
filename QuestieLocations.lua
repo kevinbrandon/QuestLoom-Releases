@@ -581,6 +581,30 @@ function Locations.KnownPrerequisites(id)
     return names
 end
 
+function Locations.GuildQuestRequirements(id)
+    if not LoadProvider() or not provider.Quest.GetAll then return end
+    local quest = provider.Quest
+    local base = quest.GetAll(id, PLAYER_REQUIREMENTS)
+    local chain = quest.GetAll(id, CHAIN_REQUIREMENTS)
+    local extra = quest.GetAll(id, SPECIAL_REQUIREMENTS)
+    local source = quest.GetAll(id, { "startedBy", "questFlags", "specialFlags", "requiredSourceItems", "seasonalType" })
+    if not (base and chain and extra and source) then return end
+    local alternative, mandatory, exclusions = chain[1] or EMPTY, chain[2] or EMPTY, chain[3] or EMPTY
+    local flags = provider.Enum
+    local special
+    for i = 4, 7 do if extra[i] then special = true end end
+    for i = 4, 7 do if chain[i] and chain[i] ~= 0 then special = true end end
+    if source[4] or source[5] or LIVE_OFFER_ONLY[id] then special = true end
+    local repeatable = HasBit(source[3], flags.specialFlags.REPEATABLE) or HasBit(source[2], flags.questFlags.DAILY)
+        or HasBit(source[2], flags.questFlags.WEEKLY) or HasBit(source[2], flags.questFlags.MONTHLY)
+    local giver = source[1] and source[1][1] and source[1][1][1]
+    local creature = provider.Npc
+    return { minimum = base[1], maximum = base[2], race = base[3], class = base[4], level = base[5],
+        parents = mandatory, alternatives = #alternative > 0 and { alternative } or EMPTY, excludes = exclusions,
+        skill = extra[1], minRep = extra[2], maxRep = extra[3], special = special, repeatable = repeatable,
+        giver = giver and creature and creature.name and creature.name(giver) }
+end
+
 function Locations.PrerequisiteRevision()
     if not LoadProvider() or not provider.Quest.GetAll then return 0 end
     return indexed and 2 or 1

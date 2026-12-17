@@ -14,6 +14,7 @@ local positions = {
     ["2HWEAPON"]={16}, SHIELD={17}, HOLDABLE={17}, WEAPONOFFHAND={17}, RANGED={18}, RANGEDRIGHT={18},
     THROWN={18}, RELIC={18},
 }
+Gear.ItemPositions = positions
 local kinds = { reward=1, choice=2, possible=3, drop=4 }
 
 local function Clear(value)
@@ -21,7 +22,7 @@ local function Clear(value)
 end
 
 local function Item(id, ref, metric)
-    local name, link, _, level, required, _, _, _, loc, _, _, _, _, bind, _, setID = C_Item.GetItemInfo(ref)
+    local name, link, quality, level, required, _, _, _, loc, icon, sellPrice, _, _, bind, _, setID = C_Item.GetItemInfo(ref)
     if type(Clear(name)) ~= "string" or type(Clear(loc)) ~= "string" then return end
     link = type(ref) == "string" and ref or Clear(link)
     local score, stats = Clear(level), nil
@@ -31,13 +32,17 @@ local function Item(id, ref, metric)
     end
     setID = Clear(setID)
     local item = {id=id, name=name, link=link, stats=stats, score=score, required=Clear(required),
-        loc=loc:match("^INVTYPE_(.+)$"), bind=Clear(bind), setID=type(setID) == "number" and setID > 0 and setID or nil}
+        loc=loc:match("^INVTYPE_(.+)$"), bind=Clear(bind), vendorPrice=Clear(sellPrice),
+        quality=Clear(quality), icon=Clear(icon),
+        setID=type(setID) == "number" and setID > 0 and setID or nil}
     if C_Item.GetItemUniquenessByID then
-        local _, _, count, category = C_Item.GetItemUniquenessByID(ref)
+        local unique, _, count, category = C_Item.GetItemUniquenessByID(ref)
         item.category, item.limit = Clear(category), Clear(count)
+        item.unique = Clear(unique)
     end
     return item
 end
+Gear.ReadItem = Item
 
 local function Auction(item, house, money)
     if not house or (item.bind ~= 0 and item.bind ~= 2 and item.bind ~= 3) then return end

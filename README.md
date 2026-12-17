@@ -146,15 +146,21 @@ Enable **Options → Route & map → Suggest an inn to bind at** to mark the rec
 
 ### Find guildmates to play with
 
-Open **Options → Guild Match Maker** or type `/ql guild`. The WoW guild roster supplies names, levels, and any zone and profession details Blizzard has for online and offline characters. Search by character name, profession and rank, zone, level, shared BattleTag, or shared XP percentage. **Whisper** opens a draft for a reachable character.
+Open **Options → Guild Match Maker** or type `/ql guild`. **Overview** shows gear that needs review, groups, loot and your own characters. Drag the title bar to move the window. At smaller scales, pick a view from **Section**. Use **Back to results** to return from details while keeping your search and scroll position.
 
-Your profile is pinned above the search. It shows a private preview before you opt in and the latest profile submitted to the guild once sharing is active. Hover any card to see the quest goals included in that profile.
+Use **Find Group** to choose a party size, activity, role and level range. Ready groups use the declared roles and access for the selected dungeon. Planning and switching views show characters who would need to switch or come online. Use the party icon after forming a group to coordinate the route.
 
-Turn on **Share my guild profile** on a character to share their zone, XP bar, and profession ranks with the guild. QuestLoom remembers your own last-known XP and any shared quest goals across character switches. **Share my BattleTag** groups shared characters under your BattleTag. With both enabled, **Link my guild alts** sends the saved XP and quest goals for known characters on this guild’s roster. Open **My guild alts** to see your saved profiles and last scanned profession ranks. The sharing choices are off by default for each character.
+Open **Characters** to search the guild roster by name, class, profession, zone, level or shared BattleTag. **My Characters** uses your own scans to show XP, rested XP, bag space and hearth destination. Pick an alt to open its existing bank, inventory or recipe view.
 
-Enable **Looking for quest partners** when you are ready to group and want to share your quest goals. QuestLoom ranks shared objectives first, then known catch-up steps in the same zone, then guildmates at a similar level in the area. **Show only quest partners** filters the list to current offers.
+Under **Loot → Dressing Room**, paste a custom set from WoW to preview or save your look. Sharing an appearance is optional and separate from sharing equipment scores or exact items. Select a guildmate in **Characters** to preview a shared look.
 
-Guildmates who receive your profile through WoW’s guild addon channel can see the last shared update for the rest of their session after you log off. A guildmate who starts a fresh session while your whole account is offline gets Blizzard’s roster details until you come back online and share again. After forming a group, use the party icon to coordinate the route.
+Turn on **Share my guild profile** to send class, level, zone, XP, profession ranks, and active quests to the guild while online. **Share active quests** controls whether quests are included. If you enabled profile sharing in an older version, turn on **Share active quests** to include them. QuestLoom remembers your own last-known XP and shared quest goals across character switches. **Share my BattleTag** groups shared characters under your BattleTag. With both enabled, **Link my guild alts** sends the saved XP and quest goals for known characters on this guild’s roster. Open **My guild alts** in **Characters** to see your saved profiles and last scanned profession ranks.
+
+Guildmates who receive your profile through WoW’s guild addon channel can see the last shared update in **Characters** for the rest of their session after you log off. After forming a group, use the party icon to coordinate the route.
+
+Open **Loot** and paste or Shift-click the exact item link, or choose a copy from your bags. A retained shared profile can supply last-known gear while their entire account is offline. **Equipped** explains every slot and offers a rescan. **Quests** distinguishes active goals, shared completion, and recovery pins. **Crafting** checks recipes and missing ingredients. **Materials** and **Reputation** let you manage requests and faction targets by name.
+
+For offline loot checks, open **Sharing → Character data → Choose character** and select **Direct · allow retention** for **Level and class** and **Both equipment scores**. Repeat for each alt you want to share. Scan each outfit by switching builds manually. Guildmates who receive the scans can compare gear after you log off. New categories start private. **Settings** controls retention and experimental relay, which starts off. QuestLoom uses the guild club ID when WoW omits the realm name. If roster verification stalls, **Retry** checks the local roster immediately. **Copy report** provides the reason and roster counts without character names or IDs. See [Guild Match Maker](docs/GUILD_MATCH_MAKER.md) for privacy, withdrawal and troubleshooting.
 
 ### Coordinate a party route
 

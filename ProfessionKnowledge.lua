@@ -159,6 +159,10 @@ local function ReadCraftingDetails(api, spell, cached)
     local materials = SchematicMaterials(schematic) or LegacyMaterials(api, spell)
     local outputID = Valid(schematic, "table") and schematic.outputItemID
     if not Valid(outputID, "number") or outputID <= 0 then outputID = cached and cached.outputID end
+    local minimum = Valid(schematic, "table") and schematic.quantityMin
+    local maximum = Valid(schematic, "table") and schematic.quantityMax
+    if not Valid(minimum, "number") or minimum < 1 then minimum = cached and cached.yieldMin end
+    if not Valid(maximum, "number") or not minimum or maximum < minimum then maximum = cached and cached.yieldMax end
     local requirementInfo = Call(api.GetRecipeRequirements, spell)
     local requirements
     if Valid(requirementInfo, "table") then
@@ -173,7 +177,7 @@ local function ReadCraftingDetails(api, spell, cached)
     end
     if not (materials or outputID or requirements) then return cached end
     return { materials = materials or (cached and cached.materials), outputID = outputID,
-        requirements = requirements or (cached and cached.requirements) }
+        requirements = requirements or (cached and cached.requirements), yieldMin = minimum, yieldMax = maximum }
 end
 
 function Knowledge.CraftingDetails(spell, recipe)
@@ -199,7 +203,7 @@ local function ScanBook()
         if changed then storage.Changed("professions") end
         return
     end
-    local before, recipes, complete = skill.recipes or EMPTY, {}, true
+    local before, recipes, observed, complete = skill.recipes or EMPTY, {}, {}, true
     for _, spell in ipairs(ids) do
         local info = Valid(spell, "number") and Call(api.GetRecipeInfo, spell)
         if Valid(info, "table") and Valid(info.name, "string") and info.name ~= "" and Valid(info.learned, "boolean") then
@@ -207,6 +211,7 @@ local function ScanBook()
             local link = info.learned and (NativeLink(api, spell) or (old and old.link))
             local crafting = info.learned and ReadCraftingDetails(api, spell, old and old.crafting)
             recipes[spell] = { name = info.name, learned = info.learned, link = link or nil, crafting = crafting or nil }
+            observed[spell] = info.learned
         else
             complete = false
         end
@@ -223,7 +228,10 @@ local function ScanBook()
     end
     if complete and not skill.scannedAt then changed = true end
     skill.recipes = recipes
-    if complete then skill.scannedAt = GetServerTime and GetServerTime() or time() end
+    if complete then
+        skill.scannedAt = GetServerTime and GetServerTime() or time()
+        skill.recipePageScan = { at = skill.scannedAt, learned = observed }
+    end
     if changed then storage.Changed("professions") end
     return complete
 end

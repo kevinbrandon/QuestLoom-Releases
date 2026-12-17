@@ -9,6 +9,7 @@ local pendingBags, pendingBank, queued
 local result = { items = {}, pickups = {}, byQuest = {}, questTitlesByItem = {}, bankQuests = {}, abandoned = {}, abandonedCount = 0 }
 local waitingNames = {}
 local abandonSelection, pendingAbandons = nil, {}
+local historyQueued
 
 local function Readable(value)
     return not issecretvalue or not issecretvalue(value)
@@ -497,11 +498,17 @@ local function Queue(scanBags, scanBank)
         for id, record in pairs(pendingAbandons) do
             local onQuest = C_QuestLog.IsOnQuest(id)
             if Readable(onQuest) and onQuest == false then
-                saved.abandoned[id] = record
+                if next(record.items) then saved.abandoned[id] = record end
+                if addon.GuildQuestHistory then addon.GuildQuestHistory.Abandoned(id) end
                 pendingAbandons[id] = nil
             end
         end
         BuildResult()
+        if historyQueued and addon.GuildQuestHistory then
+            historyQueued = nil
+            addon.GuildQuestHistory.Seed()
+            addon.GuildQuestHistory.Observe(ActiveQuests())
+        end
         if addon.CharacterStorage then
             addon.CharacterStorage.RecordInventory(scannedBags, BankSnapshot())
         end
@@ -545,7 +552,7 @@ local function ObserveAbandons()
                 if IsNumber(itemID, 1) and all[itemID] then record.items[itemID] = true end
             end
         end
-        if next(record.items) then abandonSelection = { id = id, record = record } end
+        abandonSelection = { id = id, record = record }
     end)
 
     hooksecurefunc(C_QuestLog, "AbandonQuest", function()
@@ -621,18 +628,25 @@ function QuestItems.Init(storage, onChanged)
         pcall(frame.RegisterEvent, frame, event)
     end
     frame:SetScript("OnEvent", function(_, event, arg)
+        local history = addon.GuildQuestHistory
+        if history and (event == "PLAYER_ENTERING_WORLD" or event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED"
+            or event == "QUEST_REMOVED" or event == "QUEST_TURNED_IN") then historyQueued = true end
         if event == "BAG_UPDATE_DELAYED" or event == "PLAYER_ENTERING_WORLD" then
             Queue(true, true)
         elseif event == "BANK_TABS_CHANGED" or event == "PLAYERBANKSLOTS_CHANGED"
             or event == "PLAYERBANKBAGSLOTS_CHANGED" then
             Queue(false, true)
         elseif event == "QUEST_ACCEPTED" then
+            if history then history.Accepted(arg) end
             if IsNumber(arg, 1) then saved.knownQuests[arg] = true end
             ForgetAbandon(arg)
             Queue(false, false)
         elseif event == "QUEST_REMOVED" or event == "QUEST_TURNED_IN" then
             if IsNumber(arg, 1) then saved.knownQuests[arg] = nil end
-            if event == "QUEST_TURNED_IN" then ForgetAbandon(arg) end
+            if event == "QUEST_TURNED_IN" then
+                if history then history.TurnedIn(arg) end
+                ForgetAbandon(arg)
+            end
             Queue(false, false)
         elseif event == "GET_ITEM_INFO_RECEIVED" then
             if IsNumber(arg, 1) and waitingNames[arg] then Queue(false, false) end

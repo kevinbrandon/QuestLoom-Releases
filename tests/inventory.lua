@@ -332,7 +332,7 @@ assert(group.items[1].alsoActive and group.items[1].count==0 and not state.bankQ
 assert(bagTooltip(ids.hide)=="Native use text\nQuest · Other active hide quest")
 bankViewable=false
 fire("BANKFRAME_CLOSED")
-newSession()
+local activeSession = newSession()
 assert(state.abandonedCount==1 and state.abandoned[1].items[1].item.bank==4, "leftovers survive reload")
 hideOn, hideLog = true, false
 fire("QUEST_ACCEPTED",1486)
@@ -353,6 +353,24 @@ bags[0][4]={ids.hide,1}
 fire("BAG_UPDATE_DELAYED")
 assert(state.abandonedCount==0, "newly looted copies must not reappear after the record is pruned")
 print("Verified explicit abandonment, canceled dialog and turn-in separation, retained bag and bank items, overlap, persistence, re-acceptance and pruning")
+
+do
+    local itemless, observed, onQuest = 999006, nil, true
+    local prior, items = C_QuestLog.IsOnQuest, C_QuestLog.GetAbandonQuestItems
+    C_QuestLog.IsOnQuest = function(id) if id == itemless then return onQuest end return prior(id) end
+    C_QuestLog.GetAbandonQuestItems = function() return {} end
+    activeSession.GuildQuestHistory = { Abandoned = function(id) observed = id end, Seed = function() end,
+        Observe = function() end }
+    selectedID = itemless
+    C_QuestLog.SetAbandonQuest()
+    C_QuestLog.AbandonQuest()
+    flush()
+    assert(observed == nil)
+    onQuest = false
+    fire("QUEST_REMOVED", itemless)
+    assert(observed == itemless and not storage.abandoned[itemless], "Record an itemless abandonment independently")
+    activeSession.GuildQuestHistory, C_QuestLog.IsOnQuest, C_QuestLog.GetAbandonQuestItems = nil, prior, items
+end
 
 do
     fire("BANKFRAME_CLOSED")

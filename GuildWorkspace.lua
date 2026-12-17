@@ -1,0 +1,966 @@
+local _, addon = ...
+local UI = {}
+addon.GuildWorkspace = UI
+
+local sections = { "Overview", "Characters", "Find Group", "Quests", "Loot", "Crafting", "Materials",
+    "Reputation", "My Characters", "Sharing", "Settings" }
+local views, states = {}, {}
+local window, options, active, scope, character, popup, queued, rendered
+local onClose, canSave, discard
+local generation = 0
+local observationRevision, equipmentRevision = 0, 0
+local EMPTY = {}
+local WHITE = "Interface\\Buttons\\WHITE8X8"
+local ROW, PAD, GAP = 32, 16, 8
+
+local function Plain(value, kind)
+    return (not issecretvalue or not issecretvalue(value)) and type(value) == kind
+end
+UI.Plain = Plain
+
+function UI.Layout(width, height, hasDetail)
+    local w, h = math.max(1, math.min(940, width - 32)), math.max(1, math.min(650, height - 32))
+    local desktop = w >= 840 and h >= 432
+    local content = w - PAD * 2 - (desktop and 160 + GAP or 0)
+    return { width = w, height = h, desktop = desktop, content = content,
+        split = hasDetail and content >= 600, top = desktop and 78 or 108 }
+end
+
+function UI.Register(id, model) views[id] = model end
+
+function UI.State(id)
+    if not states[id] then states[id] = {} end
+    return states[id]
+end
+
+function UI.Init(saved)
+    options = saved
+end
+
+function UI.Preference(key, value)
+    if not options then return end
+    if value ~= nil then options[key] = value end
+    return options[key]
+end
+
+function UI.Current() return active end
+function UI.Visible() return window ~= nil and window:IsShown() end
+
+local function ObserveScope()
+    local nextScope, nextCharacter
+    if addon.GuildFinder and addon.GuildFinder.UIContext then nextScope, nextCharacter = addon.GuildFinder.UIContext() end
+    if scope == nextScope and character == nextCharacter then return end
+    scope, character = nextScope, nextCharacter
+    generation = generation + 1
+    -- Keep the active view on the screen with fresh state, never a previous
+    -- character's draft, selection, clipboard text, or pending confirmation.
+    for _, state in pairs(states) do for key in pairs(state) do state[key] = nil end end
+    popup = nil
+    if window and window.modal then window.modal.input:ClearFocus() end
+end
+
+function UI.Context() return scope, character, generation end
+function UI.SyncContext() ObserveScope() end
+function UI.InvalidatePreview() observationRevision = observationRevision + 1 end
+function UI.ObservationRevision() return observationRevision end
+function UI.InvalidateEquipment()
+    equipmentRevision = equipmentRevision + 1
+    UI.InvalidatePreview()
+end
+function UI.EquipmentRevision() return equipmentRevision end
+function UI.HasFocusedSearch()
+    return UI.Visible() and not popup and window.query:IsShown() and window.query:HasFocus()
+end
+function UI.SetQuery(page, value)
+    if UI.Visible() and window.searchPage == page then window.query:SetText(value) end
+end
+function UI.Suspend()
+    if UI.Visible() then window:Hide() end
+end
+function UI.Model(id) return views[id] and views[id](UI.State(id)) or { rows = {} } end
+function UI.CurrentModel() return rendered end
+
+local function Text(parent, template)
+    local text = parent:CreateFontString(nil, "OVERLAY", template or "GameFontNormal")
+    text:SetJustifyH("LEFT")
+    text:SetWordWrap(false)
+    return text
+end
+
+local function Button(parent)
+    local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    button:SetHeight(24)
+    return button
+end
+
+local function Highlight(parent)
+    local hover = parent:CreateTexture(nil, "HIGHLIGHT")
+    hover:SetAllPoints()
+    hover:SetColorTexture(.62, .82, 1, .11)
+end
+
+local function Accent(parent, vertical)
+    local mark = parent:CreateTexture(nil, "ARTWORK")
+    mark:SetColorTexture(1, .76, .29, 1)
+    mark:SetPoint("BOTTOMLEFT")
+    if vertical then mark:SetPoint("TOPLEFT") mark:SetWidth(3)
+    else mark:SetPoint("BOTTOMRIGHT") mark:SetHeight(2) end
+    return mark
+end
+
+local function Chip(parent)
+    local button = CreateFrame("Button", nil, parent)
+    button:SetHeight(23)
+    button.fill = button:CreateTexture(nil, "BACKGROUND")
+    button.fill:SetAllPoints()
+    button.accent = Accent(button)
+    button.caption = Text(button, "GameFontHighlight")
+    button.caption:SetPoint("CENTER")
+    button.caption:SetJustifyH("CENTER")
+    Highlight(button)
+    return button
+end
+
+local function Style(button, label, selected, disabled)
+    button.caption:SetWidth(0)
+    button.caption:SetText(label)
+    button.accent:SetShown(selected and not disabled or false)
+    if disabled then
+        button.fill:SetColorTexture(.10, .13, .15, 1)
+        button.caption:SetTextColor(.55, .59, .61)
+    elseif selected then
+        button.fill:SetColorTexture(.26, .21, .12, 1)
+        button.caption:SetTextColor(1, .85, .46)
+    else
+        button.fill:SetColorTexture(.14, .20, .24, 1)
+        button.caption:SetTextColor(.79, .91, 1)
+    end
+    button:SetEnabled(not disabled)
+    return button.caption:GetStringWidth()
+end
+
+-- A guild name alone is insufficient to resolve a live portrait.
+local units = { "player", "target", "focus", "party1", "party2", "party3", "party4" }
+function UI.VisibleUnit(identity)
+    if not (Plain(identity, "string") and identity ~= "" and UnitGUID) then return end
+    for _, unit in ipairs(units) do
+        local ok, guid = pcall(UnitGUID, unit)
+        if ok and Plain(guid, "string") and guid == identity then return unit end
+    end
+end
+
+local function RowIcon(icon, model)
+    icon:SetTexCoord(0, 1, 0, 1)
+    icon:SetTexture(nil)
+    if model.icon then icon:SetTexture(model.icon) return true end
+    local unit = model.selfPortrait and "player" or UI.VisibleUnit(model.portraitGUID)
+    if unit and SetPortraitTexture and pcall(SetPortraitTexture, icon, unit) then return true end
+    local class = model.classID and addon.GuildParties.Class(model.classID)
+    local coords = class and _G.CLASS_ICON_TCOORDS and _G.CLASS_ICON_TCOORDS[class.file]
+    if not coords then return false end
+    icon:SetTexture("Interface\\GLUES\\CHARACTERCREATE\\UI-CHARACTERCREATE-CLASSES")
+    icon:SetTexCoord(unpack(coords))
+    return true
+end
+
+local function NextField(self)
+    local target = self.nextField
+    if target and target:IsVisible() then
+        self:ClearFocus()
+        target:SetFocus()
+        target:HighlightText()
+    end
+end
+
+local function FocusOrder()
+    local fields = {}
+    if popup then
+        if window.modal.input:IsShown() then fields[1] = window.modal.input end
+    else
+        if window.query:IsShown() then fields[1] = window.query end
+        for _, list in ipairs({ window.list, window.details }) do
+            if list.frame:IsShown() then
+                for _, input in ipairs(list.fields or EMPTY) do fields[#fields + 1] = input end
+            end
+        end
+    end
+    for i, input in ipairs(fields) do input.nextField = fields[i % #fields + 1] end
+end
+
+local function Input(parent)
+    local input = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
+    input:SetAutoFocus(false)
+    input:SetHeight(23)
+    input:SetFontObject("ChatFontNormal")
+    input:SetMaxLetters(1024)
+    input:SetScript("OnEscapePressed", function(self) self:ClearFocus() UI.Escape() end)
+    input:SetScript("OnTabPressed", NextField)
+    input:SetScript("OnHide", function(self) self:ClearFocus() end)
+    return input
+end
+
+local function HideTip(owner)
+    if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(owner) then GameTooltip:Hide() end
+end
+
+local function Tip(owner, model)
+    if not (GameTooltip and model) or (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then return end
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    if model.link and GameTooltip.SetHyperlink then
+        local ok = pcall(GameTooltip.SetHyperlink, GameTooltip, model.link)
+        if not ok then GameTooltip:SetText(model.title or "") end
+    else GameTooltip:SetText(model.title or "") end
+    if model.meta and model.meta ~= "" then GameTooltip:AddLine(model.meta, .77, .84, .87, true) end
+    if model.right and model.right ~= "" then GameTooltip:AddLine(model.right, .88, .88, .88, true) end
+    if model.hint then GameTooltip:AddLine(model.hint, 1, .83, .45, true) end
+    GameTooltip:Show()
+end
+
+local function Invoke(control)
+    ObserveScope()
+    if not (control and control.epoch == generation and control.action and not control.disabled) then
+        UI.Refresh()
+        return
+    end
+    control.action()
+    UI.Draw()
+end
+
+local function MakeLine(list)
+    local row = CreateFrame("Button", nil, list.content)
+    row.background = row:CreateTexture(nil, "BACKGROUND")
+    row.background:SetAllPoints()
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(22, 22)
+    row.icon:SetPoint("LEFT", 5, 0)
+    row.primary = Text(row)
+    row.primary:SetJustifyV("TOP")
+    row.secondary = Text(row, "GameFontHighlightSmall")
+    row.secondary:SetJustifyV("TOP")
+    row.right = Text(row, "GameFontHighlightSmall")
+    row.right:SetJustifyH("RIGHT")
+    row.right:SetPoint("RIGHT", -4, 0)
+    row.meter = CreateFrame("StatusBar", nil, row)
+    row.meter:SetSize(82, 4)
+    row.meter:SetPoint("BOTTOMRIGHT", -5, 5)
+    row.meter:SetStatusBarTexture(WHITE)
+    row.meter:SetStatusBarColor(.57, .40, .87, 1)
+    row.meter:SetMinMaxValues(0, 1)
+    row.track = row:CreateTexture(nil, "ARTWORK")
+    row.track:SetAllPoints(row.meter)
+    row.track:SetColorTexture(.19, .23, .27, 1)
+    row.secondary:SetTextColor(.74, .81, .84)
+    row.right:SetTextColor(.76, .86, .91)
+    Highlight(row)
+    row.action = Chip(row)
+    row.action:SetScript("OnEnter", function(self) Tip(self, row.drawn) end)
+    row.action:SetScript("OnLeave", HideTip)
+    row.action:SetScript("OnClick", function() Invoke(row.drawn) end)
+    row.check = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+    row.check:SetSize(23, 23)
+    row.check:SetPoint("RIGHT", -4, 0)
+    row.check:SetScript("OnClick", function() Invoke(row.drawn) end)
+    row.check:SetScript("OnEnter", function(self) Tip(self, row.drawn) end)
+    row.check:SetScript("OnLeave", HideTip)
+    row.minus, row.plus = Button(row), Button(row)
+    row.minus:SetText("−")
+    row.plus:SetText("+")
+    for _, button in ipairs({ row.minus, row.plus }) do button:SetSize(27, 22) end
+    row.minus:SetPoint("RIGHT", row, "RIGHT", -72, 0)
+    row.plus:SetPoint("RIGHT", row, "RIGHT", -1, 0)
+    row.quantity = Input(row)
+    row.quantity:SetNumeric(true)
+    row.quantity:SetMaxLetters(5)
+    row.quantity:SetWidth(37)
+    row.quantity:SetPoint("RIGHT", row, "RIGHT", -31, 0)
+    row.quantity:SetScript("OnEnterPressed", function(self)
+        local model = row.drawn
+        local value = tonumber(self:GetText())
+        if self:HasFocus() and model and model.setCount and value then
+            self:ClearFocus()
+            Invoke({ epoch = model.epoch, action = function() model.setCount(value) end, disabled = model.disabled })
+        end
+    end)
+    row.minus:SetScript("OnClick", function()
+        Invoke(row.drawn and { epoch = row.drawn.epoch, action = function() row.drawn.step(-1) end })
+    end)
+    row.plus:SetScript("OnClick", function()
+        Invoke(row.drawn and { epoch = row.drawn.epoch, action = function() row.drawn.step(1) end })
+    end)
+    row:SetScript("OnClick", function() Invoke(row.drawn) end)
+    row:SetScript("OnEnter", function(self) Tip(self, self.drawn) end)
+    row:SetScript("OnLeave", HideTip)
+    row:SetScript("OnHide", function(self) self.drawn = nil HideTip(self) end)
+    return row
+end
+
+local function AtOffset(offsets, value)
+    local low, high = 1, #offsets
+    while low < high do
+        local middle = math.floor((low + high + 1) / 2)
+        if offsets[middle] <= value then low = middle else high = middle - 1 end
+    end
+    return low
+end
+
+local body, gold = { .92, .94, .95 }, { 1, .81, .38 }
+local function Paint(list, position)
+    local rows, offsets = list.rows or EMPTY, list.offsets or EMPTY
+    local first = AtOffset(offsets, position)
+    local shown = 0
+    list.fields = {}
+    for index = first, #rows do
+        local model = rows[index]
+        local y = offsets[index]
+        if y >= position + list.height then break end
+        shown = shown + 1
+        local row = list.pool[shown]
+        if not row then row = MakeLine(list) list.pool[shown] = row end
+        if row.drawn ~= model then
+            HideTip(row)
+            HideTip(row.check)
+            if not row.drawn or row.drawn.key ~= model.key then row.quantity:ClearFocus() end
+        end
+        row.drawn = model
+        model.epoch = generation
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", 0, -y)
+        row:SetSize(list.width, offsets[index + 1] - y)
+        local r, g, b = unpack(model.color or (model.heading or model.selected) and gold or body)
+        row.primary:SetTextColor(r, g, b)
+        row.primary:SetText(model.title or "")
+        row.secondary:SetText(model.meta or "")
+        local hasIcon = RowIcon(row.icon, model)
+        row.icon:SetShown(hasIcon)
+        local left = hasIcon and 35 or 6
+        local buttonWidth = model.button and math.min(math.max(80, list.width * .58),
+            math.max(62, 18 + Style(row.action, model.button, false, model.disabled or not model.action))) or 0
+        local duplicateAction = model.title == model.button
+        row.primary:SetShown(not duplicateAction)
+        row.primary:SetPoint("TOPLEFT", left, model.meta and -2 or -8)
+        row.right:SetText(model.right or "")
+        local rightWidth = model.right and math.min(list.width * .45, math.max(51, row.right:GetStringWidth() + GAP)) or 7
+        local right = model.step and 103 or model.checked ~= nil and 35 or buttonWidth > 0 and buttonWidth + GAP or rightWidth
+        row.primary:SetWidth(math.max(20, list.width - left - right))
+        row.primary:SetWordWrap(model.wrap == true and not model.meta)
+        row.secondary:SetPoint("TOPLEFT", left, duplicateAction and -8 or -17)
+        row.secondary:SetWidth(math.max(20, list.width - left - right))
+        row.secondary:SetWordWrap(model.wrap == true)
+        row.right:SetWidth(math.max(1, model.step and 39 or rightWidth))
+        row.right:SetShown(model.setCount == nil)
+        row.right:ClearAllPoints()
+        row.right:SetPoint("RIGHT", model.step and -31 or -5, 0)
+        row.track:SetShown(model.meter ~= nil)
+        row.meter:SetShown(model.meter ~= nil)
+        if model.meter ~= nil then row.meter:SetValue(math.max(0, math.min(1, model.meter))) end
+        row.action:ClearAllPoints()
+        if duplicateAction and not model.meta then row.action:SetPoint("LEFT", 6, 0)
+        else row.action:SetPoint("RIGHT", -4, 0) end
+        row.action:SetWidth(math.max(1, buttonWidth))
+        row.action.caption:SetWidth(math.max(1, buttonWidth - 8))
+        row.action:SetShown(model.button ~= nil)
+        row.check:SetChecked(model.checked == true)
+        row.check:SetEnabled(model.action ~= nil and not model.disabled)
+        row.check:SetShown(model.checked ~= nil)
+        row.minus:SetShown(model.step ~= nil)
+        row.plus:SetShown(model.step ~= nil)
+        row.minus:SetEnabled(not model.disabled and not model.atMin)
+        row.plus:SetEnabled(not model.disabled and not model.atMax)
+        row.quantity:SetShown(model.setCount ~= nil and not model.disabled)
+        if model.setCount and not model.disabled then
+            if not row.quantity:HasFocus() then row.quantity:SetText(tostring(model.count)) end
+            list.fields[#list.fields + 1] = row.quantity
+        end
+        if model.selected then row.background:SetColorTexture(.31, .25, .12, .85)
+        elseif model.heading then row.background:SetColorTexture(.19, .17, .12, .85)
+        else row.background:SetColorTexture(.38, .51, .60, index % 2 == 0 and .105 or .035) end
+        row:EnableMouse(true)
+        row:Show()
+    end
+    for i = shown + 1, #list.pool do list.pool[i]:Hide() end
+    local firstRow = rows[first]
+    if list.anchor then
+        list.anchor.key, list.anchor.offset = firstRow and firstRow.key, firstRow and position - offsets[first] or 0
+    end
+end
+
+local function ScrollList(parent)
+    local scroll = CreateFrame("ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
+    local content = CreateFrame("Frame", nil, scroll)
+    scroll:SetScrollChild(content)
+    scroll:EnableMouseWheel(true)
+    local list = { frame = scroll, content = content, pool = {}, measure = Text(content) }
+    list.measure:SetWordWrap(true)
+    list.measure:Hide()
+    scroll:HookScript("OnVerticalScroll", function(_, position)
+        if not list.binding then Paint(list, position) FocusOrder() end
+    end)
+    scroll:SetScript("OnMouseWheel", function(self, delta)
+        local position = math.max(0, math.min(list.range or 0, self:GetVerticalScroll() - delta * ROW * 2))
+        self:SetVerticalScroll(position)
+    end)
+    return list
+end
+
+local function BindList(list, rows, x, y, width, height, anchor)
+    local scroll, offsets, pos, at = list.frame, {}, 0, 0
+    rows = rows or EMPTY
+    list.binding, list.rows, list.anchor = true, rows, anchor
+    list.width, list.height = math.max(1, width - 18), math.max(1, height)
+    for i, model in ipairs(rows) do
+        offsets[i] = at
+        if anchor and anchor.key and model.key == anchor.key then pos = at + (anchor.offset or 0) end
+        local rowHeight = ROW
+        if model.wrap then
+            local text = model.meta or model.title or ""
+            local measureWidth = math.max(50, list.width - (model.icon and 42 or 18)
+                - (model.button and 182 or model.checked ~= nil and 35 or model.right and 90 or 0))
+            local measure = list.measure
+            measure:SetWidth(measureWidth)
+            measure:SetFontObject(model.meta and "GameFontHighlightSmall" or "GameFontNormal")
+            measure:SetText(text)
+            local nativeHeight = measure.GetStringHeight and measure:GetStringHeight()
+            local estimated = math.ceil(#text * 6 / measureWidth) * 13
+            rowHeight = math.max(ROW, math.min(104, math.max(nativeHeight or 0, estimated)) + (model.meta and 20 or 13))
+        end
+        at = at + rowHeight
+    end
+    offsets[#rows + 1] = at
+    list.offsets, list.range = offsets, math.max(0, at - list.height)
+    scroll:ClearAllPoints()
+    scroll:SetPoint("TOPLEFT", x, -y)
+    scroll:SetSize(list.width, list.height)
+    list.content:SetSize(list.width, math.max(1, at))
+    if scroll.ScrollBar then scroll.ScrollBar:SetShown(list.range > 0) end
+    pos = math.min(list.range, pos)
+    scroll:SetVerticalScroll(pos)
+    list.binding = false
+    scroll:Show()
+    Paint(list, pos)
+end
+
+local function Dismiss()
+    popup = nil
+    if window then window.modal.input:ClearFocus() window.modal:Hide() window.shield:Hide() end
+end
+
+function UI.Popup(title, rows, isCurrent)
+    if window then window.query:ClearFocus() end
+    popup = { title = title, rows = rows, epoch = generation, anchor = {}, isCurrent = isCurrent }
+    UI.Draw()
+end
+
+function UI.Confirm(title, description, label, accept, isCurrent)
+    UI.Popup(title, {
+        { title = description, wrap = true },
+        { title = label, button = label, action = function() Dismiss() accept() end },
+        { title = "Cancel", button = "Cancel", action = Dismiss },
+    }, isCurrent)
+end
+
+function UI.Copy(title, value)
+    if not Plain(value, "string") then return end
+    popup = { title = title, copy = value, epoch = generation }
+    UI.Draw()
+    window.modal.input:SetFocus()
+    window.modal.input:HighlightText()
+end
+
+function UI.EditText(title, value, label, save)
+    popup = { title = title, editable = value or "", epoch = generation, anchor = {} }
+    popup.rows = { { title = label, button = label, action = function()
+        local entered = popup.editable
+        Dismiss()
+        save(entered)
+    end } }
+    UI.Draw()
+    window.modal.input:SetFocus()
+end
+
+function UI.Picker(title, choices, select, acceptLink)
+    local rows = {}
+    if window then window.query:ClearFocus() end
+    popup = { title = title, choices = rows, epoch = generation, anchor = {}, query = "", acceptLink = acceptLink }
+    for i, choice in ipairs(choices) do
+        rows[i] = { key = i, title = choice.label, icon = choice.icon, meta = choice.meta,
+            link = choice.link, selected = choice.checked, right = choice.checked and "Selected" or nil, disabled = choice.disabled,
+            action = function() Dismiss() select(choice.value) end }
+    end
+    UI.Draw()
+end
+
+function UI.PickerLink(link)
+    if not (popup and popup.acceptLink and window and window.modal.input:HasFocus()) then return false end
+    if popup.acceptLink(link) then Dismiss() UI.Draw() end
+    return true
+end
+
+-- Use a single reusable model inside the existing modal. No inspection
+-- requests, saved character images or changes to the player's equipment.
+function UI.PreviewUnit(title, unit, guid, links)
+    local function Current()
+        if unit == "player" then return true end
+        if not guid or UI.VisibleUnit(guid) ~= unit then return false end
+        if not _G.UnitIsVisible then return true end
+        local ok, visible = pcall(_G.UnitIsVisible,unit)
+        return ok and Plain(visible,"boolean") and visible
+    end
+    local function Unavailable()
+        UI.Popup(title, {{title="Model unavailable",meta="Try again with the character nearby and selected.",wrap=true}})
+    end
+    if not Current() then Unavailable() return end
+    local modal = window.modal
+    if not modal.actor then
+        local ok, actor = pcall(CreateFrame,"DressUpModel",nil,modal)
+        if not ok or not actor then ok,actor = pcall(CreateFrame,"PlayerModel",nil,modal) end
+        if not ok or not actor then Unavailable() return end
+        modal.actor = actor
+        actor:SetPoint("TOPLEFT",12,-39)
+        actor:SetPoint("BOTTOMRIGHT",-12,12)
+        actor:EnableMouse(true)
+        actor:SetScript("OnMouseDown",function(self)
+            if _G.GetCursorPosition then self.dragX = _G.GetCursorPosition() end
+        end)
+        actor:SetScript("OnMouseUp",function(self) self.dragX = nil end)
+        actor:SetScript("OnUpdate",function(self,elapsed)
+            if self.dragX and self.SetFacing then
+                local x = _G.GetCursorPosition()
+                self.angle,self.dragX = self.angle+(x-self.dragX)*.012,x
+                self:SetFacing(self.angle)
+            end
+            self.check = (self.check or 0)+elapsed
+            if self.check > .25 then
+                self.check = 0
+                if popup and popup.actor and not popup.isCurrent() then Dismiss() end
+            end
+        end)
+        actor:SetScript("OnHide",function(self)
+            self.dragX = nil
+            if self.ClearModel then self:ClearModel() end
+        end)
+    end
+    local actor = modal.actor
+    UI.Popup(title.." · Drag to rotate",{},Current)
+    if not popup then return end
+    popup.actor = true
+    UI.Draw()
+    actor.angle = 0
+    local ok = pcall(function()
+        assert(actor:SetUnit(unit) ~= false)
+        if actor.SetFacing then actor:SetFacing(0) end
+        if links then
+            local shown = 0
+            for _,link in ipairs(links) do
+                local loaded,result = pcall(actor.TryOn,actor,link)
+                if loaded and result ~= false then shown = shown+1 end
+            end
+            assert(shown > 0)
+        end
+    end)
+    if not ok then
+        if links then
+            local rows = {{title="Model unavailable",meta="Hover over a shared item for its details."}}
+            for _,link in ipairs(links) do
+                local name,icon = addon.GuildPresentation.Item(addon.GuildGear.ItemID(link))
+                rows[#rows+1] = {title=name,icon=icon,link=link}
+            end
+            UI.Popup(title,rows)
+        else Unavailable() end
+    end
+end
+
+local function DrawPopup(layout)
+    local modal = window.modal
+    if not popup or popup.epoch ~= generation then modal:Hide() window.shield:Hide() return end
+    local width = math.min(590, layout.width - 32)
+    local h = popup.copy and 116 or math.min(404, layout.height - 70)
+    modal:SetSize(math.max(1, width), math.max(1, h))
+    modal.title:SetWidth(width - 52)
+    modal.title:SetText(popup.title or "")
+    modal.input:SetShown(popup.copy ~= nil or popup.choices ~= nil or popup.editable ~= nil)
+    modal.input:SetMultiLine(popup.editable ~= nil)
+    modal.input:SetHeight(popup.editable ~= nil and 100 or 23)
+    modal.input:SetMaxLetters((popup.copy or popup.editable) and 20000 or 1024)
+    modal.input:SetWidth(width - 38)
+    if modal.actor then modal.actor:SetShown(popup.actor == true) end
+    if popup.actor then
+        modal.list.frame:Hide()
+    elseif popup.copy then
+        modal.input:SetText(popup.copy)
+        modal.list.frame:Hide()
+    else
+        local rows = popup.rows or popup.choices
+        local y = 47
+        if popup.editable ~= nil then
+            if not modal.input:HasFocus() then modal.input:SetText(popup.editable) end
+            y = 149
+        elseif popup.choices then
+            y = 75
+            if not modal.input:HasFocus() then modal.input:SetText(popup.query) end
+            local query = popup.query:lower()
+            rows = {}
+            for _, row in ipairs(popup.choices) do
+                if (row.title .. " " .. (row.meta or "")):lower():find(query, 1, true) then rows[#rows + 1] = row end
+            end
+            if #rows == 0 then rows[1] = { title = "No choices match." } end
+        end
+        BindList(modal.list, rows, 14, y, width - 28, h - y - 12, popup.anchor)
+    end
+    window.shield:Show()
+    modal:Show()
+end
+
+function UI.DraftGuard(dirty, save, reset)
+    onClose, canSave, discard = dirty, save, reset
+end
+
+function UI.Close()
+    if not UI.Visible() then return end
+    ObserveScope()
+    if onClose and onClose() then
+        UI.Popup("Unsaved sharing changes", {
+            { title = "Save your draft locally, discard these changes, or keep editing.", wrap = true },
+            { title = "Save draft", button = "Save draft", action = function() if canSave() then window:Hide() end end },
+            { title = "Discard changes", button = "Discard", action = function() discard() window:Hide() end },
+            { title = "Keep editing", button = "Keep editing", action = Dismiss },
+        })
+    else window:Hide() end
+end
+
+function UI.Escape()
+    if popup then Dismiss()
+    elseif rendered and (rendered.detail or rendered.back) and active then
+        local state = UI.State(active)
+        if rendered.back then rendered.back() else state.returned, state.selected = state.selected, nil end
+        UI.Draw()
+    else UI.Close() end
+end
+
+local function Build()
+    window = CreateFrame("Frame", "QuestLoomGuildFinder", UIParent, "BackdropTemplate")
+    window:SetPoint("CENTER")
+    window:SetMovable(true)
+    window:SetClampedToScreen(true)
+    window:EnableMouse(true)
+    window:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+    window:SetBackdropColor(.064, .084, .101, 1)
+    window:SetBackdropBorderColor(.44, .37, .25, 1)
+    local header = CreateFrame("Frame", nil, window)
+    header:SetPoint("TOPLEFT", 0, 0)
+    header:SetPoint("TOPRIGHT", -30, 0)
+    header:SetHeight(38)
+    header:EnableMouse(true)
+    header:RegisterForDrag("LeftButton")
+    local moving
+    header:SetScript("OnDragStart", function() moving = true window:StartMoving() end)
+    local function Stop()
+        if moving then moving = nil window:StopMovingOrSizing() window:SetUserPlaced(false) end
+    end
+    header:SetScript("OnDragStop", Stop)
+    header:SetScript("OnMouseUp", function(_, mouse) if mouse == "LeftButton" then Stop() end end)
+    window.title = Text(header, "GameFontNormalLarge")
+    window.portrait = header:CreateTexture(nil, "ARTWORK")
+    window.portrait:SetSize(44, 44)
+    window.portrait:SetPoint("TOPLEFT", PAD, -13)
+    window.title:SetPoint("TOPLEFT", PAD + 54, -15)
+    window.title:SetText("Guild Match Maker")
+    window.guild = Text(header, "GameFontHighlight")
+    window.guild:SetPoint("TOPRIGHT", -7, -16)
+    window.guild:SetJustifyH("RIGHT")
+    header:SetScript("OnEnter", function(self)
+        Tip(self, { title = window.guild:GetText(), meta = window.character:GetText() })
+    end)
+    header:SetScript("OnLeave", HideTip)
+    local close = CreateFrame("Button", nil, window, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", -2, -1)
+    close:SetScript("OnClick", UI.Close)
+    window.character = Text(window, "GameFontHighlightSmall")
+    window.character:SetPoint("TOPLEFT", PAD + 54, -39)
+    window.character:SetTextColor(.75, .83, .87)
+    window.status = Chip(window)
+    window.status:SetPoint("TOPRIGHT", -36, -36)
+    window.status:SetScript("OnEnter", function(self) Tip(self, {title = "Open sharing settings"}) end)
+    window.status:SetScript("OnLeave", HideTip)
+    window.status:SetWidth(177)
+    window.status:SetScript("OnClick", function() UI.Open("Sharing") end)
+    window.divider = window:CreateTexture(nil, "ARTWORK")
+    window.divider:SetColorTexture(.44, .37, .25, 1)
+    window.divider:SetPoint("TOPLEFT", PAD, -70)
+    window.divider:SetPoint("TOPRIGHT", -PAD, -70)
+    window.divider:SetHeight(1)
+    local icons = { "INV_Misc_Book_09", "INV_Misc_Book_11", "INV_BannerPVP_02", "INV_Scroll_03",
+        "INV_Chest_Chain_04", "Trade_BlackSmithing", "INV_Fabric_Linen_01", "INV_Misc_Ribbon_01",
+        "INV_Misc_Bag_08", "INV_Letter_15", "Trade_Engineering" }
+    window.navigation = {}
+    for index, id in ipairs(sections) do
+        local nav = CreateFrame("Button", nil, window)
+        local gap = index >= 9 and 24 or index >= 5 and 12 or 0
+        nav:SetPoint("TOPLEFT", PAD, -78 - (index - 1) * 28 - gap)
+        nav:SetSize(156, 27)
+        nav.icon = nav:CreateTexture(nil, "ARTWORK")
+        nav.icon:SetSize(17, 17)
+        nav.icon:SetPoint("LEFT", 9, 0)
+        nav.icon:SetTexture("Interface\\Icons\\" .. icons[index])
+        Highlight(nav)
+        nav.background = nav:CreateTexture(nil, "BACKGROUND")
+        nav.background:SetAllPoints()
+        nav.label = Text(nav)
+        nav.label:SetPoint("LEFT", 33, 0)
+        nav.label:SetText(id)
+        nav.mark = Accent(nav, true)
+        nav:SetScript("OnClick", function() UI.Open(id) end)
+        window.navigation[id] = nav
+    end
+    window.section = Chip(window)
+    window.section:SetPoint("TOPLEFT", PAD, -78)
+    window.section:SetScript("OnClick", function()
+        local choices = {}
+        for _, id in ipairs(sections) do choices[#choices + 1] = { label = id, value = id, checked = active == id } end
+        UI.Picker("Choose a section", choices, UI.Open)
+    end)
+    window.heading = Text(window, "GameFontNormalLarge")
+    window.query = CreateFrame("EditBox", nil, window, "SearchBoxTemplate")
+    window.query:SetAutoFocus(false)
+    window.query:SetHeight(23)
+    window.query:SetMaxLetters(1024)
+    window.query:SetScript("OnEscapePressed", function(self) self:ClearFocus() UI.Escape() end)
+    window.query:SetScript("OnHide", function(self) self:ClearFocus() end)
+    window.query:HookScript("OnTextChanged", function(self, user)
+        if user and not window.detailOnly and window.searchPage then UI.State(window.searchPage).typed = self:GetText() end
+    end)
+    window.query:SetScript("OnTabPressed", NextField)
+    window.query:SetScript("OnEnterPressed", function(self)
+        if self:HasFocus() and window.searchPage == active then
+            local state = UI.State(active)
+            state.query, state.selected, state.returned = self:GetText(), nil, nil
+            state.anchor = {}
+            UI.Draw()
+        end
+    end)
+    window.toolbar = {}
+    window.list = ScrollList(window)
+    window.details = ScrollList(window)
+    local shield = CreateFrame("Frame", nil, window)
+    window.shield = shield
+    shield:SetAllPoints()
+    shield:SetFrameLevel(window:GetFrameLevel() + 24)
+    shield:EnableMouse(true)
+    local dim = shield:CreateTexture(nil, "BACKGROUND")
+    dim:SetAllPoints()
+    dim:SetColorTexture(0, 0, 0, .40)
+    shield:Hide()
+    local modal = CreateFrame("Frame", nil, window, "BackdropTemplate")
+    window.modal = modal
+    modal:SetPoint("CENTER")
+    modal:SetFrameLevel(window:GetFrameLevel() + 25)
+    modal:EnableMouse(true)
+    modal:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+    modal:SetBackdropColor(.075, .085, .087, 1)
+    modal:SetBackdropBorderColor(.63, .50, .27, 1)
+    modal.title = Text(modal, "GameFontNormalLarge")
+    modal.title:SetPoint("TOPLEFT", PAD, -12)
+    local dismiss = CreateFrame("Button", nil, modal, "UIPanelCloseButton")
+    dismiss:SetPoint("TOPRIGHT", -2, -1)
+    dismiss:SetScript("OnClick", Dismiss)
+    modal.input = Input(modal)
+    modal.input:SetPoint("TOPLEFT", 20, -40)
+    modal.input:SetScript("OnTextChanged", function(self, user)
+        if not (user and popup) then return end
+        if popup.copy then self:SetText(popup.copy)
+        elseif popup.editable ~= nil then popup.editable = self:GetText()
+        elseif popup.choices then popup.query, popup.anchor = self:GetText(), {} UI.Draw() end
+    end)
+    modal.input:SetScript("OnEnterPressed", function(self) if self:HasFocus() then UI.PickerLink(self:GetText()) end end)
+    modal.list = ScrollList(modal)
+    modal:Hide()
+    window:EnableKeyboard(true)
+    if window.SetPropagateKeyboardInput then window:SetPropagateKeyboardInput(true) end
+    window:SetScript("OnKeyDown", function(self, key)
+        if InCombatLockdown and InCombatLockdown() then return end
+        local escape = key == "ESCAPE"
+        if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(not escape) end
+        if escape then UI.Escape() end
+    end)
+    window:SetScript("OnShow", function(self)
+        if self.SetPropagateKeyboardInput and (not InCombatLockdown or not InCombatLockdown()) then self:SetPropagateKeyboardInput(true) end
+        addon.GuildFinder.SetWatching(true)
+    end)
+    window:SetScript("OnHide", function()
+        Stop()
+        Dismiss()
+        window.query:ClearFocus()
+        addon.GuildFinder.SetWatching(false)
+    end)
+    window:Hide()
+end
+
+-- Keep primary actions in place when the filter shelf opens.
+function UI.Controls(model, state)
+    local main, filters, labels = {}, {}, {}
+    for _, control in ipairs(model.controls or EMPTY) do
+        if control.filter then
+            filters[#filters + 1] = control
+            if control.selected then labels[#labels + 1] = control.label end
+        else main[#main + 1] = control end
+    end
+    if #filters > 0 then
+        main[#main + 1] = { label = (state.filtersOpen and "Hide filters" or "Filters") ..
+            (#labels > 0 and " (" .. #labels .. ")" or ""), selected = state.filtersOpen or #labels > 0,
+            hint = #labels > 0 and table.concat(labels, " · ") or "Narrow the results or clear your filters.",
+            action = function() state.filtersOpen = not state.filtersOpen end }
+        if state.filtersOpen then
+            filters[1].newLine = true
+            for _, filter in ipairs(filters) do main[#main + 1] = filter end
+        end
+    end
+    return main
+end
+
+local function Toolbar(controls, left, top, width)
+    local x, y = left, top
+    for i, control in ipairs(controls) do
+        local button = window.toolbar[i]
+        if not button then
+            button = Chip(window)
+            button:SetScript("OnClick", function(self) Invoke(self.control) end)
+            button:SetScript("OnEnter", function(self)
+                if self.control and self.control.hint then Tip(self, { title = self.control.label, hint = self.control.hint }) end
+            end)
+            button:SetScript("OnLeave", HideTip)
+            window.toolbar[i] = button
+        end
+        control.epoch = generation
+        button.control = control
+        local measured = Style(button, control.label, control.selected, control.disabled)
+        local w = math.min(width, math.max(65, math.ceil(measured) + 23))
+        if x > left and (control.newLine or x + w > left + width) then x, y = left, y + 27 end
+        button:ClearAllPoints()
+        button:SetPoint("TOPLEFT", x, -y)
+        button:SetWidth(w)
+        button.caption:SetWidth(w - 8)
+        button:Show()
+        x = x + w + GAP
+    end
+    for i = #controls + 1, #window.toolbar do window.toolbar[i]:Hide() end
+    return #controls > 0 and y + 29 or top
+end
+
+function UI.Draw()
+    if not UI.Visible() then return end
+    ObserveScope()
+    if popup and popup.isCurrent and not popup.isCurrent() then Dismiss() end
+    local state = UI.State(active)
+    local model = UI.Model(active)
+    rendered = model
+    if not state.selected and state.returned then
+        for _, row in ipairs(model.rows or EMPTY) do if row.key == state.returned then row.selected = true end end
+    end
+    local size = UI.Layout(UIParent:GetWidth(), UIParent:GetHeight(), model.detail ~= nil)
+    window:SetSize(size.width, size.height)
+    local finder = addon.GuildFinder
+    local guild, live = finder.Status()
+    local own = finder.Header and finder.Header() or nil
+    if not window.portraitGUID or window.portraitGUID ~= character then
+        local shown = RowIcon(window.portrait, { selfPortrait = true })
+        window.portrait:SetShown(shown)
+        window.portraitGUID = shown and character
+    end
+    window.guild:SetWidth(math.max(40, size.width - 300))
+    window.guild:SetText(guild or "")
+    window.character:SetWidth(math.max(35, size.width - 292))
+    window.character:SetText(own or "")
+    Style(window.status, finder.HeaderStatus and finder.HeaderStatus() or (live and "Live profile sharing" or "Sharing settings"))
+    for _, id in ipairs(sections) do
+        local nav, selected = window.navigation[id], id == active
+        nav:SetShown(size.desktop)
+        nav.mark:SetShown(selected)
+        nav.background:SetColorTexture(.33, .27, .10, selected and .77 or 0)
+        nav.label:SetTextColor(unpack(selected and gold or body))
+        nav.icon:SetAlpha(selected and 1 or .78)
+    end
+    window.section:SetWidth(math.min(245, size.content))
+    Style(window.section, "Section · " .. active, true)
+    window.section:SetShown(not size.desktop)
+    local x = PAD + (size.desktop and 168 or 0)
+    window.detailOnly = model.detail ~= nil and not size.split
+    window.heading:SetPoint("TOPLEFT", x, -size.top)
+    window.heading:SetWidth(size.content)
+    window.heading:SetText(window.detailOnly and model.detail.title or model.title or active)
+    local y = size.top + 28
+    local controls = {}
+    if window.detailOnly then
+        controls[1] = { label = "Back to results", action = UI.Escape }
+    else
+        if window.searchPage ~= active then window.query:ClearFocus() end
+        if model.search then
+            window.query:ClearAllPoints()
+            local inline = size.content >= 510
+            local searchWidth = math.max(1, math.min(400, inline and size.content * .55 or size.content - 12))
+            if inline then window.heading:SetWidth(size.content - searchWidth - 22) end
+            window.query:SetPoint("TOPRIGHT", -PAD - 5, inline and -size.top or -y)
+            window.query:SetWidth(searchWidth)
+            if window.searchPage ~= active or not window.query:HasFocus() then
+                window.query:SetText(state.typed or state.query or "")
+            end
+            window.query.tooltip = model.search
+            if window.query.Instructions then window.query.Instructions:SetText(model.search) end
+            if not inline then y = y + 27 end
+        end
+        controls = UI.Controls(model, state)
+    end
+    window.searchPage = model.search and not window.detailOnly and active or nil
+    window.query:SetShown(window.searchPage ~= nil)
+    y = Toolbar(controls, x, y, size.content)
+    local height = size.height - y - PAD
+    local subtitle = model.detail and model.detail.title
+    if window.detailOnly then
+        window.details.frame:Hide()
+        state.detailAnchor = state.detailAnchor or {}
+        BindList(window.list, model.detail.rows, x, y, size.content, height, state.detailAnchor)
+    elseif size.split then
+        local left = math.floor((size.content - GAP) * .44)
+        local detailRows = { { key = "detail-title", title = subtitle or "Details", wrap = true } }
+        for _, row in ipairs(model.detail.rows or EMPTY) do detailRows[#detailRows + 1] = row end
+        state.detailAnchor, state.anchor = state.detailAnchor or {}, state.anchor or {}
+        BindList(window.list, model.rows, x, y, left, height, state.anchor)
+        BindList(window.details, detailRows, x + left + GAP, y, size.content - left - GAP, height, state.detailAnchor)
+    else
+        window.details.frame:Hide()
+        state.anchor = state.anchor or {}
+        BindList(window.list, model.rows, x, y, size.content, height, state.anchor)
+    end
+    DrawPopup(size)
+    FocusOrder()
+end
+
+function UI.Refresh()
+    if not UI.Visible() or queued then return end
+    queued = true
+    C_Timer.After(.12, function()
+        queued = nil
+        UI.Draw()
+    end)
+end
+
+function UI.Open(id, fromConfig)
+    ObserveScope()
+    local first = not UI.Visible()
+    if not window then Build() end
+    local savedView = options and options.guildView
+    if first then window:SetFrameStrata(fromConfig == true and "FULLSCREEN_DIALOG" or "DIALOG") end
+    if fromConfig == true then window:SetFrameStrata("FULLSCREEN_DIALOG") end
+    local nextView = views[id] and id or (not first and active) or (views[savedView] and savedView) or "Overview"
+    if first or nextView ~= active then UI.InvalidatePreview() end
+    active = nextView
+    if options then options.guildView = active end
+    popup = nil
+    window:Show()
+    if first then addon.GuildFinder.Request() end
+    UI.Draw()
+end
+
+function UI.Clear(state, defaults)
+    for key in pairs(state) do state[key] = nil end
+    for key, value in pairs(defaults or EMPTY) do state[key] = value end
+    if window and window.searchPage and states[window.searchPage] == state then window.query:SetText(state.query or "") end
+end
