@@ -5,7 +5,7 @@ Open **Options → Guild Match Maker** or type `/ql guild`. The ordinary roster 
 ## Start with an offline loot check
 
 1. On each character, open **Loot → Equipped**. Wait for item data. Use **Rescan** after changing gear. Switch builds manually and equip the intended outfit before scanning again. Each build has its own observation time. A single observed outfit supplies no evidence for the second one.
-2. On the character you will play, go to **Sharing → Character data → Choose character**. Select your scanned character or same-guild alt. Choose **Direct · allow retention** on **Level and class** and **Both equipment scores**. Confirm each choice. Repeat for the alts you want to include. This tells recipients which character shared the alt. Each new category and alt starts private. You can share without a BattleTag.
+2. On the character you will play, go to **Sharing → Character data → Choose character**. Select your scanned character or same-guild alt. Click the buttons for **Level and class** and **Both equipment scores** until each shows **Retained**. Select **Apply changes**. Repeat for the alts you want to include. This tells recipients which character shared the alt. Each new category and alt starts private. You can share without a BattleTag.
 3. Leave the two players online together long enough to sync. The recipient can keep the window closed. Check **Settings** for transfer status. A clean logout or `/reload` saves eligible records. A crash may lose changes.
 4. The recipient can now open **Loot** and choose a bag item, paste a link or Shift-click it. Look at the exact copy, its trade status, build, slot, source, scan age and reason. Include offline characters. Review future levels separately. A score increase is an estimate. Use a local reminder or contact the owner yourself. **Check live** asks a selected online owner about that specific item after confirmation. The owner must separately allow live checks.
 5. If you see only roster information, check membership, scope, consent on the sending character, retention on the receiver, observation age and whether the clients overlapped. **Sync now** retries discovery within the same traffic limits. Refresh keeps retained data. **Copy report** provides diagnostic counters without names, links or profile contents.
@@ -28,12 +28,20 @@ If the issue persists, **Copy report** selects a short diagnostic with the reaso
 
 The set records a look at import time. Import again after changing it. Appearance IDs cannot establish stats, ownership, enchantments or upgrade scores. Exact items and gear scores remain separate sharing choices.
 
+## Set several permissions at once
+
+In **Sharing → Character data**, click the button beside **All categories** or a single row. Each click cycles through **Private → Session only → Retained → Private**. When categories differ, the button shows **Mixed** and the first click selects **Session only**. You can override individual rows after a bulk change.
+
+**All categories** covers the selected character, including exact gear, future scans of unscanned categories and a valid saved Dressing Room set. Live item checks can only be private or session-only. Missing or expired looks are skipped. Bulk changes replace forwarding with the selected direct or private setting. They leave your live profile and other characters alone.
+
+**Apply changes** saves the pending rows together. **Undo** discards all pending edits. The previous permissions remain active until you apply. **Audience preview** shows the currently applied choices with data ready to send. Apply before switching characters or your pending edits will be discarded.
+
 ## Who can see what
 
 - **Live profile** keeps the older session exchange. Check active quests, BattleTag and linked alts separately. These settings do not enable persistent sharing. Stop live sharing separately when withdrawing richer profiles.
-- **Direct · session only** allows online guildmates to see the chosen category for the session. **Direct · allow retention** permits a saved copy. Neither allows forwarding. Presence and live checks are temporary. Your bags, bank and personal route remain local.
+- **Session only** allows online guildmates to see the chosen category for the session. **Retained** permits a saved copy. Neither allows forwarding. Presence and live checks are temporary. Your bags, bank and personal route remain local.
 - **Remember shared guild profiles** starts on for authorized records. Choose 7, 30 (default) or 90 days from observation. Ordinary scans become stale after seven days. Active quest snapshots and material requests last at most one day. Earlier sender deadlines win. Reconnecting or receiving another copy does not refresh a scan.
-- **Private · withdraw** revokes a category. You can also withdraw a character or all grants issued by this character. Offline recipients can miss a withdrawal until contact or expiry. Modified clients may keep copies. Review the audience preview before sharing.
+- **Private** revokes a category when applied. You can also withdraw a character or all grants issued by this character. Offline recipients can miss a withdrawal until contact or expiry. Modified clients may keep copies. Review the audience preview before sharing.
 - Forget a character or an owner and alts in the directory. **Clear guild cache** allows future sync. Ignore a character to block it persistently. Turn off remembering to clear received records and stop background relay. **Pause profile sync** leaves the older live controls separate. Personal scans remain available.
 
 ### Optional relay trial
@@ -42,7 +50,7 @@ The safest rollout starts with direct sharing. Every experimental relay switch s
 
 For consenting test players A, B and C, use these settings.
 
-1. A enables **Offer guild-wide sharing** and **Allow my unverified hints**. In Sharing choose **Guild-wide · unverified hints** per character and category. Only level and class, coarse zone, equipment scores, talent totals, profession ranks and roles or interests qualify.
+1. A enables **Offer guild-wide sharing** and **Allow my unverified hints**. Under **Sharing → Character data → Guild-wide hints**, check the summaries you want to forward and select **Apply changes**. Only level and class, coarse zone, equipment scores, talent totals, profession ranks and roles or interests qualify.
 2. B enables remembering and **Relay for guildmates**. B receives directly from A. Wait for the desired profiles before A leaves.
 3. C enables remembering, **Accept indirect profiles** and **Show unverified hints**. Connect B and C. Allow several minutes for peer rotation and transfers. Look for **Via guildmate · unverified** and A’s original scan time. C also needs forwarding enabled to pass the hint on. An indirect copy expires no later than seven days after the original grant. No overlap before expiry means no delivery.
 4. To roll back, **Pause relay** on participating clients. Disable forwarding, accepting and offering as appropriate. Turning off the offer withdraws those grants. Regrant Direct explicitly if wanted. Clear received data separately if desired. There is no reason to downgrade the addon or discard personal data.

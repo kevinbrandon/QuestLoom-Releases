@@ -32,7 +32,7 @@ local function Sharing(state)
                     switching = saved.willingSwitch }) end
             end, "Your availability expires after you leave."),
         }
-    elseif addon.GuildPermissions then addon.GuildPermissions.Sharing(rows,state) end
+    elseif addon.GuildPermissions then addon.GuildPermissions.Sharing(rows,state,controls) end
     return { rows = rows, controls = controls }
 end
 ui.Register("Sharing", Sharing)

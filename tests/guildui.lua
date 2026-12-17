@@ -376,7 +376,119 @@ local copy={guildScan={dictionary=addon.GuildWire.dictionary,combo=record.guildS
 local clean=addon.GuildCapture.Saved(copy,time)
 assert(clean.builds[1].at==time-10 and clean.builds[2].at==time and not clean.sections.exact and not next(clean.sections.recipes))
 ui.Open("Sharing")
-assert(Find(ui.CurrentModel().rows,"Both equipment scores").right=="Private")
+assert(Find(ui.CurrentModel().rows,"Both equipment scores").button=="Private")
+do
+    local window = Window("QuestLoomGuildFinder")
+    local C, W = addon.GuildConsent, addon.GuildWire
+    local function Row(title) return assert(Find(ui.CurrentModel().rows,title),title) end
+    local function Button(title) return assert(Find(ui.CurrentModel().controls,title),title) end
+    local function Cycle(title,expected)
+        Action(ui.CurrentModel().rows,title)
+        assert(not window.modal:IsShown() and Row(title).button==expected,title)
+    end
+    local function Apply()
+        assert(not Button("Apply changes").disabled)
+        Action(ui.CurrentModel().controls,"Apply changes")
+        assert(Button("Apply changes").disabled and not window.modal:IsShown())
+    end
+    local all,recipes,checks = "All categories","Learned recipes","Answer live item checks"
+    local serial = saved.serial
+    assert(Row(all).button=="Private" and Button("Apply changes").disabled)
+    -- Exercise the actual recycled row button, including repaint after a click.
+    for _,line in ipairs(window.list.pool) do
+        if line.drawn and line.drawn.title==all then
+            assert(line.action:IsShown() and line.action.enabled)
+            line.action.scripts.OnClick(line.action)
+            break
+        end
+    end
+    assert(Row(all).button=="Session only" and Row(checks).button=="Session only")
+    assert(Row(recipes).button=="Session only" and Row(recipes).selected)
+    assert(Row("Dressing Room set").button=="Import set")
+    Cycle(all,"Retained")
+    assert(Row(checks).button=="Session only" and Row(recipes).button=="Retained")
+    Cycle(all,"Private")
+    assert(Button("Apply changes").disabled and saved.serial==serial and not next(engine.inventory))
+    Cycle(checks,"Session only")
+    Cycle(checks,"Private")
+    Cycle(recipes,"Session only")
+    assert(Row(all).button=="Mixed")
+    Cycle(recipes,"Retained")
+    assert(not saved.grants[player] and not next(engine.inventory))
+    Action(ui.CurrentModel().controls,"Audience preview")
+    assert(not Find(ui.CurrentModel().rows,recipes))
+    Action(ui.CurrentModel().controls,"Character data")
+    assert(Row(recipes).button=="Retained")
+    Apply()
+    assert(C.Audience(saved,player,"recipes")=="D" and next(engine.inventory))
+    local grant = saved.grants[player].recipes
+    Cycle(recipes,"Private")
+    Action(ui.CurrentModel().controls,"Undo")
+    assert(Row(recipes).button=="Retained" and saved.grants[player].recipes==grant)
+
+    local scans, original = 0, X.Scan
+    X.Scan = function() scans=scans+1 original() end
+    Cycle(all,"Session only")
+    Cycle(all,"Retained")
+    Apply()
+    assert(scans==1 and saved.grants[player].recipes==grant,"Apply once and keep unchanged grants")
+    for _,key in ipairs(W.order) do
+        if key=="outfit" then assert(not saved.grants[player].outfit)
+        else assert(C.Audience(saved,player,key)==(key=="compare" and "S" or "D"),key) end
+    end
+    assert(Row(all).button=="Retained")
+    Cycle(all,"Private")
+    Apply()
+    assert(scans==2 and not saved.grants[player] and not next(engine.inventory))
+    assert(saved.revoked[player..":recipes"])
+    X.Scan = original
+
+    -- Opted-in forwarding stays separate from all three direct settings.
+    saved.sendRelay,saved.allowHints=true,true
+    ui.Draw()
+    assert(not Find(ui.CurrentModel().rows,"Forward Exact equipped items"))
+    Action(ui.CurrentModel().rows,"Forward Level and class")
+    assert(Row("Level and class").button=="Guild-wide")
+    Apply()
+    assert(C.Audience(saved,player,"basic")=="U")
+    Cycle(all,"Session only")
+    Apply()
+    assert(C.Audience(saved,player,"basic")=="S" and not Row("Forward Level and class").checked)
+    saved.sendRelay,saved.allowHints=nil,nil
+
+    local altID="Fixture-Alt"
+    engine.members[altID]={name="Another character",identity=altID,alt=true}
+    ui.Draw()
+    Action(ui.CurrentModel().rows,me.name)
+    Action(window.modal.list.rows,"Another character")
+    assert(Row(all).button=="Private" and Row("Dressing Room set").disabled)
+    Cycle(all,"Session only")
+    Cycle(all,"Retained")
+    local stale = Button("Apply changes").action
+    engine.members[altID]=nil
+    stale()
+    assert(not saved.grants[altID] and C.Audience(saved,player,"recipes")=="S")
+    ui.Draw()
+    stale()
+    assert(Row(all).button=="Session only" and not saved.grants[altID])
+    engine.members[altID]={name="Another character",identity=altID,alt=true}
+    ui.Draw()
+    Action(ui.CurrentModel().rows,me.name)
+    Action(window.modal.list.rows,"Another character")
+    Cycle(all,"Session only")
+    Cycle(all,"Retained")
+    Apply()
+    assert(C.Audience(saved,altID,"recipes")=="D" and C.Audience(saved,player,"recipes")=="S")
+    Cycle(all,"Private")
+    Apply()
+    assert(not saved.grants[altID] and saved.grants[player])
+    engine.members[altID]=nil
+    ui.Draw()
+    Cycle(all,"Retained")
+    Cycle(all,"Private")
+    Apply()
+    assert(not next(saved.grants) and not next(engine.inventory))
+end
 Action(ui.CurrentModel().controls,"Audience preview")
 assert(Find(ui.CurrentModel().rows,"Audience preview") and not Find(ui.CurrentModel().rows,"Both equipment scores"))
 Action(ui.CurrentModel().controls,"Live profile")
@@ -444,12 +556,30 @@ do
     Action(window.modal.list.rows,"Allow sharing")
     local _,offer = next(engine.inventory)
     assert(offer.section=="outfit" and offer.audience=="S")
+    -- A bulk edit only grants the look the player reviewed.
+    ui.Open("Sharing")
+    Action(ui.CurrentModel().controls,"Character data")
+    Action(ui.CurrentModel().rows,"All categories")
+    Action(ui.CurrentModel().rows,"All categories")
+    assert(Find(ui.CurrentModel().rows,"Dressing Room set").button=="Retained")
+    local applyLook = Find(ui.CurrentModel().controls,"Apply changes").action
+    ui.Open("Loot")
     local replacement = command:gsub("100001","123")
     Paste(replacement)
     Action(ui.CurrentModel().rows,"Save privately")
     assert(saved.outfit.raw==raw)
     Action(window.modal.list.rows,"Replace")
     assert(saved.outfit.raw==outfit.Parse(replacement) and not next(engine.inventory))
+    applyLook()
+    assert(not next(saved.grants) and not next(engine.inventory))
+    ui.Open("Sharing")
+    assert(Find(ui.CurrentModel().rows,"Dressing Room set").button=="Private")
+    Action(ui.CurrentModel().controls,"Undo")
+    Action(ui.CurrentModel().rows,"Dressing Room set")
+    Action(ui.CurrentModel().controls,"Apply changes")
+    assert(saved.grants[player].outfit.outfit==saved.outfit.raw)
+    Action(ui.CurrentModel().controls,"Live profile")
+    ui.Open("Loot")
     Action(ui.CurrentModel().rows,"Remove set")
     Action(window.modal.list.rows,"Remove")
     assert(not saved.outfit and not X.Snapshot(me).outfit)
@@ -502,6 +632,21 @@ _G.UnitGUID = nil
 for _, case in ipairs({ { 1024, 768, 1.8 }, { 1280, 720, 1.38 }, { 1920, 1080, 1 }, { 1024, 768, 1 } }) do
     local width, height = case[1] / case[3], case[2] / case[3]
     UIParent:SetSize(width, height)
+    ui.Open("Sharing")
+    Action(ui.CurrentModel().controls,"Character data")
+    local dataLayout = ui.Layout(width,height,false)
+    assert(window.list.height > 64)
+    for _,control in ipairs(window.toolbar) do
+        if control:IsShown() then assert(control.anchor[2]+control.w <= dataLayout.width) end
+    end
+    local first = window.list.pool[2]
+    assert(first.drawn.title=="All categories" and first.action:IsShown())
+    local buttonWidth = first.action.w
+    for _,label in ipairs({"Session only","Retained","Private"}) do
+        first.action.scripts.OnClick(first.action)
+        assert(first.action.caption:GetText()==label and first.action.w==buttonWidth and not window.modal:IsShown())
+    end
+    Action(ui.CurrentModel().controls,"Live profile")
     ui.Open("Characters")
     local layout = ui.Layout(width, height, true)
     assert(window.w == layout.width and window.h == layout.height and window.w <= width - 32 and window.h <= height - 32)

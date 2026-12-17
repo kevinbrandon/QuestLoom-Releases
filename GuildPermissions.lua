@@ -11,46 +11,177 @@ local function Refresh(e)
     ui.Refresh()
 end
 
-local function Change(e,subject,key,mode,retain,outfit)
-    local m = e.members[subject]
-    if e ~= X.Current() or not m or not (m.current or m.alt) then return end
-    C.Set(e.settings,e.origin,subject,key,mode,retain,e.now(),outfit)
-    Refresh(e)
+local labels = {
+    P="Private", S="Session only", D="Retained", U="Guild-wide", G="Verified only", M="Mixed",
+}
+
+local function NextMode(mode, key)
+    if mode == "P" or mode == "M" then return "S" end
+    if mode == "S" and key ~= "compare" then return "D" end
+    return "P"
 end
-local function Permission(e,id,key)
-    local settings,spec = e.settings,W.sections[key]
+
+local function Outfit(e,id)
     local scan = X.Scans()[id]
     local page = scan and scan.scope == e.scope and scan.sections.outfit and scan.sections.outfit[1]
-    local outfit = key == "outfit" and page and W.Outfit(page.raw)
-    local choices = {{label="Private · withdraw",value="P"},{label="Direct · session only",value="S"}}
-    if key ~= "compare" then
-        choices[#choices+1] = {label="Direct · allow retention",value="D"}
-        if not spec.direct and settings.sendRelay and spec.low and settings.allowHints then
-            choices[#choices+1] = {label="Guild-wide · unverified hints",value="U"}
-        end
+    local now = e.now()
+    if page and now and page.at + 90*W.day > now then return W.Outfit(page.raw) end
+end
+
+local function Eligible(e,id)
+    local member = e.members[id]
+    return e == X.Current() and e.now() and e.members[e.origin] and e.members[e.origin].current
+        and member and (member.current or member.alt)
+end
+
+-- The Dressing Room has its own explicit sharing action for one saved look.
+function View.Outfit(e)
+    if not e or not Eligible(e,e.origin) then return end
+    local id, raw = e.origin, Outfit(e,e.origin)
+    local function Change(value)
+        if not Eligible(e,id) or value ~= "P" and (not raw or raw ~= Outfit(e,id)) then return end
+        C.Set(e.settings,id,id,"outfit",value == "P" and "Private" or "Direct",value == "D",e.now(),raw)
+        Refresh(e)
     end
-    if key == "outfit" and (not outfit or not e.now() or page.at + 90*W.day <= e.now()) then
-        choices = {choices[1]}
-        if id == e.origin then choices[2] = {label="Import a set in Loot",value="import"} end
+    local choices = {{label="Private · withdraw",value="P"}}
+    if raw then
+        choices[2] = {label="Direct · session only",value="S"}
+        choices[3] = {label="Direct · allow retention",value="D"}
+    else
+        choices[2] = {label="Import a set in Loot",value="import"}
     end
-    ui.Picker(spec[1],choices,function(value)
+    ui.Picker(W.sections.outfit[1],choices,function(value)
         if value == "import" then addon.GuildOutfit.Open() return end
-        if value == "P" then Change(e,id,key,"Private") return end
-        local text = "Online guildmates receive this section and the link to your current character."
-        if value ~= "S" then
-            text = text.." They may keep it for up to "..(spec.short and "one day." or "90 days.")
-        end
-        if value == "U" then text = text.." Guildmates can forward this summary for seven days. Other players cannot verify its origin." end
-        ui.Confirm("Share "..spec[1].."?",text.." Offline players can miss withdrawals. Modified clients may keep copies.",
-            "Allow sharing",function() Change(e,id,key,value=="U" and "Guild-wide" or "Direct",value=="D",outfit) end)
+        if value == "P" then Change(value) return end
+        local text = "Online guildmates receive this look."
+        if value == "D" then text = text.." They may keep it for up to 90 days." end
+        ui.Confirm("Share Dressing Room set?",text.." Offline players can miss withdrawals. Modified clients may keep copies.",
+            "Allow sharing",function() Change(value) end)
     end)
 end
 
-function View.Outfit(e)
-    if e and e == X.Current() then Permission(e,e.origin,"outfit") end
+local function CanRelay(settings,key)
+    local spec = W.sections[key]
+    return settings.sendRelay and settings.allowHints and spec.low and not spec.direct
 end
 
-function View.Sharing(rows,state)
+-- Cycling through Session only on the way to Retained must not publish a
+-- temporary grant. Keep edits in the window until the player applies them.
+local function Permissions(e,id,state,rows,controls)
+    local settings, scan = e.settings, X.Scans()[id]
+    local grants = settings.grants[id] or {}
+    local outfit = Outfit(e,id)
+    local draft = state.permissions
+    if not draft or draft.engine ~= e or draft.subject ~= id then
+        draft = {engine=e,subject=id,changes={}}
+        state.permissions = draft
+    end
+    local changes, modes = draft.changes, {}
+    local function Valid(key,edit)
+        return edit.grant == (settings.grants[id] or {})[key] and
+            (edit.mode ~= "U" or CanRelay(settings,key)) and
+            (key ~= "outfit" or edit.mode == "P" or edit.outfit and edit.outfit == Outfit(e,id))
+    end
+    local function SavedMode(key)
+        if key == "outfit" and grants[key] and (not outfit or grants[key].outfit ~= outfit) then return end
+        return C.Audience(settings,id,key)
+    end
+    local function Stage(key,mode)
+        if mode == SavedMode(key) or mode == "P" and not grants[key] then
+            changes[key] = nil
+        else
+            changes[key] = {mode=mode,grant=grants[key],outfit=key == "outfit" and outfit}
+        end
+    end
+    local function Apply()
+        addon.GuildFinder.GuildRoster()
+        if state.permissions ~= draft or state.subject ~= id or not Eligible(e,id) or not next(changes) then return end
+        for key,edit in pairs(changes) do
+            if not Valid(key,edit) then return end
+        end
+        local now = e.now()
+        for key,edit in pairs(changes) do
+            local mode = edit.mode
+            local audience = mode == "P" and "Private" or mode == "U" and "Guild-wide" or "Direct"
+            C.Set(settings,e.origin,id,key,audience,mode == "D",now,edit.outfit)
+        end
+        state.permissions = nil
+        Refresh(e)
+    end
+
+    local all
+    for _,key in ipairs(W.order) do
+        if changes[key] and not Valid(key,changes[key]) then changes[key] = nil end
+        local mode = changes[key] and changes[key].mode or SavedMode(key) or "P"
+        modes[key] = mode
+        if key ~= "compare" and (key ~= "outfit" or outfit) then
+            if not all then all = mode elseif all ~= mode then all = "M" end
+        end
+    end
+    -- Live comparisons never support retention, even when all other rows do.
+    if modes.compare ~= (all == "D" and "S" or all) then all = "M" end
+    local pending = count(changes)
+    controls[#controls+1] = {label="Apply changes",selected=pending > 0,disabled=pending == 0,action=Apply,
+        hint="Save these permissions for "..e.members[id].name..". Offline guildmates may miss withdrawals."}
+    controls[#controls+1] = {label="Undo",disabled=pending == 0,action=function() state.permissions = nil end,
+        hint="Discard all pending changes for this character."}
+
+    local nextAll = NextMode(all)
+    rows[#rows+1] = {key="all",title="All categories",heading=true,button=labels[all],buttonWidth=128,
+        meta="Cycle, then Apply changes. Includes exact gear and any saved look.",wrap=true,
+        hint="Next · "..labels[nextAll]..". Live checks are session only. Never enables forwarding.",
+        action=function()
+            for _,key in ipairs(W.order) do
+                if key ~= "outfit" or outfit or nextAll == "P" then
+                    Stage(key,key == "compare" and nextAll == "D" and "S" or nextAll)
+                end
+            end
+        end}
+    for _,key in ipairs(W.order) do
+        local spec = W.sections[key]
+        local section = scan and scan.scope == e.scope and scan.sections[key]
+        local _,page = next(section or {})
+        local info = key == "compare" and "Replies with the comparison only"
+            or page and "Scanned "..present.Age(page.at) or "Unscanned · omitted"
+        if page and page.at+(spec.short and W.day or 90*W.day)<=e.now() then info="Expired · rescan to share" end
+        local nextMode = NextMode(modes[key],key)
+        local hint = "Next · "..labels[nextMode]..". "
+        if key ~= "compare" then
+            hint = hint.."Guildmates may keep retained data for up to "..(spec.short and "one day." or "90 days.")
+        end
+        local row = present.Result(key,spec[1],info,function() Stage(key,nextMode) end,
+            {button=labels[modes[key]],buttonWidth=128,hint=hint,buttonSelected=modes[key] ~= "P"})
+        if key == "outfit" and not outfit and grants[key] then
+            row.button = changes[key] and "Private" or "Withdraw"
+            row.action = function()
+                if changes[key] then changes[key] = nil else Stage(key,"P") end
+            end
+            row.hint = "Withdraw permission for the previous look."
+        elseif key == "outfit" and not outfit then
+            row.disabled = id ~= e.origin
+            row.button = row.disabled and "Unavailable" or "Import set"
+            row.action = addon.GuildOutfit.Open
+            row.hint = "Save a look in Loot on this character before sharing it."
+        end
+        if changes[key] then row.meta,row.selected = "Pending · "..info,true end
+        rows[#rows+1] = row
+    end
+    if settings.sendRelay and settings.allowHints then
+        rows[#rows+1] = {title="Guild-wide hints",heading=true,wrap=true,
+            meta="Allow guildmates to forward these summaries for seven days. Others cannot verify their origin."}
+        for _,key in ipairs(W.order) do
+            if CanRelay(settings,key) then
+                local on = modes[key] == "U"
+                rows[#rows+1] = present.Check("Forward "..W.sections[key][1],on,function()
+                    Stage(key,on and "P" or "U")
+                end, "Replaces direct sharing. Uncheck to make private.")
+            end
+        end
+    end
+    return pending
+end
+
+function View.Sharing(rows,state,controls)
     -- Reconcile a roster event before reading the exchange, even when the
     -- player has never visited the character directory.
     addon.GuildFinder.GuildRoster()
@@ -77,29 +208,24 @@ function View.Sharing(rows,state)
     local member = e.members[subject]
     if not member or not (member.current or member.alt) then subject,member = e.origin,e.members[e.origin] end
     if not member then return end
-    local scan = X.Scans()[subject]
+    state.subject = subject
     local preview = state.panel == "Audience preview"
-    rows[#rows+1] = { heading=true,title="Shared characters",meta="Choosing a category for an alt also links it to this character.",wrap=true }
-    rows[#rows+1] = { title=member.name,button="Choose character",action=function()
-        ui.Picker("Your guild characters",choices,function(id) state.subject = id end)
-    end }
+    local help = subject == e.origin and "Choose what online guildmates can see."
+        or "Sharing this alt links it to "..e.members[e.origin].name.."."
+    local characterRow = {key="subject",title=member.name,button="Choose character",meta=help,wrap=true,
+        hint="Apply your changes before switching characters.",action=function()
+            ui.Picker("Your guild characters",choices,function(id)
+                if id ~= subject then state.subject,state.permissions,state.anchor = id,nil,{} end
+            end)
+        end}
+    rows[#rows+1] = characterRow
     if not preview then
-        rows[#rows+1] = { heading=true,title="Data permissions",meta="Select a category to change its audience. Choose Private to withdraw it.",wrap=true }
-        for _,key in ipairs(W.order) do
-            local spec,grants = W.sections[key],settings.grants[subject] or {}
-            local section = scan and scan.scope == e.scope and scan.sections[key]
-            local _,page = next(section or {})
-            local audience = C.Audience(settings,subject,key)
-            if key == "outfit" and audience and (not page or grants[key].outfit ~= page.raw) then audience = nil end
-            local label = audience == "U" and "Guild-wide" or audience == "G" and "Verified only" or
-                audience == "D" and "Direct · retained" or audience == "S" and "Direct · session" or "Private"
-            local hint = key == "compare" and "Replies with the comparison only" or page and "Scanned "..present.Age(page.at) or "Unscanned · omitted"
-            if page and page.at+(spec.short and W.day or 90*W.day)<=e.now() then hint="Expired · rescan to share" end
-            rows[#rows+1] = present.Result(key,spec[1],hint,function() Permission(e,subject,key) end,
-                { right=label,selected=grants[key] and audience ~= nil })
-        end
+        local pending = Permissions(e,subject,state,rows,controls)
+        if pending > 0 then characterRow.meta = pending.." pending · Apply before switching characters." end
         rows[#rows+1] = present.Action("Withdraw character",function()
             ui.Confirm("Withdraw "..member.name.."?", "Offline copies may remain until the next sync or expiry.", "Withdraw",function()
+                if not Eligible(e,subject) then return end
+                state.permissions = nil
                 for key in pairs(settings.grants[subject] or {}) do C.Set(settings,e.origin,subject,key,"Private",false,e.now()) end
                 Refresh(e)
             end)
@@ -107,6 +233,7 @@ function View.Sharing(rows,state)
         rows[#rows+1] = present.Action("Withdraw all shared characters",function()
             ui.Confirm("Withdraw all shared characters?", "This stops profile transfers from this character. Live profile choices stay unchanged. Offline copies can remain until expiry.", "Withdraw all",function()
                 if e~=X.Current() then return end
+                state.permissions = nil
                 for id,list in pairs(settings.grants) do
                     for key in pairs(list) do C.Set(settings,e.origin,id,key,"Private",false,e.now()) end
                 end
@@ -115,7 +242,10 @@ function View.Sharing(rows,state)
         end,nil,not next(settings.grants))
         return
     end
-    rows[#rows+1] = { heading=true,title="Audience preview",meta="Live profile choices are independent of these permissions.",wrap=true }
+    local pending = state.permissions and state.permissions.subject == subject and next(state.permissions.changes)
+    rows[#rows+1] = {heading=true,title="Audience preview",wrap=true,meta=pending
+        and "Showing applied permissions. Return to Character data to apply your edits."
+        or "Live profile choices are independent of these permissions."}
     local shared = {}
     for _,r in pairs(e.inventory) do
         if r.subject == subject then shared[r.section] = r end

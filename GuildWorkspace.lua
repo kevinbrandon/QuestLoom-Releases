@@ -319,6 +319,7 @@ local function Paint(list, position)
         if row.drawn ~= model then
             HideTip(row)
             HideTip(row.check)
+            HideTip(row.action)
             if not row.drawn or row.drawn.key ~= model.key then row.quantity:ClearFocus() end
         end
         row.drawn = model
@@ -334,7 +335,8 @@ local function Paint(list, position)
         row.icon:SetShown(hasIcon)
         local left = hasIcon and 35 or 6
         local buttonWidth = model.button and math.min(math.max(80, list.width * .58),
-            math.max(62, 18 + Style(row.action, model.button, false, model.disabled or not model.action))) or 0
+            math.max(model.buttonWidth or 62, 18 + Style(row.action, model.button, model.buttonSelected,
+                model.disabled or not model.action))) or 0
         local duplicateAction = model.title == model.button
         row.primary:SetShown(not duplicateAction)
         row.primary:SetPoint("TOPLEFT", left, model.meta and -2 or -8)
