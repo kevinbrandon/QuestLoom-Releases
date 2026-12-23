@@ -3401,7 +3401,7 @@ local function ChooseThemeColor(role)
     end
 end
 
-function Tracker.CreatePercentSlider(frame, offset)
+function Tracker.CreateSlider(frame, offset)
     local slider = CreateFrame("Slider", nil, frame)
     slider:SetPoint("TOPLEFT", 14, -offset)
     slider:SetPoint("TOPRIGHT", -14, -offset)
@@ -3444,7 +3444,7 @@ function Tracker.CreateGatheringEditor(parent)
 
     Label(14, 40, "GameFontNormal"):SetText("Estimated skill-up chance")
     local threshold = Label(310, 41)
-    frame.slider = Tracker.CreatePercentSlider(frame, 60)
+    frame.slider = Tracker.CreateSlider(frame, 60)
     local function SetChance(_, value)
         gathering.SetThreshold(value)
         local percent = options.gatheringThreshold
@@ -3454,20 +3454,24 @@ function Tracker.CreateGatheringEditor(parent)
     Label(14, 82):SetText("0% · Any skill gain")
     Label(348, 82):SetText("100% · Stock only")
 
-    Label(14, 111, "GameFontNormal"):SetText("Resource minimums")
-    Label(14, 132):SetText("Below a minimum, harvestable nodes show at any skill-up chance.")
-    local minimumHint = Label(14, 149)
-    local source = Label(14, 166)
+    Label(14, 111, "GameFontNormal"):SetText("Default minimum")
+    local minimumValue = Label(310, 112)
+    frame.minimumSlider = Tracker.CreateSlider(frame, 131)
+    Label(14, 153):SetText("Sets every resource across learned professions. 0 clears all.")
+    Label(14, 170):SetText("Below a minimum, harvestable nodes show at any skill-up chance.")
+    local minimumHint = Label(14, 187)
+    local source = Label(14, 204)
     source:SetTextColor(.70, .80, .78)
+    local tableTop = 269
     local headers = {}
     for _, column in ipairs({{14, "Resource"}, {206, "Owned"}, {274, "Minimum"}, {363, "Need"}}) do
-        local header = Label(column[1], 231, "GameFontNormal")
+        local header = Label(column[1], tableTop, "GameFontNormal")
         header:SetText(column[2])
         headers[#headers + 1] = header
     end
-    local rankHeader = Label(154, 231, "GameFontNormal")
+    local rankHeader = Label(154, tableTop, "GameFontNormal")
     rankHeader:SetText("Rank")
-    local message = Label(14, 231)
+    local message = Label(14, tableTop)
     message:SetText("Learn Herbalism, Mining or Fishing to set resource minimums.")
 
     local function RefreshCount(row)
@@ -3480,7 +3484,7 @@ function Tracker.CreateGatheringEditor(parent)
             "|cffffcc55" .. (target - total) .. "|r")
     end
     local function AddRow(item, index)
-        local y = 257 + 28 * (index - 1)
+        local y = tableTop + 26 + 28 * (index - 1)
         local row = { id = item.id, label = Label(14, y), owned = Label(206, y), need = Label(363, y) }
         row.label:SetText(item.name)
         if item.required then
@@ -3524,7 +3528,7 @@ function Tracker.CreateGatheringEditor(parent)
             tab:SetShown(rank ~= nil)
             if rank then
                 kind = kind or key
-                tab:SetPoint("TOPLEFT", 14 + column * 139, -194)
+                tab:SetPoint("TOPLEFT", 14 + column * 139, 37 - tableTop)
                 tab:SetText(gathering.Styles[key].name .. " · " .. rank)
                 tab:SetEnabled(key ~= kind)
                 column = column + 1
@@ -3560,18 +3564,30 @@ function Tracker.CreateGatheringEditor(parent)
         end
         for _, header in ipairs(headers) do header:SetShown(kind ~= nil) end
         minimumHint:SetText(kind == "fish" and "Open water uses your recorded catches. Set 0 to clear a minimum." or
-            "Set minimums in advance. Set 0 to clear a minimum.")
+            "Edit any row to override the default. Set 0 to clear a minimum.")
         rankHeader:SetShown(kind == "herb" or kind == "ore")
         message:SetShown(kind == nil)
-        frame:SetHeight(260 + 28 * (kind and #frame.rows[kind] or 0))
+        frame.minimumSlider:EnableMouse(kind ~= nil)
+        frame:SetHeight(tableTop + 29 + 28 * (kind and #frame.rows[kind] or 0))
         parent:SetHeight(frame:GetHeight())
         RefreshCounts()
     end
     for _, kind in ipairs(gathering.Types) do
         frame.tabs[kind] = Button(frame, "", 134, function() Select(kind) end)
     end
+    local function ShowMinimum()
+        minimumValue:SetText(options.gatheringDefaultMinimum .. " each")
+    end
+    frame.minimumSlider:SetScript("OnValueChanged", function(_, value)
+        if not gathering.SetDefaultMinimum(value) then return end
+        ShowMinimum()
+        -- Restoring the visible fields also updates Need via OnTextChanged.
+        for _, row in ipairs(frame.rows[frame.selected] or {}) do row.Restore() end
+    end)
     frame:SetScript("OnShow", function()
         enabled:SetChecked(options.gatheringPins)
+        frame.minimumSlider:SetValue(options.gatheringDefaultMinimum)
+        ShowMinimum()
         frame.slider:SetValue(options.gatheringThreshold)
         SetChance(nil, options.gatheringThreshold)
         Select(frame.selected)
@@ -3638,7 +3654,7 @@ function Tracker.CreateAppearanceEditor(parent)
     frame.opacityValue = NewText(frame, "GameFontHighlightSmall")
     frame.opacityValue:SetPoint("TOPRIGHT", -14, -78)
     frame.opacityValue:SetJustifyH("RIGHT")
-    local slider = Tracker.CreatePercentSlider(frame, 95)
+    local slider = Tracker.CreateSlider(frame, 95)
     slider:SetScript("OnValueChanged", function(_, value)
         local opacity = math.floor(BackgroundValue(value, 100, DEFAULT_BACKGROUND.opacity) + 0.5)
         if options.trackerBackground.opacity == opacity then return end
@@ -3764,6 +3780,8 @@ local function DescribeConfig(menu, actions)
         function() options.showMinimapButton = options.showMinimapButton == false end)
     ToggleOption(minimap, "Show quest pickup and turn-in pins", "minimapInterests", actions.minimapChanged)
     ToggleOption(minimap, "Show gathering areas", "gatheringPins")
+    ToggleOption(minimap, "Show current target", "minimapTarget")
+    minimap:CreateTitle("A bracketed ? means WoW has no target position to show.")
     minimap:CreateDivider()
     minimap:CreateTitle("Nearby services")
     if addon.MinimapServices then
@@ -3774,7 +3792,7 @@ local function DescribeConfig(menu, actions)
                     addon.MinimapServices.Invalidate()
                 end, kind.key)
         end
-        minimap:CreateTitle("Optional QuestieDB adds inns, banks, repairs and auction houses")
+        minimap:CreateTitle("QuestieDB adds trainers, inns, banks, repairs and auction houses")
     end
 
     menu:CreatePanel("Gathering", Tracker.CreateGatheringEditor)

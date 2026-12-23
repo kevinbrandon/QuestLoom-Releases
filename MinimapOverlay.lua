@@ -143,13 +143,145 @@ function Overlay.PaintElevation(pin, point, player, x, y, hw, hh, occupied)
     end
 end
 
+local function ProjectOffset(x, y, radius, cosine, sine)
+    return (x * cosine - y * sine) / radius, -(x * sine + y * cosine) / radius
+end
+
 function Overlay.Project(stop, player, radius, cosine, sine)
     if not stop.continentID or stop.continentID ~= player.continentID or not stop.worldX or not stop.worldY then
         return
     end
     -- World X runs north/south, world Y runs east/west. Minimap offsets use screen axes.
-    local x, y = player.worldY - stop.worldY, player.worldX - stop.worldX
-    return (x * cosine - y * sine) / radius, -(x * sine + y * cosine) / radius
+    return ProjectOffset(player.worldY - stop.worldY, player.worldX - stop.worldX, radius, cosine, sine)
+end
+
+local targetPin
+local function CreateTargetPin()
+    -- Hollow corners leave the player arrow, service icons and numbered stops visible.
+    local pin = CreateFrame("Frame", nil, Minimap)
+    pin:SetFrameStrata("HIGH")
+    pin:SetSize(20, 20)
+    pin:EnableMouse(false)
+    for _, corner in ipairs({ "TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT" }) do
+        local dx = corner:find("LEFT") and 1 or -1
+        local dy = corner:find("TOP") and -1 or 1
+        for _, horizontal in ipairs({ true, false }) do
+            local edge = pin:CreateTexture(nil, "BACKGROUND")
+            edge:SetPoint(corner, pin, corner)
+            edge:SetSize(horizontal and 8 or 4, horizontal and 4 or 8)
+            edge:SetColorTexture(0, 0, 0, .9)
+            local line = pin:CreateTexture(nil, "ARTWORK")
+            line:SetPoint(corner, pin, corner, dx, dy)
+            line:SetSize(horizontal and 6 or 2, horizontal and 2 or 6)
+            line:SetColorTexture(1, .82, .12, 1)
+        end
+    end
+    return pin
+end
+
+-- The client may only publish coordinates under the group unit token.
+local function TargetUnit()
+    local exists = UnitExists and UnitExists("target")
+    if (issecretvalue and issecretvalue(exists)) or not exists then return end
+    local self = _G.UnitIsUnit and _G.UnitIsUnit("target", "player")
+    if (issecretvalue and issecretvalue(self)) or self then return end
+    local raid = _G.UnitInRaid and _G.UnitInRaid("target")
+    if Number(raid) and raid >= 1 and raid <= 40 then return "raid" .. raid end
+    if _G.UnitIsUnit and IsInGroup and IsInGroup() then
+        for i = 1, 4 do
+            local unit = "party" .. i
+            local same = _G.UnitIsUnit("target", unit)
+            if not (issecretvalue and issecretvalue(same)) and same then return unit end
+        end
+    end
+    return "target"
+end
+
+local function TargetOffset(unit, player, project)
+    if UnitPosition then
+        local ok, tx, ty, _, space = pcall(UnitPosition, unit)
+        if issecretvalue and (issecretvalue(tx) or issecretvalue(ty) or issecretvalue(space)) then return end
+        if ok and Number(tx) and Number(ty) and Number(space) and (tx ~= 0 or ty ~= 0) then
+            local px, py, _, playerSpace = UnitPosition("player")
+            if Number(playerSpace) and space == playerSpace and Number(px) and Number(py) and (px ~= 0 or py ~= 0) then
+                return py - ty, px - tx
+            end
+            return
+        end
+    end
+    local pos = C_Map.GetPlayerMapPosition(player.mapID, unit)
+    if (issecretvalue and issecretvalue(pos)) or not pos or not pos.GetXY then return end
+    local x, y = pos:GetXY()
+    if not Number(x) or not Number(y) or (x == 0 and y == 0) or x < 0 or y < 0 or x > 1 or y > 1 then return end
+    local point = project(player.mapID, x, y)
+    if point.continentID == player.continentID and Number(point.worldX) and Number(point.worldY) then
+        return player.worldY - point.worldY, player.worldX - point.worldX
+    end
+end
+
+-- Keep unknown locations outside the map so they never imply a bearing.
+local targetBadge
+local function TargetHint(badge)
+    if not GameTooltip or (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then return end
+    GameTooltip:SetOwner(badge, "ANCHOR_LEFT")
+    GameTooltip:SetText(badge.label)
+    GameTooltip:AddLine("WoW has not supplied a map position for this target.", .85, .88, .94, true)
+    if _G.C_Ping and _G.C_Ping.SendMacroPing then
+        GameTooltip:AddLine("Try /ping [@target] for a temporary ping. Your group may see it.", 1, .82, .35, true)
+    end
+    GameTooltip:Show()
+end
+
+local function ShowTargetBadge()
+    if not targetBadge then
+        targetBadge = CreateTargetPin()
+        targetBadge:SetPoint("BOTTOMRIGHT", Minimap, "BOTTOMRIGHT", -2, 2)
+        local mark = targetBadge:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        mark:SetPoint("CENTER")
+        mark:SetText("?")
+        if targetBadge.EnableMouseMotion then targetBadge:EnableMouseMotion(true) end
+        local function Clear(badge)
+            if GameTooltip and GameTooltip:IsOwned(badge) then GameTooltip:Hide() end
+        end
+        targetBadge:SetScript("OnEnter", TargetHint)
+        targetBadge:SetScript("OnLeave", Clear)
+        targetBadge:SetScript("OnHide", Clear)
+    end
+    local ok, name = pcall(UnitName, "target")
+    if not ok or (issecretvalue and issecretvalue(name)) or type(name) ~= "string" then name = "Current target" end
+    if name ~= targetBadge.label then
+        targetBadge.label = name
+        if GameTooltip and GameTooltip:IsOwned(targetBadge) then TargetHint(targetBadge) end
+    end
+    targetBadge:Show()
+end
+
+function Overlay.UpdateTarget(player, radius, facing, hw, hh, project)
+    local selected, unit
+    if player then selected, unit = pcall(TargetUnit) end
+    if selected and unit then
+        local ok, dx, dy = pcall(TargetOffset, unit, player, project)
+        if not ok or not dx then
+            if targetPin then targetPin:Hide() end
+            ShowTargetBadge()
+            return
+        end
+        if targetBadge then targetBadge:Hide() end
+        if dx * dx + dy * dy <= (.9 * radius) ^ 2 then
+            local x, y = ProjectOffset(dx, dy, radius, math.cos(facing), math.sin(facing))
+            x, y = x * hw, y * hh
+            if not targetPin then targetPin = CreateTargetPin() end
+            if targetPin.lastX ~= x or targetPin.lastY ~= y then
+                targetPin:ClearAllPoints()
+                targetPin:SetPoint("CENTER", Minimap, "CENTER", x, y)
+                targetPin.lastX, targetPin.lastY = x, y
+            end
+            targetPin:Show()
+            return
+        end
+    end
+    if targetPin then targetPin:Hide() end
+    if targetBadge then targetBadge:Hide() end
 end
 
 function Overlay.ItemBadgePosition(x, y, hw, hh, width, height)

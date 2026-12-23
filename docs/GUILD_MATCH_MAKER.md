@@ -10,6 +10,14 @@ Click the **Guild Info** tabard between the loot bag and the QuestLoom title, or
 4. The recipient can now open **Loot** and choose a bag item, paste a link or Shift-click it. Look at the exact copy, its trade status, build, slot, source, scan age and reason. Include offline characters. Review future levels separately. A score increase is an estimate. Use a local reminder or contact the owner yourself. **Check live** asks a selected online owner about that specific item after confirmation. The owner must separately allow live checks.
 5. If you see only roster information, check membership, scope, consent on the sending character, retention on the receiver, observation age and whether the clients overlapped. **Sync now** retries discovery within the same traffic limits. Refresh keeps retained data. **Copy report** provides diagnostic counters without names, links or profile contents.
 
+## Find a recipient from your bags
+
+Hover over an unbound item with Guild Info closed or open. QuestLoom checks the exact roll against each character’s class, level and last active build. It uses shared equipment scores or the matching exact gear scan when available. Hovering sends no comparison requests.
+
+**Best guild upgrade** favors the largest gain over the top of the equipped score range. If only possible upgrades remain, **Possible guild upgrade** shows the largest potential gain. Ordinary leveling armor missing from the catalog can use the client’s armor type and stats for a possible match. Check special restrictions and effects before trading. Newer scans break ties.
+
+Bound copies, outdated builds, unverified profiles and unknown slots produce no suggestion. **Loot → Find recipients** also lets you inspect alternate builds and future levels. Disable **Show guild loot suggestions in item tooltips** under **QuestLoom Config → Guild** to hide recommendations.
+
 ## If character sharing is waiting
 
 The live profile can be sent before QuestLoom identifies your character in the roster. Open **Sharing → Character data** or **Audience preview**. **Retry** immediately checks the roster WoW has loaded. During the 20-second request cooldown it still checks locally. It never asks guildmates to send profiles. The view also rechecks incomplete identification as the roster loads.

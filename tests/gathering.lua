@@ -222,6 +222,13 @@ do
     assert(updateHerbs(100, 150) == "Possible resources/Bruiseweed")
     assert(not updateHerbs(99, 150), "a rank drop hides a previously eligible shortage and its hover")
     assert(updateHerbs(150, 150) == "Possible resources/Bruiseweed", "minimum overrides the cap")
+    gathering.SetMinimum(10620, 7)
+    gathering.SetDefaultMinimum(30)
+    assert(options.gatheringMinimums[10620] == 7, "preserve settings for unlearned professions")
+    assert(updateHerbs(150, 150) == herbNames, "bulk changes refresh cached areas at the same rank")
+    assert(updateHerbs(99, 150) == "Possible resources/Briarthorn", "skill gates still apply")
+    gathering.SetDefaultMinimum(0)
+    assert(not updateHerbs(99, 150), "clearing minimums refreshes cached areas")
     assert(count == reads, "editing settings reuses QuestieDB cells")
     gathering.Configure({})
 end

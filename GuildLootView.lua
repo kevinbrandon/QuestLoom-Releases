@@ -2,8 +2,8 @@ local _, addon = ...
 local View = {}
 addon.GuildLootView = View
 local ui, gear, present = addon.GuildWorkspace, addon.GuildGear, addon.GuildPresentation
-local settings, tooltipRows, tooltipCache = nil, {}, {}
-local tooltipJob, tooltipKeys, rosterQueued, registered = nil, {}, nil, nil
+local settings, tooltipRows, tooltipJob, registered
+local tooltipCache, tooltipKeys = {}, {}
 local labels = { clear = "Clear score upgrade", possible = "Possible upgrade", none = "No score gain", review = "Needs review" }
 local Plain = ui.Plain
 
@@ -71,7 +71,9 @@ local function Detail(result,item)
     if result.state == "clear" then
         reason = reason == "Confirmed empty slot" and "Fills a verified empty slot."
             or "The modeled score exceeds the entire equipped range."
-    elseif result.state == "possible" then reason = "The modeled score overlaps the equipped range." end
+    elseif result.state == "possible" and result.reason == "Shared score interval" then
+        reason = "The modeled score overlaps the equipped range."
+    end
     local rows = {
         { title = labels[result.state], meta = reason, wrap = true },
         { title = Source(result), meta = present.Presence(row), wrap = true },
@@ -299,39 +301,92 @@ function View.GearOpportunity(profile, dungeon)
 end
 
 function View.UpdateRoster()
-    tooltipRows = settings and settings.guildLootTooltips and addon.GuildFinder.Profiles("") or {}
-    tooltipCache, tooltipKeys, tooltipJob = {}, {}, nil
+    -- Build the profile list lazily, only when hovering transferable gear.
+    tooltipCache, tooltipKeys, tooltipJob, tooltipRows = {}, {}, nil, nil
 end
 
-function View.RosterChanged()
-    if rosterQueued or not (settings and settings.guildLootTooltips) then return end
-    rosterQueued = true
-    C_Timer.After(.15, function() rosterQueued = nil View.UpdateRoster() end)
+View.RosterChanged = View.UpdateRoster
+
+local function Public(value)
+    return Plain(value, "table") and not (_G.issecrettable and _G.issecrettable(value))
 end
-local function ScanTooltip(tooltip, ref, bound)
+
+local function TooltipItem(tooltip, data)
+    if not Public(data) or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
+    local ref = data.hyperlink
+    local bound
+    if Plain(data.isBound, "boolean") then bound = data.isBound end
+    if bound then return end
+    if tooltip.GetPrimaryTooltipInfo then
+        local info = tooltip:GetPrimaryTooltipInfo()
+        if not Public(info) or not Public(info.tooltipData) or info.tooltipData ~= data
+            or not Plain(info.getterName, "string") then return end
+        if info.getterName == "GetBagItem" then
+            -- Tooltip data can omit binding or the rolled suffix. Check the
+            -- exact slot, since even identical links can have different owners.
+            local args = info.getterArgs
+            if not (Public(args) and Plain(args[1], "number") and Plain(args[2], "number")
+                and C_Container and C_Container.GetContainerItemInfo) then return end
+            local copy = C_Container.GetContainerItemInfo(args[1], args[2])
+            if not Public(copy) or not Plain(copy.isBound, "boolean") then return end
+            if Plain(data.id, "number") and data.id ~= gear.ItemID(copy.hyperlink) then return end
+            ref, bound = copy.hyperlink, copy.isBound
+        end
+    end
+    if bound or not gear.ItemID(ref) then return end
+    return ref, bound
+end
+
+local function AddSuggestion(tooltip, result)
+    local row, interval = result.row, result.interval
+    local label = result.state == "clear" and "Best guild upgrade" or "Possible guild upgrade"
+    local class = present.Class(row.classID)
+    tooltip:AddLine(("%s · %s"):format(label, row.name), 1, .82, .35, true)
+    local gain = ("+%d score"):format(result.gain)
+    if interval.min ~= interval.max then
+        gain = (result.state == "clear" and "at least " or "up to ") .. gain
+    end
+    tooltip:AddLine(("Lv %d %s · %s · %s"):format(result.level, class, result.slot, gain), .55, 1, .75, true)
+    if result.at then tooltip:AddLine("Gear scan · " .. present.Age(result.at), .7, .8, .9, true) end
+end
+
+local function ScanTooltip(tooltip, data, ref, bound, key)
     if not (C_Timer and C_Timer.After) then return end
-    local job, cursor = {}, 1
-    tooltipJob = job
+    if tooltipJob and tooltipJob.key == key then tooltipJob.data = data return end
     local item = gear.Read(ref, bound)
-    if not item then return end
+    if not item or not item.model or gear.Transfer(item) ~= "transferable" then return end
+    local job, cursor, best = { key = key, data = data }, 1
+    tooltipJob = job
     local function Continue()
         if tooltipJob ~= job then return end
-        local result
+        if not tooltip:IsShown() or (tooltip.IsForbidden and tooltip:IsForbidden()) then tooltipJob = nil return end
+        if not tooltipRows then
+            local profiles = addon.GuildFinder.Profiles("")
+            if tooltipJob ~= job then return end
+            tooltipRows = {}
+            for _, row in ipairs(profiles) do
+                if row.snapshot or (row.detail and row.detail.gear and row.detail.gear.live) then
+                    tooltipRows[#tooltipRows + 1] = row
+                end
+            end
+        end
         for i = cursor, math.min(#tooltipRows, cursor + 7) do
-            local match = gear.Candidates(item,{tooltipRows[i]})[1]
-            if match and (match.state == "clear" or match.state == "possible") then result = match break end
+            best = gear.BestUpgrade(item, tooltipRows[i], best)
         end
         cursor = cursor + 8
-        if not result and cursor <= #tooltipRows then C_Timer.After(0, Continue) return end
-        local key = ref .. tostring(bound)
-        tooltipCache[key], tooltipKeys[#tooltipKeys + 1], tooltipJob = result or false, key, nil
+        if cursor <= #tooltipRows then C_Timer.After(0, Continue) return end
+        tooltipCache[key], tooltipKeys[#tooltipKeys + 1], tooltipJob = best or false, key, nil
         if #tooltipKeys > 64 then tooltipCache[table.remove(tooltipKeys, 1)] = nil end
-        local _, link
-        if tooltip.GetItem and tooltip:IsShown() and (not tooltip.IsForbidden or not tooltip:IsForbidden()) then _, link = tooltip:GetItem() end
-        if result and Plain(link, "string") and link == ref then
-            tooltip:AddLine(labels[result.state] .. " · " .. result.row.name, 1, .82, .35, true)
-            tooltip:Show()
+        if not best then return end
+        local current, binding = TooltipItem(tooltip, job.data)
+        if current ~= ref or binding ~= bound then return end
+        if not tooltip.GetPrimaryTooltipInfo then
+            if not tooltip.GetItem then return end
+            local _, link = tooltip:GetItem()
+            if not Plain(link, "string") or link ~= ref then return end
         end
+        AddSuggestion(tooltip, best)
+        tooltip:Show()
     end
     C_Timer.After(0, Continue)
 end
@@ -359,17 +414,12 @@ function View.Init(options)
     local kind = Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item
     if not (processor and processor.AddTooltipPostCall and kind) then return end
     processor.AddTooltipPostCall(kind, function(self, data)
-        if not settings.guildLootTooltips or self ~= GameTooltip or #tooltipRows == 0
-            or not Plain(data, "table") or (_G.issecrettable and _G.issecrettable(data)) then return end
-        if self.IsForbidden and self:IsForbidden() then return end
-        local ref = data.hyperlink
-        if not Plain(ref, "string") then return end
-        local bound = Plain(data.isBound, "boolean") and data.isBound
-        if not Plain(data.isBound, "boolean") then bound = nil end
-        local result = tooltipCache[ref .. tostring(bound)]
-        if result == nil then
-            ScanTooltip(self, ref, bound)
-        end
-        if result then self:AddLine(labels[result.state] .. " · " .. result.row.name, 1, .82, .35, true) end
+        if settings.guildLootTooltips == false or self ~= GameTooltip or not addon.GuildFinder.GuildScope() then return end
+        local ref, bound = TooltipItem(self, data)
+        if not ref then return end
+        local key = ref .. "|" .. tostring(bound)
+        local result = tooltipCache[key]
+        if result == nil then ScanTooltip(self, data, ref, bound, key)
+        elseif result then AddSuggestion(self, result) end
     end)
 end

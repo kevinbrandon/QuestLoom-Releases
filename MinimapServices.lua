@@ -8,6 +8,7 @@ Services.Kinds = {
     { key = "repair", label = "Repair vendors", title = "Repair vendor", flag = "REPAIR", icon = "Trade_BlackSmithing" },
     { key = "bank", label = "Banks", title = "Banker", flag = "BANKER", icon = "INV_Misc_Bag_10" },
     { key = "auction", label = "Auction houses", title = "Auctioneer", flag = "AUCTIONEER", icon = "INV_Misc_Coin_01" },
+    { key = "trainer", label = "Trainers", title = "Trainer", flag = "TRAINER", icon = "INV_Misc_Book_09" },
 }
 
 local cached, lastMap, lastMask, refreshAt
@@ -23,8 +24,7 @@ local function EnabledMask(options)
 end
 
 function Services.Enabled(options)
-    local c = options.minimapServices
-    return c and (c.flight or c.inn or c.repair or c.bank or c.auction)
+    return EnabledMask(options) ~= 0
 end
 
 function Services.Invalidate()
@@ -49,12 +49,26 @@ local function Collect(player, choices, project)
     local function Add(kind, row, position, detail)
         if not position or not position.continentID or position.continentID ~= player.continentID
             or not position.worldX or not position.worldY or type(row.name) ~= "string" or row.name == "" then return end
+        local trainer = kind.key == "trainer"
+        local label = trainer and row.specialty and (row.name .. " · " .. row.specialty) or row.name
         for _, other in ipairs(points) do
             if other.serviceKind == kind.key and (other.worldX - position.worldX) ^ 2
-                + (other.worldY - position.worldY) ^ 2 <= 32 ^ 2 then return end
+                + (other.worldY - position.worldY) ^ 2 <= 32 ^ 2 then
+                -- Nearby trainers often teach different skills. Keep each in the tooltip.
+                if trainer and not other.trainers[label] then
+                    other.trainers[label] = true
+                    if not other.grouped then
+                        other.grouped = true
+                        other.label, other.detail = "Trainers · " .. detail, other.label
+                    end
+                    other.detail = other.detail .. "\n" .. label
+                end
+                return
+            end
         end
         points[#points + 1] = {
-            serviceKind = kind.key, label = row.name,
+            serviceKind = kind.key, label = label,
+            trainers = trainer and { [label] = true } or nil,
             serviceIcon = "Interface\\Icons\\" .. kind.icon,
             serviceKey = string.format("%s:%s:%.2f:%.2f", kind.key, row.name, position.worldX, position.worldY),
             detail = kind.title .. " · " .. detail,

@@ -88,6 +88,14 @@ local function ReadItem(ref, copyBound, request)
     item.slots = planner.ItemPositions[item.loc]
     local index = item.slots and slotIndex[item.slots[1]]
     item.model = index and model.Item(id, index)
+    -- The shared catalog omits many leveling greens. Use the client's armor
+    -- material and exact rolled stats locally, never to encode a shared bucket.
+    if not item.model and index and index <= 9 and index ~= 2 and item.classID == 4
+        and Plain(item.subclassID, "number") and item.subclassID >= 1 and item.subclassID <= 4
+        and Plain(item.required, "number") and Plain(item.quality, "number") and item.quality <= 2 then
+        item.model = { type = model.SourceType[index], armor = item.subclassID, required = item.required,
+            faction = 0, classes = 0, profession = 0, dps = 0, estimated = true }
+    end
     item.suffix = fields[7] or 0
     item.uncertain = item.setID or (item.category and item.category > 0) or item.unique
     for i = 2, 6 do if (fields[i] or 0) > 0 then item.uncertain, item.enchanted = true, true end end
@@ -135,7 +143,7 @@ local function ObserveSlot(row, combo, draft, index, share, request)
         return "Unsupported", "The recorded race, class, or talent build is outside the equipment model."
     end
     local catalog = item.model
-    if not catalog then return "Unsupported", "This item is outside QuestLoom's equipment catalog." end
+    if not catalog or catalog.estimated then return "Unsupported", "This item is outside QuestLoom's equipment catalog." end
     if catalog.complex or item.uncertain then
         return "Unsupported", "Set effects, unique rules, or enchantments need individual review."
     end
@@ -224,7 +232,7 @@ local function ExactInterval(item, links, index, combo, tree)
             end
         end
     end
-    return { min = old, max = old }
+    return { min = old, max = old, estimated = equipped and equipped.model.estimated }
 end
 
 function Gear.Transfer(item)
@@ -299,6 +307,9 @@ function Gear.Compare(item, row, build, group)
                 state = model.Compare(score, interval)
                 reason = exact and exact.live and "Authorized exact loadout"
                     or code == 0 and "Confirmed empty slot" or "Shared score interval"
+                if state == "clear" and (item.model.estimated or interval.estimated) then
+                    state, reason = "possible", "Armor restrictions or effects need confirmation"
+                end
             end
             local candidate = { row = row, state = state, reason = reason, slot = planner.slots[index][2],
                 interval = interval, score = score, future = future, level = currentLevel, tree = tree,
@@ -310,6 +321,27 @@ function Gear.Compare(item, row, build, group)
         end
     end
     return inspected
+end
+
+-- Compare the last active outfit only. A spare outfit can still be inspected
+-- in Loot, but shouldn't win a bag suggestion over what was actually worn.
+function Gear.BestUpgrade(item, row, best)
+    local profile = row.snapshot
+    local group = profile and profile.active == 2 and 2 or 1
+    local build = profile and profile.builds and profile.builds[group]
+    if not row.classID or (profile and profile.unverified) or (build and build.stale) then return best end
+    if profile and profile.builds and next(profile.builds) and not build then return best end
+    local match = Gear.Compare(item, row, build, group)
+    if not match or (match.state ~= "clear" and match.state ~= "possible") then return best end
+    -- Rank clear gains by their lower bound. Only use the optimistic end
+    -- of a shared range when no definite improvement was found.
+    match.gain = match.score - (match.state == "clear" and match.interval.max or match.interval.min)
+    match.at = match.exactAt or (build and build.observedAt) or (profile and profile.observedAt)
+    if not best then return match end
+    if match.state ~= best.state then return match.state == "clear" and match or best end
+    if match.gain ~= best.gain then return match.gain > best.gain and match or best end
+    if (match.at or 0) ~= (best.at or 0) then return (match.at or 0) > (best.at or 0) and match or best end
+    return row.name < best.row.name and match or best
 end
 
 function Gear.Candidates(item, rows, hideStale)

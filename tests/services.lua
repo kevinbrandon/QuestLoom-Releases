@@ -23,6 +23,11 @@ addon.Hearthstone = { KnownInns = function() return { row("Recorded inn", .20) }
 addon.QuestieLocations = {
     GetBindInns = function(maps) assert(maps[90]) return { row("Duplicate innkeeper", .22) } end,
     GetTownService = function(flag, maps, cb)
+        if flag == "TRAINER" then
+            local a, b, c = row("Scout", .1), row("Smith", .14), row("Teacher", .85)
+            a.specialty, b.specialty = "Hunter Trainer", "Mining Trainer"
+            return {a, b, a, c}
+        end
         assert(flag == "BANKER" and maps[90])
         if pending then return { row("DB banker", .5) } end
         pending = cb
@@ -74,5 +79,15 @@ O.Update(nil, player, 100, 1, 0, 100, 100, sameSpot, {}, nil, nil, services)
 assert(not pin.visible, "A route or quest pin at the same screen position wins")
 O.Update(nil, player, 9, 1, 0, 100, 100, {}, {}, nil, nil, services)
 assert(not pin.visible, "Out-of-range locations must not stick to the edge")
+options.minimapServices = { trainer = true }
+assert(S.Enabled(options))
+local trainers = S.Get(player, options, project)
+assert(#trainers == 2 and trainers[1].serviceKind == "trainer" and trainers[2].label == "Teacher")
+local tooltip = trainers[1].label .. trainers[1].detail
+assert(tooltip:find("Hunter Trainer") and tooltip:find("Smith") and tooltip:find("Mining Trainer"))
+assert(not tooltip:find("Scout.*Scout"), "duplicate locations should not repeat a trainer")
+O.Update(nil, player, 100, 1, 0, 100, 100, {}, {}, nil, nil, trainers)
+assert(pin.visible and pin.point.serviceKind == "trainer" and pin.serviceIcon.texture:find("INV_Misc_Book"))
 O.Update()
+assert(not pin.visible)
 print("Verified optional service pins, cached discovery, deduplication, clipping and route priority")

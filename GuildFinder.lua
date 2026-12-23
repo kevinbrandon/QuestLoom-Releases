@@ -1163,6 +1163,7 @@ function Finder.Init(saved, route, onChanged)
         elseif event == "GET_ITEM_INFO_RECEIVED" or event == "ITEM_DATA_LOAD_RESULT" or event == "PLAYER_EQUIPMENT_CHANGED" then
             local changedItem = event == "PLAYER_EQUIPMENT_CHANGED" or addon.GuildGear and addon.GuildGear.ItemLoaded(prefix, body)
             if changedItem and exchange then exchange.Mark("gear") end
+            if changedItem and addon.GuildLootView then addon.GuildLootView.RosterChanged() end
             if changedItem and addon.GuildWorkspace then addon.GuildWorkspace.InvalidateEquipment() end
             if watching then changed() end
         elseif event == "BAG_UPDATE_DELAYED" or event == "BANKFRAME_OPENED" or event == "BANKFRAME_CLOSED"

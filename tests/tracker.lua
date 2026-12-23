@@ -375,6 +375,7 @@ do
     local editor = ConfigMenu().Gathering.create(content)
     editor:Show()
     assert(editor.slider:GetValue() == 25 and editor.enabled:GetChecked())
+    assert(editor.minimumSlider:GetValue() == 0)
     assert(not editor.selected and not editor.tabs.herb:IsShown() and not next(editor.rows))
     local function skills(herb, ore, fish)
         addon.Gathering.SetProfessions({professions={
@@ -416,15 +417,44 @@ do
     addon.Gathering.SetInventory({bags=snapshot, bank=snapshot})
     inventoryChanged("inventory")
     assert(bloom.need:GetText():find("Met") and bloom.owned:GetText() == "20")
+    editor.minimumSlider:SetValue(25)
+    assert(saved.gatheringThreshold == 100 and saved.gatheringDefaultMinimum == 25)
+    assert(bloom.need:GetText():find("5") and bloom.field:GetText() == "25")
+    assert(briar.field:GetText() == "25" and last.field:GetText() == "25")
+    assert(not editor.rows.fish and not editor.rows.ore)
+    for _, items in pairs(addon.Gathering.Items) do
+        for _, item in ipairs(items) do
+            assert(saved.gatheringMinimums[item.id] == 25, "all resources, including unopened tabs")
+        end
+    end
+    bloom.field:SetText("20")
+    bloom.field.scripts.OnEditFocusLost()
+    editor:Hide()
+    addon.Gathering.Configure(saved)
+    editor:Show()
+    assert(editor.minimumSlider:GetValue() == 25 and bloom.field:GetText() == "20",
+        "restoring the editor must not reapply a default over a manual edit")
     editor.tabs.ore:Click()
     assert(not bloom.field:IsShown() and not briar.rank:IsShown() and #editor.rows.ore == 10)
     assert(editor.rows.ore[9].id == 10620 and editor.rows.ore[9].rank:GetText() == "245")
     assert(editor.rows.ore[10].field:IsShown() and editor.rows.ore[10].rank:GetText() == "300")
+    assert(editor.rows.ore[10].field:GetText() == "25")
     editor.tabs.fish:Click()
     local fishRows = editor.rows.fish
     assert(#fishRows == 41 and not editor.rows.ore[1].field:IsShown())
     local sagefish = fishRows[4]
     assert(sagefish.id == 21071 and sagefish.field:IsShown() and not sagefish.rank)
+    assert(sagefish.field:GetText() == "25")
+    editor.minimumSlider:SetValue(0)
+    assert(not next(saved.gatheringMinimums) and sagefish.field:GetText() == "0"
+        and sagefish.need:GetText() == "—", "zero clears all tabs and their overrides")
+    editor.tabs.herb:Click()
+    assert(bloom.field:GetText() == "0" and bloom.need:GetText() == "—")
+    bloom.field:SetText("20")
+    bloom.field.scripts.OnEditFocusLost()
+    briar.field:SetText("10")
+    briar.field.scripts.OnEditFocusLost()
+    editor.tabs.fish:Click()
     sagefish.field:SetText("20")
     assert(sagefish.need:GetText():find("20") and not saved.gatheringMinimums[21071])
     sagefish.field.scripts.OnEscapePressed(sagefish.field)
@@ -455,6 +485,19 @@ end
 ConfigMenu().Travel.children["Add gathering detours"].click()
 assert(saved.gatheringDetours and gatheringChanged)
 assert(ConfigMenu().Minimap.children["Show gathering areas"])
+do
+    assert(loadfile("MinimapServices.lua"))("QuestLoom", addon)
+    saved.minimapServices = {}
+    local choices = ConfigMenu().Minimap.children
+    local trainer, target = choices.Trainers, choices["Show current target"]
+    assert(not trainer.selected() and not target.selected())
+    trainer.click()
+    assert(saved.minimapServices.trainer and not target.selected())
+    target.click()
+    trainer.click()
+    assert(saved.minimapTarget and not trainer.selected() and saved.gatheringPins)
+    target.click()
+end
 assert(not returnButton.visible)
 addon.Tracker.SetEnabled(false)
 assert(returnButton.visible and ObjectiveTrackerFrame.visible)

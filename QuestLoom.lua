@@ -406,8 +406,10 @@ local function UpdateMinimapRoute(pulse)
     local showGathering = DB and DB.options.gatheringPins
     local services = addon.MinimapServices
     local showServices = DB and services.Enabled(DB.options)
-    local player = (routeEnabled or showGathering or showServices) and Minimap:IsShown() and PlayerPosition()
+    local showTarget = DB and DB.options.minimapTarget
+    local player = (routeEnabled or showGathering or showServices or showTarget) and Minimap:IsShown() and PlayerPosition()
     if not player or not player.worldX or not player.worldY then
+        overlay.UpdateTarget()
         if not minimapLayout then return end
         minimapLayout = nil
         SetTravelPin(minimapTravelPin, 1)
@@ -426,6 +428,8 @@ local function UpdateMinimapRoute(pulse)
     local rotates = GetCVar("rotateMinimap") == "1"
     local facing = rotates and GetPlayerFacing() or 0
     local hw, hh = Minimap:GetWidth() / 2, Minimap:GetHeight() / 2
+    -- The selected unit can move even while the entire route layout is cached.
+    overlay.UpdateTarget(showTarget and player, radius, facing, hw, hh, MapPosition)
     local trailLegs = VisibleTrailLegs()
     local info = travelPins and travelPins[1]
     local lead = info and travelAdvice.index == 1

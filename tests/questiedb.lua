@@ -241,10 +241,13 @@ print("Verified flight masters and innkeepers share a faction-filtered and map-i
 
 LibQuestieDB.Enum.npcFlags.BANKER, LibQuestieDB.Enum.npcFlags.REPAIR = 256, 16384
 LibQuestieDB.Enum.npcFlags.AUCTIONEER = 4096
-LibQuestieDB.Npc.npcFlags = function(id) return id == 1 and 16640 or 4096 end
+LibQuestieDB.Enum.npcFlags.TRAINER = 16
+LibQuestieDB.Npc.subName = function(id) return id == 2 and "Fishing Trainer" or "Other Trainer" end
+LibQuestieDB.Npc.npcFlags = function(id) return id == 1 and 16640 or 4096 + 16 end
 local mapSet = { [102] = true }
 local townsReady = 0
 local function TownReady() townsReady = townsReady + 1 end
+assert(not serviceLib.GetTownService("TRAINER", mapSet, TownReady))
 assert(not serviceLib.GetTownService("BANKER", mapSet, TownReady))
 assert(not serviceLib.GetTownService("REPAIR", mapSet, TownReady) and scans == 2)
 queue[#queue]()
@@ -253,7 +256,9 @@ assert(townsReady == 1 and #serviceLib.GetTownService("BANKER", mapSet) == 2
 local auctioneers = serviceLib.GetTownService("AUCTIONEER", mapSet)
 assert(#auctioneers == 2 and auctioneers[1].npcID == 2 and auctioneers[2].npcID == 2)
 assert(#serviceLib.GetFlightMasters(mapSet) == 2 and scans == 2)
-print("Verified separate lazy town index shared by bank, repairs and auction service filters")
+local trainers = serviceLib.GetTownService("TRAINER", mapSet)
+assert(scans == 2 and #trainers == 2 and trainers[1].specialty == "Fishing Trainer" and trainers[2].npcID == 2)
+print("Verified lazy town index shared by bank, repairs, auction and faction-compatible trainer filters")
 
 LibQuestieDB.Enum.npcFlags.VENDOR = 128
 LibQuestieDB.Npc.npcFlags = function(id) return id == 2 and 4096 or 128 end

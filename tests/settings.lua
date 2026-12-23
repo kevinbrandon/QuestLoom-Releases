@@ -142,10 +142,12 @@ assert(not guild.enabled and Find("FontString", "Guild Info"):IsShown())
 assert(guild.point[2] + guild:GetWidth() <= canvas:GetWidth())
 local login, loot = Find("CheckButton", "Show guild overview at login"),
     Find("CheckButton", "Show guild loot suggestions in item tooltips")
-assert(not login.checked and not loot.checked)
+assert(not login.checked and loot.checked)
 login:Click()
 loot:Click()
-assert(login.checked and loot.checked and guildSettings.loginSummary and saved.guildLootTooltips and lootRefreshes == 1)
+assert(login.checked and not loot.checked and guildSettings.loginSummary and saved.guildLootTooltips == false and lootRefreshes == 1)
+loot:Click()
+assert(loot.checked and saved.guildLootTooltips and lootRefreshes == 2)
 for label, mode in pairs({ ["Guild overview"] = "overview",
     ["Sharing permissions"] = "configuration" }) do
     Find("Button", label):Click()

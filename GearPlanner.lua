@@ -22,7 +22,7 @@ local function Clear(value)
 end
 
 local function Item(id, ref, metric)
-    local name, link, quality, level, required, _, _, _, loc, icon, sellPrice, _, _, bind, _, setID = C_Item.GetItemInfo(ref)
+    local name, link, quality, level, required, _, _, _, loc, icon, sellPrice, classID, subclassID, bind, _, setID = C_Item.GetItemInfo(ref)
     if type(Clear(name)) ~= "string" or type(Clear(loc)) ~= "string" then return end
     link = type(ref) == "string" and ref or Clear(link)
     local score, stats = Clear(level), nil
@@ -35,7 +35,7 @@ local function Item(id, ref, metric)
     setID = Clear(setID)
     local item = {id=id, name=name, link=link, stats=stats, score=score, required=Clear(required),
         loc=loc:match("^INVTYPE_(.+)$"), bind=Clear(bind), vendorPrice=Clear(sellPrice),
-        quality=Clear(quality), icon=Clear(icon),
+        quality=Clear(quality), icon=Clear(icon), classID=Clear(classID), subclassID=Clear(subclassID),
         setID=type(setID) == "number" and setID > 0 and setID or nil}
     if C_Item.GetItemUniquenessByID then
         local unique, _, count, category = C_Item.GetItemUniquenessByID(ref)

@@ -544,7 +544,7 @@ local function HasBit(mask, flag)
 end
 
 local travelServices = { kinds = { "INNKEEPER", "FLIGHT_MASTER" }, label = "QuestieDB travel service index slice" }
-local townServices = { kinds = { "BANKER", "REPAIR", "AUCTIONEER" }, label = "QuestieDB town service index slice" }
+local townServices = { kinds = { "BANKER", "REPAIR", "AUCTIONEER", "TRAINER" }, label = "QuestieDB town service index slice" }
 local vendorServices = { kinds = { "VENDOR" }, label = "QuestieDB vendor index slice" }
 
 -- Keep optional town services out of the travel planner's warmup pass.
@@ -583,7 +583,9 @@ local function GetServiceLocations(group, kind, maps, onReady)
                         local name = npc.name(id)
                         for _, point in ipairs(points) do point.name, point.possible = name, true end
                     end
+                    local specialty = service == "TRAINER" and npc.subName and npc.subName(id)
                     for _, point in ipairs(points) do
+                        if type(specialty) == "string" and specialty ~= "" then point.specialty = specialty end
                         local sites = byMap[point.mapID] or {}
                         sites[#sites + 1], byMap[point.mapID] = point, sites
                     end
@@ -611,7 +613,7 @@ end
 
 function Locations.GetTownService(kind, maps, onReady)
     if kind == "VENDOR" then return GetServiceLocations(vendorServices, kind, maps, onReady) end
-    if kind == "BANKER" or kind == "REPAIR" or kind == "AUCTIONEER" then
+    if kind == "BANKER" or kind == "REPAIR" or kind == "AUCTIONEER" or kind == "TRAINER" then
         return GetServiceLocations(townServices, kind, maps, onReady)
     end
     return EMPTY

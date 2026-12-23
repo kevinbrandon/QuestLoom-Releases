@@ -2314,6 +2314,98 @@ end
 print("Verified opt-in level-up dancing, paused routes, PvP and chat lockdown")
 
 do
+    local options = QuestLoomDB.options
+    local oldGathering, oldExists, oldPosition, oldSecret = options.gatheringPins, UnitExists, UnitPosition, issecretvalue
+    local oldRadius, oldCVar, oldFacing = C_Minimap.GetViewRadius, GetCVar, GetPlayerFacing
+    local oldMap, oldWorld = C_Map.GetPlayerMapPosition, C_Map.GetWorldPosFromMapPos
+    local selected, north, targetSpace, reads = true, 120, 1, 0
+    options.gatheringPins = false
+    assert(options.routePaused and not options.minimapTarget)
+    UnitExists = function(unit) return unit=="target" and selected end
+    UnitPosition = function(unit)
+        if unit == "player" then return 100, 200, 5, 1 end
+        reads = reads + 1
+        return north, 170, 3, targetSpace
+    end
+    C_Minimap.GetViewRadius = function() return 100 end
+    GetCVar = function() return "0" end
+    update(nil,.2)
+    assert(reads == 0, "Target tracking is opt-in")
+    options.minimapTarget = true
+    update(nil,.2)
+    local targetPin = TerrainFrames[#TerrainFrames]
+    assert(targetPin.visible and targetPin.parent == Minimap and targetPin.x == 30 and targetPin.y == 20)
+    north = 150
+    update(nil,.2)
+    assert(targetPin.y == 50, "a moving target must refresh independently of the cached layout")
+    GetCVar, GetPlayerFacing = function() return "1" end, function() return math.pi/2 end
+    update(nil,.2)
+    assert(math.abs(targetPin.x-50)<.001 and math.abs(targetPin.y+30)<.001)
+    C_Minimap.GetViewRadius = function() return 40 end
+    update(nil,.2)
+    assert(not targetPin.visible, "Out-of-range targets must clear")
+    C_Minimap.GetViewRadius = function() return 100 end
+    targetSpace = 2
+    update(nil,.2)
+    assert(not targetPin.visible, "Do not cross instance spaces")
+    targetSpace, north = 1, secret
+    issecretvalue = function(value) return value == secret end
+    update(nil,.2)
+    assert(not targetPin.visible)
+    local badge = TerrainFrames[#TerrainFrames]
+    assert(badge ~= targetPin and badge.visible and badge.anchor == "BOTTOMRIGHT")
+    local oldIsUnit, oldRaid, oldGroup, oldName = UnitIsUnit, UnitInRaid, IsInGroup, UnitName
+    C_Map.GetPlayerMapPosition = function(id, unit)
+        if unit == "player" then return oldMap(id, unit) end
+    end
+    UnitName = function() return "Nearby player" end
+    UnitPosition = function() error("restricted") end
+    update(nil,.2)
+    assert(not targetPin.visible and badge.visible and badge.label == "Nearby player")
+    UnitPosition = function(unit)
+        if unit == "player" then return 100, 200, 5, 1 end
+        if unit == "party3" then return 115, 180, 5, 1 end
+        if unit == "raid12" then return 120, 150, 5, 1 end
+    end
+    GetCVar = function() return "0" end
+    update(nil,.2)
+    assert(badge.visible and not targetPin.visible, "a stranger has no known bearing")
+    IsInGroup = function() return true end
+    UnitIsUnit = function(a, b) return a == "target" and b == "party3" end
+    update(nil,.2)
+    assert(not badge.visible and targetPin.visible and targetPin.x == 20 and targetPin.y == 15)
+    UnitInRaid = function(unit) if unit == "target" then return 12 end end
+    update(nil,.2)
+    assert(not badge.visible and targetPin.visible and targetPin.x == 50 and targetPin.y == 20)
+    UnitIsUnit, UnitInRaid, IsInGroup, UnitName = oldIsUnit, oldRaid, oldGroup, oldName
+    update(nil,.2)
+    assert(badge.visible and not targetPin.visible)
+    selected = false
+    update(nil,.2)
+    assert(not badge.visible and not targetPin.visible)
+    selected = true
+    UnitPosition = nil
+    GetCVar = function() return "0" end
+    C_Map.GetPlayerMapPosition = function(_, unit) return vector(.5, unit=="target" and .25 or .5) end
+    C_Map.GetWorldPosFromMapPos = function(_, p) local x,y=p:GetXY() return 1,vector(100*x,100*y) end
+    update(nil,.2)
+    assert(targetPin.visible and targetPin.x == 25 and targetPin.y == 0, "use the current map when unit positions are absent")
+    selected = false
+    update(nil,.2)
+    assert(not targetPin.visible, "Clearing selection hides the target")
+    selected = true
+    update(nil,.2)
+    assert(targetPin.visible)
+    options.minimapTarget = false
+    update(nil,.2)
+    assert(not targetPin.visible)
+    options.gatheringPins, UnitExists, UnitPosition, issecretvalue = oldGathering, oldExists, oldPosition, oldSecret
+    C_Minimap.GetViewRadius, GetCVar, GetPlayerFacing = oldRadius, oldCVar, oldFacing
+    C_Map.GetPlayerMapPosition, C_Map.GetWorldPosFromMapPos = oldMap, oldWorld
+end
+print("Verified live target movement, rotation, zoom, restricted positions and deselection with routing paused")
+
+do
     local id = 93300
     map, position.x, position.y = 1421, .49, .5
     C_Map.GetBestMapForUnit = function() return map end

@@ -24,8 +24,8 @@ function View.DescribeConfig(menu, options)
     end, ToggleLogin)
     login:SetEnabled(function() return finder.GuildSettings() ~= nil end)
     if addon.GuildLootView then
-        guild:CreateCheckbox("Show guild loot suggestions in item tooltips", function() return options.guildLootTooltips == true end, function()
-            options.guildLootTooltips = not options.guildLootTooltips or nil
+        guild:CreateCheckbox("Show guild loot suggestions in item tooltips", function() return options.guildLootTooltips ~= false end, function()
+            options.guildLootTooltips = options.guildLootTooltips == false
             addon.GuildLootView.UpdateRoster()
         end)
     end

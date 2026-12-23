@@ -160,8 +160,8 @@ local function InvalidateAreas()
     if zone then zone.points = nil end
 end
 
-local function Threshold(value)
-    if type(value) ~= "number" or value ~= value then return 25 end
+local function SliderValue(value, fallback)
+    if type(value) ~= "number" or value ~= value then return fallback end
     return math.max(0, math.min(100, math.floor(value + 0.5)))
 end
 
@@ -172,7 +172,8 @@ end
 
 function Gathering.Configure(saved)
     options = saved
-    options.gatheringThreshold = Threshold(saved.gatheringThreshold)
+    options.gatheringThreshold = SliderValue(saved.gatheringThreshold, 25)
+    options.gatheringDefaultMinimum = SliderValue(saved.gatheringDefaultMinimum, 0)
     local minimums = {}
     if type(saved.gatheringMinimums) == "table" then
         for id, value in pairs(saved.gatheringMinimums) do
@@ -184,7 +185,7 @@ function Gathering.Configure(saved)
 end
 
 function Gathering.SetThreshold(value)
-    local percent = Threshold(value)
+    local percent = SliderValue(value, 25)
     if options.gatheringThreshold == percent then return end
     options.gatheringThreshold = percent
     InvalidateAreas()
@@ -195,6 +196,22 @@ function Gathering.SetMinimum(id, value)
     if not byItem[id] or options.gatheringMinimums[id] == amount then return end
     options.gatheringMinimums[id] = amount
     InvalidateAreas()
+end
+
+-- A slider move writes ordinary per-item targets, including unopened tabs.
+-- Restoring the slider on show must leave manual overrides alone.
+function Gathering.SetDefaultMinimum(value)
+    local amount = SliderValue(value, 0)
+    if options.gatheringDefaultMinimum == amount or not next(learned) then return end
+    options.gatheringDefaultMinimum = amount
+    local target = Minimum(amount)
+    for kind in pairs(learned) do
+        for _, item in ipairs(Gathering.Items[kind]) do
+            options.gatheringMinimums[item.id] = target
+        end
+    end
+    InvalidateAreas()
+    return true
 end
 
 local function CountItems(snapshot)
