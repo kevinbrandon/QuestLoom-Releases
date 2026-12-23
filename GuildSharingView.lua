@@ -5,7 +5,7 @@ local codec = addon.GuildFlags
 local function Sharing(state)
     local guild, live, tag, quests, _, alts = finder.Status()
     local saved = finder.GuildSettings()
-    local controls = { { label = "Refresh", action = finder.Request } }
+    local controls = {}
     if not guild or not saved then return { rows = { { title = "Join a guild to configure sharing." } }, controls = controls } end
     local rows = {}
     local panel = state.panel or "Live profile"
@@ -32,7 +32,7 @@ local function Sharing(state)
                     switching = saved.willingSwitch }) end
             end, "Your availability expires after you leave."),
         }
-    elseif addon.GuildPermissions then addon.GuildPermissions.Sharing(rows,state,controls) end
+    elseif addon.GuildPermissions then addon.GuildPermissions.Sharing(rows,state) end
     return { rows = rows, controls = controls }
 end
 ui.Register("Sharing", Sharing)

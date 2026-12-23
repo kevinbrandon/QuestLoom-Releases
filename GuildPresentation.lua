@@ -39,12 +39,16 @@ function View.Item(id)
         (Plain(icon, "number") or Plain(icon, "string")) and icon or nil
 end
 
-function View.Recipe(id)
+function View.Spell(id, missing)
     local api = _G.C_Spell
     local name = api and api.GetSpellName and api.GetSpellName(id)
     local icon = api and api.GetSpellTexture and api.GetSpellTexture(id)
-    return Plain(name, "string") and name or "Recipe name unavailable",
+    return Plain(name, "string") and name ~= "" and name or missing,
         (Plain(icon, "number") or Plain(icon, "string")) and icon or nil
+end
+
+function View.Recipe(id)
+    return View.Spell(id, "Recipe name unavailable")
 end
 
 local requestSecond, requests

@@ -60,10 +60,17 @@ do
     local start=at(0,0)
     local raw={make(10,0,1,5,1),make(12,0,1,5,1)} -- same encounter site
     local lonely=assert(R.PlanSpawnSweep(raw,start,nil,22,1,false))
+    assert(not lonely.searchArea, 'duplicate sightings should keep precise guidance')
     assert(lonely.locations==1 and lonely.passes==7 and lonely.seconds>600)
     for x=320,470,25 do raw[#raw+1]=make(x,0,1,5,1) end
     local dense=assert(R.PlanSpawnSweep(raw,start,nil,22,1,false))
     assert(dense.entry.worldX>300 and dense.locations==7 and dense.passes==1)
+    assert(#dense.searchArea == 7 and dense.searchArea[1].worldX >= 320)
+    local lastDrop = { make(40,0,1,1,1), make(80,10,1,1,1), make(120,0,1,1,1) }
+    local lastPlan = assert(R.PlanSpawnSweep(lastDrop,start,nil,22,1,false))
+    assert(#lastPlan.searchArea == 3, "The area should remain for the last objective credit")
+    lastDrop[3].index = 2
+    assert(not R.PlanSpawnSweep(lastDrop,start,nil,22,1,false).searchArea, "Distinct tasks are not alternate sightings")
     assert(#dense.path==2 and dense.exit==dense.path[#dense.path] and math.abs(dense.kills-5)<.001)
     assert(R.Exit({spawnPlan=dense})==dense.exit)
     assert(dense.killXP==775 and dense.seconds<lonely.seconds)
@@ -105,6 +112,27 @@ do
     R.SetTerrain(nil)
     assert(barrierChecks < 4000 and efficient.entry.worldX == 40 and efficient.exit.worldX == 175
         and math.abs(efficient.seconds - 1822.71825) < .00001, "Prune losing legs without changing the selected sweep")
+    -- Compare the open-map shortcut to the full directed-leg model with
+    -- identical terrain. Include partial final credit and mixed objectives.
+    local function verifyOpenMap(sites)
+        local planner = { Plan = function() end, Blocks = function() return false end }
+        R.SetTerrain(planner)
+        local reference = assert(R.PlanSpawnSweep(sites, start, nil, 31, 1, false))
+        planner.HasBarriers = QL.Terrain.HasBarriers
+        planner.Blocks = function() error("unexpected barrier check in open terrain") end
+        local direct = assert(R.PlanSpawnSweep(sites, start, nil, 31, 1, false))
+        R.SetTerrain(nil)
+        for _, field in ipairs({"entry","exit","seconds","killXP","kills","firstDrops","assumedDrops","passes","locations"}) do
+            assert(direct[field] == reference[field], "Changed open-map sweep " .. field)
+        end
+        for _, field in ipairs({"searchArea","path"}) do
+            assert(#direct[field] == #reference[field])
+            for index, p in ipairs(reference[field]) do assert(direct[field][index] == p) end
+        end
+    end
+    verifyOpenMap(denseGrid)
+    verifyOpenMap(mix)
+    assert(QL.Terrain.HasBarriers(1424), "Keep Hillsbrad river checks during encounter sweeps")
     C_QuestLog.GetQuestObjectives=function()
         return {{type="monster",numFulfilled=0,numRequired=7,finished=false},
             {type="item",numFulfilled=0,numRequired=3,finished=false},{type="event",finished=false}}
@@ -358,7 +386,7 @@ do
     print("Verified Completionist onward legs, future hand-in positioning and memoized directional travel")
 end
 
--- Personal gathering pins and detours
+-- Personal gathering areas and detours
 do
     local gathering = QL.Gathering
     local function point(mapID, x, y, profession)
@@ -366,8 +394,6 @@ do
             continentID = 1, profession = profession, nodeKey = profession and profession .. x or nil,
             turnInCount = 0, questIDs = {}}
     end
-
-    GatheringOptions = {gatheringTypes = {herb = true, ore = true, fish = true}}
 
     local mapID = 1421
     local savedSpawns = {
@@ -378,13 +404,18 @@ do
             {kind = 'fish', name = 'Fishing spot', x = .43, y = .53, manual = true},
         },
     }
-    assert(#gathering.GetNodes(mapID, GatheringOptions, point) == 0, 'a new character must start empty')
+    assert(#gathering.GetNodes(mapID, point) == 0, 'a new character must start empty')
     gathering.SetRecordedSpawns(savedSpawns)
-    local previous = gathering.GetNodes(mapID, GatheringOptions, point)
+    assert(#gathering.GetNodes(mapID, point) == 0, "waiting for character skills")
+    assert(gathering.SetProfessions({professions = {[182] = {rank=1}, [186] = {rank=10}, [356] = {rank=20}}}))
+    local previous = gathering.GetNodes(mapID, point)
     assert(#previous == 4 and previous[1].label == 'Ceremony test herb')
-    assert(#gathering.GetNodes(1413, GatheringOptions, point) == 0, 'foreign zone locations leaked in')
-    local filtered = gathering.GetNodes(mapID, {gatheringTypes = {ore = true}, gatheringEstimates = true}, point)
-    assert(#filtered == 1 and filtered[1].profession == 'ore', 'filters or old estimate flag changed saved spots')
+    assert(#gathering.GetNodes(1413, point) == 0, 'foreign zone locations leaked in')
+    assert(gathering.SetProfessions({professions = {[182] = {rank=0}, [186] = {rank=10}, [185] = {rank=25}}}))
+    local filtered = gathering.GetNodes(mapID, point)
+    assert(not gathering.SetProfessions({professions = {[186] = {rank=11}}}))
+    assert(filtered == gathering.GetNodes(mapID, point))
+    assert(#filtered == 1 and filtered[1].profession == 'ore', 'only learned professions should offer detours')
     local start = point(1421, .1, .1)
     local questA, questB, questC = point(1421, .15, .1), point(1421, .2, .1), point(1421, .25, .1)
     local herb, ore, fish = point(1421, .125, .101, 'herb'), point(1421, .175, .101, 'ore'), point(1421, .225, .101, 'fish')

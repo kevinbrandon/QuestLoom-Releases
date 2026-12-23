@@ -1,12 +1,12 @@
-# Guild Match Maker
+# Guild Info
 
-Open **Options → Guild Match Maker** or type `/ql guild`. The ordinary roster works with sharing off. WoW delivers addon messages in game. There is no Discord service, chat transcript, central database or requirement to change guild text. Party itinerary and progress still use their own party exchange.
+Click the **Guild Info** tabard between the loot bag and the QuestLoom title, or type `/ql guild`. The ordinary roster works with sharing off. WoW delivers addon messages in game. There is no Discord service, chat transcript, central database or requirement to change guild text. Party itinerary and progress still use their own party exchange.
 
 ## Start with an offline loot check
 
 1. On each character, open **Loot → Equipped**. Wait for item data. Use **Rescan** after changing gear. Switch builds manually and equip the intended outfit before scanning again. Each build has its own observation time. A single observed outfit supplies no evidence for the second one.
-2. On the character you will play, go to **Sharing → Character data → Choose character**. Select your scanned character or same-guild alt. Click the buttons for **Level and class** and **Both equipment scores** until each shows **Retained**. Select **Apply changes**. Repeat for the alts you want to include. This tells recipients which character shared the alt. Each new category and alt starts private. You can share without a BattleTag.
-3. Leave the two players online together long enough to sync. The recipient can keep the window closed. Check **Settings** for transfer status. A clean logout or `/reload` saves eligible records. A crash may lose changes.
+2. From any character in the same guild, go to **Sharing → Character data → Choose character**. Select your scanned character or same-guild alt. Click the buttons for **Level and class** and **Both equipment scores** until each shows **Retained**. Choices save automatically. Repeat for the alts you want to include. This tells recipients which character shared the alt. Each new category and alt starts private. You can share without a BattleTag.
+3. Leave the two players online together long enough to sync. The recipient can keep the window closed. Check **QuestLoom Config → Guild** for transfer status. A clean logout or `/reload` saves eligible records. A crash may lose changes.
 4. The recipient can now open **Loot** and choose a bag item, paste a link or Shift-click it. Look at the exact copy, its trade status, build, slot, source, scan age and reason. Include offline characters. Review future levels separately. A score increase is an estimate. Use a local reminder or contact the owner yourself. **Check live** asks a selected online owner about that specific item after confirmation. The owner must separately allow live checks.
 5. If you see only roster information, check membership, scope, consent on the sending character, retention on the receiver, observation age and whether the clients overlapped. **Sync now** retries discovery within the same traffic limits. Refresh keeps retained data. **Copy report** provides diagnostic counters without names, links or profile contents.
 
@@ -23,7 +23,7 @@ If the issue persists, **Copy report** selects a short diagnostic with the reaso
 1. Open **Loot → Dressing Room**. **View character** shows a rotatable model when the client supports it. **Open Dressing Room** opens WoW’s own window using an equipped item. You can also Ctrl-click an equipped item.
 2. Use **Reset** for your current look. Choose **Link Custom Set → Copy to Clipboard**. Return to **Loot → Dressing Room → Paste custom set**, paste the complete `/customset v1` command and choose **Review set**.
 3. Choose **Preview set** to try it on your character. If the native command handler is unavailable, QuestLoom selects the command for you to copy and paste into WoW chat yourself. **Copy set** lets you share the same command manually. QuestLoom never posts it to chat.
-4. **Save privately** keeps one appearance for this character and guild. **Set sharing** lets you confirm direct session or retained sharing with compatible guildmates. Each replacement starts private. Use **Private · withdraw** or **Remove set** to stop sharing from this character. An alt that shares the same look has separate permissions under **Sharing → Character data**. Earlier copies can survive withdrawal.
+4. **Save privately** keeps one appearance for this character and guild. **Set sharing** lets you confirm direct session or retained sharing with compatible guildmates. Each replacement starts private. Use **Private · withdraw** or **Remove set** to withdraw permission for this character’s look across your account in this guild. Earlier copies can survive withdrawal.
 5. Under **Characters**, select a guildmate with a shared set to preview or copy it. **View character** can show a nearby target, focus or party member whose character ID matches. Offline characters can share a look without a live model. If exact gear links were shared, **Try primary gear** or **Try secondary gear** overlays known visible items on your character. Missing items and custom appearances can change the result.
 
 The set records a look at import time. Import again after changing it. Appearance IDs cannot establish stats, ownership, enchantments or upgrade scores. Exact items and gear scores remain separate sharing choices.
@@ -34,14 +34,18 @@ In **Sharing → Character data**, click the button beside **All categories** or
 
 **All categories** covers the selected character, including exact gear, future scans of unscanned categories and a valid saved Dressing Room set. Live item checks can only be private or session-only. Missing or expired looks are skipped. Bulk changes replace forwarding with the selected direct or private setting. They leave your live profile and other characters alone.
 
-**Apply changes** saves the pending rows together. **Undo** discards all pending edits. The previous permissions remain active until you apply. **Audience preview** shows the currently applied choices with data ready to send. Apply before switching characters or your pending edits will be discarded.
+Each click saves your choice for the selected character across your account in this guild. You can switch characters right away. QuestLoom waits half a second before sharing a newly enabled category. Shift-click a category or **All categories** to go straight to **Private**. If you pause on **Retained**, guildmates may keep a copy. Choosing **Private** takes effect immediately.
+
+The selected character can send its own shared data. Enabling sharing for an alt also lets your current character send that category. Guildmates can see this link. Simply viewing an alt’s settings leaves it unlinked. Use **Share from here** and confirm **Link and share** to send its saved direct categories from another character. **Audience preview** shows what the logged-in character has ready to send.
+
+When upgrading, log in first on the character where you previously set permissions. The first saved permissions QuestLoom finds for each character in this guild seed its account settings. Older saves loaded later cannot override your choices.
 
 ## Who can see what
 
 - **Live profile** keeps the older session exchange. Check active quests, BattleTag and linked alts separately. These settings do not enable persistent sharing. Stop live sharing separately when withdrawing richer profiles.
 - **Session only** allows online guildmates to see the chosen category for the session. **Retained** permits a saved copy. Neither allows forwarding. Presence and live checks are temporary. Your bags, bank and personal route remain local.
 - **Remember shared guild profiles** starts on for authorized records. Choose 7, 30 (default) or 90 days from observation. Ordinary scans become stale after seven days. Active quest snapshots and material requests last at most one day. Earlier sender deadlines win. Reconnecting or receiving another copy does not refresh a scan.
-- **Private** revokes a category when applied. You can also withdraw a character or all grants issued by this character. Offline recipients can miss a withdrawal until contact or expiry. Modified clients may keep copies. Review the audience preview before sharing.
+- **Private** revokes a category. You can also withdraw one character or all shared characters in this guild across your account. Each previous sender processes withdrawals when you next log in on that character. Offline recipients can miss a withdrawal until contact or expiry. Modified clients may keep copies. Review the audience preview before sharing.
 - Forget a character or an owner and alts in the directory. **Clear guild cache** allows future sync. Ignore a character to block it persistently. Turn off remembering to clear received records and stop background relay. **Pause profile sync** leaves the older live controls separate. Personal scans remain available.
 
 ### Optional relay trial
@@ -50,7 +54,7 @@ The safest rollout starts with direct sharing. Every experimental relay switch s
 
 For consenting test players A, B and C, use these settings.
 
-1. A enables **Offer guild-wide sharing** and **Allow my unverified hints**. Under **Sharing → Character data → Guild-wide hints**, check the summaries you want to forward and select **Apply changes**. Only level and class, coarse zone, equipment scores, talent totals, profession ranks and roles or interests qualify.
+1. In **QuestLoom Config → Guild → Show relay options**, A enables **Offer guild-wide sharing** and **Allow my unverified hints**. Under **Sharing → Character data → Guild-wide hints**, check the summaries you want to forward. Only level and class, coarse zone, equipment scores, talent totals, profession ranks and roles or interests qualify.
 2. B enables remembering and **Relay for guildmates**. B receives directly from A. Wait for the desired profiles before A leaves.
 3. C enables remembering, **Accept indirect profiles** and **Show unverified hints**. Connect B and C. Allow several minutes for peer rotation and transfers. Look for **Via guildmate · unverified** and A’s original scan time. C also needs forwarding enabled to pass the hint on. An indirect copy expires no later than seven days after the original grant. No overlap before expiry means no delivery.
 4. To roll back, **Pause relay** on participating clients. Disable forwarding, accepting and offering as appropriate. Turning off the offer withdraws those grants. Regrant Direct explicitly if wanted. Clear received data separately if desired. There is no reason to downgrade the addon or discard personal data.
@@ -59,9 +63,9 @@ Individual talent ranks, recipe lists, completed quests, reputation and material
 
 ## Finding controls
 
-The left sidebar groups questing, gear and professions, and personal settings. Use **Filters** to narrow results or clear filters. The count shows how many options are active in the folded row. Hover to see those choices. A gold bar marks selected controls. Hover over equipped gear to see why a score is unavailable.
+The left sidebar groups questing, loot and professions, and account controls. Use **Filters** to narrow results or clear filters. The count shows how many options are active in the folded row. Hover to see those choices. A gold bar marks selected controls. Hover over equipped gear to see why a score is unavailable.
 
-**Sharing** separates **Live profile**, **Character data** and **Audience preview**. In **Settings**, use **Show options** for experimental relay or **Show details** for sync diagnostics. The copyable report stays available with the details folded.
+**Sharing** separates **Live profile**, **Character data** and **Audience preview**. In **QuestLoom Config → Guild**, use **Show relay options** for experimental relay or **Show sync details** for diagnostics. **Copy sync report** stays available with the details folded. You can also open this tab from **Audience preview → Sync settings**.
 
 ## Other views
 
@@ -74,6 +78,6 @@ The left sidebar groups questing, gear and professions, and personal settings. U
 
 At initialization `GuildProfile.Migrate` preserves existing live preferences, personal character records, inventory, recipes, shopping and planner choices. It removes obsolete jobs and the old detail cache. Saved backup text from previous receipts, attempts, manual saves and validation stays inert under `QuestLoomDB.options.localRecovery`. This text is excluded from messages, reports and automatic restore. The old settings key is removed so a second initialization is harmless. Prior publication evidence can trigger a one-time explanation. Existing server text is untouched and can be managed manually in WoW.
 
-Personal `guildScan` records and received `QuestLoomAccount.guildProfileCache` version 2 are separate. Per-character guild settings live under `QuestLoomDB.options.guildProfiles`. Only current guild members are eligible. Confirmed departures remove data. Partial rosters defer removal. The cache targets 1,000 subjects per guild and 5 MiB estimated payload across guilds. Expired and least recently used optional data go first. The limit does not bound the Lua heap.
+Personal `guildScan` records and received `QuestLoomAccount.guildProfileCache` version 2 are separate. Character data permissions live under `QuestLoomAccount.guildSharing` by guild and character. Sender records and personal guild settings live under `QuestLoomDB.options.guildProfiles`. Only current guild members are eligible. Confirmed departures remove data. Partial rosters defer removal. The cache targets 1,000 subjects per guild and 5 MiB estimated payload across guilds. Expired and least recently used optional data go first. The limit does not bound the Lua heap.
 
 See the [wire protocol and score model](GUILD_PROTOCOL.md) and [test results, captures and live checklist](GUILD_MATCH_MAKER_UI.md).

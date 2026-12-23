@@ -13,10 +13,10 @@ end
 
 function View.DescribeConfig(menu, options)
     local guild = menu:CreateButton("Guild")
-    guild:CreateTitle("Guild Match Maker")
-    guild:CreateButton("Open Guild Match Maker", function() addon.GuildFinderView.Show(true) end)
+    guild:CreateTitle("Guild Info")
     guild:CreateButton("Guild overview", function() View.Show("overview", true) end)
     guild:CreateButton("Sharing permissions", function() View.Show("configuration", true) end)
+    guild:CreateButton("My inventories and recipes", function() ui.Open("My Characters", true) end)
     guild:CreateDivider()
     local login = guild:CreateCheckbox("Show guild overview at login", function()
         local settings = finder.GuildSettings()
@@ -29,6 +29,9 @@ function View.DescribeConfig(menu, options)
             addon.GuildLootView.UpdateRoster()
         end)
     end
+    guild:CreateCheckbox("Show vendor and auction values in Loot", function() return options.guildLootSaleValues == true end,
+        function() options.guildLootSaleValues = not options.guildLootSaleValues or nil end)
+    if addon.GuildPermissions then guild.build = addon.GuildPermissions.DescribeConfig end
 end
 
 local function BankAccessible()
@@ -420,24 +423,6 @@ local function Reputation(state)
         controls = { { label = "Sharing choices", action = function() ui.Open("Sharing") end } } }
 end
 
-local function Settings(state)
-    local saved = finder.GuildSettings()
-    local rows = {
-        present.Check("Show guild overview at login", saved and saved.loginSummary, ToggleLogin,
-            "The overview opens in the same window.", not saved),
-        present.Check("Loot suggestions in item tooltips", ui.Preference("guildLootTooltips"), function()
-            ui.Preference("guildLootTooltips", not ui.Preference("guildLootTooltips"))
-            addon.GuildLootView.UpdateRoster()
-        end),
-        present.Check("Show vendor and auction values in Loot", ui.Preference("guildLootSaleValues"),
-            function() ui.Preference("guildLootSaleValues", not ui.Preference("guildLootSaleValues")) end),
-        present.Action("My inventories and recipes", function() ui.Open("My Characters") end),
-        present.Action("Sharing settings", function() ui.Open("Sharing") end),
-    }
-    if addon.GuildPermissions then addon.GuildPermissions.Settings(rows,state) end
-    return { rows = rows }
-end
-
 function View.InsertLink(link)
     local page = ui.Current()
     if page == "Crafting" and ui.Plain(link, "string") then
@@ -466,4 +451,3 @@ function View.Refresh() ui.Refresh() end
 ui.Register("Crafting", Crafting)
 ui.Register("Materials", Materials)
 ui.Register("Reputation", Reputation)
-ui.Register("Settings", Settings)

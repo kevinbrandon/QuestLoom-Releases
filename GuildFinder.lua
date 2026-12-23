@@ -78,6 +78,7 @@ local function Publishing()
 end
 
 local function RefreshGuildViews()
+    if addon.SettingsPanel and addon.SettingsPanel.RefreshTab then addon.SettingsPanel.RefreshTab("Guild") end
     if addon.GuildLootView then addon.GuildLootView.RosterChanged() end
 end
 
@@ -794,12 +795,6 @@ function Finder.Header()
         ("%d %s"):format(PlayerLevel() or 0, class and class.name or ""), Zone(map) }, " · ")
 end
 
-function Finder.HeaderStatus()
-    if withdrawal then return "Withdrawal pending" end
-    if Publishing() then return sent and "Live profile sent" or "Waiting to share" end
-    return "Sharing settings"
-end
-
 function Finder.LocalXP(record)
     local saved = record and record.guildMatchProfile
     if type(saved) == "table" and saved.guild == guildKey then
@@ -1211,7 +1206,7 @@ function Finder.Init(saved, route, onChanged)
             if event == "PLAYER_ENTERING_WORLD" then
                 inWorld = true
                 if options.explainTransition then
-                    print("QuestLoom · Manage any previous guild note text manually in WoW. Guild Match Maker now uses addon messages.")
+                    print("QuestLoom · Manage any previous guild note text manually in WoW. Guild Info now uses addon messages.")
                     options.explainTransition = nil
                 end
             end

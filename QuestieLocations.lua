@@ -76,15 +76,15 @@ Locations.DungeonGroups = {
         { "Zul'Farrak", {1176,978} },
     } },
     { name = "Forever dungeons", entries = {
-        { "Alcaz Prison" },
-        { "Blackmaw Hold" },
+        { "Alcaz Prison", {16620} },
+        { "Blackmaw Hold", {16554} },
         { "City of Dalaran", {16544,16558,16559,16560,16562}, { "Dalaran" } },
         { "The Drowned City", {16550}, { "Drowned City" } },
         { "Excavation Site: Wetlands", {16732,16877,16878,16879,16880}, { "Excavation Site" } },
         { "Hall of Thanes", {16919}, { "The Hall of Thanes" } },
-        { "Krol'dok Stronghold", {17780} },
+        { "Krol'dok Stronghold", {16842,17780} },
         { "Ruins of Lordaeron", {16611,16612,16614,16615,16617}, { "The Ruins of Lordaeron" } },
-        { "Shaper's Terrace", {16985}, { "The Shaper's Terrace" } },
+        { "Shaper's Terrace", {16667,16985}, { "The Shaper's Terrace" } },
     } },
 }
 
@@ -153,6 +153,26 @@ local function MapDungeon(mapID, focus)
         mapID = info.parentMapID
     end
     return fallback
+end
+
+-- Use only native dungeon maps. Provider area IDs and synthetic floors
+-- cannot be passed to the Forever map canvas.
+function Locations.DungeonMaps(key)
+    local result, seen = {}, {}
+    local function Add(id)
+        if Readable(id) and id and not seen[id] and MapDungeon(id, key) then
+            seen[id] = true
+            result[#result + 1] = id
+        end
+    end
+    if C_Map and C_Map.GetMapChildrenInfo and Enum and Enum.UIMapType and Enum.UIMapType.Dungeon then
+        local ok, maps = pcall(C_Map.GetMapChildrenInfo, 947, Enum.UIMapType.Dungeon, true)
+        for _, info in ipairs(ok and maps or EMPTY) do Add(info.mapID) end
+    end
+    if C_Map and C_Map.GetBestMapForUnit and Locations.CurrentDungeon() == key then
+        Add(C_Map.GetBestMapForUnit("player"))
+    end
+    return result
 end
 
 local function NativeQuestMap(getter, id)
@@ -307,8 +327,17 @@ function Locations.QuestListLocation(id, header, mapHint, focus, spawnCache, vie
     end
 end
 
+-- QuestieDB's Forever data also contains the Season of Discovery city
+-- supply officers. The camps have distinct NPC IDs and inventories, even
+-- where the names match (e.g. Gishah 256384 and alchemist Durelle 248196).
+local legacySupplyOfficers = {
+    [214070] = true, [214096] = true, [214098] = true, -- Horde
+    [213077] = true, [214099] = true, [214101] = true, -- Alliance
+}
+
 local function ReadEntityLocations(entity, kind, id, key, filterMap)
     local points = {}
+    if kind == 1 and legacySupplyOfficers[id] then return points end
     local spawns = entity.spawns(id)
     local faction = kind == 1 and entity.friendlyToFaction and entity.friendlyToFaction(id)
     for areaID, spawnsInArea in pairs(spawns or EMPTY) do
@@ -325,6 +354,17 @@ local function ReadEntityLocations(entity, kind, id, key, filterMap)
         end
     end
     return points
+end
+
+-- Resource objects can occur in many zones. Use the same area conversion
+-- and phase checks as quest objectives, without scanning all world objects.
+function Locations.GatheringSpawns(mapID, objectID)
+    if not LoadProvider() then return EMPTY end
+    local objects = provider.Object
+    if not (objects and objects.spawns and objects.name) then return EMPTY end
+    local name = objects.name(objectID)
+    if type(name) ~= "string" or name == "" then return EMPTY end
+    return ReadEntityLocations(objects, 2, objectID, nil, mapID), name
 end
 
 -- Resolve only the sources the player chooses, never the whole loot table.
@@ -1696,13 +1736,23 @@ local function HasLootSpawns(entity)
     return entity and entity.GetAllIds and (entity.zoneID or entity.spawns)
 end
 
-local function ScanLootSpawns(entity, kind, areas, units, current, done)
+-- Some bosses have loot but no dungeon spawn coordinates in QuestieDB.
+-- Include them in the drop search without inventing gear waypoints.
+local additionalBosses = {
+    uldaman = { [7228]=true },
+    excavationsitewetlands = { [260322]=true },
+    cityofdalaran = { [245999]=true, [246008]=true, [246003]=true, [247032]=true },
+    drownedcity = { [260243]=true, [263886]=true },
+    shapersterrace = { [261809]=true, [261974]=true, [262081]=true, [262297]=true, [272561]=true, [261993]=true },
+}
+
+local function ScanLootSpawns(entity, kind, areas, units, current, done, bosses)
     if not HasLootSpawns(entity) or not next(areas) then
         done()
         return
     end
     ScanProviderIDs(entity.GetAllIds, current, function(id)
-        local matched = entity.zoneID and areas[entity.zoneID(id)]
+        local matched = (bosses and bosses[id]) or (entity.zoneID and areas[entity.zoneID(id)])
         if not matched and entity.spawns then
             for area in pairs(entity.spawns(id) or EMPTY) do
                 if areas[area] then matched = true break end
@@ -1726,7 +1776,7 @@ function Locations.ScanDungeonLootUnits(key, uiMapID, current, done)
             if mapID == uiMapID then areas[area] = true end
         end
     end
-    ScanLootSpawns(provider.Npc, 1, areas, units, current, function() done(SortLootUnits(units)) end)
+    ScanLootSpawns(provider.Npc, 1, areas, units, current, function() done(SortLootUnits(units)) end, additionalBosses[key])
     return true
 end
 

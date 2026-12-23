@@ -1,4 +1,5 @@
 local addon, now, widgets = {}, 0, {}
+assert(loadfile("MenuStyle.lua"))("QuestLoom", addon)
 GetTimePreciseSec = function() return now end
 collectgarbage = function(mode)
     assert(mode == "count")
@@ -62,16 +63,30 @@ assert(loadfile("SettingsPanel.lua"))("QuestLoom", addon)
 local saved = {}
 local guildSettings, inGuild, guildWindow, lootRefreshes = {}, true, nil, 0
 addon.GuildFinder = { GuildSettings = function() return inGuild and guildSettings or nil end }
-addon.GuildFinderView = { Show = function(fromConfig) if fromConfig then guildWindow = "finder" end end }
+local engine = {settings=guildSettings,origin="Me",members={Me={current=true}},now=function() return 1 end,
+    queue={sent=0,received=0,throttles=0,retries=0,invalid=0},peers={},Pending=function() return 0 end,
+    cache={index={},bytes=0,invalid=0,store={settings=guildSettings},Maintain=Noop},Reset=Noop}
+local clears = 0
+engine.cache.Forget=function() clears=clears+1 end
+guildSettings.grants={}
+addon.GuildFinder.GuildRoster=Noop
+addon.GuildExchange={Current=function() return inGuild and engine end,Scan=Noop,Mark=Noop}
+addon.GuildCache={Count=function() return 0 end}
 assert(loadfile("GuildWorkspace.lua"))("QuestLoom", addon)
+assert(loadfile("GuildPermissions.lua"))("QuestLoom", addon)
 assert(loadfile("GuildServiceView.lua"))("QuestLoom", addon)
 addon.GuildServiceView.Show = function(mode) guildWindow = mode end
-addon.GuildLootView = { UpdateRoster = function() lootRefreshes = lootRefreshes + 1 end }
+addon.GuildLootView = { RosterChanged=Noop, UpdateRoster = function() lootRefreshes = lootRefreshes + 1 end }
 local nesting, insideClick, editor, editorBuilds
 MenuUtil = { CreateContextMenu = function(owner, build)
     assert(owner and canvas:IsShown())
     local menu = {
         CreateRadio = function(_, label, check, action)
+            if label:find(" days") then
+                assert(check() == (label == "30 days"))
+                if label == "90 days" then action() end
+                return
+            end
             assert(label == "All" and check())
             nesting = true
             action()
@@ -123,7 +138,7 @@ assert(social.point[3] == -77 and profiler.point[3] == social.point[3]
 assert(Find("ScrollFrame").point[3] == -117, "Move the settings below both tab rows")
 local guild = Find("Button", "Guild")
 guild:Click()
-assert(not guild.enabled and Find("FontString", "Guild Match Maker"):IsShown())
+assert(not guild.enabled and Find("FontString", "Guild Info"):IsShown())
 assert(guild.point[2] + guild:GetWidth() <= canvas:GetWidth())
 local login, loot = Find("CheckButton", "Show guild overview at login"),
     Find("CheckButton", "Show guild loot suggestions in item tooltips")
@@ -131,15 +146,52 @@ assert(not login.checked and not loot.checked)
 login:Click()
 loot:Click()
 assert(login.checked and loot.checked and guildSettings.loginSummary and saved.guildLootTooltips and lootRefreshes == 1)
-for label, mode in pairs({ ["Open Guild Match Maker"] = "finder", ["Guild overview"] = "overview",
+for label, mode in pairs({ ["Guild overview"] = "overview",
     ["Sharing permissions"] = "configuration" }) do
     Find("Button", label):Click()
     assert(guildWindow == mode and canvas:IsShown())
 end
+Find("CheckButton","Show vendor and auction values in Loot"):Click()
+assert(saved.guildLootSaleValues)
+local remember = Find("CheckButton","Remember shared guild profiles")
+assert(remember.checked and Find("Button","Keep for 30 days").enabled)
+remember:Click()
+assert(not remember.checked and not Find("Button","Keep for 30 days").enabled and clears==1)
+remember:Click()
+Find("CheckButton","Pause profile sync"):Click()
+assert(guildSettings.paused and not Find("Button","Sync now").enabled)
+Find("CheckButton","Pause profile sync"):Click()
+assert(Find("Button","Sync now").enabled)
+local confirm
+_G.StaticPopupDialogs={}
+_G.StaticPopup_Show=function(key,_,_,accept) confirm=function() _G.StaticPopupDialogs[key].OnAccept(nil,accept) end end
+Find("Button","Clear guild cache"):Click()
+assert(clears==1)
+confirm()
+assert(clears==2)
+Find("Button","Show relay options"):Click()
+assert(not Find("CheckButton","Allow my unverified hints").enabled)
+Find("CheckButton","Offer guild-wide sharing"):Click()
+Find("CheckButton","Allow my unverified hints"):Click()
+assert(not guildSettings.allowHints)
+confirm()
+assert(guildSettings.allowHints)
+Find("Button","Hide relay options"):Click()
+Find("Button","Keep for 30 days"):Click()
+assert(guildSettings.days==90 and Find("Button","Keep for 90 days"):IsShown())
+Find("Button","Show sync details"):Click()
+assert(Find("FontString","Verified relay unavailable"):IsShown())
+Find("Button","Hide sync details"):Click()
+Find("Button","Copy sync report"):Click()
+assert(Find("EditBox").text:find("cached characters"))
+Find("Button","Minimap"):Click()
+assert(addon.SettingsPanel.Open("Guild") and not guild.enabled)
 inGuild = false
-addon.SettingsPanel.Refresh()
+addon.SettingsPanel.RefreshTab("Guild")
 assert(not login.enabled and not login.checked)
 inGuild = true
+addon.SettingsPanel.RefreshTab("Guild")
+assert(login.enabled and login.checked)
 Find("Button", "Minimap"):Click()
 canvas:SetWidth(860)
 canvas.scripts.OnSizeChanged(canvas)

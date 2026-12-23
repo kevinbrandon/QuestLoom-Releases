@@ -34,13 +34,16 @@ local function Seen(row)
 end
 
 local function Builds(rows,profile,class)
+    local active = profile.active or profile.talentActive
+    local talents = {active = profile.talentActive or active}
     for group=1,2 do
-        local active = profile.active or profile.talentActive
         local title = active == 0 and group == 1 and "Current outfit" or group == 1 and "Primary" or "Secondary"
         if group == active then title = title.." · Active at scan" end
         local build = profile.builds[group]
-        local totals = profile.trees[group]
-        local ranks = profile.ranks[group]
+        local ranks = profile.ranks and profile.ranks[group]
+        local preview = ranks and addon.GuildTalentView.Read(class, group, ranks)
+        talents[group] = preview
+        local totals = preview and preview.totals or profile.trees[group]
         local prefix = "build:" .. group .. ":"
         rows[#rows+1] = {key=prefix.."summary", title=title,
             meta=build and ("Gear · "..present.Age(build.observedAt)) or "Gear private or unscanned",
@@ -55,27 +58,16 @@ local function Builds(rows,profile,class)
                 rows[#rows+1] = {key=prefix.."tree:"..t, title=present.Build(class,t), right=n.." points"}
             end
         end
-        if ranks and ranks.class == class then
-            for t,tree in ipairs(addon.GuildTalentCatalog[class]) do
-                local inspect = present.Action("Inspect "..present.Build(class,t),function()
-                    local talents = {}
-                    for i,node in ipairs(tree) do
-                        local name,icon = present.Recipe(node.spell)
-                        local prereq = node.parent > 0 and present.Recipe(tree[node.parent].spell)
-                        talents[#talents+1] = {title=name,icon=icon,right=ranks.trees[t][i][3].."/"..node.max,
-                            meta=prereq and "Requires "..prereq or "Row "..node.row,hint=name.." · Row "..node.row.." · Column "..node.col}
-                    end
-                    ui.Popup(title.." · "..present.Build(class,t),talents)
-                end)
-                inspect.key = prefix.."inspect:"..t
-                rows[#rows+1] = inspect
-            end
-        end
     end
+    if talents[1] or talents[2] then
+        local group = talents[talents.active] and talents.active or talents[1] and 1 or 2
+        rows[#rows+1] = present.Action("Inspect talents", function() ui.InspectTalents(group) end)
+    end
+    return talents
 end
 
 local function CharacterDetail(row)
-    local note = row.snapshot
+    local note, talents = row.snapshot
     local class = present.Class(row.classID)
     local rows = {
         { title = ("Level %s %s · %s"):format(Label(row.level), class, present.Presence(row)), meta = row.zone, wrap = true },
@@ -94,7 +86,7 @@ local function CharacterDetail(row)
             if when and key ~= "outfit" then rows[#rows+1] = {title=addon.GuildWire.sections[key][1],right=present.Age(when)} end
         end
         if note.incomplete then rows[#rows+1] = {title="Partial coverage · some pages unavailable"} end
-        Builds(rows,note,row.classID)
+        talents = Builds(rows,note,row.classID)
     elseif note then
         local scored, empty = GearCount(note)
         rows[#rows + 1] = { title = ("%d scored equipment slots · %d empty · %d unknown"):format(scored, empty, 17 - scored - empty),
@@ -104,6 +96,11 @@ local function CharacterDetail(row)
         end
         if note.coverage then rows[#rows + 1] = { title = #note.coverage.order .. " covered quest completions" } end
     else rows[#rows + 1] = { title = "Equipment coverage unknown", meta = "This roster member has no shared equipment profile." } end
+    talents = talents or {}
+    talents.guides = addon.GuildTalentView.Guides(row.classID)
+    if not talents[1] and not talents[2] and #talents.guides > 0 then
+        rows[#rows+1] = present.Action("Icy Veins builds", function() ui.InspectTalents(0) end, "Level 60 PvE")
+    end
     local function QuestAction(id, label, prefix)
         local action = present.Action(present.Quest(id), function() addon.GuildQuestsView.Show(id) end, label)
         action.key = prefix .. id
@@ -119,7 +116,7 @@ local function CharacterDetail(row)
     rows[#rows + 1] = present.Action("Copy name", function() ui.Copy("Copy character name", row.name) end)
     if not row.localView and present.CanWhisper(row) then rows[#rows + 1] = present.Action("Whisper", function() present.Whisper(row) end) end
     if addon.GuildPermissions then addon.GuildPermissions.Forget(rows,row) end
-    return { title = row.name, rows = rows }
+    return { title = row.name, rows = rows, talents = talents }
 end
 
 local function CharacterFilters(state)
@@ -193,8 +190,7 @@ local function Characters(state)
             if key == state.selected then chosen = row end
         end
     end
-    if not found then rows[#rows + 1] = { title = "No characters match these filters.", meta = "Clear filters or refresh the roster." } end
-    controls[#controls + 1] = { label = "Refresh", action = finder.Request }
+    if not found then rows[#rows + 1] = { title = "No characters match these filters.", meta = "Clear filters or wait for the next automatic roster update." } end
     return { search = "Search character, class, zone, profession or BattleTag", controls = controls, rows = rows,
         detail = chosen and CharacterDetail(chosen) }
 end
@@ -337,7 +333,7 @@ local function Overview()
         Header(rows, "Privacy")
         rows[#rows + 1] = Open("Sharing", "Sharing", "Quest history is private.")
     end
-    return { title = "Today", rows = rows, controls = { { label = "Refresh", action = finder.Request } } }
+    return { title = "Today", rows = rows }
 end
 
 ui.Register("Overview", Overview)

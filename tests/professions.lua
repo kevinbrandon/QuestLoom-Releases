@@ -221,3 +221,49 @@ skillRank = 0
 fire("SKILL_LINES_CHANGED")
 assert(not current.professions[185] and account.characters.alt.professions[185].rank == 15)
 print("Verified own profession scans, alt opt-in, recipe ownership and binding, vendor catalog, observed stock and prices, and route priority")
+
+-- The Forever catalog contains both versions of the same recipe and two
+-- different Gishah records. Only the camp vendors should make it onto maps.
+local camp = { ProfessionKnowledge = addon.ProfessionKnowledge }
+assert(loadfile("QuestieLocations.lua"))("QuestLoom", camp)
+local locations = camp.QuestieLocations
+local faction = "Horde"
+function UnitFactionGroup() return faction end
+local officers = {213077,214070,214096,214098,214099,214101}
+local areas = {[213077]=1519,[214070]=1637,[214096]=1638,[214098]=1497,[214099]=1537,[214101]=1657,
+    [256384]=17,[248196]=17,[256729]=44}
+local alliance = {[213077]=true,[214099]=true,[214101]=true,[256729]=true}
+local db = LibQuestieDB
+db.Support.Get = function() return {private={areaIdToUiMapId=
+    "return {[1497]=1458,[1637]=1454,[1638]=1456,[1519]=1453,[1537]=1455,[1657]=1457,[17]=1413,[44]=1433}"}} end
+db.Enum = {npcFlags={VENDOR=128}}
+db.Npc = {
+    GetAllIds=function() return {213077,214070,214096,214098,214099,214101,256384,248196,256729} end,
+    npcFlags=function() return 128 end,
+    name=function(id)
+        return id == 248196 and "Apothecary Durelle" or id == 256729 and "Nina Surefire" or "Gishah"
+    end,
+    spawns=function(id) return {[areas[id]]={{65.6,38.4}}} end,
+    friendlyToFaction=function(id) return alliance[id] and "A" or "H" end,
+}
+db.Item = {
+    GetAllIds=function() return {217399,250378} end,
+    class=function() return 9 end, subClass=function() return 6 end,
+    name=function() return "Recipe: Lesser Arcane Elixir" end,
+    vendors=function(id) return id == 217399 and officers or {248196,256729} end,
+}
+local cities = {[1458]=true,[1454]=true,[1456]=true,[1453]=true,[1455]=true,[1457]=true}
+local camps = {[1413]=true,[1433]=true}
+locations.GetRecipeVendors(cities)
+locations.GetTownService("VENDOR", cities)
+flush()
+for side, seller in pairs({Horde=248196, Alliance=256729}) do
+    faction = side
+    assert(#locations.GetRecipeVendors(cities) == 0 and #locations.GetTownService("VENDOR", cities) == 0)
+    local sites = locations.GetRecipeVendors(camps)
+    assert(#sites == 1 and sites[1].npcID == seller and sites[1].recipes[1].id == 250378)
+end
+faction = "Horde"
+local vendors = locations.GetTownService("VENDOR", camps)
+assert(#vendors == 2 and vendors[1].npcID == 256384 and vendors[2].npcID == 248196)
+print("Verified Forever camp merchants and Lesser Arcane Elixir sellers without obsolete city supply officers")

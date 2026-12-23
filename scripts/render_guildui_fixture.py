@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw the synthetic Guild Match Maker fixtures exported by tests/guildui.lua."""
+"""Draw the synthetic Guild Info fixtures exported by tests/guildui.lua."""
 import argparse
 from pathlib import Path
 
@@ -12,7 +12,7 @@ MUTED = "#a5afb6"
 BACKGROUND = "#10151a"
 SECTIONS = (
     "Overview", "Characters", "Find Group", "Quests", "Loot", "Crafting",
-    "Materials", "Reputation", "My Characters", "Sharing", "Settings",
+    "Materials", "Reputation", "My Characters", "Sharing",
 )
 
 
@@ -63,11 +63,10 @@ def after(draw, origin, model, active):
     draw.rectangle((x0, y0, x0 + width, y0 + height), fill=BACKGROUND, outline="#725b3b")
     draw.ellipse((x0 + 16, y0 + 13, x0 + 60, y0 + 57), fill="#24333d", outline="#725b3b")
     draw.text((x0 + 38, y0 + 35), "M", fill=GOLD, font=font(19), anchor="mm")
-    draw.text((x0 + 70, y0 + 12), "Guild Match Maker", fill=GOLD, font=font(19, True))
+    draw.text((x0 + 70, y0 + 12), "Guild Info", fill=GOLD, font=font(19, True))
     draw.text((x0 + width - 135, y0 + 17), "Fixture Guild", fill=WHITE, font=font(12))
     draw.text((x0 + width - 24, y0 + 12), "×", fill=GOLD, font=font(20))
     draw.text((x0 + 70, y0 + 39), "Fixture Mage · 33 Mage · Silverpine Forest", fill=MUTED, font=font(12))
-    button(draw, x0 + width - 155, y0 + 36, "Sharing settings")
     draw.line((x0 + 16, y0 + 69, x0 + width - 16, y0 + 69), fill="#725b3b")
     if model["navigation"] == "sidebar":
         for i, name in enumerate(SECTIONS):
@@ -123,11 +122,12 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     models = read_models(args.fixture)
     for key, model in models.items():
-        suffix = {"Loot": "equipped-compact", "Overview": "overview-comparison"}.get(key, key.lower())
+        suffix = {"Loot": "equipped-compact", "Overview": "overview-comparison", "Character data": "settings"}.get(key, key.lower())
         image = Image.new("RGB", (model["width"] + 36, model["height"] + 84), "#101216")
         draw = ImageDraw.Draw(image)
-        draw.text((18, 13), f"Guild Match Maker · {model['title']}", fill=WHITE, font=font(17, True))
-        after(draw, (18, 43), model, "Loot" if key == "Outfit" else key)
+        draw.text((18, 13), f"Guild Info · {model['title']}", fill=WHITE, font=font(17, True))
+        active = {"Outfit": "Loot", "Character data": "Sharing"}.get(key, key)
+        after(draw, (18, 43), model, active)
         draw.text((18, model["height"] + 57), "Synthetic view model · approximate client styling", fill=MUTED, font=font(12))
         image.save(args.output / f"guild-{suffix}.png")
 

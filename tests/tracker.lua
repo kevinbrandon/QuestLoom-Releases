@@ -1,6 +1,7 @@
 -- UI scenarios share a fake frame tree and drive actual tracker callbacks.
 local inventory = {items={},pickups={},byQuest={},bankQuests={},bagsKnown=true}
 local addon = {}
+assert(loadfile("MenuStyle.lua"))("QuestLoom", addon)
 local bankListener, bankReady
 addon.BankWindow = {
     Listen=function(callback) bankListener = callback end,
@@ -15,6 +16,7 @@ addon.QuestItems.Get = function() return inventory end
 assert(loadfile("Router.lua"))("QuestLoom", addon)
 assert(loadfile("QuestGold.lua"))("QuestLoom", addon)
 assert(loadfile("Gathering.lua"))("QuestLoom", addon)
+assert(loadfile("DungeonGuides.lua"))("QuestLoom", addon)
 assert(loadfile("PartyProgress.lua"))("QuestLoom", addon)
 assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
 
@@ -105,6 +107,10 @@ function widget:GetVerticalScroll() return self.scroll or 0 end
 function widget:SetNormalTexture(value) self.texture = value end
 function widget:SetFontObject(font) self.fontObject = font end
 function widget:RegisterForClicks(...) self.clicks = { ... } end
+function widget:RegisterEvent(event)
+    self.events = self.events or {}
+    self.events[event] = true
+end
 function widget:SetScript(event, action) self.scripts[event] = action end
 function widget:GetScript(event) return self.scripts[event] end
 function widget:HookScript(event, callback)
@@ -207,6 +213,8 @@ end
 
 local function menu()
     local container = {children={},order={},initializers={}}
+    function container:AddMenuAcquiredCallback(callback) self.acquire = callback end
+    function container:AddMenuReleasedCallback(callback) self.release = callback end
     function container:AddInitializer(init) self.initializers[#self.initializers + 1] = init end
     function container:SetScrollMode(height) self.scrollMode = height end
     function container:SetMaximumWidth(width) self.maximumWidth = width end
@@ -241,11 +249,12 @@ local function menu()
     function container:CreateRadio(...)
         local item = self:CreateCheckbox(...)
         item.radio = true
-        return item
+        function item.SetShouldRespondIfSubmenu(radio, value) radio.respond = value end
+        return setmetatable(item, {__index=menu()})
     end
     return container
 end
-local context, dungeonChanged, sortChanged, gatheringChanged, mapChanged, marked
+local context, dungeonChanged, sortChanged, gatheringChanged, mapChanged
 local describeConfig
 addon.SettingsPanel = {
     Init = function(_, build) describeConfig = build end,
@@ -272,7 +281,7 @@ local difficultyChanges=0
 local automaticFocus
 local xpChanges,xpResets=0,0
 local saved = {includeDungeonQuests=true, minimapInterests=true, gatheringPins=true,
-    gatheringTypes={herb=true,ore=true,fish=true}, partyQuestSort="log", trackerLocked=true, vendorRouting=true}
+    partyQuestSort="log", trackerLocked=true, vendorRouting=true}
 local function InitManualDetails(state, actions)
     state.trackerDetailRangeMeters = 0
     addon.Tracker.Init(state, actions)
@@ -296,7 +305,6 @@ InitManualDetails(saved, {
     sortChanged=function() sortChanged=true end,
     minimapChanged=function() mapChanged=true end,
     gatheringChanged=function() gatheringChanged=true end,
-    markGathering=function(kind) marked=kind end,
 })
 flush()
 local summary, dropdown, nearby, returnButton, optionsButton
@@ -354,11 +362,95 @@ optionsButton:Click()
 context.children["Route & map"].children["Include dungeon quests"].click()
 ConfigMenu().Minimap.children["Show quest pickup and turn-in pins"].click()
 assert(not saved.includeDungeonQuests and dungeonChanged and not saved.minimapInterests and mapChanged)
-local gathering = context.children.Gathering
-gathering.children["Add gathering detours"].click()
+do
+    local inventoryChanged
+    assert(not context.children.Gathering)
+    addon.CharacterStorage = { Listen = function(callback) inventoryChanged = callback end }
+    addon.Gathering.Configure(saved)
+    local content = CreateFrame("Frame")
+    local editor = ConfigMenu().Gathering.create(content)
+    editor:Show()
+    assert(editor.slider:GetValue() == 25 and editor.enabled:GetChecked())
+    assert(not editor.selected and not editor.tabs.herb:IsShown() and not next(editor.rows))
+    local function skills(herb, ore, fish)
+        addon.Gathering.SetProfessions({professions={
+            [182]={rank=herb}, [186]={rank=ore}, [356]={rank=fish},
+        }})
+        inventoryChanged("professions")
+    end
+    skills(59)
+    assert(editor.selected == "herb" and #editor.rows.herb == 30)
+    assert(not editor.tabs.ore:IsShown() and not editor.tabs.fish:IsShown())
+    local briar, last = editor.rows.herb[5], editor.rows.herb[30]
+    assert(briar.id == 2450 and briar.field:IsShown() and briar.rank:GetText() == "70")
+    assert(briar.rank.textColor[1] == 1 and editor.rows.herb[4].rank.textColor[1] < 1)
+    assert(last.label:GetText() == "Marefoil" and last.field:IsShown())
+    assert(content:GetHeight() == editor:GetHeight()
+        and content:GetHeight() >= -last.field.anchor[3] + last.field:GetHeight(), "last field fits the scroll child")
+    briar.field:SetText("10")
+    briar.field.scripts.OnEditFocusLost()
+    skills(70)
+    assert(briar.rank.textColor[1] < 1 and briar.field:GetText() == "10")
+    skills(59, 64, 7)
+    assert(briar.rank.textColor[1] == 1 and briar.field:IsShown() and saved.gatheringMinimums[2450] == 10)
+    editor.slider:SetValue(100)
+    assert(saved.gatheringThreshold == 100)
+    editor.enabled:SetChecked(false)
+    editor.enabled:Click()
+    assert(not saved.gatheringPins)
+    editor.enabled:SetChecked(true)
+    editor.enabled:Click()
+    local bloom = editor.rows.herb[2]
+    assert(bloom.id == 2447 and bloom.field:GetText() == "0")
+    bloom.field:SetText("20")
+    bloom.field.scripts.OnEditFocusLost()
+    assert(saved.gatheringMinimums[2447] == 20 and bloom.need:GetText():find("20"))
+    bloom.field:SetText("5")
+    bloom.field.scripts.OnEscapePressed(bloom.field)
+    assert(bloom.field:GetText() == "20")
+    local snapshot = {containers={{items={{id=2447,count=10}}}}}
+    addon.Gathering.SetInventory({bags=snapshot, bank=snapshot})
+    inventoryChanged("inventory")
+    assert(bloom.need:GetText():find("Met") and bloom.owned:GetText() == "20")
+    editor.tabs.ore:Click()
+    assert(not bloom.field:IsShown() and not briar.rank:IsShown() and #editor.rows.ore == 10)
+    assert(editor.rows.ore[9].id == 10620 and editor.rows.ore[9].rank:GetText() == "245")
+    assert(editor.rows.ore[10].field:IsShown() and editor.rows.ore[10].rank:GetText() == "300")
+    editor.tabs.fish:Click()
+    local fishRows = editor.rows.fish
+    assert(#fishRows == 41 and not editor.rows.ore[1].field:IsShown())
+    local sagefish = fishRows[4]
+    assert(sagefish.id == 21071 and sagefish.field:IsShown() and not sagefish.rank)
+    sagefish.field:SetText("20")
+    assert(sagefish.need:GetText():find("20") and not saved.gatheringMinimums[21071])
+    sagefish.field.scripts.OnEscapePressed(sagefish.field)
+    assert(sagefish.need:GetText() == "—")
+    local fishByID = {}
+    for _, row in ipairs(fishRows) do
+        assert(not fishByID[row.id] and row.field:IsShown())
+        fishByID[row.id] = row
+    end
+    assert(fishByID[6291].label:GetText() == "Raw Brilliant Smallfish")
+    assert(fishByID[251524].label:GetText() == "Whimsyfin")
+    assert(fishByID[21153] and fishByID[13422] and fishByID[13755])
+    assert(content:GetHeight() >= -fishRows[#fishRows].field.anchor[3] + fishRows[#fishRows].field:GetHeight())
+    fishByID[6291].field:SetText("15")
+    fishByID[6291].field.scripts.OnEditFocusLost()
+    assert(saved.gatheringMinimums[6291] == 15)
+    skills(59, 64)
+    assert(editor.selected == "herb" and not editor.tabs.fish:IsShown())
+    editor.tabs.herb:Click()
+    assert(bloom.field:IsShown() and bloom.field:GetText() == "20")
+    assert(briar.field:GetText() == "10" and briar.rank:IsShown() and last.field:IsShown())
+    bloom.field:SetText("")
+    bloom.field.scripts.OnEditFocusLost()
+    assert(not saved.gatheringMinimums[2447] and bloom.field:GetText() == "0")
+    editor:Hide()
+    addon.CharacterStorage = nil
+end
+ConfigMenu().Travel.children["Add gathering detours"].click()
 assert(saved.gatheringDetours and gatheringChanged)
-gathering.children[addon.Gathering.Styles.fish.mark].action()
-assert(marked == "fish")
+assert(ConfigMenu().Minimap.children["Show gathering areas"])
 assert(not returnButton.visible)
 addon.Tracker.SetEnabled(false)
 assert(returnButton.visible and ObjectiveTrackerFrame.visible)
@@ -374,7 +466,7 @@ print("Verified compact party labels, confirmation-only names, hover, filter/sor
 local tracker, events
 for _, f in ipairs(created) do
     if f.name == "QuestLoomTracker" then tracker = f end
-    if f.scripts.OnEvent then events = f end
+    if f.events and f.events.MODIFIER_STATE_CHANGED then events = f end
     assert(not (f.texture and f.texture:find("LockButton", 1, true) and f.scripts.OnClick), "No tracker padlock")
 end
 assert(tracker and events)
@@ -1048,18 +1140,52 @@ quests[#quests+1]={isHeader=true,title="Shadowfang Keep"}
 quests[#quests+1]={questID=1013,title="The Book of Ur"}
 addon.QuestItems.GetActiveQuests=function() return {[1486]={title="Deviate Hides",header="Wailing Caverns"}} end
 GetInstanceInfo=function() return "Wailing Caverns","party" end
+do
+    local preview, expanded
+    tracker.lootDrawer = {ShowDungeon=function(_, key, showGuide) preview, expanded = key, showGuide end}
+    OpenSettings()
+    local popups, fills = {}, {}
+    for depth = 1, 4 do
+        local popup = CreateFrame("Frame", nil, UIParent)
+        popup.level = 9500 + depth
+        function popup:GetFrameLevel() return self.level end
+        function popup:SetFrameLevel(level) self.level = level end
+        context.acquire(popup)
+        local fill, texture = created[#created - 1], created[#created]
+        assert(fill.parent == popup and fill:IsShown() and texture.parent == fill and texture.color[4] == 1)
+        if depth > 1 then assert(popup.level > popups[depth - 1].level + 20, "Cover the previous menu's labels") end
+        popups[depth], fills[depth] = popup, fill
+    end
+    context.release(popups[4])
+    assert(not fills[4]:IsShown() and fills[3]:IsShown())
+    local count = #created
+    context.acquire(popups[4])
+    assert(#created == count and fills[4]:IsShown(), "Reuse the backing when switching dungeons")
+    for depth = 4, 1, -1 do
+        context.release(popups[depth])
+        assert(not fills[depth]:IsShown(), "Leave Blizzard's pooled menus clean")
+    end
+    local category = context.children["Dungeon filter"].children["Forever dungeons"]
+    local alcaz = category.children["Alcaz Prison  ·  Lv 48–53"]
+    assert(alcaz.respond)
+    alcaz.children["Map & strategy"].action()
+    assert(preview == "alcazprison" and expanded and not saved.dungeonFocus)
+    alcaz.children["Potential drops"].action()
+    assert(preview == "alcazprison" and not expanded and not saved.dungeonFocus)
+    tracker.lootDrawer = nil
+end
 OpenSettings()
 local dungeonMenu=context.children["Dungeon filter"]
 assert(dungeonMenu.children["All quests"].selected())
 assert(dungeonMenu.children["Current dungeon · Wailing Caverns"])
-dungeonMenu.children["Classic dungeons"].children["Wailing Caverns"].click()
+dungeonMenu.children["Classic dungeons"].children["Wailing Caverns  ·  Lv 15–25"].click()
 assert(saved.dungeonFocus=="wailingcaverns" and dungeonChanges==1)
 assert(tracker.dungeonMode.visible and tracker.dungeonMode.text == "Wailing Caverns")
 assert(tracker.dungeonMode.menuArrow.texture == "Interface\\ChatFrame\\UI-ChatIcon-ScrollDown-Up")
 assert(shown(914) and shown(1486) and not shown(1013) and not shown(1))
 assert(not nearby:GetChecked() and saved.partyNearbyOnly)
 tracker.dungeonMode.scripts.OnClick(tracker.dungeonMode)
-context.children["Classic dungeons"].children["Shadowfang Keep"].click()
+context.children["Classic dungeons"].children["Shadowfang Keep  ·  Lv 22–30"].click()
 assert(saved.dungeonFocus=="shadowfangkeep" and shown(1013) and not shown(914))
 tracker.dungeonMode.scripts.OnClick(tracker.dungeonMode)
 context.children["All quests"].click()
@@ -1125,6 +1251,19 @@ assert(not completionChoice.selected() and tracker.rows[1].header.questID == 1)
 addon.Tracker.SetRouteState(true,{stop("Grouped",{1,2})},nil,{})
 flush()
 assert(tracker.rows[1].header.label.text:find("1.|r",1,true) and tracker.rows[2].header.label.text:find("1.|r",1,true))
+do
+    local area = stop("The Chill of Death", {1})
+    local active = {area}
+    area.questID, area.targetLabel, area.inSearchArea = 1, "Duskbat", true
+    addon.Tracker.SetRouteState(true, active, 125, {}, {}, {[1]=125^2})
+    flush()
+    assert(tracker.routeDetail.text == "In search area · Duskbat")
+    assert(not tracker.rows[1].header.label.text:find("125 yd", 1, true))
+    area.inSearchArea = false
+    addon.Tracker.SetRouteState(true, active, 125, {}, {}, {[1]=125^2})
+    flush()
+    assert(tracker.routeDetail.text:find("125 yd", 1, true) and tracker.rows[1].header.label.text:find("125 yd", 1, true))
+end
 local groupedStop = stop("Grouped",{1,2})
 groupedStop.turnInCount = 2
 addon.Tracker.SetRouteState(true,{groupedStop},310,{}, {[1]=301^2,[2]=310^2}, {[1]=310^2,[2]=310^2})
@@ -1327,7 +1466,7 @@ assert(saved.routeTrailLegs==5 and trails["5 legs"].selected())
 print("Verified route trail options default, all, no trail and a custom count")
 
 OpenSettings()
-assert(table.concat(context.order,",")=="#QuestLoom options,Auto-open quests · Manual only,Nearby range · 1500 yd,Dungeon filter,Quest difficulty · Automatic,Route & map,Gathering,XP tracking,Quest tools")
+assert(table.concat(context.order,",")=="#QuestLoom options,Auto-open quests · Manual only,Nearby range · 1500 yd,Dungeon filter,Quest difficulty · Automatic,Route & map,XP tracking,Quest tools")
 do
     local previous, level, range = quests, UnitLevel, C_QuestLog.GetTrivialRange
     local watchCount = C_QuestLog.GetNumQuestWatches
@@ -1372,7 +1511,7 @@ do
     assert(reset)
     toggle.click()
     assert(not toggle.selected())
-    local auctions = assert(ConfigMenu()["Auction House"]).children
+    local auctions = assert(ConfigMenu().Auction).children
     assert(not windows["Sparkle when auction beats vendor"] and not windows["Minimum above vendor · 50%"])
     local sparkles = auctions["Sparkle when auction beats vendor"]
     assert(sparkles.selected(), "Bag highlights default to on independently of the window mover")
@@ -1387,28 +1526,28 @@ do
     assert(saved.bagAuctionSilverSparkles == 2 and silver["2 sparkles"].selected() and gold["9 sparkles"].selected())
     gold["Glow only"].click()
     assert(saved.bagAuctionGoldSparkles == 0 and gold["Glow only"].selected() and silver["2 sparkles"].selected())
-    assert(ConfigMenu()["Auction House"].children["Sparkles at 1 gold+ profit · Glow only"])
+    assert(ConfigMenu().Auction.children["Sparkles at 1 gold+ profit · Glow only"])
     local intensity = auctions["Sparkle intensity · 100%"].children
     assert(intensity["100%"].selected() and not intensity["25%"].selected())
     intensity["25%"].click()
     assert(saved.bagAuctionSparkleIntensity == 25 and intensity["25%"].selected())
-    assert(ConfigMenu()["Auction House"].children["Sparkle intensity · 25%"])
+    assert(ConfigMenu().Auction.children["Sparkle intensity · 25%"])
     intensity["150%"].click()
     assert(saved.bagAuctionSparkleIntensity == 150 and intensity["150%"].selected())
     local premiums = auctions["Minimum above vendor · 50%"].children
     assert(premiums["50%"].selected() and not premiums["0% (any higher price)"].selected())
     premiums["30%"].click()
     assert(saved.bagAuctionMinPercent == 30 and premiums["30%"].selected())
-    assert(ConfigMenu()["Auction House"].children["Minimum above vendor · 30%"])
-    assert(not context.children["Auction House"] and not context.children["Minimum above vendor · 30%"]
+    assert(ConfigMenu().Auction.children["Minimum above vendor · 30%"])
+    assert(not context.children.Auction and not context.children["Minimum above vendor · 30%"]
         and not context.children["Sparkle intensity · 150%"])
     local durations = auctions["Listing duration · 24 h"].children
     assert(durations["24 hours"].selected() and not durations["8 hours"].selected())
     durations["8 hours"].click()
     assert(saved.bagAuctionListingHours == 8 and durations["8 hours"].selected())
-    assert(ConfigMenu()["Auction House"].children["Listing duration · 8 h"])
+    assert(ConfigMenu().Auction.children["Listing duration · 8 h"])
     addon.WindowMover = nil
-    assert(ConfigMenu()["Auction House"] and not ConfigMenu().Windows)
+    assert(ConfigMenu().Auction and not ConfigMenu().Windows)
     addon.BagAuctionHighlights = nil
 end
 do
@@ -1490,7 +1629,7 @@ do
     highlights.click()
     assert(saved.keepQuestAreaHighlights == false and not highlights.selected())
 end
-assert(table.concat(context.children.Gathering.order,","):find("#Mark this location",1,true))
+assert(not context.children.Gathering)
 local meter=context.children["XP tracking"]
 meter.children["Pause XP timer"].click()
 assert(saved.xpPaused and xpChanges==1)
@@ -1503,7 +1642,7 @@ meter.children["Pause XP timer"].click()
 assert(not saved.xpPaused and xpChanges==2)
 saved.dungeonFocus="wailingcaverns"
 OpenSettings()
-assert(context.children["Dungeon filter · Wailing Caverns"].children["Classic dungeons"].children["Wailing Caverns"].selected())
+assert(context.children["Dungeon filter · Wailing Caverns"].children["Classic dungeons"].children["Wailing Caverns  ·  Lv 15–25"].selected())
 saved.dungeonFocus=nil
 print("Verified separate config and quick settings, current-value labels, XP actions and remembered selections")
 
@@ -2592,6 +2731,7 @@ print("Verified hover previews, manual toggles, folding ready turn-ins, the save
 
 do
     local received, toggles, closes = nil, 0, 0
+    addon.GuildFinderView = {}
     addon.QuestLootDrawer = {Attach=function(owner)
         assert(owner.name == "QuestLoomTracker")
         return {
@@ -2607,8 +2747,13 @@ do
     local lootTracker = currentTracker()
     local bag = assert(lootTracker.lootButton)
     assert(bag.parent == lootTracker.header and bag.texture == "Interface\\Icons\\INV_Misc_Bag_10")
-    assert(bag:IsShown() and lootTracker.title.anchors.LEFT[2] == bag, "The bag sits before the title inside the header")
-    assert(lootTracker.title.anchors.RIGHT[2] == lootTracker.bankAlert)
+    local guild = assert(lootTracker.guildButton)
+    assert(bag:IsShown() and guild.anchors.LEFT[2]==bag and guild.anchors.LEFT[3]=="RIGHT")
+    assert(guild:IsShown() and lootTracker.title.anchors.LEFT[2]==guild)
+    assert(guild.texture=="Interface\\Icons\\INV_Shirt_GuildTabard_01")
+    assert(lootTracker.title.anchors.RIGHT[2] == lootTracker.optionsButton)
+    guild.scripts.OnEnter(guild)
+    assert(GameTooltip.text=="Guild Info")
     bag.scripts.OnEnter(bag)
     assert(GameTooltip.text == "Toggle quest and dungeon loot")
     bag:Click()
@@ -2625,9 +2770,9 @@ do
     addon.Tracker.SetRouteState(false, {}, nil, {})
     assert(not received[1], "Pausing clears the drawer's current quest")
     addon.Tracker.SetCollapsed(true)
-    assert(closes == 1 and not bag:IsShown() and lootTracker.title.anchors.LEFT[2] == lootTracker.header)
+    assert(closes == 1 and not bag:IsShown() and not guild:IsShown() and lootTracker.title.anchors.LEFT[2] == lootTracker.header)
     addon.Tracker.SetCollapsed(false)
-    assert(bag:IsShown() and lootTracker.title.anchors.LEFT[2] == bag)
+    assert(bag:IsShown() and guild:IsShown() and lootTracker.title.anchors.LEFT[2] == guild)
     addon.Tracker.SetEnabled(false)
     assert(closes == 2)
     flush()
@@ -2774,7 +2919,13 @@ do
     addon.Tracker.AddStopEntries(GameTooltip, partyStop, { compact = true, titleShown = true })
     assert(GameTooltip.lines[1] == "For Test member")
     OpenSettings()
-    local party = context.children["Party route"]
+    assert(not context.children["Party route"], "Party details are on the header icon only")
+    local pairing = partyTracker.partyPairing
+    assert(pairing:IsShown() and pairing.icon.atlas == "quickjoin-button-friendslist-up")
+    assert(pairing.clicks[2] == "RightButtonUp" and pairing.tooltip:find("Right-click", 1, true))
+    pairing.scripts.OnClick(pairing, "RightButton")
+    assert(context.owner == pairing and not configured and not options.partyRoute)
+    local party = context
     local tokens = { [leader.guid] = "party2", [other.guid] = "player" }
     _G.UnitTokenFromGUID = function(id) return tokens[id] end
     local function DrawEntry(text)
@@ -2807,14 +2958,14 @@ do
     assert(not portraits[3].portraitUnit and portraits[3].texture == "Interface\\Icons\\INV_Misc_QuestionMark")
     assert(width <= 420 and height > nextHeight and portraits[3].anchors.TOPLEFT[5] < portraits[1].anchors.TOPLEFT[5])
     assert(not party.children["Coordinate party route"] and party.children["Copy pairing debug"])
-    local pairing = partyTracker.partyPairing
-    assert(pairing:IsShown() and pairing.icon.atlas == "quickjoin-button-friendslist-up")
     pairing:Click()
     assert(configured and options.partyRoute)
+    pairing.scripts.OnClick(pairing, "RightButton")
+    assert(options.partyRoute and context.children["Copy pairing debug"].action == partyPlan.ShowDiagnostics)
     following = true
     partyTracker.sortDropdown.menuOpen = true
     preferences = { partyQuestSort = "xp", partyNearbyOnly = true, partyNearbyRange = 2000, stickToRoads = true,
-        areas = { [9020] = true }, routeTrailLegs = 1, gatheringTypes = {}, recipeProfessions = {},
+        areas = { [9020] = true }, routeTrailLegs = 1, recipeProfessions = {},
         includeDungeonQuests = false, questDifficulty = "green" }
     addon.Tracker.PartySettingsChanged()
     flush()
@@ -2848,6 +2999,8 @@ do
     grouped = false
     addon.Tracker.PartySettingsChanged()
     assert(not pairing:IsShown())
+    OpenSettings()
+    assert(not context.children["Party route"])
 end
 print("Verified party itinerary portraits, matching member colors, wrapping, and personal quest controls")
 
@@ -2903,18 +3056,19 @@ do
     addon.CharacterStorage = { Characters = function() return {} end }
     addon.GuildProfile = { ServerTime = function() return 1770000000 end, Age = function() return "Today" end }
     for _, module in ipairs({ "GuildParties", "GuildFlags", "GuildOwners", "GuildWorkspace", "GuildPresentation",
-        "GuildFinderView" }) do assert(loadfile(module .. ".lua"))("QuestLoom", addon) end
+        "GuildTalentCatalog", "GuildWire", "GuildTalentView", "GuildTalentGuides", "GuildFinderView" }) do assert(loadfile(module .. ".lua"))("QuestLoom", addon) end
 
     local ui = addon.GuildWorkspace
     ui.Init({})
     OpenSettings()
-    context.children["Guild Match Maker"].action()
+    assert(not context.children["Guild Match Maker"] and not context.children["Guild Info"])
+    currentTracker().guildButton:Click()
     local finderWindow
     for _, widgetFrame in ipairs(created) do
         if widgetFrame.name == "QuestLoomGuildFinder" then finderWindow = widgetFrame end
     end
     assert(finderWindow and finderWindow:IsShown() and watching and requests == 1)
-    assert(ui.Current() == "Overview" and finderWindow.movable)
+    assert(ui.Current() == "Overview" and finderWindow.movable and finderWindow.title.text=="Guild Info")
     local overview = ui.CurrentModel()
     assert(overview.title == "Today")
     local equipmentReview
@@ -2947,7 +3101,7 @@ do
     for _, entry in ipairs(ui.CurrentModel().detail.rows) do if entry.title == "Whisper" then entry.action() break end end
     assert(whisper == "Test Mage")
     ui.Escape()
-    ui.Close()
+    currentTracker().guildButton:Click()
     assert(not watching and not finderWindow:IsShown())
 end
 print("Verified QuestLoom opens the unified guild window, preserves search and displays manual contact")

@@ -25,17 +25,44 @@ function C.Init(settings,now)
     end
 end
 
+-- Save clicks immediately, but keep intermediate choices out of the exchange
+-- while the player cycles. A replaced grant can never be reactivated by a timer.
+local settling = setmetatable({}, {__mode="k"})
+function C.Settle(settings,id,changes,refresh)
+    if not (C_Timer and C_Timer.After) then return end
+    local list = settings.grants[id]
+    local waiting = {}
+    for key in pairs(changes) do
+        local grant = list and list[key]
+        if grant then
+            settling[grant] = true
+            waiting[key] = grant
+        end
+    end
+    if not next(waiting) then return end
+    C_Timer.After(.5,function()
+        local current = settings.grants[id]
+        local ready = false
+        for key,grant in pairs(waiting) do
+            settling[grant] = nil
+            if current and current[key] == grant then ready = true end
+        end
+        if ready then refresh() end
+    end)
+end
+
 function C.Audience(settings,id,section)
     local grant = settings.grants[id] and settings.grants[id][section]
-    if type(grant) ~= "table" then return end
+    if type(grant) ~= "table" or settling[grant] then return end
     local spec = W.sections[section]
     if grant.mode == "Direct" then return grant.retain and "D" or "S" end
     if grant.mode == "Guild-wide" and not spec.direct and settings.sendRelay then
-        return spec.low and settings.allowHints and "U" or "G"
+        if not spec.low then return "G" end
+        if settings.allowHints then return "U" end
     end
 end
 
-function C.Set(settings,origin,subject,name,mode,retain,now,outfit)
+local function Issue(settings,origin,subject,name,mode,retain,now,outfit,version)
     local list = settings.grants[subject] or {}
     settings.grants[subject] = list
     local prior = list[name]
@@ -45,11 +72,129 @@ function C.Set(settings,origin,subject,name,mode,retain,now,outfit)
             generation=settings.generation,epoch=prior.epoch,untilAt=now+91*W.day,relay=prior.audience == "U" }
     end
     settings.serial = settings.serial+1
-    list[name] = mode ~= "Private" and { mode=mode,retain=retain == true,epoch=settings.serial } or nil
+    list[name] = mode ~= "Private" and { mode=mode,retain=retain == true,epoch=settings.serial,version=version } or nil
     -- Permission applies to this specific imported appearance, including
     -- when another character on the same account later shares this alt.
     if name == "outfit" and list[name] then list[name].outfit = W.Outfit(outfit) end
     if not next(list) then settings.grants[subject] = nil end
+end
+
+-- SavedVariables for the account carry the player's choices, never the
+-- publisher's identity, counters, scan signatures or withdrawal floors.
+local bound = setmetatable({}, {__mode="k"})
+
+function C.Choices(settings)
+    return bound[settings] and bound[settings].choices or settings.grants
+end
+
+local function SaveChoice(policy,origin,subject,name,mode,retain,outfit)
+    local list = policy.choices[subject] or {}
+    local previous = list[name]
+    outfit = name=="outfit" and W.Outfit(outfit) or nil
+    policy.managed[subject] = true
+    policy.serial = policy.serial + 1
+    if mode == "Private" then
+        list[name] = nil
+    else
+        local senders = previous and previous.outfit == outfit and previous.senders or {}
+        if origin ~= subject then senders[origin] = true end
+        list[name] = {mode=mode,retain=retain == true,senders=senders,version=policy.serial,
+            outfit=outfit}
+    end
+    policy.choices[subject] = next(list) and list or nil
+    return list[name]
+end
+
+function C.Set(settings,origin,subject,name,mode,retain,now,outfit)
+    local policy = bound[settings]
+    local choice = policy and SaveChoice(policy,origin,subject,name,mode,retain,outfit)
+    Issue(settings,origin,subject,name,mode,retain,now,outfit,choice and choice.version)
+end
+
+-- Link an existing choice to an additional sender without rotating other
+-- senders' epochs or making any new categories visible.
+function C.Link(settings,origin,subject,name,now)
+    if not bound[settings] or origin==subject then return end
+    local list = C.Choices(settings)[subject]
+    local choice = list and list[name]
+    if not choice or choice.mode~="Direct" or choice.senders[origin] then return end
+    choice.senders[origin] = true
+    Issue(settings,origin,subject,name,choice.mode,choice.retain,now,choice.outfit,choice.version)
+end
+
+function C.Withdraw(settings,origin,subject,now)
+    local policy = bound[settings]
+    if policy then
+        if subject then policy.managed[subject] = true else policy.withdrawnAll = true end
+    end
+    for id,list in pairs(C.Choices(settings)) do
+        if not subject or id == subject then
+            for name in pairs(list) do C.Set(settings,origin,id,name,"Private",false,now) end
+        end
+    end
+end
+
+local function ValidChoice(name,choice)
+    local spec = W.sections[name]
+    return spec and type(choice)=="table" and type(choice.senders)=="table"
+        and type(choice.version)=="number" and type(choice.retain)=="boolean"
+        and (choice.mode=="Direct" or choice.mode=="Guild-wide" and spec.low and not spec.direct)
+        and (name~="outfit" or W.Outfit(choice.outfit))
+end
+
+function C.Bind(settings,account,scope,origin,now)
+    if type(account.guildSharing)~="table" then account.guildSharing={} end
+    local policy = account.guildSharing[scope]
+    if type(policy)~="table" then policy={} account.guildSharing[scope]=policy end
+    if type(policy.choices)~="table" then policy.choices={} end
+    if type(policy.managed)~="table" then policy.managed={} end
+    policy.serial = tonumber(policy.serial) or 0
+    bound[settings] = policy
+    for id,list in pairs(policy.choices) do
+        if type(id)~="string" or type(list)~="table" then policy.choices[id]=nil
+        else
+            policy.managed[id] = true
+            for name,choice in pairs(list) do
+                if not ValidChoice(name,choice) then list[name]=nil end
+            end
+            if not next(list) then policy.choices[id]=nil end
+        end
+    end
+
+    -- Import legacy choices once per subject. An explicit Private or Withdraw
+    -- must win over an older per-character file loaded on a later login.
+    for id,list in pairs(settings.grants) do
+        if not policy.managed[id] and not policy.withdrawnAll then
+            for name,g in pairs(list) do
+                local audience = C.Audience(settings,id,name)
+                if not g.version and audience and audience~="G" and (name~="outfit" or W.Outfit(g.outfit)) then
+                    local choice = SaveChoice(policy,origin,id,name,g.mode,g.retain,g.outfit)
+                    g.version = choice.version
+                end
+            end
+        end
+    end
+
+    -- A subject may publish itself. Other senders must have explicitly
+    -- linked that category. Simply logging in on an alt creates no links.
+    local function Allowed(id,choice)
+        return choice and (id==origin or choice.senders[origin]==true)
+    end
+    for id,list in pairs(settings.grants) do
+        for name in pairs(list) do
+            local choice = policy.choices[id] and policy.choices[id][name]
+            if not Allowed(id,choice) then Issue(settings,origin,id,name,"Private",false,now) end
+        end
+    end
+    for id,list in pairs(policy.choices) do
+        for name,choice in pairs(list) do
+            local g = settings.grants[id] and settings.grants[id][name]
+            if Allowed(id,choice) and (not g or g.version~=choice.version or g.mode~=choice.mode
+                or g.retain~=choice.retain or g.outfit~=choice.outfit) then
+                Issue(settings,origin,id,name,choice.mode,choice.retain,now,choice.outfit,choice.version)
+            end
+        end
+    end
 end
 
 function C.Inventory(scope,settings,origin,roster,scans,now)

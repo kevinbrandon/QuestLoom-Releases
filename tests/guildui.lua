@@ -48,6 +48,11 @@ function CreateFrame(kind, name, parent, template)
     return frame
 end
 function widget:CreateFontString() return CreateFrame("Text", nil, self) end
+function widget:CreateLine() return CreateFrame("Line", nil, self) end
+function widget:SetStartPoint(...) self.start = {...} end
+function widget:SetEndPoint(...) self.finish = {...} end
+function widget:SetAtlas(name) self.atlas = name end
+function widget:SetDesaturated(value) self.dim = value end
 function widget:CreateTexture() return CreateFrame("Texture", nil, self) end
 UIParent = CreateFrame("Frame")
 UIParent:SetSize(1280, 720)
@@ -129,7 +134,7 @@ addon.GuildFinder = {
     OwnProfile = function() return own end, Profiles = function() return roster end, SuggestParties = function() return {}, false, roster end,
     Request = Noop, SetWatching = function(value) watching = value end, ObservedQuestOffer = Noop,
 }
-Load({ "GuildLootView", "GuildQuestsView", "GuildGroupsView", "GuildSharingView", "GuildServiceView", "GuildFinderView" })
+Load({ "GuildTalentView", "GuildTalentGuides", "GuildLootView", "GuildQuestsView", "GuildGroupsView", "GuildSharingView", "GuildServiceView", "GuildFinderView" })
 local ui = addon.GuildWorkspace
 ui.Init(prefs)
 local insertLink
@@ -285,6 +290,146 @@ do
     ui.Draw()
     assert(list:GetVerticalScroll() == 0, "A shorter list clamps its scroll position")
 end
+-- Reconstruct a guildmate's scanned 22/0/2 Mage build from the wire payload.
+do
+    local spells = C_Spell
+    C_Spell = {
+        GetSpellName = function(id) return "Talent "..id end,
+        GetSpellTexture = function(id) return id end,
+        GetSpellDescription = function() return "Spell details" end,
+    }
+    C_Texture = {GetAtlasInfo = function(name) return name == "talent-background-mage" and {} end}
+    GameTooltip = CreateFrame("Frame")
+    function GameTooltip:SetOwner(owner) self.owner = owner end
+    function GameTooltip:IsOwned(owner) return self.owner == owner end
+    function GameTooltip:AddLine(line) self.lines[#self.lines+1] = line end
+    GameTooltip.lines = {}
+    local function Ranks(class, group, points)
+        local trees = {}
+        for t, tree in ipairs(addon.GuildTalentCatalog[class]) do
+            trees[t] = {}
+            for i, n in ipairs(tree) do
+                trees[t][i] = {n.row,n.col,points[t] and points[t][i] or 0,n.max}
+            end
+        end
+        local packed = addon.GuildWire.Ranks(class, trees)
+        return addon.GuildWire.Parse("ranks", string.char(class,group)..packed)
+    end
+    local primary = Ranks(8,1,{{2,5,0,0,0,5,2,0,0,1,0,1,3,1,1,1},{},{0,0,2}})
+    local secondary = Ranks(8,2,{{},{3},{}})
+    local view = addon.GuildTalentView
+    assert(not view.Read(8,1,secondary) and not view.Read(1,1,primary))
+    assert(not view.Read(8,1,{class=8,group=1,trees={{}}}))
+    local snapshot = {builds={},trees={{22,0,2}},ranks={},times={},source="Direct",active=1}
+    own.snapshot = snapshot
+    Action(ui.CurrentModel().rows, "You · "..own.name)
+    assert(not Find(ui.CurrentModel().detail.rows, "Inspect talents"), "Totals cannot reveal individual ranks")
+    local modal = Window("QuestLoomGuildFinder").modal
+    Action(ui.CurrentModel().detail.rows, "Icy Veins builds")
+    assert(modal.title:GetText():find("Level 60 PvE") and #modal.list.rows==3)
+    Action(modal.list.rows, "Frost · AoE")
+    assert(modal.talentBar.labels[3]:GetText()=="Frost  33")
+    assert(not modal.talentGrid.nodes[1].model.meta:find("Shared"), "No inferred individual ranks")
+    ui.Escape()
+    snapshot.ranks[1] = primary
+    ui.Draw()
+    Action(ui.CurrentModel().detail.rows, "Inspect talents")
+    local bar, grid = modal.talentBar, modal.talentGrid
+    assert(modal:IsShown() and modal.title:GetText():find("Active at scan") and not modal.list.frame:IsShown())
+    assert(grid:IsShown() and grid.focus == 0 and grid.art.atlas == "talent-background-mage")
+    assert(bar.groups[1].enabled and not bar.groups[2].enabled)
+    assert(bar.labels[1]:GetText()=="Arcane  22" and bar.labels[3]:GetText()=="Frost  2")
+    for i=1,3 do assert(bar.labels[i]:IsShown() and not bar.trees[i]:IsShown()) end
+    assert(bar.status:GetText():find("24 points") and bar.toggle.caption:GetText()=="List")
+    local first, empty, child = grid.nodes[1], grid.nodes[3], grid.nodes[13]
+    assert(first.count:GetText()=="2" and not first.scripts.OnClick and first.icon.image == 6057)
+    assert(empty.icon.dim and not empty.badge:IsShown() and not first.icon.dim)
+    assert(grid.nodes[12].count:GetText()=="1" and grid.nodes[12].model.max==2)
+    assert(grid.nodes[6].x == child.x and child.y > grid.nodes[6].y)
+    assert(grid.edges[1][1].start[3] == child.x and grid.edges[1][1].finish[4] > -child.y)
+    child.scripts.OnEnter(child)
+    assert(GameTooltip:GetText()=="Talent 18462" and table.concat(GameTooltip.lines," "):find("Requires Talent 11213"))
+    assert(GameTooltip.lines[1]:find("Rank 3/3") and GameTooltip.lines[2]=="Spell details")
+    child.scripts.OnLeave(child)
+    assert(not GameTooltip:IsShown())
+    local frameCount = #frames
+    ui.Draw()
+    assert(#frames==frameCount, "Live refresh reuses the grid")
+    bar.guides.scripts.OnClick()
+    assert(not grid:IsShown() and not bar.labels[1]:IsShown() and not bar.toggle:IsShown())
+    assert(modal.list.rows[1].meta=="Arcane 32 · Fire 16 · Frost 3" and bar.guides.caption:GetText()=="Back")
+    bar.guides.scripts.OnClick()
+    assert(grid:IsShown() and bar.status:GetText():find("24 points"))
+    bar.guides.scripts.OnClick()
+    Action(modal.list.rows, "Arcane · Fire")
+    assert(modal.title:GetText():find("Level 60 PvE") and not modal.title:GetText():find("Active at scan"))
+    assert(grid.nodes[1].model.meta=="Level 60 target 0/2 · Shared 2/2")
+    assert(bar.labels[1]:GetText()=="Arcane  32" and bar.labels[2]:GetText()=="Fire  16")
+    assert(not bar.groups[1].accent:IsShown() and bar.guides.accent:IsShown())
+    bar.toggle.scripts.OnClick()
+    assert(modal.list.rows[1].right=="Shared 2 · Target 0")
+    assert(bar.trees[1]:IsShown() and bar.trees[1].accent:IsShown() and not bar.labels[1]:IsShown())
+    bar.groups[1].scripts.OnClick()
+    assert(not grid:IsShown() and modal.list.rows[1].right=="2/2")
+    bar.trees[2].scripts.OnClick()
+    assert(modal.list.rows[1].right=="0/5")
+    bar.toggle.scripts.OnClick()
+    assert(grid:IsShown() and not modal.list.frame:IsShown())
+    snapshot.ranks[2] = secondary
+    ui.Draw()
+    assert(bar.groups[2].enabled)
+    bar.groups[2].scripts.OnClick()
+    assert(bar.labels[2]:GetText()=="Fire  3" and not modal.title:GetText():find("Active at scan"))
+    UIParent:SetSize(560,350)
+    ui.Draw()
+    assert(grid.focus==2 and grid.nodes[1].tree==2 and grid.nodes[1].count:GetText()=="3")
+    assert(not grid.art:IsShown() and not grid.nodes[#secondary.trees[2]+1]:IsShown())
+    bar.trees[3].scripts.OnClick()
+    assert(grid.focus==3 and grid.nodes[1].tree==3)
+    bar.guides.scripts.OnClick()
+    Action(modal.list.rows, "Fire · Arcane")
+    assert(grid.focus==2 and grid.nodes[1].model.meta=="Level 60 target 5/5 · Shared 3/5")
+    snapshot.ranks[2] = nil
+    ui.Draw()
+    assert(not modal:IsShown(), "Withdrawn ranks close inspection")
+    Action(ui.CurrentModel().detail.rows, "Inspect talents")
+    assert(grid.focus==1 and bar.trees[1]:IsShown() and not bar.labels[1]:IsShown())
+    bar.trees[3].scripts.OnClick()
+    assert(grid.focus==3 and grid.nodes[3].count:GetText()=="2")
+    ui.Escape()
+    assert(not modal:IsShown() and ui.CurrentModel().detail)
+    ui.Popup("Ordinary popup", {{title="An ordinary list"}})
+    assert(not grid:IsShown() and not bar:IsShown() and modal.list.frame:IsShown())
+    ui.Escape()
+    C_Texture, C_Spell, GameTooltip = nil, nil, nil
+    local expected = { [1]=3,[2]=3,[3]=3,[4]=2,[5]=3,[7]=3,[8]=3,[9]=2,[11]=1 }
+    for class, trees in pairs(addon.GuildTalentCatalog) do
+        local guides = view.Guides(class)
+        assert(#guides==expected[class], "Missing or invalid guide for class "..class)
+        for _, guide in ipairs(guides) do
+            assert(guide.class==class and guide.totals[1]+guide.totals[2]+guide.totals[3]==51)
+            local decoded = addon.GuildWire.Parse("ranks", string.char(class,1)..guide.key)
+            assert(view.Read(class,1,decoded).key==guide.key)
+        end
+        local build = view.Read(class,1,Ranks(class,1,{}))
+        view.Draw(modal,build,1,860,420,Noop,Noop)
+        local nodes, edges = 0, 0
+        for t, tree in ipairs(trees) do
+            for _, node in ipairs(tree) do
+                nodes = nodes+1
+                if node.parent>0 then edges = edges+1 end
+                local b = grid.nodes[nodes]
+                assert(b.tree==t and b.model.spell==node.spell and b.model.title=="Talent name unavailable")
+                assert(b.x>b.w/2 and b.x<860-b.w/2 and b.y>b.h/2 and b.y<420-b.h/2)
+            end
+        end
+        for i, edge in ipairs(grid.edges) do assert(edge[1]:IsShown()==(i<=edges)) end
+        for i, node in ipairs(grid.nodes) do assert(node:IsShown()==(i<=nodes)) end
+        assert(not grid.art:IsShown())
+    end
+    UIParent:SetSize(1280,720)
+    C_Spell, own.snapshot = spells, nil
+end
 ui.Open("My Characters")
 local alt = assert(Find(ui.CurrentModel().rows, record.name))
 assert(alt.meta:find("0 free bag slots", 1, true) and alt.right == "50% XP")
@@ -427,7 +572,7 @@ Action(ui.CurrentModel().detail.rows, "Track this faction")
 assert(saved.reputationTargets[529])
 
 for _, page in ipairs({ "Overview", "Characters", "Find Group", "Quests", "Loot", "Crafting", "Materials", "Reputation", "My Characters",
-    "Sharing", "Settings" }) do ui.Open(page) assert(#ui.CurrentModel().rows > 0 and ui.Current() == page) end
+    "Sharing" }) do ui.Open(page) assert(#ui.CurrentModel().rows > 0 and ui.Current() == page) end
 offline.times = {active=time-100,materials=time-200}
 offline.goals = {{id=451, stage="o"}}
 offline.coverage = {facts={[7]=true}}
@@ -519,19 +664,14 @@ do
     local window = Window("QuestLoomGuildFinder")
     local C, W = addon.GuildConsent, addon.GuildWire
     local function Row(title) return assert(Find(ui.CurrentModel().rows,title),title) end
-    local function Button(title) return assert(Find(ui.CurrentModel().controls,title),title) end
+    assert(window.title:GetText()=="Guild Info" and not window.navigation.Settings and not rawget(window,"status"))
+    assert(not Find(ui.CurrentModel().controls,"Apply changes") and not Find(ui.CurrentModel().controls,"Undo"))
     local function Cycle(title,expected)
         Action(ui.CurrentModel().rows,title)
         assert(not window.modal:IsShown() and Row(title).button==expected,title)
     end
-    local function Apply()
-        assert(not Button("Apply changes").disabled)
-        Action(ui.CurrentModel().controls,"Apply changes")
-        assert(Button("Apply changes").disabled and not window.modal:IsShown())
-    end
     local all,recipes,checks = "All categories","Learned recipes","Answer live item checks"
-    local serial = saved.serial
-    assert(Row(all).button=="Private" and Button("Apply changes").disabled)
+    assert(Row(all).button=="Private")
     -- Exercise the actual recycled row button, including repaint after a click.
     for _,line in ipairs(window.list.pool) do
         if line.drawn and line.drawn.title==all then
@@ -541,43 +681,50 @@ do
         end
     end
     assert(Row(all).button=="Session only" and Row(checks).button=="Session only")
-    assert(Row(recipes).button=="Session only" and Row(recipes).selected)
+    assert(Row(recipes).button=="Session only" and not saved.grants[player].recipes.retain)
     assert(Row("Dressing Room set").button=="Import set")
     Cycle(all,"Retained")
     assert(Row(checks).button=="Session only" and Row(recipes).button=="Retained")
     Cycle(all,"Private")
-    assert(Button("Apply changes").disabled and saved.serial==serial and not next(engine.inventory))
+    Tick()
+    assert(not saved.grants[player] and not next(engine.inventory))
     Cycle(checks,"Session only")
     Cycle(checks,"Private")
     Cycle(recipes,"Session only")
+    _G.IsShiftKeyDown = function() return true end
+    Cycle(recipes,"Private")
+    _G.IsShiftKeyDown = nil
+    Tick()
+    assert(not saved.grants[player] and not next(engine.inventory))
+    Cycle(recipes,"Session only")
     assert(Row(all).button=="Mixed")
     Cycle(recipes,"Retained")
-    assert(not saved.grants[player] and not next(engine.inventory))
-    Action(ui.CurrentModel().controls,"Audience preview")
-    assert(not Find(ui.CurrentModel().rows,recipes))
-    Action(ui.CurrentModel().controls,"Character data")
-    assert(Row(recipes).button=="Retained")
-    Apply()
+    assert(saved.grants[player].recipes.retain and not next(engine.inventory))
+    X.Scan()
+    assert(not next(engine.inventory),"A scan during rapid cycling must not publish an intermediate choice")
+    Tick()
     assert(C.Audience(saved,player,"recipes")=="D" and next(engine.inventory))
-    local grant = saved.grants[player].recipes
+    Action(ui.CurrentModel().controls,"Audience preview")
+    assert(Find(ui.CurrentModel().rows,recipes))
+    Action(ui.CurrentModel().controls,"Character data")
     Cycle(recipes,"Private")
-    Action(ui.CurrentModel().controls,"Undo")
-    assert(Row(recipes).button=="Retained" and saved.grants[player].recipes==grant)
-
+    assert(not saved.grants[player] and not next(engine.inventory))
+    Cycle(recipes,"Session only")
+    local grant = saved.grants[player].recipes
     local scans, original = 0, X.Scan
     X.Scan = function() scans=scans+1 original() end
     Cycle(all,"Session only")
+    assert(scans==1 and saved.grants[player].recipes==grant,"Keep unchanged grants in a bulk save")
     Cycle(all,"Retained")
-    Apply()
-    assert(scans==1 and saved.grants[player].recipes==grant,"Apply once and keep unchanged grants")
+    assert(scans==2 and not next(engine.inventory))
+    Tick()
     for _,key in ipairs(W.order) do
         if key=="outfit" then assert(not saved.grants[player].outfit)
         else assert(C.Audience(saved,player,key)==(key=="compare" and "S" or "D"),key) end
     end
     assert(Row(all).button=="Retained")
     Cycle(all,"Private")
-    Apply()
-    assert(scans==2 and not saved.grants[player] and not next(engine.inventory))
+    assert(not saved.grants[player] and not next(engine.inventory))
     assert(saved.revoked[player..":recipes"])
     X.Scan = original
 
@@ -587,10 +734,10 @@ do
     assert(not Find(ui.CurrentModel().rows,"Forward Exact equipped items"))
     Action(ui.CurrentModel().rows,"Forward Level and class")
     assert(Row("Level and class").button=="Guild-wide")
-    Apply()
+    Tick()
     assert(C.Audience(saved,player,"basic")=="U")
     Cycle(all,"Session only")
-    Apply()
+    Tick()
     assert(C.Audience(saved,player,"basic")=="S" and not Row("Forward Level and class").checked)
     saved.sendRelay,saved.allowHints=nil,nil
 
@@ -600,9 +747,7 @@ do
     Action(ui.CurrentModel().rows,me.name)
     Action(window.modal.list.rows,"Another character")
     assert(Row(all).button=="Private" and Row("Dressing Room set").disabled)
-    Cycle(all,"Session only")
-    Cycle(all,"Retained")
-    local stale = Button("Apply changes").action
+    local stale = Row(all).action
     engine.members[altID]=nil
     stale()
     assert(not saved.grants[altID] and C.Audience(saved,player,"recipes")=="S")
@@ -615,29 +760,55 @@ do
     Action(window.modal.list.rows,"Another character")
     Cycle(all,"Session only")
     Cycle(all,"Retained")
-    Apply()
+    assert(saved.grants[altID].recipes.retain)
+    Action(ui.CurrentModel().rows,"Another character")
+    Action(window.modal.list.rows,me.name)
+    assert(Row(all).button=="Session only")
+    Tick()
+    Action(ui.CurrentModel().rows,me.name)
+    assert(Find(window.modal.list.rows,"Another character").meta=="Sharing configured")
+    Action(window.modal.list.rows,"Another character")
+    assert(Row(all).button=="Retained")
     assert(C.Audience(saved,altID,"recipes")=="D" and C.Audience(saved,player,"recipes")=="S")
     Cycle(all,"Private")
-    Apply()
     assert(not saved.grants[altID] and saved.grants[player])
+    -- Existing choices made while playing the alt are visible here. A new
+    -- sender requires an explicit link before it may send them.
+    local altPrefs = {}
+    C.Init(altPrefs,time)
+    C.Bind(altPrefs,account,engine.scope,altID,time)
+    C.Set(altPrefs,altID,altID,"recipes","Direct",true,time)
+    ui.Draw()
+    assert(Row(recipes).button=="Retained" and not saved.grants[altID])
+    Action(ui.CurrentModel().rows,"Share from here")
+    assert(not saved.grants[altID])
+    Action(window.modal.list.rows,"Link and share")
+    assert(C.Audience(saved,altID,"recipes")=="D" and not Find(ui.CurrentModel().rows,"Share from here"))
+    Action(ui.CurrentModel().rows,"Withdraw character")
+    Action(window.modal.list.rows,"Withdraw")
+    assert(not C.Choices(saved)[altID] and not saved.grants[altID])
     engine.members[altID]=nil
     ui.Draw()
     Cycle(all,"Retained")
     Cycle(all,"Private")
-    Apply()
+    Tick()
     assert(not next(saved.grants) and not next(engine.inventory))
 end
 Action(ui.CurrentModel().controls,"Audience preview")
 assert(Find(ui.CurrentModel().rows,"Audience preview") and not Find(ui.CurrentModel().rows,"Both equipment scores"))
 Action(ui.CurrentModel().controls,"Live profile")
 assert(Find(ui.CurrentModel().rows,"Share my guild profile"))
-ui.Open("Settings")
-assert(Find(ui.CurrentModel().rows,"Remember shared guild profiles") and Find(ui.CurrentModel().rows,"Copy report"))
 assert(not table.concat(addon.GuildPermissions.Report(engine)):find(player,1,true))
 assert(not saved.forward and not saved.accept and not saved.sendRelay and not saved.hints)
-Action(ui.CurrentModel().rows,"Experimental relay")
-assert(Find(ui.CurrentModel().rows,"Offer guild-wide sharing"))
-Action(ui.CurrentModel().rows,"Experimental relay")
+do
+    local configTab
+    addon.SettingsPanel = {Open=function(label) configTab=label return true end}
+    Action(ui.CurrentModel().controls,"Audience preview")
+    Action(ui.CurrentModel().rows,"Sync settings")
+    assert(configTab=="Guild" and not ui.Visible())
+    ui.Open("Sharing")
+    Action(ui.CurrentModel().controls,"Live profile")
+end
 local window = assert(Window("QuestLoomGuildFinder"))
 do
     local outfit = addon.GuildOutfit
@@ -700,21 +871,25 @@ do
     Action(ui.CurrentModel().rows,"All categories")
     Action(ui.CurrentModel().rows,"All categories")
     assert(Find(ui.CurrentModel().rows,"Dressing Room set").button=="Retained")
-    local applyLook = Find(ui.CurrentModel().controls,"Apply changes").action
+    local oldLook = Find(ui.CurrentModel().rows,"Dressing Room set").action
+    assert(saved.grants[player].outfit.retain)
     ui.Open("Loot")
     local replacement = command:gsub("100001","123")
     Paste(replacement)
     Action(ui.CurrentModel().rows,"Save privately")
     assert(saved.outfit.raw==raw)
     Action(window.modal.list.rows,"Replace")
-    assert(saved.outfit.raw==outfit.Parse(replacement) and not next(engine.inventory))
-    applyLook()
-    assert(not next(saved.grants) and not next(engine.inventory))
+    assert(saved.outfit.raw==outfit.Parse(replacement) and not saved.grants[player].outfit)
+    oldLook()
+    Tick()
+    assert(not saved.grants[player].outfit)
     ui.Open("Sharing")
     assert(Find(ui.CurrentModel().rows,"Dressing Room set").button=="Private")
-    Action(ui.CurrentModel().controls,"Undo")
+    Action(ui.CurrentModel().rows,"All categories")
+    Action(ui.CurrentModel().rows,"All categories")
+    Action(ui.CurrentModel().rows,"All categories")
+    assert(not saved.grants[player])
     Action(ui.CurrentModel().rows,"Dressing Room set")
-    Action(ui.CurrentModel().controls,"Apply changes")
     assert(saved.grants[player].outfit.outfit==saved.outfit.raw)
     Action(ui.CurrentModel().controls,"Live profile")
     ui.Open("Loot")
@@ -808,8 +983,53 @@ for _ = 1, 15 do ui.Open("Characters") ui.Close() end
 assert(#frames == allocated and not watching)
 ui.Open()
 assert(ui.Current() == "Characters", "Last ordinary view is kept")
+do
+    ui.Close()
+    local originalRequest, newTicker = addon.GuildFinder.Request, C_Timer.NewTicker
+    local requests, activeTicker = 0, nil
+    addon.GuildFinder.Request = function()
+        assert(watching)
+        requests = requests + 1
+        ui.Refresh()
+    end
+    C_Timer.NewTicker = function(seconds, callback)
+        assert(seconds == 30 and not activeTicker)
+        activeTicker = callback
+        return {Cancel=function() assert(activeTicker == callback) activeTicker = nil end}
+    end
+    ui.Open("Overview")
+    assert(requests == 1 and activeTicker)
+    local first = activeTicker
+    for _,section in ipairs({"Overview","Characters","Sharing"}) do
+        ui.Open(section)
+        assert(not Find(ui.CurrentModel().controls,"Refresh"),section)
+    end
+    Action(ui.CurrentModel().controls,"Character data")
+    assert(activeTicker == first and requests == 1 and window.list.range >= 32)
+    local list = window.list.frame
+    list:SetVerticalScroll(32)
+    local offsetBefore = list:GetVerticalScroll()
+    first()
+    Tick()
+    first()
+    Tick()
+    assert(requests == 3 and ui.Current() == "Sharing" and list:GetVerticalScroll() == offsetBefore)
+    Action(ui.CurrentModel().controls,"Live profile")
+    ui.Close()
+    assert(not activeTicker)
+    first()
+    assert(requests == 3)
+    ui.Open("Overview")
+    first()
+    assert(requests == 4 and activeTicker and activeTicker ~= first)
+    activeTicker()
+    assert(requests == 5)
+    window:Hide()
+    assert(not activeTicker)
+    addon.GuildFinder.Request, C_Timer.NewTicker = originalRequest, newTicker
+end
 assert(sent == 0, "No UI navigation, preview, or editing writes to the guild")
-print("Verified all eleven guild views, clean offline loot, 17-slot review, responsive layout, bank-sensitive crafting, and safe drafts")
+print("Verified all ten guild views, clean offline loot, 17-slot review, responsive layout, bank-sensitive crafting, and automatic sharing choices")
 local capture = os.getenv("QUESTLOOM_GUILD_FIXTURE")
 if capture then
     local output = assert(io.open(capture, "w"))
@@ -832,7 +1052,8 @@ if capture then
     scope = "Fixture Guild"
     Export("Overview", 1280, 720)
     Export("Sharing",1920,1080)
-    Export("Settings",1024/1.25,768/1.25)
+    Action(ui.CurrentModel().controls,"Character data")
+    Export("Sharing",1024/1.25,768/1.25,"Character data")
     Export("Characters",1280/1.15,720/1.15)
     addon.GuildLootView.Equipped()
     Export("Loot", 640, 590)

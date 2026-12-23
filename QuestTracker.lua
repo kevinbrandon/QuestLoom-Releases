@@ -1233,7 +1233,9 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     elseif collapsed and pickup then
         title = title .. "  " .. ColorCode(pickup.kind == "possiblePickup" and "possible" or "pickup") .. PickupAction(pickup) .. "|r"
     end
-    title = RouteRows.WithDistance(title, displayDistance, quest.dungeonContext or stopNumber)
+    if not (currentObjective and panel.inSearchArea) then
+        title = RouteRows.WithDistance(title, displayDistance, quest.dungeonContext or stopNumber)
+    end
     if row.readyPrefix then
         row.readySuffix = title
         ReadyPulse.Draw(row, pulse)
@@ -2285,6 +2287,7 @@ local function UpdateBankControl(state)
     panel.bankAlert.tooltip = bankOnly and "Return to the normal quest list"
         or "Show quests with bank pickups here in the tracker"
     panel.bankAlert:SetShown(bankOnly or count > 0)
+    Tracker.LayoutHeader()
     UpdateNearbyControl()
 end
 
@@ -2331,7 +2334,22 @@ local function AddDungeonEntries(menu, selected, selectDungeon)
     for _, group in ipairs(locations.DungeonGroups) do
         local category = menu:CreateButton(group.name)
         for _, row in ipairs(group.entries) do
-            Tracker.RouteControl(category:CreateRadio(row[1], selected, selectDungeon, row.key))
+            local key = row.key
+            local guide = addon.DungeonGuides and addon.DungeonGuides[key]
+            local label = guide and (row[1] .. "  ·  Lv " .. guide.levels) or row[1]
+            local entry = category:CreateRadio(label, selected, selectDungeon, key)
+            if guide and panel.lootDrawer then
+                -- Clicking the radio still selects the filter. Read-only previews
+                -- stay accessible to followers of a shared party route.
+                if entry.SetShouldRespondIfSubmenu then entry:SetShouldRespondIfSubmenu(true) end
+                entry:CreateTitle(guide.zone .. "  ·  Lv " .. guide.levels)
+                entry:CreateButton("Map & strategy", function() panel.lootDrawer:ShowDungeon(key, true) end)
+                entry:CreateButton("Potential drops", function() panel.lootDrawer:ShowDungeon(key, false) end)
+                entry:CreateDivider()
+                Tracker.RouteControl(entry:CreateButton("Filter quests", function() selectDungeon(key) end))
+            else
+                Tracker.RouteControl(entry)
+            end
         end
     end
 end
@@ -2881,7 +2899,9 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
     routePriorities, waypointDistances, routedDistances = priorities, distances, numberedDistances
     travelPlan, objectiveProximity = enabled and travel, enabled and proximity or nil
     local focus = GetDungeonFocus()
-    if routeStops ~= stops or routeDungeonFocus ~= focus then
+    local inSearchArea = enabled and stops[1] and stops[1].inSearchArea or nil
+    if routeStops ~= stops or routeDungeonFocus ~= focus or panel.inSearchArea ~= inSearchArea then
+        panel.inSearchArea = inSearchArea
         routeStops, routeDungeonFocus = stops, focus
         RefreshInspector()
         QueueRefresh()
@@ -2920,7 +2940,9 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
             title = title .. " +" .. (#stop.questIDs - 1) .. " more"
         end
         panel.nextLabel:SetText(title)
-        if travelPlan and travelPlan.index == 1 then
+        if inSearchArea then
+            panel.routeDetail:SetText("In search area" .. (stop.targetLabel and " · " .. stop.targetLabel or ""))
+        elseif travelPlan and travelPlan.index == 1 then
             local detail = stop.vendorHandIns and travelPlan.kind == "hearth"
                 and string.format("Hearth to %s · %d %s", travelPlan.name, stop.vendorHandIns,
                     stop.vendorHandIns == 1 and "turn-in" or "turn-ins")
@@ -2956,13 +2978,12 @@ function Tracker.SetCollapsed(collapsed)
     panel.body:SetShown(not collapsed)
     if panel.lootButton then
         panel.lootButton:SetShown(not collapsed)
-        if collapsed then
-            panel.title:SetPoint("LEFT", panel.header, "LEFT", 12, -1)
-            panel.lootDrawer:Close()
-        else
-            panel.title:SetPoint("LEFT", panel.lootButton, "RIGHT", 6, 0)
-        end
+        if collapsed then panel.lootDrawer:Close() end
     end
+    if panel.guildButton then panel.guildButton:SetShown(not collapsed) end
+    local icon = panel.guildButton or panel.lootButton
+    if collapsed or not icon then panel.title:SetPoint("LEFT", panel.header, "LEFT", 12, -1)
+    else panel.title:SetPoint("LEFT", icon, "RIGHT", 6, 0) end
     UpdateResizeGrips()
     if collapsed then
         panel.questHover = nil
@@ -3186,6 +3207,7 @@ local function CreateListControls(parent, actions)
     end
     LayoutSortControl()
     sort:SetupMenu(function(_, menu)
+        addon.StyleMenu(menu)
         local function Describe(item, title, description)
             if item.SetTooltip then
                 item:SetTooltip(function(tooltip)
@@ -3252,7 +3274,7 @@ local function CreateListControls(parent, actions)
     local area = HeaderButton(controls, "All areas", 60, function(self)
         if not Tracker.CanChangeRoute() then return end
         HideTooltip(self)
-        MenuUtil.CreateContextMenu(self, function(_, menu)
+        addon.CreateContextMenu(self, function(_, menu)
             local function Selected(key) return selectedLocations[key] == true end
             local function Toggle(key)
                 if not Tracker.CanChangeRoute() then return end
@@ -3350,6 +3372,189 @@ local function ChooseThemeColor(role)
     end
 end
 
+function Tracker.CreatePercentSlider(frame, offset)
+    local slider = CreateFrame("Slider", nil, frame)
+    slider:SetPoint("TOPLEFT", 14, -offset)
+    slider:SetPoint("TOPRIGHT", -14, -offset)
+    slider:SetHeight(16)
+    slider:SetOrientation("HORIZONTAL")
+    slider:EnableMouse(true)
+    slider:SetMinMaxValues(0, 100)
+    slider:SetValueStep(1)
+    slider:SetObeyStepOnDrag(true)
+    slider:SetStepsPerPage(10)
+    local track = slider:CreateTexture(nil, "BACKGROUND")
+    track:SetPoint("LEFT", slider, "LEFT", 4, 0)
+    track:SetPoint("RIGHT", slider, "RIGHT", -4, 0)
+    track:SetHeight(4)
+    track:SetColorTexture(0.29, 0.43, 0.40, 1)
+    slider:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
+    local thumb = slider:GetThumbTexture()
+    if thumb then thumb:SetSize(20, 22) end
+    return slider
+end
+
+function Tracker.CreateGatheringEditor(parent)
+    local gathering = addon.Gathering
+    local frame = CreateFrame("Frame", nil, parent)
+    frame:Hide()
+    frame:SetPoint("TOPLEFT")
+    frame:SetWidth(440)
+    local function Label(x, y, template)
+        local label = NewText(frame, template or "GameFontHighlightSmall")
+        label:SetPoint("TOPLEFT", x, -y)
+        return label
+    end
+
+    local enabled = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
+    enabled:SetPoint("TOPLEFT", 8, 0)
+    enabled:SetHitRectInsets(0, -180, 0, 0)
+    enabled:SetScript("OnClick", function(self) options.gatheringPins = self:GetChecked() == true end)
+    Label(42, 9, "GameFontNormal"):SetText("Show gathering areas")
+    frame.enabled = enabled
+
+    Label(14, 40, "GameFontNormal"):SetText("Estimated skill-up chance")
+    local threshold = Label(310, 41)
+    frame.slider = Tracker.CreatePercentSlider(frame, 60)
+    local function SetChance(_, value)
+        gathering.SetThreshold(value)
+        local percent = options.gatheringThreshold
+        threshold:SetText(percent == 100 and "Minimums only" or "Above " .. percent .. "%")
+    end
+    frame.slider:SetScript("OnValueChanged", SetChance)
+    Label(14, 82):SetText("0% · Any skill gain")
+    Label(348, 82):SetText("100% · Stock only")
+
+    Label(14, 111, "GameFontNormal"):SetText("Resource minimums")
+    Label(14, 132):SetText("Below a minimum, harvestable nodes show at any skill-up chance.")
+    local minimumHint = Label(14, 149)
+    local source = Label(14, 166)
+    source:SetTextColor(.70, .80, .78)
+    local headers = {}
+    for _, column in ipairs({{14, "Resource"}, {206, "Owned"}, {274, "Minimum"}, {363, "Need"}}) do
+        local header = Label(column[1], 231, "GameFontNormal")
+        header:SetText(column[2])
+        headers[#headers + 1] = header
+    end
+    local rankHeader = Label(154, 231, "GameFontNormal")
+    rankHeader:SetText("Rank")
+    local message = Label(14, 231)
+    message:SetText("Learn Herbalism, Mining or Fishing to set resource minimums.")
+
+    local function RefreshCount(row)
+        local bags, bank = gathering.Counts(row.id)
+        local total = bags + bank
+        -- Preview the typed minimum while keeping Escape reversible.
+        local target = tonumber(row.field:GetText()) or 0
+        row.owned:SetText(tostring(total))
+        row.need:SetText(target == 0 and "—" or total >= target and "|cff75dd90Met|r" or
+            "|cffffcc55" .. (target - total) .. "|r")
+    end
+    local function AddRow(item, index)
+        local y = 257 + 28 * (index - 1)
+        local row = { id = item.id, label = Label(14, y), owned = Label(206, y), need = Label(363, y) }
+        row.label:SetText(item.name)
+        if item.required then
+            row.required = item.required
+            row.rank = Label(154, y)
+            row.rank:SetText(tostring(item.required))
+        end
+        local field = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
+        row.field = field
+        field:SetPoint("TOPLEFT", 281, -y + 6)
+        field:SetSize(60, 23)
+        field:SetAutoFocus(false)
+        field:SetNumeric(true)
+        field:SetMaxLetters(6)
+        function row.Restore() field:SetText(tostring(options.gatheringMinimums[item.id] or 0)) end
+        local function Save()
+            gathering.SetMinimum(item.id, tonumber(field:GetText()))
+            row.Restore()
+            RefreshCount(row)
+        end
+        field:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
+        field:HookScript("OnTextChanged", function() RefreshCount(row) end)
+        field:SetScript("OnEditFocusLost", Save)
+        field:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+        field:SetScript("OnEscapePressed", function(self) row.Restore() self:ClearFocus() end)
+        field:SetScript("OnHide", function(self) if self:HasFocus() then self:ClearFocus() end end)
+        return row
+    end
+
+    frame.rows, frame.tabs = {}, {}
+    local function RefreshCounts()
+        source:SetText(gathering.HasBankScan() and "Owned includes bags and the last personal bank scan." or
+            "Counting bags only. Open your personal bank to include its contents.")
+        for _, row in ipairs(frame.rows[frame.selected] or {}) do RefreshCount(row) end
+    end
+    local function Select(kind)
+        if not gathering.Rank(kind) then kind = nil end
+        local column = 0
+        for _, key in ipairs(gathering.Types) do
+            local tab, rank = frame.tabs[key], gathering.Rank(key)
+            tab:SetShown(rank ~= nil)
+            if rank then
+                kind = kind or key
+                tab:SetPoint("TOPLEFT", 14 + column * 139, -194)
+                tab:SetText(gathering.Styles[key].name .. " · " .. rank)
+                tab:SetEnabled(key ~= kind)
+                column = column + 1
+            end
+        end
+        frame.selected = kind
+        -- Keep the complete catalog editable. Skill and water requirements
+        -- restrict minimap highlights, never the list of saved targets.
+        if kind and not frame.rows[kind] then
+            local rows = {}
+            for index, item in ipairs(gathering.Items[kind]) do rows[index] = AddRow(item, index) end
+            frame.rows[kind] = rows
+        end
+        for key, rows in pairs(frame.rows) do
+            for _, row in ipairs(rows) do
+                local show = key == kind
+                if row.rank then
+                    row.rank:SetShown(show)
+                    if show then
+                        if gathering.CanHarvest(key, row.required) then
+                            row.rank:SetTextColor(.70, .80, .78)
+                        else
+                            row.rank:SetTextColor(1, .53, .28)
+                        end
+                    end
+                end
+                row.label:SetShown(show)
+                row.owned:SetShown(show)
+                row.need:SetShown(show)
+                row.field:SetShown(show)
+                if show and not row.field:HasFocus() then row.Restore() end
+            end
+        end
+        for _, header in ipairs(headers) do header:SetShown(kind ~= nil) end
+        minimumHint:SetText(kind == "fish" and "Open water uses your recorded catches. Set 0 to clear a minimum." or
+            "Set minimums in advance. Set 0 to clear a minimum.")
+        rankHeader:SetShown(kind == "herb" or kind == "ore")
+        message:SetShown(kind == nil)
+        frame:SetHeight(260 + 28 * (kind and #frame.rows[kind] or 0))
+        parent:SetHeight(frame:GetHeight())
+        RefreshCounts()
+    end
+    for _, kind in ipairs(gathering.Types) do
+        frame.tabs[kind] = Button(frame, "", 134, function() Select(kind) end)
+    end
+    frame:SetScript("OnShow", function()
+        enabled:SetChecked(options.gatheringPins)
+        frame.slider:SetValue(options.gatheringThreshold)
+        SetChance(nil, options.gatheringThreshold)
+        Select(frame.selected)
+    end)
+    addon.CharacterStorage.Listen(function(kind)
+        if not frame:IsShown() then return end
+        if kind == "inventory" then RefreshCounts()
+        elseif kind == "professions" then Select(frame.selected) end
+    end)
+    return frame
+end
+
 function Tracker.CreateAppearanceEditor(parent)
     if appearancePanel then return appearancePanel end
     local frame = CreateFrame("Frame", nil, parent)
@@ -3369,7 +3574,7 @@ function Tracker.CreateAppearanceEditor(parent)
     themeLabel:SetPoint("TOPLEFT", 14, -44)
     themeLabel:SetText("Theme")
     frame.themeButton = Button(frame, "", 182, function(owner)
-        MenuUtil.CreateContextMenu(owner, function(_, menu)
+        addon.CreateContextMenu(owner, function(_, menu)
             menu:CreateTitle("Tracker themes")
             for _, theme in ipairs(THEMES) do
                 menu:CreateRadio(theme.name, function(value) return CurrentTheme() == value end, SelectTheme, theme)
@@ -3404,24 +3609,7 @@ function Tracker.CreateAppearanceEditor(parent)
     frame.opacityValue = NewText(frame, "GameFontHighlightSmall")
     frame.opacityValue:SetPoint("TOPRIGHT", -14, -78)
     frame.opacityValue:SetJustifyH("RIGHT")
-    local slider = CreateFrame("Slider", nil, frame)
-    slider:SetPoint("TOPLEFT", 14, -95)
-    slider:SetPoint("TOPRIGHT", -14, -95)
-    slider:SetHeight(16)
-    slider:SetOrientation("HORIZONTAL")
-    slider:EnableMouse(true)
-    slider:SetMinMaxValues(0, 100)
-    slider:SetValueStep(1)
-    slider:SetObeyStepOnDrag(true)
-    slider:SetStepsPerPage(10)
-    local track = slider:CreateTexture(nil, "BACKGROUND")
-    track:SetPoint("LEFT", slider, "LEFT", 4, 0)
-    track:SetPoint("RIGHT", slider, "RIGHT", -4, 0)
-    track:SetHeight(4)
-    track:SetColorTexture(0.29, 0.43, 0.40, 1)
-    slider:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
-    local thumb = slider:GetThumbTexture()
-    if thumb then thumb:SetSize(20, 22) end
+    local slider = Tracker.CreatePercentSlider(frame, 95)
     slider:SetScript("OnValueChanged", function(_, value)
         local opacity = math.floor(BackgroundValue(value, 100, DEFAULT_BACKGROUND.opacity) + 0.5)
         if options.trackerBackground.opacity == opacity then return end
@@ -3546,7 +3734,7 @@ local function DescribeConfig(menu, actions)
         function() return options.showMinimapButton ~= false end,
         function() options.showMinimapButton = options.showMinimapButton == false end)
     ToggleOption(minimap, "Show quest pickup and turn-in pins", "minimapInterests", actions.minimapChanged)
-    ToggleOption(minimap, "Show gathering pins", "gatheringPins")
+    ToggleOption(minimap, "Show gathering areas", "gatheringPins")
     minimap:CreateDivider()
     minimap:CreateTitle("Nearby services")
     if addon.MinimapServices then
@@ -3560,6 +3748,7 @@ local function DescribeConfig(menu, actions)
         minimap:CreateTitle("Optional QuestieDB adds inns, banks, repairs and auction houses")
     end
 
+    menu:CreatePanel("Gathering", Tracker.CreateGatheringEditor)
     menu:CreatePanel("Appearance", Tracker.CreateAppearanceEditor)
     if addon.GuildServiceView then addon.GuildServiceView.DescribeConfig(menu, options) end
 
@@ -3575,7 +3764,7 @@ local function DescribeConfig(menu, actions)
         windows:CreateButton("Reset window positions", mover.ResetPositions)
     end
     if bagHighlights then
-        local auctions = menu:CreateButton("Auction House")
+        local auctions = menu:CreateButton("Auction")
         auctions:CreateTitle("Bags and personal bank")
         auctions:CreateCheckbox("Sparkle when auction beats vendor",
             function() return options.bagAuctionHighlights ~= false end,
@@ -3613,6 +3802,7 @@ local function DescribeConfig(menu, actions)
 
     local travel = menu:CreateButton("Travel")
     travel:CreateTitle("Travel and path learning")
+    ToggleOption(travel, "Add gathering detours", "gatheringDetours", actions.gatheringChanged, true)
     ToggleOption(travel, "Suggest when to hearth", "hearthstoneRouting", actions.hearthstoneChanged, true)
     ToggleOption(travel, "Use flight paths", "flightRouting", actions.flightsChanged, true)
     if actions.vendorRoutingChanged then
@@ -3626,19 +3816,6 @@ local function DescribeConfig(menu, actions)
         ToggleOption(travel, "Learn from my ground travel", "terrainLearn", actions.terrainChanged)
     end
     if addon.ProfessionRoutes then addon.ProfessionRoutes.Describe(menu, true) end
-
-    local gathering = menu:CreateButton("Gathering")
-    gathering:CreateTitle("Professions shown on the map and used for detours")
-    for _, kind in ipairs(addon.Gathering.Types) do
-        local style = addon.Gathering.Styles[kind]
-        Tracker.RouteControl(gathering:CreateCheckbox(style.name,
-            function(key) return Tracker.RouteOptions().gatheringTypes[key] == true end,
-            function(key)
-                if not Tracker.CanChangeRoute() then return end
-                options.gatheringTypes[key] = not options.gatheringTypes[key]
-                actions.gatheringChanged()
-            end, kind))
-    end
 
     local social = menu:CreateButton("Social")
     ToggleOption(social, "Dance on level up", "danceOnLevelUp")
@@ -3740,18 +3917,6 @@ local function DescribeOptions(menu, actions)
     end
     Tracker.RouteControl(trails:CreateRadio(TrailLabel("all"), IsTrailLimit, SetTrailLimit, "all"))
 
-    if addon.PartyPlan then addon.PartyPlan.Describe(menu) end
-    if addon.GuildFinderView then menu:CreateButton("Guild Match Maker", addon.GuildFinderView.Show) end
-
-    local gathering = menu:CreateButton("Gathering")
-    ToggleOption(gathering, "Add gathering detours", "gatheringDetours", actions.gatheringChanged, true)
-    gathering:CreateDivider()
-    gathering:CreateTitle("Mark this location")
-    for _, kind in ipairs(addon.Gathering.Types) do
-        local markKind = kind
-        gathering:CreateButton(addon.Gathering.Styles[kind].mark, function() actions.markGathering(markKind) end)
-    end
-
     if actions.resetXP then
         local xp = menu:CreateButton("XP tracking")
         ToggleOption(xp, "Pause XP timer", "xpPaused", actions.pauseXP)
@@ -3786,6 +3951,15 @@ function Tracker.OpenOptions()
     panel.optionsButton:Click()
 end
 
+function Tracker.LayoutHeader()
+    local edge = panel.bankAlert:IsShown() and panel.bankAlert or panel.optionsButton
+    if panel.partyPairing and panel.partyPairing:IsShown() then
+        panel.partyPairing:SetPoint("RIGHT", edge, "LEFT", -4, 0)
+        edge = panel.partyPairing
+    end
+    panel.title:SetPoint("RIGHT", edge, "LEFT", -5, 0)
+end
+
 function Tracker.PartySettingsChanged()
     local plan = addon.PartyPlan
     if not panel or not panel.partyPairing or not panel.locationButton or not plan then return end
@@ -3795,12 +3969,14 @@ function Tracker.PartySettingsChanged()
     local locked = not plan.CanEdit()
     local settings = plan.LeaderOptions()
     button:SetShown(grouped)
+    Tracker.LayoutHeader()
     button.selectedWash:SetShown(selected)
     button.icon:SetAlpha(selected and 1 or .72)
     local status, leader = plan.Status()
     button.tooltip = "Party quest pairing · " .. (selected and "On" or "Off")
         .. (status and ("\n" .. status .. (leader and (" " .. leader.name) or "")) or "")
         .. (locked and not settings and "\nWaiting for the leader's route settings." or "")
+        .. "\nLeft-click to toggle pairing.\nRight-click for the itinerary and pairing report."
     if panel.partyControlsLocked == locked and panel.partySettings == settings then return end
     panel.partyControlsLocked, panel.partySettings = locked, settings
     panel.sortDropdown:SetEnabled(not locked)
@@ -3883,14 +4059,18 @@ local function CreatePanel(actions)
     title:SetText("QuestLoom")
     ThemeText(title, "text")
     if addon.PartyPlan then
-        local party = HeaderButton(header, "", 22, function(self)
+        local party = HeaderButton(header, "", 22, function(self, button)
             if not addon.PartyQuestChat.PartyChannel() then return end
             HideTooltip(self)
+            if button == "RightButton" then
+                addon.CreateContextMenu(self, addon.PartyPlan.Describe)
+                return
+            end
             options.partyRoute = not options.partyRoute
             addon.PartyPlan.SettingsChanged()
             Tracker.PartySettingsChanged()
         end)
-        party:SetPoint("LEFT", title, "LEFT", math.ceil(title:GetStringWidth()) + 6, 0)
+        party:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         party.selectedWash = party:CreateTexture(nil, "BACKGROUND")
         party.selectedWash:SetAllPoints()
         TextureColor(party.selectedWash, "accent", .27)
@@ -3913,13 +4093,25 @@ local function CreatePanel(actions)
         panel.lootButton = bag
     end
 
+    if addon.GuildFinderView then
+        local guild = IconButton(header, "Interface\\Icons\\INV_Shirt_GuildTabard_01", "Guild Info", function(self)
+            HideTooltip(self)
+            if addon.GuildWorkspace.Visible() then addon.GuildWorkspace.Close()
+            else addon.GuildFinderView.Show() end
+        end)
+        guild:SetSize(19, 19)
+        if panel.lootButton then guild:SetPoint("LEFT", panel.lootButton, "RIGHT", 4, 0)
+        else guild:SetPoint("LEFT", header, "LEFT", 10, -1) end
+        panel.guildButton = guild
+    end
+
     panel.collapse = HeaderButton(header, "−", 18, function() Tracker.SetCollapsed(not options.trackerCollapsed) end)
     ThemeButtonText(panel.collapse, "text")
     SetControlHint(panel.collapse, "Collapse quest tracker")
     panel.collapse:SetPoint("RIGHT", -7, -1)
     local quick = HeaderButton(header, "Options", 45, function(owner)
         HideTooltip(owner)
-        MenuUtil.CreateContextMenu(owner, function(_, menu) DescribeOptions(menu, actions) end)
+        addon.CreateContextMenu(owner, function(_, menu) DescribeOptions(menu, actions) end)
     end)
     panel.optionsButton = quick
     ThemeButtonText(quick, "text")
@@ -3928,9 +4120,9 @@ local function CreatePanel(actions)
     panel.bankAlert:SetNormalFontObject(GameFontNormalSmall)
     ThemeButtonText(panel.bankAlert, "pickup")
     panel.bankAlert:SetPoint("RIGHT", quick, "LEFT", -3, 0)
-    title:SetPoint("RIGHT", panel.bankAlert, "LEFT", -5, 0)
     SetControlHint(panel.bankAlert, "Show quests with bank pickups here in the tracker")
     panel.bankAlert:Hide()
+    Tracker.LayoutHeader()
 
     returnButton = Button(UIParent, "QuestLoom", 90, function() Tracker.SetEnabled(true) end)
     returnButton:SetPoint("TOPRIGHT", panel, "TOPLEFT", -6, -4)
@@ -3955,7 +4147,7 @@ local function CreatePanel(actions)
     panel.bankMode:Hide()
     panel.dungeonMode = HeaderButton(panel.content, "", WIDTH - 38, function(self)
         HideTooltip(self)
-        MenuUtil.CreateContextMenu(self, function(_, menu)
+        addon.CreateContextMenu(self, function(_, menu)
             menu:CreateTitle("Dungeon filter")
             AddDungeonChoices(menu, actions)
         end)

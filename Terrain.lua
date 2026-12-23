@@ -50,7 +50,7 @@ local function Side(ax, ay, bx, by, x, y)
 end
 
 local function CrossesRiver(a, b)
-    if a.mapID ~= HILLSBRAD or b.mapID ~= HILLSBRAD then return false end
+    if not Terrain.HasBarriers(a.mapID) or a.mapID ~= b.mapID then return false end
     local ax, ay, bx, by = a.x, a.y, b.x, b.y
     local minX, maxX, minY, maxY = math.min(ax, bx), math.max(ax, bx), math.min(ay, by), math.max(ay, by)
     if maxX < riverMinX or minX > riverMaxX or maxY < riverMinY or minY > riverMaxY then return false end
@@ -71,6 +71,12 @@ end
 function Terrain.Enabled()
     local routing = addon.PartyPlan and addon.PartyPlan.RouteOptions(options) or options
     return routing and (routing.terrainRouting ~= false or routing.stickToRoads == true)
+end
+
+-- Only this zone has a mapped barrier for short, direct encounter legs.
+-- Long-distance travel still uses Plan, including roads and learned paths.
+function Terrain.HasBarriers(mapID)
+    return mapID == HILLSBRAD
 end
 
 function Terrain.Blocks(a, b)

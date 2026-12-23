@@ -218,12 +218,11 @@ function Profiler.MemoryOrder(a, b)
 end
 
 local panel, box, title, clear, scroll
-function addon.ShowCopyableReport(heading, text, onClear)
+function addon.ShowCopyableReport(heading, text, onClear, fromConfig)
     if not panel then
         panel = CreateFrame("Frame", nil, UIParent)
         panel:SetSize(760, 460)
         panel:SetPoint("CENTER")
-        panel:SetFrameStrata("DIALOG")
         panel:EnableMouse(true)
         local bg = panel:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints()
@@ -252,6 +251,7 @@ function addon.ShowCopyableReport(heading, text, onClear)
         panel:SetScript("OnHide", function() box:ClearFocus() end)
         scroll:SetScrollChild(box)
     end
+    panel:SetFrameStrata(fromConfig and "FULLSCREEN_DIALOG" or "DIALOG")
     title:SetText(heading)
     clear:SetScript("OnClick", onClear)
     clear:SetShown(onClear ~= nil)

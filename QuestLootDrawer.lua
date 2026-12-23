@@ -365,6 +365,7 @@ function Drawer.Attach(owner, keepVisible, options)
     local controller = {}
     local frame, model, dungeon, dungeonName, dungeonMap, areaMap, areaName
     local questID, questName, questAction
+    local guideOpen, guideMap
     local models, rows = {}, {}
     local nearby, nearbyCatalog = {units = EMPTY}, {}
     local nearbyScan, nearbyRefresh
@@ -571,7 +572,7 @@ function Drawer.Attach(owner, keepVisible, options)
             overrides, suggest = {}, useSuggested
             Render()
         end
-        MenuUtil.CreateContextMenu(button, function(_, menu)
+        addon.CreateContextMenu(button, function(_, menu)
             menu:CreateButton("Use suggested gear", function() Reset(true) end)
             menu:CreateButton("Start from equipped gear", function() Reset(false) end)
             if protectedLoadout or next(frame.plan.sets) then
@@ -641,7 +642,7 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function ComparisonMenu(button)
-        MenuUtil.CreateContextMenu(button, function(_, menu)
+        addon.CreateContextMenu(button, function(_, menu)
             menu:CreateTitle("Find upgrades by")
             for _, name in ipairs(gear.metrics) do
                 menu:CreateRadio(name, function() return metric == name end, function() SetUpgrades(true, name) end)
@@ -650,7 +651,7 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function ClassMenu(button)
-        MenuUtil.CreateContextMenu(button, function(_, menu)
+        addon.CreateContextMenu(button, function(_, menu)
             local function Choose(label, value)
                 menu:CreateRadio(label, function() return classChoice == value end, function()
                     classChoice = value
@@ -670,7 +671,7 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function RarityMenu(button)
-        MenuUtil.CreateContextMenu(button, function(_, menu)
+        addon.CreateContextMenu(button, function(_, menu)
             local function Apply(key, value)
                 if key == "quality" then qualityFilter = value else rankFilter = value end
                 frame.rarity:SetText(qualityFilter and rankFilter and "Rarity · 2"
@@ -788,7 +789,7 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function WaypointMenu(button)
-        MenuUtil.CreateContextMenu(button, function(_, menu)
+        addon.CreateContextMenu(button, function(_, menu)
             if menu.SetScrollMode then menu:SetScrollMode(350) end
             local adding = {}
             for _, pick in ipairs(visiblePicks) do
@@ -912,6 +913,35 @@ function Drawer.Attach(owner, keepVisible, options)
             line(pending and "Waiting for equipment details."
                 or "No wearable upgrades match these filters for " .. metric:lower() .. ".", "muted", 0, nil, nil, true)
         end
+    end
+
+    local function ToggleGuide()
+        guideOpen = not guideOpen
+        frame.scroll:SetVerticalScroll(0)
+        Render()
+    end
+
+    local function NextMap()
+        guideMap.NextPage()
+        Render()
+    end
+
+    local function DrawGuide(guide, Line, Reserve)
+        Line((guideOpen and "-  " or "+  ") .. "Map & strategy  ·  Lv " .. guide.levels, "heading", 0, ToggleGuide)
+        if not guideOpen then return end
+        Line(("%s  ·  %.1f, %.1f"):format(guide.zone, guide.x, guide.y))
+        if not guideMap then guideMap = addon.CreateDungeonMap(frame.content, WIDTH - 47) end
+        local height, nextMap = guideMap:Display(dungeon, guide, dungeonMap)
+        if nextMap then Line(nextMap, "heading", 0, NextMap) end
+        if height then
+            guideMap:ClearAllPoints()
+            guideMap:SetPoint("TOP", frame.content, "TOP", 0, -Reserve(height + 4))
+        elseif _G.OpenWorldMap then
+            Line("Open zone map", "heading", 0, function() _G.OpenWorldMap(guide.mapID) end)
+        end
+        Line(guide.approach, "muted", 0, nil, nil, true)
+        Line("Strategy", "heading")
+        Line(guide.strategy, nil, 0, nil, nil, true)
     end
 
     local function DrawLoot(Line, query)
@@ -1050,6 +1080,22 @@ function Drawer.Attach(owner, keepVisible, options)
             row:Show()
             height = height + rowHeight
         end
+        if guideMap then guideMap:Hide() end
+        local guide = mode == "dungeon" and addon.DungeonGuides and addon.DungeonGuides[dungeon]
+        local showGuide = guide and not upgrades and not questGear and query == ""
+        frame:SetHeight(math.min(showGuide and guideOpen and 650 or HEIGHT, UIParent:GetHeight() - 30))
+        if showGuide then
+            DrawGuide(guide, Line, function(space)
+                local top = height
+                height = top + space
+                return top
+            end)
+            if guideOpen or (model.notice and not model.loading) then
+                Line("Featured drops  ·  Hover for source", "heading")
+                for _, item in ipairs(guide.drops) do Line(nil, nil, 6, nil, item, true) end
+                if guideOpen then Line("Browse drops by enemy  >", "heading", 0, ToggleGuide) end
+            end
+        end
         if questGear then DrawQuestGear(Line, query)
         else DrawLoot(Line, query) end
         if upgrades and routeMessage then frame.footer:SetText(routeMessage) end
@@ -1063,20 +1109,21 @@ function Drawer.Attach(owner, keepVisible, options)
         local units = entry.units
         if not units or #units == 0 then return end
         local area = entry.mode == "area"
+        local browse = area or entry.mode == "dungeon"
         entry.unitKeys = {}
         for _, unit in ipairs(units) do
             entry.unitKeys[unit.key] = true
-            if not area then
+            if not browse then
                 unit.items = UnitItems(locations, unit)
                 if entry.expanded == nil and unit.searchLoot then entry.expanded = unit.key end
             end
         end
-        if area then entry.units = EMPTY end
+        if browse then entry.units = EMPTY end
         local function Active() return frame:IsShown() and model == entry end
         entry.loading = true
         if not locations.ScanUnitDrops(units, Active, function(loot)
             if not Active() then return end
-            if area then
+            if browse then
                 local sources, keys = {}, {}
                 for _, unit in ipairs(units) do
                     local items = loot[unit.key]
@@ -1086,7 +1133,7 @@ function Drawer.Attach(owner, keepVisible, options)
                     end
                 end
                 entry.units, entry.unitKeys = sources, keys
-                if #sources == 0 then entry.notice = "No drops are recorded for this area."
+                if #sources == 0 then entry.notice = "No drops are recorded for this " .. entry.mode .. "."
                 else entry.expanded = sources[1].key end
             else
                 for _, unit in ipairs(units) do unit.items = UnitItems(locations, unit, loot[unit.key]) end
@@ -1096,10 +1143,10 @@ function Drawer.Attach(owner, keepVisible, options)
             Render()
         end) then
             entry.loading, entry.lootAvailable = false, false
-            if area then
-                entry.notice = "Recorded loot is unavailable for this area."
+            if browse then
+                entry.notice = "Recorded loot is unavailable for this " .. entry.mode .. "."
                 entry.unitKeys = nil
-                LoadNearbyDrops()
+                if area then LoadNearbyDrops() end
             end
         end
     end
@@ -1225,19 +1272,21 @@ function Drawer.Attach(owner, keepVisible, options)
         Render()
     end
 
-    local function UpdateLocation(onOpen)
-        local key = locations.CurrentDungeon()
+    local function UpdateLocation(onOpen, preview)
+        local current = locations.CurrentDungeon()
+        local key = preview or current
         local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
         map = Readable(map) and type(map) == "number" and map or nil
         local priorArea = areaMap
         areaMap, areaName = nil, nil
         if not key then areaMap, areaName = locations.RegionMap(map) end
-        if not key then map = nil end
+        if not key or key ~= current then map = nil end
         if key == dungeon and map and (not dungeonMap or (key and key:match("^instance:"))) and dungeonMap ~= map then
             models.dungeon = nil
         end
         dungeonMap = map or (key == dungeon and dungeonMap) or nil
         if key ~= dungeon or onOpen then
+            if not preview then guideOpen = false end
             dungeon, dungeonName = key, locations.DungeonLabel(key)
             mode = key and "dungeon" or "area"
             if frame then frame.search:SetText(""); frame.scroll:SetVerticalScroll(0) end
@@ -1356,7 +1405,10 @@ function Drawer.Attach(owner, keepVisible, options)
                 ClearNearby()
                 UpdateClassFilter()
                 UpdateLocation()
-                if mode == "dungeon" and model and model.key == dungeon and models.dungeon == model then return end
+                if mode == "dungeon" and model and model.key == dungeon and models.dungeon == model then
+                    if guideOpen then Render() end
+                    return
+                end
             elseif event == "ADDON_LOADED" then
                 models = {}
                 ClearNearby()
@@ -1398,12 +1450,23 @@ function Drawer.Attach(owner, keepVisible, options)
         if not frame:IsShown() then self:Toggle() end
     end
 
-    function controller:Toggle()
+    function controller:ShowDungeon(key, expand)
+        if not locations.DungeonLabel(key) then return end
+        self:Close()
+        if not frame then Build() end
+        if upgrades then SetUpgrades(false) end
+        guideOpen = expand
+        qualityFilter, rankFilter = nil, nil
+        frame.rarity:SetText("Rarity")
+        self:Toggle(key)
+    end
+
+    function controller:Toggle(preview)
         if frame and frame:IsShown() then self:Close() return end
         if not frame then Build() end
         UpdateClassFilter()
         noblegarden = availability.NoblegardenActive()
-        UpdateLocation(true)
+        UpdateLocation(true, preview)
         controller:Place()
         frame:Show()
         keepVisible()

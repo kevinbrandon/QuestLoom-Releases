@@ -330,17 +330,21 @@ end
 
 local function EncounterSite(at, siteCenters)
     local x, y = math.floor(at.worldX / SITE_SIZE), math.floor(at.worldY / SITE_SIZE)
-    local cell = x .. ":" .. y
-    if siteCenters[cell] then return cell end
+    local column = siteCenters[x]
+    if column and column[y] then return column[y] end
     for i = x - 1, x + 1 do
-        for j = y - 1, y + 1 do
-            local nearby = i .. ":" .. j
-            local representative = siteCenters[nearby]
-            if representative and Distance(at, representative) <= 14 then return nearby end
+        local neighbors = siteCenters[i]
+        if neighbors then
+            for j = y - 1, y + 1 do
+                local site = neighbors[j]
+                if site and Distance(at, site.at) <= 14 then return site end
+            end
         end
     end
-    siteCenters[cell] = at
-    return cell
+    if not column then column = {} siteCenters[x] = column end
+    local site = { at = at }
+    column[y] = site
+    return site
 end
 
 -- Use a rough normal-mob baseline. Never count rested XP, party bonuses, or
@@ -367,58 +371,99 @@ local function SweepLeg(row, from, to, direct)
     return seconds
 end
 
+local function NearestUnvisited(nearby, current, seen, passes)
+    local x, y, nearest, best = current.worldX, current.worldY, math.huge
+    for i = 1, #nearby do
+        local point = nearby[i]
+        if seen[point.cell] ~= passes then
+            local dx, dy = x - point.at.worldX, y - point.at.worldY
+            local squared = dx*dx + dy*dy
+            if squared < nearest then best, nearest = point, squared end
+        end
+    end
+    if best then return best, 1.25 * math.sqrt(nearest) / 7 end
+end
+
+local function NearerSeed(a, b)
+    return a.seedDistance < b.seedDistance
+end
+
 local function ModelSweep(seed, points, requirements, level, partySize, atMax, legs)
-    local remaining, covered, nearby, distances = {}, {}, {}, {}
+    local remaining, covered, nearby = {}, {}, {}
     for index, amount in pairs(requirements) do
         remaining[index], covered[index] = amount, true
     end
-    local seedLegs = SweepLegsFrom(legs, seed.at)
+    local seedLegs = legs and SweepLegsFrom(legs, seed.at)
+    local uniform = not legs and seed.singleCredit
     for _, point in ipairs(points) do
-        local distance = Distance(seed.at, point.at)
-        if distance <= POCKET_REACH then
-            local travel = seedLegs[point.at]
-            if travel == nil or (travel and travel < 0) then
-                travel = SweepLeg(seedLegs, seed.at, point.at, travel and -travel)
+        -- Sorted by distance from the same player. Later sites cannot be in reach.
+        if point.distance > seed.distance + POCKET_REACH then break end
+        local dx, dy = seed.at.worldX - point.at.worldX, seed.at.worldY - point.at.worldY
+        local squared = dx*dx + dy*dy
+        if squared <= POCKET_REACH * POCKET_REACH then
+            local travel = true
+            if seedLegs then
+                travel = seedLegs[point.at]
+                if travel == nil or (travel and travel < 0) then
+                    travel = SweepLeg(seedLegs, seed.at, point.at, travel and -travel)
+                end
             end
-            if travel then nearby[#nearby + 1], distances[point] = point, distance end
+            if travel then
+                if uniform and (point.source.index ~= seed.source.index or point.singleCredit ~= uniform
+                    or point.combat ~= seed.combat) then uniform = nil end
+                point.seedDistance = squared
+                nearby[#nearby + 1] = point
+            end
         end
     end
     if #nearby > 52 then
-        table.sort(nearby, function(a, b) return distances[a] < distances[b] end)
+        table.sort(nearby, NearerSeed)
         for index = #nearby, 53, -1 do nearby[index] = nil end
     end
     local current = seed.at
     local seconds, kills, killXP, firstPass, firstDrops, passes = 0, 0, 0, {}, 0, 0
     local assumedDrops
     local function Gain(point)
-        if point.singleTask then
-            local gain = math.min(remaining[point.singleTask], point.singleCredit)
+        if point.singleCredit then
+            local gain = math.min(remaining[point.source.index], point.singleCredit)
             return gain, gain / point.singleCredit
         end
         local benefit, fraction = 0, 0
-        for task, credit in pairs(point.credits) do
-            local gain = math.min(remaining[task], credit * AVAILABILITY)
+        for task, source in pairs(point.credits) do
+            local credit = source.credit * AVAILABILITY
+            local gain = math.min(remaining[task], credit)
             benefit = benefit + gain
-            fraction = math.max(fraction, gain / (credit * AVAILABILITY))
+            fraction = math.max(fraction, gain / credit)
         end
         return benefit, fraction
     end
+    local seen = {}
     while next(covered) and passes < MAX_PASSES do
         passes = passes + 1
-        local seen, actions, nextVisit = {}, 0, seconds + REVISIT_SECONDS
+        local actions, nextVisit = 0, seconds + REVISIT_SECONDS
         while actions < 38 do
             local best, value, part, leg
             if passes == 1 and actions == 0 then
                 value, part = Gain(seed)
                 if value > 0 then best, leg = seed, 0 end
+            elseif uniform then
+                -- When every encounter gives identical credit for the same
+                -- combat time, only the distance can change the winner.
+                local credit, portion = Gain(seed)
+                if credit <= 0 then break end
+                best, leg = NearestUnvisited(nearby, current, seen, passes)
+                part = portion
             else
-                local costs = SweepLegsFrom(legs, current)
+                local costs = legs and SweepLegsFrom(legs, current)
                 for _, point in ipairs(nearby) do
-                    if not seen[point.cell] then
+                    if seen[point.cell] ~= passes then
                         local credit, portion = Gain(point)
                         if credit > 0 then
-                            local cost = costs[point.at]
-                            if cost == nil then
+                            local cost = costs and costs[point.at]
+                            if not costs then
+                                local dx, dy = current.worldX - point.at.worldX, current.worldY - point.at.worldY
+                                cost = 1.25 * math.sqrt(dx*dx + dy*dy) / 7
+                            elseif cost == nil then
                                 local direct = DirectTravelSeconds(current, point.at)
                                 -- A negative cost is an unchecked direct leg. Don't run
                                 -- the barrier test unless the leg could beat the best.
@@ -439,16 +484,16 @@ local function ModelSweep(seed, points, requirements, level, partySize, atMax, l
             end
             if not best then break end
             actions = actions + 1
-            seen[best.cell], current = true, best.at
+            seen[best.cell], current = passes, best.at
             seconds = seconds + leg + best.combat * part
             local expectedKills = part * AVAILABILITY
             kills = kills + expectedKills
-            killXP = killXP + (atMax and 0 or QuestLoomRouter.MobXP(best.level, level) * expectedKills / partySize)
+            killXP = killXP + (atMax and 0 or QuestLoomRouter.MobXP(best.source.level, level) * expectedKills / partySize)
             if passes == 1 then firstPass[#firstPass + 1] = best.at end
-            for task, credit in pairs(best.credits) do
-                local gain = math.min(remaining[task], credit * expectedKills)
-                if passes == 1 and best.items[task] then firstDrops = firstDrops + gain end
-                if best.assumed[task] and gain > 0 then assumedDrops = true end
+            for task, source in pairs(best.credits) do
+                local gain = math.min(remaining[task], source.credit * expectedKills)
+                if passes == 1 and source.item then firstDrops = firstDrops + gain end
+                if source.assumed and gain > 0 then assumedDrops = true end
                 remaining[task] = remaining[task] - gain
                 if remaining[task] < 0.0001 then remaining[task], covered[task] = 0, nil end
             end
@@ -466,66 +511,86 @@ local function ModelSweep(seed, points, requirements, level, partySize, atMax, l
     if #firstPass > 1 then bends[#bends + 1] = firstPass[#firstPass] end
     if current ~= firstPass[#firstPass] then bends[#bends + 1] = current end
     for index in pairs(requirements) do covered[index] = true end
-    return { entry = seed.at, exit = current, path = bends, label = seed.label,
+    return { entry = seed.at, exit = current, path = bends, label = seed.source.label,
         locations = #firstPass, passes = passes, kills = kills, firstDrops = firstDrops, assumedDrops = assumedDrops,
-        killXP = math.floor(killXP + 0.5), seconds = seconds, covered = covered }
+        killXP = math.floor(killXP + 0.5), seconds = seconds, covered = covered }, nearby
+end
+
+-- A cluster of interchangeable sightings is a search area. Keep the actual
+-- sites so empty ground between separate groups never counts as arrival.
+local function SearchArea(seed, nearby)
+    local sites, seen = {}, {}
+    for _, point in ipairs(nearby) do
+        if not seen[point.cell] then
+            for task in pairs(seed.credits) do
+                if point.credits[task] then
+                    sites[#sites + 1], seen[point.cell] = point.at, true
+                    break
+                end
+            end
+        end
+    end
+    if #sites >= 3 then return sites end
 end
 
 function QuestLoomRouter.PlanSpawnSweep(raw, start, native, level, partySize, atMax, turnIn, reward)
     if not start.continentID or not start.worldX or not start.worldY
         or (native and start.mapID ~= native.mapID) or not level or level < 1 then return end
-    local points, locations, requirements, siteCenters = {}, {}, {}, {}
+    local points, requirements, siteCenters = {}, {}, {}
+    local barriers = terrain and not terrain.HasBarriers
     for _, source in ipairs(raw) do
         local at = source.at
         if at and at.continentID == start.continentID and at.worldX and at.worldY
             and source.level <= level + 5 and source.amount > 0 and source.credit > 0 then
             local cell = EncounterSite(at, siteCenters)
-            local key = cell .. ":" .. source.npcID
-            local point = locations[key]
+            local point = cell[source.npcID]
             if not point then
                 local delta = source.level - level
-                point = { at = at, cell = cell, label = source.label, level = source.level,
+                point = { at = at, cell = cell, source = source,
                     combat = math.max(8, 16 + math.max(-5, delta) + 4 * math.max(0, delta)),
-                    credits = {}, items = {}, assumed = {}, distance = Distance(start, at) }
-                locations[key], points[#points + 1] = point, point
+                    credits = {}, distance = Distance(start, at) }
+                cell[source.npcID], points[#points + 1] = point, point
+                if terrain and not barriers then barriers = terrain.HasBarriers(at.mapID) end
             end
             requirements[source.index] = source.amount
-            point.credits[source.index], point.items[source.index] = source.credit, source.item
-            point.assumed[source.index] = source.assumed
+            point.credits[source.index] = source
         end
     end
     table.sort(points, function(a, b)
         if a.distance ~= b.distance then return a.distance < b.distance end
-        if a.level ~= b.level then return a.level < b.level end
-        return a.label < b.label
+        if a.source.level ~= b.source.level then return a.source.level < b.source.level end
+        return a.source.label < b.source.label
     end)
     if not points[1] then return end
     for _, point in ipairs(points) do
-        local task, credit = next(point.credits)
+        local task, source = next(point.credits)
         if not next(point.credits, task) then
-            point.singleTask, point.singleCredit = task, credit * AVAILABILITY
+            point.singleCredit = source.credit * AVAILABILITY
         end
     end
     local nativeDistance = native and DirectTravelSeconds(start, native)
     local limit = math.min(points[1].distance + 320, nativeDistance and nativeDistance * 7 / 1.25 + 320 or math.huge)
-    local visited, anchors, best, bestScore = {}, 0
-    -- Positions and terrain checks are fixed within one sweep. Reuse directed
-    -- leg costs across respawn passes and candidate anchors.
-    local legs = {}
+    local visited, anchors, best, bestScore, bestSeed, bestNearby = {}, 0
+    -- Memoize directed barrier checks only where needed. In open terrain,
+    -- direct distances cost less than storing every pair across all anchors.
+    local legs = barriers and {}
     for _, point in ipairs(points) do
         if anchors == MAX_ANCHORS or point.distance > limit then break end
         local cell = SpawnCell(point.at, POCKET_SIZE)
         if not visited[cell] then
             visited[cell], anchors = true, anchors + 1
-            local plan = ModelSweep(point, points, requirements, level, partySize, atMax, legs)
+            local plan, nearby = ModelSweep(point, points, requirements, level, partySize, atMax, legs)
             if plan then
                 local total = 30 + plan.seconds + TravelSeconds(start, plan.entry)
                     + (turnIn and TravelSeconds(plan.exit, turnIn) or 0)
                 local score = reward and (reward + plan.killXP) > 0 and total / (reward + plan.killXP) or total
-                if not bestScore or score < bestScore then best, bestScore = plan, score end
+                if not bestScore or score < bestScore then
+                    best, bestScore, bestSeed, bestNearby = plan, score, point, nearby
+                end
             end
         end
     end
+    if best then best.searchArea = SearchArea(bestSeed, bestNearby) end
     return best
 end
 
@@ -726,10 +791,13 @@ local function SolveXPWindow(jobs, start, tail, totalXP, travel)
     -- times by their size, so elapsed time need not be in the cache key.
     local function Search(state, at, unpaid)
         if state == complete then return travel(at, tail) end
-        local row = memo[state]
-        if not row then row = {} memo[state] = row end
-        local known = row[at]
-        if known then return known.score end
+        -- There are at most two exits per quest plus the start. Keep the
+        -- numeric state scores and choices together per exit, avoiding a
+        -- separate allocation for every visited (state, exit) pair.
+        local row = memo[at]
+        if not row then row = { choices = {} } memo[at] = row end
+        local known = row[state]
+        if known then return known end
         local best, choice = math.huge
         local weight = 1 + delay * math.max(0, unpaid)
         for index = 1, #jobs do
@@ -744,7 +812,7 @@ local function SolveXPWindow(jobs, start, tail, totalXP, travel)
                 end
             end
         end
-        row[at] = { score = best, choice = choice }
+        row[state], row.choices[state] = best, choice
         return best
     end
 
@@ -752,7 +820,7 @@ local function SolveXPWindow(jobs, start, tail, totalXP, travel)
     if score == math.huge then return end
     local visits, state, at = {}, 0, start
     while state < complete do
-        local index = memo[state][at].choice
+        local index = memo[at].choices[state]
         local visit = pending[index]
         visits[#visits + 1] = visit
         pending[index], state, at = visit.next, state + step[index], visit.exit

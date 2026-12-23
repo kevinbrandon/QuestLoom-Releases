@@ -41,7 +41,7 @@ C_QuestLog.GetInfo=function() return {questID=547,title="Humbert's Sword"} end
 C_QuestLog.GetNextWaypoint=function() return map,.72,.22 end
 C_QuestLog.IsComplete=function() return true end
 GetQuestLogRewardXP=function() return 1000 end
-QuestLoomDB={}
+QuestLoomDB={options={gatheringTypes={herb=true, ore=true, fish=true}}}
 SlashCmdList={}
 local Timers = {}
 C_Timer.After=function(_, callback) Timers[#Timers+1]=callback end
@@ -148,6 +148,7 @@ end
 assert(loadfile(manifest[#manifest]))("QuestLoom", QL)
 TerrainFrames[#TerrainFrames]:OnEvent("ADDON_LOADED","QuestLoom")
 flush(Timers)
+assert(QuestLoomDB.options.gatheringTypes == nil and QuestLoomDB.options.gatheringDetours)
 local bridgeStop=TerrainRoute[1]
 assert(bridgeStop.terrainHint=="Mapped Hillsbrad bridge")
 assert(TerrainDistance>1000 and bridgeStop.estimate.terrain=="Terrain-aware travel")
@@ -861,6 +862,59 @@ local function HearthPin(parent)
         end
     end
 end
+-- An item can drop all around the player. Keep the estimated sweep for
+-- ranking without drawing its zigzags or a premature leg to the next stop.
+do
+    local locations, options = QL.QuestieLocations, QuestLoomDB.options
+    local objectives, spawn = locations.GetObjectives, locations.SpawnPlan
+    local points, complete = waypoints, C_QuestLog.IsComplete
+    waypoints = {{1420,.45,.5}, {1420,.90,.80}}
+    C_QuestLog.IsComplete = function() return false end
+    options.partyQuestSort, options.routeTrailLegs = "route", "all"
+    locations.GetObjectives = function(id) return id == 92001 and {true} or {} end
+    locations.SpawnPlan = function(_, start, native, _, project)
+        local raw = {}
+        for _, xy in ipairs({{.45,.5}, {.52,.6}, {.59,.5}, {.66,.6}}) do
+            raw[#raw+1] = { at=project(1420, xy[1], xy[2]), index=1, npcID=1, level=7,
+                label="Duskbat", item=true, credit=.5, amount=4 }
+        end
+        return QL.Router.PlanSpawnSweep(raw, start, native, 7, 1, false)
+    end
+    local function CheckTrail(inside)
+        TerrainTick()
+        local dots, pins = WorldTrailOn(1420)
+        assert(pins[1] and pins[2] and #TerrainRoute == 2 and TerrainRoute[1].questID == 92001)
+        assert((#dots == 0) == inside, "World trail should pause only inside the farming area")
+        local mini = 0
+        for _, frame in ipairs(TerrainFrames) do
+            if frame.visible and frame.parent == Minimap and type(frame.color) == "table" then
+                mini = mini + 1
+            end
+        end
+        assert((mini == 0) == inside, "Minimap and world trail should agree on arrival")
+        return dots
+    end
+    rebuild()
+    local first = TerrainRoute[1]
+    assert(first.spawnPlan and #first.spawnPlan.searchArea == 4 and #first.spawnPlan.path > 0)
+    for _, dot in ipairs(CheckTrail(false)) do
+        assert(math.abs(dot.y) < .01 and dot.x <= (first.x - .5) * 800, "Stop at the approach, before the sweep")
+    end
+    position.x = first.x - .025
+    CheckTrail(true)
+    position.x = first.x - .048
+    CheckTrail(true)
+    position.x = first.x - .060
+    CheckTrail(false)
+    position.x, position.y = .66, .60
+    CheckTrail(true)
+    position.x, position.y = .30, .50
+    waypoints, C_QuestLog.IsComplete = points, complete
+    locations.GetObjectives, locations.SpawnPlan = objectives, spawn
+    options.partyQuestSort, options.routeTrailLegs = "log", 2
+    rebuild()
+end
+print("Verified broad objective arrival, departure, alternate sites and trail termination on both maps")
 local cityDots, cityPins = WorldTrailOn(1458)
 assert(#cityDots > 0, "The second leg must enter the city map from the earlier outdoor stop")
 assert(cityPins[2] and not cityPins[1] and not cityPins[3])
@@ -2300,6 +2354,23 @@ do
     GetServerTime = function() return 1764520000 end
     local options = QuestLoomDB.options
     local character = QL.CharacterStorage.Current()
+    assert(options.gatheringThreshold == 25 and not next(options.gatheringMinimums))
+    local previousBags, previousBank = character.bags, character.bank
+    QL.CharacterStorage.RecordInventory({{items={{id=2447,count=12}}}},
+        {at=1764520000,containers={{items={{id=2447,count=8}}}}})
+    local carried, stored = QL.Gathering.Counts(2447)
+    assert(carried == 12 and stored == 8)
+    character.bags, character.bank = previousBags, previousBank
+    QL.CharacterStorage.Changed("inventory")
+    SlashCmdList.QUESTLOOM("mark ore")
+    assert(#QL.Gathering.GetNodes(map, v) == 0)
+    character.professions = {[186]={name="Mining",rank=1,cap=75}}
+    QL.CharacterStorage.Changed("professions")
+    assert(#QL.Gathering.GetNodes(map, v) == 1)
+    character.professions = {}
+    QL.CharacterStorage.Changed("professions")
+    assert(#QL.Gathering.GetNodes(map, v) == 0)
+    flush(Timers)
     character.professions = {[185]={name="Cooking",rank=22,cap=75,scannedAt=1,recipes={}}}
     local vendorLookup, freeSlots = QL.QuestieLocations.GetRecipeVendors, C_Container.GetContainerNumFreeSlots
     QL.QuestieLocations.GetRecipeVendors = function()

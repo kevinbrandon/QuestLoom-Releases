@@ -1,6 +1,20 @@
 local addon, tasks, widgets = {}, {}, {}
-for _, file in ipairs({"Router", "LootAvailability", "ForeverDropData", "DropRates", "QuestieLocations", "GearPlanner", "GearRoute", "QuestLootDrawer"}) do
+assert(loadfile("MenuStyle.lua"))("QuestLoom", addon)
+for _, file in ipairs({"Router", "LootAvailability", "ForeverDropData", "DropRates", "QuestieLocations", "DungeonGuides", "GearPlanner", "GearRoute", "QuestLootDrawer"}) do
     assert(loadfile(file .. ".lua"))("QuestLoom", addon)
+end
+do
+    local count = 0
+    for _, group in ipairs(addon.QuestieLocations.DungeonGroups) do
+        for _, row in ipairs(group.entries) do
+            local guide = assert(addon.DungeonGuides[row.key], row.key)
+            assert(guide.levels and guide.zone and guide.mapID and guide.approach and guide.strategy)
+            assert(guide.x > 0 and guide.x < 100 and guide.y > 0 and guide.y < 100)
+            assert(#guide.drops >= 2 and row[2][1])
+            count = count + 1
+        end
+    end
+    assert(count == 28)
 end
 local function drain()
     local count = 0
@@ -91,6 +105,20 @@ C_QuestLog = {GetQuestObjectives=function(id)
         {type="item",text="1/3 Sample keepsake",finished=false},
     }
 end}
+do
+    local previewOwner = New("Frame", "Preview", UIParent)
+    previewOwner.left, previewOwner.right = 910, 1250
+    local guideDrawer = addon.QuestLootDrawer.Attach(previewOwner, noop)
+    local opened
+    _G.OpenWorldMap = function(id) opened = id end
+    guideDrawer:ShowDungeon("shapersterrace", true)
+    assert(find("Nanaya's Control Spire") and find("Strategy"))
+    find("Open zone map").parent.scripts.OnClick()
+    assert(opened == 1449 and find("Dungeon loot requires QuestieDB"))
+    guideDrawer:Close()
+    _G.OpenWorldMap = nil
+end
+
 local owner = New("Frame", "Tracker", UIParent)
 owner.left, owner.right = 910, 1250
 local controller = addon.QuestLootDrawer.Attach(owner, noop)
@@ -248,6 +276,45 @@ controller:Toggle()
 local beforeCancel = itemReads
 drain()
 assert(itemReads == beforeCancel and not frame.shown, "Closing cancels pending scan work")
+
+do
+    local opened
+    _G.OpenWorldMap = function(id) opened = id end
+    C_Map.GetMapChildrenInfo = function() return {{mapID=201}, {mapID=101}} end
+    C_Map.GetMapArtLayers = function() return {{layerWidth=600,layerHeight=400,tileWidth=256,tileHeight=256}} end
+    C_Map.GetMapArtLayerTextures = function(id) return {id,2,3,4,5,6} end
+    controller:ShowDungeon("deadmines", true)
+    assert(find("18–23") and find("Westfall") and find("Strategy") and find("Cruel Barb"))
+    local map
+    for _, w in ipairs(widgets) do
+        if rawget(w, "Display") then map = w end
+    end
+    assert(map and map.shown and map.height <= 200)
+    map.scripts.OnClick()
+    assert(opened == 1436)
+    find("Next map").parent.scripts.OnClick()
+    map.scripts.OnClick()
+    assert(opened == 201 and find("Dungeon map"))
+    find("Browse drops by enemy").parent.scripts.OnClick()
+    assert(not map.shown and not find("Strategy"))
+    drain()
+    assert(find("Dungeon guard") and not find("Other zone wolf"))
+    controller:ShowDungeon("wailingcaverns", true)
+    assert(find("15–25") and not find("Dungeon guard"))
+    controller:Close()
+    drain()
+    C_Map.GetMapChildrenInfo, C_Map.GetMapArtLayers, C_Map.GetMapArtLayerTextures = nil, nil, nil
+    _G.OpenWorldMap = nil
+    local saved = LibQuestieDB.Npc.GetAllIds
+    LibQuestieDB.Npc.GetAllIds = function() return {261809, 12} end
+    local found
+    addon.QuestieLocations.ScanDungeonLootUnits("shapersterrace", nil, function() return true end,
+        function(units) found = units end)
+    drain()
+    assert(#found == 1 and found[1].id == 261809, "Include known dungeon bosses without spawn coordinates")
+    LibQuestieDB.Npc.GetAllIds = saved
+    npcReads = 0
+end
 
 instance = "The Deadmines"
 controller:Toggle()

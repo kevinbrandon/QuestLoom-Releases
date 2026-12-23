@@ -2,9 +2,9 @@ local _, addon = ...
 local Overlay = {}
 addon.MinimapOverlay = Overlay
 
-local pins = {}
+local pins, areas = {}, {}
 local visible, locations, EMPTY = {}, {}, {} -- Sort projected positions separately from their pool.
-local MAX_QUEST_INTERESTS = 6
+local MAX_QUEST_INTERESTS, MAX_AREAS = 6, 6
 local styles = {
     turnIn = { 0.47, 1, 0.59, "?", 1 },
     pickup = { 1, 0.83, 0.39, "+", 2 },
@@ -196,14 +196,6 @@ local function CreatePin()
     pin:SetFrameStrata("MEDIUM")
     pin:SetSize(12, 12)
     if pin.EnableMouseMotion then pin:EnableMouseMotion(true) else pin:EnableMouse(true) end
-    pin.text = pin:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    pin.text:SetPoint("CENTER")
-    pin.text:SetShadowColor(0, 0, 0, 1)
-    pin.text:SetShadowOffset(1, -1)
-    pin.serviceIcon = pin:CreateTexture(nil, "ARTWORK")
-    pin.serviceIcon:SetSize(14, 14)
-    pin.serviceIcon:SetPoint("CENTER")
-    pin.serviceIcon:Hide()
     pin:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(self.point.label)
@@ -217,7 +209,266 @@ local function CreatePin()
     end
     pin:SetScript("OnLeave", ClearTooltip)
     pin:SetScript("OnHide", ClearTooltip)
+    pin.text = pin:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    pin.text:SetPoint("CENTER")
+    pin.text:SetShadowColor(0, 0, 0, 1)
+    pin.text:SetShadowOffset(1, -1)
+    pin.serviceIcon = pin:CreateTexture(nil, "ARTWORK")
+    pin.serviceIcon:SetSize(14, 14)
+    pin.serviceIcon:SetPoint("CENTER")
+    pin.serviceIcon:Hide()
     return pin
+end
+
+-- Limit links in both map space and yards. Zooming out should not turn
+-- distant patches into one large region.
+local LINK_RADIUS, LINK_YARDS = .38, 45
+local queue = {}
+local function DistanceSquared(a, b)
+    local dx, dy = a.x - b.x, a.y - b.y
+    return dx*dx + dy*dy
+end
+
+local function FitsGroup(candidate, diameterSquared)
+    for _, member in ipairs(queue) do
+        if DistanceSquared(member, candidate) > diameterSquared then return false end
+    end
+    return true
+end
+
+local function GroupArea(first, reach)
+    local seed = visible[first]
+    local limit = reach * reach
+    seed.grouped, seed.link, queue[1] = true, nil, seed
+    local cursor = 1
+    while cursor <= #queue do
+        local site = queue[cursor]
+        for i = first + 1, #visible do
+            local other = visible[i]
+            if not other.grouped and other.rejected ~= first and other.style == seed.style
+                and DistanceSquared(site, other) <= limit then
+                if FitsGroup(other, 4 * limit) then
+                    other.grouped, other.link, queue[#queue + 1] = true, site, other
+                else
+                    -- Only reconsider this site when starting a new group.
+                    other.rejected = first
+                end
+            end
+        end
+        cursor = cursor + 1
+    end
+end
+
+-- Merge only overlapping spans on a scanline. One region can have several
+-- separate spans at the same height, e.g. the two sides of a U-shaped patch.
+-- Reuse the row buffers across both layers and all groups.
+local scanlines = {}
+local function AddSpan(line, left, right)
+    local i = 1
+    while line[i] and line[i+1] < left do i = i + 2 end
+    if not line[i] then
+        line[i], line[i+1] = left, right
+        return
+    end
+    if line[i] > right then
+        table.insert(line, i, left)
+        table.insert(line, i+1, right)
+        return
+    end
+    if left < line[i] then line[i] = left end
+    if right <= line[i+1] then return end
+    while line[i+2] and line[i+2] <= right do
+        right = math.max(right, line[i+3])
+        table.remove(line, i+3)
+        table.remove(line, i+2)
+    end
+    line[i+1] = right
+end
+
+local function AddDisc(x, y, pad)
+    local first = math.ceil((y - pad - 1) / 2)
+    local last = math.floor((y + pad - 1) / 2)
+    for row = first, last do
+        local dy = 2 * row + 1 - y
+        local dx = math.sqrt(math.max(0, pad * pad - dy * dy))
+        local line = scanlines[row]
+        if not line then
+            line = {}
+            scanlines[row] = line
+        end
+        AddSpan(line, x - dx, x + dx)
+    end
+end
+
+local function PaintStrip(area, index, y, left, right)
+    local strip = area.strips[index]
+    if not strip then
+        strip = area:CreateTexture(nil, "BACKGROUND")
+        if strip.SetSnapToPixelGrid then strip:SetSnapToPixelGrid(false) end
+        if strip.SetTexelSnappingBias then strip:SetTexelSnappingBias(0) end
+        area.strips[index] = strip
+    end
+    local style = area.style
+    if strip.style ~= style then
+        strip:SetColorTexture(style[1], style[2], style[3], .075)
+        strip.style = style
+    end
+    if strip.left ~= left or strip.right ~= right or strip.spanY ~= y then
+        local width = right - left
+        if strip.spanWidth ~= width then
+            strip:SetSize(width, 2)
+            strip.spanWidth = width
+        end
+        strip:SetPoint("CENTER", area, "CENTER", (left + right) / 2, y)
+        strip.left, strip.right, strip.spanY = left, right, y
+    end
+    if index > area.used then strip:Show() end
+end
+
+local activeAreas, lastHover = 0, nil
+local function PaintArea(index, radius, reach)
+    local area = areas[index]
+    if not area then
+        area = CreateFrame("Frame", nil, Minimap)
+        area:SetAllPoints(Minimap)
+        area:SetFrameLevel(Minimap:GetFrameLevel() + 1)
+        area.used = 0
+        area.firstStrip, area.strips, area.members = {}, {}, {}
+        areas[index] = area
+    end
+    area.style = queue[1].style
+    local bottom, top = math.huge, -math.huge
+    local count = #queue
+    if #area.members ~= count then lastHover = nil end
+    for i = 1, count do
+        local site = queue[i]
+        if area.members[i] ~= site.point then lastHover = nil end
+        area.members[i] = site.point
+        bottom, top = math.min(bottom, site.y), math.max(top, site.y)
+    end
+    for i = #area.members, count + 1, -1 do area.members[i] = nil end
+
+    -- Two translucent layers follow the sites and their short links.
+    -- Use the inner radius to space both layers' samples so every painted
+    -- pixel stays inside the outer spans used for hover.
+    local used, rimSquared = 0, (radius * .96)^2
+    local inner = reach * .25
+    local overlap = (inner * 1.5)^2
+    for layer = 1, 2 do
+        local pad = layer == 1 and reach * .36 or inner
+        for i = 1, count do
+            local site = queue[i]
+            AddDisc(site.x, site.y, pad)
+            local link = site.link
+            if link then
+                local distance = DistanceSquared(link, site)
+                if distance > 4 * overlap then
+                    local dx, dy = (link.x - site.x) / 3, (link.y - site.y) / 3
+                    AddDisc(site.x + dx, site.y + dy, pad)
+                    AddDisc(site.x + 2 * dx, site.y + 2 * dy, pad)
+                elseif distance > overlap then
+                    AddDisc((site.x + link.x) / 2, (site.y + link.y) / 2, pad)
+                end
+            end
+        end
+        for row = math.ceil((bottom - pad - 1) / 2), math.floor((top + pad - 1) / 2) do
+            local y, line = row * 2 + 1, scanlines[row]
+            if line and #line > 0 then
+                local rim = math.sqrt(math.max(0, rimSquared - (math.abs(y) + 1)^2))
+                if layer == 1 then area.firstStrip[row] = used + 1 end
+                for i = 1, #line, 2 do
+                    local left, right = math.max(-rim, line[i]), math.min(rim, line[i+1])
+                    if right > left then
+                        used = used + 1
+                        PaintStrip(area, used, y, left, right)
+                    end
+                    line[i], line[i+1] = nil, nil
+                end
+            end
+        end
+        if layer == 1 then area.rows = used end
+    end
+    for i = 1, count do queue[i] = nil end
+    for i = used + 1, area.used do area.strips[i]:Hide() end
+    area.used = used
+    if index > activeAreas then area:Show() end
+end
+
+local function HoveredAreas()
+    if not Minimap:IsVisible() or not Minimap:IsMouseOver() then return 0 end
+    -- A route pin, button or window over the map gets its own hover.
+    local foci = _G.GetMouseFoci and _G.GetMouseFoci()
+    if foci and foci[1] and foci[1] ~= Minimap then return 0 end
+    local cx, cy = Minimap:GetCenter()
+    local mx, my = GetCursorPosition()
+    local scale = Minimap:GetEffectiveScale()
+    if not (Number(cx) and Number(cy) and Number(mx) and Number(my) and Number(scale) and scale > 0) then return 0 end
+    local x, y = mx / scale - cx, my / scale - cy
+    local mask = 0
+    for i = 1, activeAreas do
+        local area = areas[i]
+        local row = math.floor(y / 2)
+        local first = area.firstStrip[row]
+        area.hovered = false
+        if first then
+            for j = first, area.rows do
+                local strip = area.strips[j]
+                if strip.spanY ~= 2 * row + 1 or strip.left > x then break end
+                if x <= strip.right then
+                    area.hovered = true
+                    break
+                end
+            end
+        end
+        if area.hovered then mask = mask + 2^(i-1) end
+    end
+    return mask
+end
+
+-- Forever refreshes GameTooltip for minimap blips every frame. Keep our
+-- region list alongside the map, independent of that tooltip and the cursor.
+local gatheringTooltip
+function Overlay.UpdateGatheringTooltip()
+    local mask = activeAreas > 0 and HoveredAreas() or 0
+    if mask == 0 then
+        if gatheringTooltip and gatheringTooltip:IsShown() then gatheringTooltip:Hide() end
+        lastHover = nil
+        return
+    end
+    if not gatheringTooltip then
+        gatheringTooltip = CreateFrame("GameTooltip", "QuestLoomGatheringTooltip", UIParent, "GameTooltipTemplate")
+        gatheringTooltip:SetFrameStrata("TOOLTIP")
+        gatheringTooltip:SetClampedToScreen(true)
+    elseif mask == lastHover and gatheringTooltip:IsShown() then
+        return
+    end
+    lastHover = mask
+    local names, colors = {}, {}
+    for i = 1, activeAreas do
+        local area = areas[i]
+        if area.hovered then
+            local style, named = area.style, false
+            for _, site in ipairs(area.members) do
+                if site.label and site.label ~= style.spot then
+                    named = true
+                    if not colors[site.label] then
+                        names[#names + 1], colors[site.label] = site.label, style
+                    end
+                end
+            end
+            if not named and not colors[style.spot] then
+                names[#names + 1], colors[style.spot] = style.spot, style
+            end
+        end
+    end
+    table.sort(names)
+    gatheringTooltip:SetOwner(Minimap, "ANCHOR_LEFT")
+    gatheringTooltip:SetText("Possible resources")
+    for _, name in ipairs(names) do
+        local color = colors[name]
+        gatheringTooltip:AddLine(name, color[1], color[2], color[3])
+    end
+    gatheringTooltip:Show()
 end
 
 function Overlay.Occupy(occupied, x, y, spacing)
@@ -264,7 +515,7 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
                 if elevated and pinX * pinX + pinY * pinY < 16 ^ 2 then
                     pinX = x < 0 and -16 or 16
                     if not Overlay.HasSpace(pinX, pinY, occupied) then pinX = -pinX end
-                elseif distance <= 0.025 ^ 2 then
+                elseif not point.nodeKey and distance <= 0.025 ^ 2 then
                     if not point.serviceKind then return end
                     pinX = x < 0 and -14 or 14
                 end
@@ -276,6 +527,7 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
                 end
                 location.x, location.y, location.distance = pinX, pinY, distance
                 location.point, location.style, location.priority = point, style, priority
+                location.grouped, location.rejected = false, nil
                 visible[count] = location
             end
         end
@@ -286,9 +538,8 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
             end
         end
         for _, point in ipairs(gatheringPoints or EMPTY) do
-            if not routedGathering[point.nodeKey] then
-                Add(point, addon.Gathering.Styles[point.profession], 5)
-            end
+            local priority = point.belowMinimum and 5 or routedGathering[point.nodeKey] and 6 or 7
+            Add(point, addon.Gathering.Styles[point.profession], priority)
         end
         for _, point in ipairs(servicePoints or EMPTY) do Add(point, nil, 4) end
     end
@@ -301,12 +552,18 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
             local location = visible[index]
             local isGathering = location.point.nodeKey ~= nil
             local isService = location.point.serviceKind ~= nil
-            if (isGathering and gatheringUsed < 12 or isService and serviceUsed < 6
-                or not isService and not isGathering and questUsed < MAX_QUEST_INTERESTS)
+            if isGathering then
+                if not location.grouped and gatheringUsed < MAX_AREAS then
+                    gatheringUsed = gatheringUsed + 1
+                    local mapRadius = math.min(hw, hh)
+                    local reach = mapRadius * math.min(LINK_RADIUS, LINK_YARDS / radius)
+                    GroupArea(index, reach)
+                    PaintArea(gatheringUsed, mapRadius, reach)
+                end
+            elseif (isService and serviceUsed < 6 or not isService and questUsed < MAX_QUEST_INTERESTS)
                 and Overlay.HasSpace(location.x, location.y, occupied) then
                 used = used + 1
-                if isGathering then gatheringUsed = gatheringUsed + 1
-                elseif isService then serviceUsed = serviceUsed + 1
+                if isService then serviceUsed = serviceUsed + 1
                 else questUsed = questUsed + 1 end
                 if not pins[used] then pins[used] = CreatePin() end
                 local pin = pins[used]
@@ -337,4 +594,6 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
         end
     end
     for index = used + 1, #pins do pins[index]:Hide() end
+    for index = gatheringUsed + 1, activeAreas do areas[index]:Hide() end
+    activeAreas = gatheringUsed
 end

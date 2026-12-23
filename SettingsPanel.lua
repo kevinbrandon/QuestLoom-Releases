@@ -13,6 +13,8 @@ local TAB_WIDTH, TAB_HEIGHT, TAB_GAP = 88, 26, 3
 local List = {}
 List.__index = List
 
+local requestedTab, activeTab
+
 local function NewList()
     return setmetatable({}, List)
 end
@@ -20,9 +22,9 @@ end
 function List:CreateTitle(label) self[#self + 1] = { kind = "title", label = label } end
 function List:CreateDivider() self[#self + 1] = { kind = "divider" } end
 function List:CreatePanel(label, create) self[#self + 1] = { label = label, create = create } end
-function List:CreateButton(label, action)
+function List:CreateButton(label, action, enabled)
     local children = NewList()
-    self[#self + 1] = { kind = "button", label = label, action = action, children = children }
+    self[#self + 1] = { kind = "button", label = label, action = action, children = children, enabled = enabled }
     return children
 end
 function List:CreateCheckbox(label, checked, action, data)
@@ -77,6 +79,16 @@ local function MakeRow(index)
     row.check:SetPoint("LEFT", -3, 0)
     row.check.Text:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
     row.check:SetScript("OnClick", function() Run(row.item, Render) end)
+    row.check:SetScript("OnEnter", function(self)
+        if not row.item.hint then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(row.item.label)
+        GameTooltip:AddLine(row.item.hint, .85, .88, .94, true)
+        GameTooltip:Show()
+    end)
+    local function Clear(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end
+    row.check:SetScript("OnLeave", Clear)
+    row.check:SetScript("OnHide", Clear)
     row.action = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
     row.action:SetSize(360, 24)
     row.action:SetPoint("LEFT")
@@ -88,7 +100,7 @@ local function MakeRow(index)
     row.action:SetScript("OnClick", function(owner)
         local item = row.item
         if #item.children > 0 then
-            MenuUtil.CreateContextMenu(owner, function(_, menu) Populate(menu, item.children, Render) end)
+            addon.CreateContextMenu(owner, function(_, menu) Populate(menu, item.children, Render) end)
         else Run(item, Render) end
     end)
     rows[index] = row
@@ -101,6 +113,13 @@ Render = function()
     local sections = NewList()
     describe(sections)
     sections:CreatePanel("Profiler", addon.Profiler.CreateDashboard)
+    if requestedTab then
+        for index, section in ipairs(sections) do
+            if section.label == requestedTab then selected = index break end
+        end
+        requestedTab = nil
+        scroll:SetVerticalScroll(0)
+    end
     local available = math.max(TAB_WIDTH, panel:GetWidth() - 32)
     local capacity = math.floor((available + TAB_GAP) / (TAB_WIDTH + TAB_GAP))
     local tabRows = math.ceil(#sections / capacity)
@@ -126,6 +145,7 @@ Render = function()
     end
     for index = #sections + 1, #tabs do tabs[index]:Hide() end
     local page = sections[selected]
+    activeTab = page and page.label
     for label, view in pairs(views) do
         if not page or page.label ~= label then view:Hide() end
     end
@@ -138,6 +158,7 @@ Render = function()
         return
     end
     local list = page and page.children or {}
+    if list.build then list.build(list) end
     local y = 2
     for index, item in ipairs(list) do
         local row = rows[index] or MakeRow(index)
@@ -155,6 +176,7 @@ Render = function()
             row.check.Text:SetAlpha(enabled and 1 or .62)
         elseif item.kind == "button" then
             row.action:SetText(item.label)
+            row.action:SetEnabled(not item.enabled or item.enabled())
             row.action.menuArrow:SetShown(#item.children > 0)
         end
         local height = item.kind == "divider" and 12 or 30
@@ -168,9 +190,15 @@ end
 
 Config.Refresh = Render
 
-function Config.Open()
+function Config.RefreshTab(label)
+    if activeTab == label and panel and panel:IsShown() then Render() end
+end
+
+function Config.Open(tab)
     if not category then return false end
+    requestedTab = type(tab) == "string" and tab or nil
     Settings.OpenToCategory(category:GetID())
+    if requestedTab then Render() end
     return true
 end
 

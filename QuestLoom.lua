@@ -375,8 +375,17 @@ end
 local function VisibleTrailLegs()
     if ridingTaxi then return 0 end
     local limit = QuestLoomRouter.NormalizeTrailLegs(DB and PartyPlan.RouteOptions(DB.options).routeTrailLegs)
-    if limit == "all" then return #route end
-    return math.min(#route, limit)
+    local count = limit == "all" and #route or math.min(#route, limit)
+    -- Leave the numbered pins in place. The simulated exit of a farming
+    -- area is useful for timing, but the player can finish anywhere in it.
+    for index = 1, count do
+        local stop = route[index]
+        if stop.spawnPlan and stop.spawnPlan.searchArea then
+            if index == 1 and stop.inSearchArea then return 0 end
+            return index
+        end
+    end
+    return count
 end
 
 local function ProjectMinimapPin(point, player, radius, cosine, sine, allowEdge)
@@ -422,7 +431,7 @@ local function UpdateMinimapRoute(pulse)
     local lead = info and travelAdvice.index == 1
     local bind = bindAdvice and bindAdvice.pin
     local points = routeEnabled and DB.options.minimapInterests ~= false and minimapInterests or nil
-    local gathering = showGathering and Gathering.GetNodes(player.mapID, PartyPlan.RouteOptions(DB.options), MapPosition) or nil
+    local gathering = showGathering and Gathering.GetAreas(player, radius, MapPosition) or nil
     local servicePoints = showServices and services.Get(player, DB.options, MapPosition)
 
     local layout = minimapLayout or {}
@@ -485,7 +494,6 @@ local function UpdateMinimapRoute(pulse)
     end
     for index, stop in ipairs(route) do
         local marker = minimapMarkers[index]
-        SetRouteMarker(marker, stop, index)
         local x, y = overlay.Project(stop, player, radius, cosine, sine)
         if index <= trailLegs then
             local color = stop.partyColor or Gathering.LegColor(previous, stop)
@@ -496,7 +504,7 @@ local function UpdateMinimapRoute(pulse)
                 else DrawLeg(bx, by, color) end
             end
             DrawLeg(x, y, color)
-            if stop.spawnPlan then
+            if stop.spawnPlan and not stop.spawnPlan.searchArea then
                 for _, bend in ipairs(stop.spawnPlan.path) do
                     local bx, by = overlay.Project(bend, player, radius, cosine, sine)
                     DrawLeg(bx, by, Gathering.LegColor(stop, stop))
@@ -506,6 +514,7 @@ local function UpdateMinimapRoute(pulse)
         end
         local distance = x and math.sqrt(x * x + y * y)
         if distance and (distance <= 0.89 or (index == 1 and not lead and not ridingTaxi)) then
+            if marker.stop ~= stop then SetRouteMarker(marker, stop, index) end
             local scale = distance > 0.89 and 0.89 / distance or 1
             x, y = x * scale * hw, y * scale * hh
             local itemBadge = stop.fieldStep ~= nil
@@ -527,6 +536,7 @@ local function UpdateMinimapRoute(pulse)
             overlay.Occupy(occupied, x, y, itemBadge and ITEM_BADGE_WIDTH / 2 + 5 or nil)
         else
             marker:Hide()
+            marker.stop = nil
         end
     end
     local bx, by
@@ -857,7 +867,7 @@ local function UpdateWorldMapRoute(pulse)
         end
         DrawLeg(previous, point, color)
         previous = point
-        if stop.spawnPlan then
+        if stop.spawnPlan and not stop.spawnPlan.searchArea then
             for _, bend in ipairs(stop.spawnPlan.path) do
                 local nextPoint = TrailPoint(bend, CoordinatesOnMap(bend, mapID))
                 DrawLeg(previous, nextPoint, Gathering.LegColor(stop, stop))
@@ -871,6 +881,7 @@ end
 UpdateWorldMapRoute = Profiler.Wrap("World map redraw", UpdateWorldMapRoute)
 local DrawRouteMaps = Profiler.Wrap("Map overlay refresh", function(pulse)
     UpdateMinimapRoute(pulse)
+    addon.MinimapOverlay.UpdateGatheringTooltip()
     UpdateWorldMapRoute(pulse)
 end)
 
@@ -901,9 +912,9 @@ local function EnsureDB()
     if DB.options.minimapInterests == nil then DB.options.minimapInterests = true end
     if DB.options.keepQuestAreaHighlights == nil then DB.options.keepQuestAreaHighlights = true end
     if DB.options.gatheringPins == nil then DB.options.gatheringPins = true end
-    if type(DB.options.gatheringTypes) ~= "table" then
-        DB.options.gatheringTypes = { herb = true, ore = true, fish = true }
-    end
+    DB.options.gatheringTypes = nil
+    Gathering.Configure(DB.options)
+    if DB.options.gatheringDetours == nil then DB.options.gatheringDetours = true end
     QuestLoomRouter.SetTerrain(Terrain)
     if Terrain then
         if type(DB.terrainPaths) ~= "table" then DB.terrainPaths = {} end
@@ -1768,6 +1779,7 @@ end
 
 BuildRouteTrail = Profiler.Wrap("Build route trail", BuildRouteTrail)
 
+local activeSearchQuest
 local function UpdateDisplay(player)
     player = player or PlayerPosition()
     local stop = route[1]
@@ -1783,22 +1795,30 @@ local function UpdateDisplay(player)
                 or "Travel required · waypoint on another map"
         end
     end
-    distance = BuildRouteTrail(player, distance)
     local waypointDistances, routedDistances, proximity = {}, {}
+    -- Measure against real sightings, including the ones omitted from the
+    -- simplified sweep. Leave some room to move while looking for targets.
+    local plan = stop and stop.spawnPlan
+    if player and plan and stop.questID then
+        local nearest = math.huge
+        for _, point in ipairs(plan.searchArea or plan.path) do
+            local d = WorldDistanceSq(player, point)
+            if d and d < nearest and not addon.MinimapOverlay.DifferentFloors(player, point)
+                and (not plan.searchArea or (player.mapID == point.mapID and not (Terrain and Terrain.Blocks(player, point)))) then
+                nearest = d
+            end
+        end
+        if nearest < math.huge then proximity = { [stop.questID] = nearest } end
+        local range = activeSearchQuest == stop.questID and 55 or 40
+        stop.inSearchArea = plan.searchArea and nearest <= range ^ 2
+    elseif stop then
+        stop.inSearchArea = nil
+    end
+    activeSearchQuest = stop and stop.inSearchArea and stop.questID or nil
+    distance = BuildRouteTrail(player, distance)
     if player then
         for _, waypoint in ipairs(routeCandidates) do
             waypointDistances[waypoint.questID] = WorldDistanceSq(player, waypoint)
-        end
-        -- Standing at an objective inside the current sweep counts as being
-        -- there, even if its numbered entry point is at the other end.
-        if stop and stop.questID and stop.spawnPlan then
-            local nearest = math.huge
-            for _, point in ipairs(stop.spawnPlan.path) do
-                if not addon.MinimapOverlay.DifferentFloors(player, point) then
-                    nearest = math.min(nearest, WorldDistanceSq(player, point) or math.huge)
-                end
-            end
-            if nearest < math.huge then proximity = { [stop.questID] = nearest } end
         end
         for _, waypoint in ipairs(route) do
             local routedDistance = WorldDistanceSq(player, waypoint)
@@ -2040,7 +2060,7 @@ local function ApplyRouteOrder(start)
     end
     if manualNext and manualNext.action == "pickup" then PrioritizeManualStop() end
     if start and not completing and not DungeonFocus() and routing.gatheringDetours and #route > 0 then
-        local nodes = Gathering.GetNodes(start.mapID, routing, MapPosition)
+        local nodes = Gathering.GetNodes(start.mapID, MapPosition)
         route = Gathering.AddDetours(route, nodes, start, visitedGathering, lastSortRefresh,
             route[1].manualNext or route[1].taxiContinuation or (sort == "xp" and route[1].pickupCount > 0))
     end
@@ -2462,6 +2482,20 @@ SlashCmdList.QUESTLOOM = function(message)
     elseif command == "stop" then StopRoute()
     elseif command == "rebuild" then RebuildResettingSkips()
     elseif command == "next" then SkipCurrentStop()
+    elseif command:match("^mark%s") then
+        local kind = command:match("^mark%s+(%a+)$")
+        local player = PlayerPosition()
+        local key, added = Gathering.MarkHere(kind, player, MapPosition)
+        if not Gathering.Styles[kind] then
+            print("Use /ql mark herb, /ql mark ore or /ql mark fish.")
+        elseif not key then
+            print("QuestLoom could not get a map position here.")
+        elseif added then
+            print(Gathering.Styles[kind].spot .. " saved for this character.")
+            if routeEnabled and PartyPlan.RouteOptions(DB.options).gatheringDetours then ApplyRouteOrder(player) end
+        else
+            print("QuestLoom already has a spot of this type nearby.")
+        end
     elseif command == "party" then addon.Tracker.Show()
     elseif command == "party debug" then PartyPlan.ShowDiagnostics()
     elseif command == "guild" then addon.GuildFinderView.Show()
@@ -2550,6 +2584,14 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             end)
         end
         addon.ProfessionKnowledge.Init()
+        Gathering.SetProfessions(addon.CharacterStorage.Current())
+        Gathering.SetInventory(addon.CharacterStorage.Current())
+        addon.CharacterStorage.Listen(function(kind)
+            if kind == "inventory" then Gathering.SetInventory(addon.CharacterStorage.Current()) end
+            if kind == "professions" and Gathering.SetProfessions(addon.CharacterStorage.Current()) and routeEnabled then
+                QueueRouteRefresh("rank")
+            end
+        end)
         addon.GearRoute.Init(MapPosition, PlayerPosition, function(added)
             if routeEnabled then QueueRouteRefresh("rank")
             elseif added then StartRoute() end
@@ -2651,18 +2693,6 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
                 if Terrain then
                     Terrain.RoutingChanged()
                     if routeEnabled then Rebuild() end
-                end
-            end,
-            markGathering = function(kind)
-                local player = PlayerPosition()
-                local key, added = Gathering.MarkHere(kind, player, MapPosition)
-                if not key then
-                    print("QuestLoom could not get a map position here.")
-                elseif added then
-                    print(Gathering.Styles[kind].spot .. " marked on your minimap.")
-                    if routeEnabled and PartyPlan.RouteOptions(DB.options).gatheringDetours then ApplyRouteOrder(player) end
-                else
-                    print("QuestLoom already has a spot of this type nearby.")
                 end
             end,
         })
@@ -2778,6 +2808,11 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         if event == "QUEST_TURNED_IN" and routeEnabled and PartyPlan.RouteOptions(DB.options).completionist then
             recentTurnIn = PlayerPosition()
             if recentTurnIn then recentTurnIn.expiresAt = GetTime() + FOLLOW_UP_WINDOW end
+        end
+        if event == "PLAYER_ENTERING_WORLD" then
+            local character = addon.CharacterStorage.Current()
+            Gathering.SetProfessions(character)
+            Gathering.SetInventory(character)
         end
         if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
             if Terrain then Terrain.ResetSample() end

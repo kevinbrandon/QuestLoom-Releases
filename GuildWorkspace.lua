@@ -3,10 +3,9 @@ local UI = {}
 addon.GuildWorkspace = UI
 
 local sections = { "Overview", "Characters", "Find Group", "Quests", "Loot", "Crafting", "Materials",
-    "Reputation", "My Characters", "Sharing", "Settings" }
+    "Reputation", "My Characters", "Sharing" }
 local views, states = {}, {}
 local window, options, active, scope, character, popup, queued, rendered
-local onClose, canSave, discard
 local generation = 0
 local observationRevision, equipmentRevision = 0, 0
 local EMPTY = {}
@@ -38,12 +37,6 @@ function UI.Init(saved)
     options = saved
 end
 
-function UI.Preference(key, value)
-    if not options then return end
-    if value ~= nil then options[key] = value end
-    return options[key]
-end
-
 function UI.Current() return active end
 function UI.Visible() return window ~= nil and window:IsShown() end
 
@@ -54,7 +47,7 @@ local function ObserveScope()
     scope, character = nextScope, nextCharacter
     generation = generation + 1
     -- Keep the active view on the screen with fresh state, never a previous
-    -- character's draft, selection, clipboard text, or pending confirmation.
+    -- character's selection, clipboard text, or pending confirmation.
     for _, state in pairs(states) do for key in pairs(state) do state[key] = nil end end
     popup = nil
     if window and window.modal then window.modal.input:ClearFocus() end
@@ -591,11 +584,149 @@ function UI.PreviewUnit(title, unit, guid, links)
     end
 end
 
+function UI.InspectTalents(group)
+    if active ~= "Characters" then return end
+    window.query:ClearFocus()
+    popup = { epoch = generation, group = group, choosing = group == 0,
+        anchor = {}, selection = UI.State(active).selected }
+    UI.Draw()
+end
+
+local function TalentBar(modal)
+    local bar = CreateFrame("Frame", nil, modal)
+    modal.talentBar = bar
+    bar:SetPoint("TOPLEFT", 12, -36)
+    bar:SetHeight(62)
+    local function Control(field, value)
+        local button = Chip(bar)
+        button:SetScript("OnClick", function()
+            if not popup or not popup.group then return end
+            if field == "group" then
+                popup.group, popup.guide, popup.tree, popup.choosing = value, nil, nil, false
+            elseif field == "tree" then popup.tree = value
+            elseif field == "list" then popup.list = not popup.list
+            elseif field == "guides" then popup.choosing = not popup.choosing end
+            popup.anchor = {}
+            UI.Draw()
+        end)
+        return button
+    end
+    bar.groups = { Control("group",1), Control("group",2) }
+    bar.guides = Control("guides")
+    bar.toggle = Control("list")
+    bar.toggle:SetPoint("TOPRIGHT")
+    bar.toggle:SetWidth(72)
+    bar.status = Text(bar, "GameFontHighlightSmall")
+    bar.status:SetPoint("TOPLEFT", 332, -5)
+    bar.trees, bar.labels = {}, {}
+    for i=1,3 do
+        bar.trees[i] = Control("tree",i)
+        bar.labels[i] = Text(bar)
+        bar.labels[i]:SetJustifyH("CENTER")
+    end
+    return bar
+end
+
+local function ChooseGuide(modal, guides, width, height)
+    local rows = {}
+    for i, guide in ipairs(guides) do
+        local distribution = {}
+        for tree, points in ipairs(guide.totals) do
+            distribution[tree] = addon.GuildPresentation.Build(guide.class, tree).." "..points
+        end
+        rows[i] = { key=i, title=guide.name, meta=table.concat(distribution, " · "),
+            selected=popup.guide == i, action=function()
+                popup.guide, popup.choosing, popup.tree, popup.anchor = i, false, nil, {}
+            end }
+    end
+    if modal.talentGrid then modal.talentGrid:Hide() end
+    BindList(modal.list, rows, 12, 72, width, height+30, popup.anchor)
+end
+
+local function DrawTalents(modal, detail, width, height)
+    local view = addon.GuildTalentView
+    local talents = detail and detail.talents
+    local shared = talents and talents[popup.group]
+    if not talents or UI.State(active).selected ~= popup.selection
+        or (popup.group ~= 0 and not shared) then Dismiss() return end
+    local guide = talents.guides[popup.guide]
+    local build = guide or shared
+    if (popup.choosing and #talents.guides == 0) or (not popup.choosing and not build) then Dismiss() return end
+    local bar = modal.talentBar or TalentBar(modal)
+    bar:Show()
+    bar:SetWidth(width)
+    local compact = width < 410
+    local step = compact and 74 or 100
+    for index, button in ipairs(bar.groups) do
+        button:SetPoint("TOPLEFT", (index-1)*step, 0)
+        button:SetWidth(step-6)
+        local label = index == 1 and "Primary" or "Secondary"
+        if compact then label = "Spec "..index end
+        Style(button, label, not popup.choosing and not guide and index == popup.group, not talents[index])
+    end
+    bar.guides:SetPoint("TOPLEFT", 2*step, 0)
+    bar.guides:SetWidth(compact and 84 or 116)
+    bar.guides:SetShown(#talents.guides > 0)
+    Style(bar.guides, popup.choosing and build and "Back" or "Icy Veins", guide ~= nil or popup.choosing,
+        popup.choosing and not build)
+    Style(bar.toggle, popup.list and "Tree" or "List")
+    bar.toggle:SetShown(not popup.choosing)
+    bar.status:SetShown(not popup.choosing and width >= 580)
+    local tabs = popup.list or not view.Wide(width)
+    for i=1,3 do
+        bar.labels[i]:SetShown(not popup.choosing and not tabs)
+        bar.trees[i]:SetShown(not popup.choosing and tabs)
+    end
+    if popup.choosing then
+        local class = addon.GuildPresentation.Class(talents.guides[1].class)
+        modal.title:SetText("Icy Veins · "..class.." · Level 60 PvE builds")
+        ChooseGuide(modal, talents.guides, width, height)
+        return
+    end
+    if guide then
+        modal.title:SetText("Icy Veins · Level 60 PvE · "..guide.name)
+        bar.status:SetText(shared and (popup.group == 1 and "Compared with Primary" or "Compared with Secondary")
+            or "51 points · Read only")
+    else
+        local activeScan = talents.active == popup.group and " · Active at scan" or ""
+        modal.title:SetText(detail.title .. " · Talents" .. activeScan)
+        bar.status:SetText(("%d points · Read only"):format(build.totals[1]+build.totals[2]+build.totals[3]))
+    end
+    popup.tree = popup.tree or view.MainTree(build)
+    local tabWidth = math.floor(width/3)
+    for i=1,3 do
+        local label = addon.GuildPresentation.Build(build.class,i).."  "..build.totals[i]
+        if tabs then
+            local button = bar.trees[i]
+            button:SetPoint("TOPLEFT", (i-1)*tabWidth, -32)
+            button:SetSize(tabWidth-2, 27)
+            Style(button, label, i == popup.tree)
+            button.caption:SetWidth(tabWidth-8)
+        else
+            local heading = bar.labels[i]
+            heading:SetPoint("TOPLEFT", (i-1)*tabWidth, -38)
+            heading:SetWidth(tabWidth)
+            heading:SetText(label)
+        end
+    end
+    local compare = guide and shared
+    if popup.list then
+        if modal.talentGrid then modal.talentGrid:Hide() end
+        BindList(modal.list, view.List(build, popup.tree, compare), 12, 102, width, height, popup.anchor)
+    else
+        modal.list.frame:Hide()
+        view.Draw(modal, build, popup.tree, width, height, Tip, HideTip, compare)
+    end
+end
+
 local function DrawPopup(layout)
     local modal = window.modal
     if not popup or popup.epoch ~= generation then modal:Hide() window.shield:Hide() return end
     local width = math.min(590, layout.width - 32)
     local h = popup.copy and 116 or math.min(404, layout.height - 70)
+    if popup.group then
+        width, h = math.min(904, layout.width - 16), math.min(552, layout.height - 16)
+    end
     modal:SetSize(math.max(1, width), math.max(1, h))
     modal.title:SetWidth(width - 52)
     modal.title:SetText(popup.title or "")
@@ -605,7 +736,14 @@ local function DrawPopup(layout)
     modal.input:SetMaxLetters((popup.copy or popup.editable) and 20000 or 1024)
     modal.input:SetWidth(width - 38)
     if modal.actor then modal.actor:SetShown(popup.actor == true) end
-    if popup.actor then
+    if not popup.group then
+        if modal.talentBar then modal.talentBar:Hide() end
+        if modal.talentGrid then modal.talentGrid:Hide() end
+    end
+    if popup.group then
+        DrawTalents(modal, rendered.detail, width-24, h-114)
+        if not popup then return end
+    elseif popup.actor then
         modal.list.frame:Hide()
     elseif popup.copy then
         modal.input:SetText(popup.copy)
@@ -632,21 +770,8 @@ local function DrawPopup(layout)
     modal:Show()
 end
 
-function UI.DraftGuard(dirty, save, reset)
-    onClose, canSave, discard = dirty, save, reset
-end
-
 function UI.Close()
-    if not UI.Visible() then return end
-    ObserveScope()
-    if onClose and onClose() then
-        UI.Popup("Unsaved sharing changes", {
-            { title = "Save your draft locally, discard these changes, or keep editing.", wrap = true },
-            { title = "Save draft", button = "Save draft", action = function() if canSave() then window:Hide() end end },
-            { title = "Discard changes", button = "Discard", action = function() discard() window:Hide() end },
-            { title = "Keep editing", button = "Keep editing", action = Dismiss },
-        })
-    else window:Hide() end
+    if UI.Visible() then window:Hide() end
 end
 
 function UI.Escape()
@@ -685,7 +810,7 @@ local function Build()
     window.portrait:SetSize(44, 44)
     window.portrait:SetPoint("TOPLEFT", PAD, -13)
     window.title:SetPoint("TOPLEFT", PAD + 54, -15)
-    window.title:SetText("Guild Match Maker")
+    window.title:SetText("Guild Info")
     window.guild = Text(header, "GameFontHighlight")
     window.guild:SetPoint("TOPRIGHT", -7, -16)
     window.guild:SetJustifyH("RIGHT")
@@ -699,12 +824,6 @@ local function Build()
     window.character = Text(window, "GameFontHighlightSmall")
     window.character:SetPoint("TOPLEFT", PAD + 54, -39)
     window.character:SetTextColor(.75, .83, .87)
-    window.status = Chip(window)
-    window.status:SetPoint("TOPRIGHT", -36, -36)
-    window.status:SetScript("OnEnter", function(self) Tip(self, {title = "Open sharing settings"}) end)
-    window.status:SetScript("OnLeave", HideTip)
-    window.status:SetWidth(177)
-    window.status:SetScript("OnClick", function() UI.Open("Sharing") end)
     window.divider = window:CreateTexture(nil, "ARTWORK")
     window.divider:SetColorTexture(.44, .37, .25, 1)
     window.divider:SetPoint("TOPLEFT", PAD, -70)
@@ -712,7 +831,7 @@ local function Build()
     window.divider:SetHeight(1)
     local icons = { "INV_Misc_Book_09", "INV_Misc_Book_11", "INV_BannerPVP_02", "INV_Scroll_03",
         "INV_Chest_Chain_04", "Trade_BlackSmithing", "INV_Fabric_Linen_01", "INV_Misc_Ribbon_01",
-        "INV_Misc_Bag_08", "INV_Letter_15", "Trade_Engineering" }
+        "INV_Misc_Bag_08", "INV_Letter_15" }
     window.navigation = {}
     for index, id in ipairs(sections) do
         local nav = CreateFrame("Button", nil, window)
@@ -803,11 +922,25 @@ local function Build()
         if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(not escape) end
         if escape then UI.Escape() end
     end)
+    -- Request fresh roster and live profiles while the window is visible.
+    -- Navigation redraws the window without restarting this timer.
+    local refreshTicker
     window:SetScript("OnShow", function(self)
         if self.SetPropagateKeyboardInput and (not InCombatLockdown or not InCombatLockdown()) then self:SetPropagateKeyboardInput(true) end
         addon.GuildFinder.SetWatching(true)
+        if not refreshTicker and C_Timer and C_Timer.NewTicker then
+            local ticker
+            ticker = C_Timer.NewTicker(30, function()
+                if refreshTicker == ticker then addon.GuildFinder.Request() end
+            end)
+            refreshTicker = ticker
+        end
     end)
     window:SetScript("OnHide", function()
+        if refreshTicker then
+            refreshTicker:Cancel()
+            refreshTicker = nil
+        end
         Stop()
         Dismiss()
         window.query:ClearFocus()
@@ -880,7 +1013,7 @@ function UI.Draw()
     local size = UI.Layout(UIParent:GetWidth(), UIParent:GetHeight(), model.detail ~= nil)
     window:SetSize(size.width, size.height)
     local finder = addon.GuildFinder
-    local guild, live = finder.Status()
+    local guild = finder.Status()
     local own = finder.Header and finder.Header() or nil
     if not window.portraitGUID or window.portraitGUID ~= character then
         local shown = RowIcon(window.portrait, { selfPortrait = true })
@@ -889,9 +1022,8 @@ function UI.Draw()
     end
     window.guild:SetWidth(math.max(40, size.width - 300))
     window.guild:SetText(guild or "")
-    window.character:SetWidth(math.max(35, size.width - 292))
+    window.character:SetWidth(math.max(35, size.width - 96))
     window.character:SetText(own or "")
-    Style(window.status, finder.HeaderStatus and finder.HeaderStatus() or (live and "Live profile sharing" or "Sharing settings"))
     for _, id in ipairs(sections) do
         local nav, selected = window.navigation[id], id == active
         nav:SetShown(size.desktop)

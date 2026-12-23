@@ -827,12 +827,11 @@ local function AddItineraryRow(menu, text, members, inline)
     end)
 end
 
-function PartyPlan.Describe(menu)
+function PartyPlan.Describe(_, party)
     if not options then return end
-    local party = menu:CreateButton("Party route")
     local status, leader = PartyPlan.Status()
     if leader then AddItineraryRow(party, status, { leader }, true)
-    else party:CreateTitle(status or "Use the party button beside QuestLoom to pair routes.") end
+    else party:CreateTitle(status or "Left-click the party icon to pair routes.") end
     party:CreateButton("Copy pairing debug", PartyPlan.ShowDiagnostics)
     local stops = PartyPlan.Current()
     if stops then

@@ -18,6 +18,7 @@ X.Floor,X.ReadFloor = Floor,ReadFloor
 function X.New(api)
     local now,clock,settings,scope,origin = api.now,api.clock,api.settings,api.scope,api.origin
     C.Init(settings,now())
+    if api.account then C.Bind(settings,api.account,scope,origin,now()) end
     local cache = api.cache
     cache.Scope(scope,settings)
     local queue = T.New(api.send,clock,api.jitter)
@@ -426,7 +427,7 @@ function X.Roster(key,members,complete)
     if fresh then
         X.Stop()
         cache = cache or addon.GuildCache.New(account,Time)
-        engine = X.New({ scope=scope,origin=origin,cache=cache,settings=settings,clock=GetTime,now=Time,
+        engine = X.New({ scope=scope,origin=origin,cache=cache,account=account,settings=settings,clock=GetTime,now=Time,
             jitter=function() return math.random()*1.5 end,changed=refresh,send=function(body,id)
                 if not engine or engine.scope ~= scope then return end
                 local member = id and engine.members[id]

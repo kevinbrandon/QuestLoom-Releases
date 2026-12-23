@@ -1,4 +1,4 @@
-# Guild Match Maker validation
+# Guild Info validation
 
 WoW Forever interface 16001. See the [player guide and rollback](GUILD_MATCH_MAKER.md) and [schema 2 specification](GUILD_PROTOCOL.md). The results below come from isolated Lua 5.1 fixtures and Python tests. No changes were made to a live guild.
 
@@ -12,7 +12,7 @@ WoW Forever interface 16001. See the [player guide and rollback](GUILD_MATCH_MAK
 | Identity and transport | Roster and exchange tests exercise incomplete membership, identity ambiguity, guild change, corrupted saves, retention, manual clearing, damaged and missing fragments, unsupported schema, delayed packets, competing traffic and throttle backoff. |
 | Equipment and talents | `guildgear.lua` checks suffix-dependent stats, copy binding, interval endpoints, weaker rings, unique constraints, two-hand tradeoffs and hidden stats. `guilduxevidence.lua` checks loading, scoring and privacy. `guildui.lua` exercises active-group currency reads and a manual build switch. Rank validation covers all nine class dictionaries. |
 | Party and quests | `guildgroups.lua` compares the 16-state dungeon assignment against brute force across 200 generated cases. Weights for quests, loot, level, interest, travel, talents and rested XP start at 25, 20, 15, 15, 10, 10 and 5 percent. `guildparties.lua`, `guildquests.lua` and party suites cover ownership, partial groups, recovery, evidence gaps, party plans and route handoff. |
-| Services and UI | `guildservices.lua` and `guildui.lua` cover recipe evidence, changing bank access, repeated shopping additions, all 11 sections, navigation, dragging, layout bounds, scroll retention, popup dismissal and draft handling. Existing route, tracker, auction, inventory, planner, profession and travel tests also run. |
+| Services and UI | `guildservices.lua` and `guildui.lua` cover recipe evidence, changing bank access, repeated shopping additions, all 10 sections, navigation, dragging, layout bounds, scroll retention, popup dismissal and automatic permission changes. `settings.lua` exercises the separate Guild tab in Config. Existing route, tracker, auction, inventory, planner, profession and travel tests also run. |
 
 ### Mage regression
 
@@ -35,7 +35,7 @@ On a live Forever client, verify these actions with consenting players.
 
 These images render exported window models with approximate styling. They can be reproduced without game data. They do not establish actual Blizzard font metrics, hardware input behavior or protected API access.
 
-[Overview](fixtures/guild-overview-comparison.png) · [Dressing Room](fixtures/guild-outfit.png) · [Compact equipment](fixtures/guild-equipped-compact.png) · [Characters](fixtures/guild-characters.png) · [Sharing](fixtures/guild-sharing.png) · [Settings](fixtures/guild-settings.png)
+[Overview](fixtures/guild-overview-comparison.png) · [Dressing Room](fixtures/guild-outfit.png) · [Compact equipment](fixtures/guild-equipped-compact.png) · [Characters](fixtures/guild-characters.png) · [Sharing](fixtures/guild-sharing.png) · [Character data](fixtures/guild-settings.png)
 
 Frame bounds exercised at 1024×768 (scale 1 and 1.8), 1280×720 (1.38) and 1920×1080 (1). Capture export also exercises 1.15 and 1.25 scales, long Unicode names and narrow equipment details.
 
