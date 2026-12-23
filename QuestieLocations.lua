@@ -452,11 +452,10 @@ local function GiverMatchesFaction(point, faction)
         or (faction == "Alliance" and point.faction == "A") or (faction == "Horde" and point.faction == "H")
 end
 
-function Locations.FindTurnIn(questID, start, makePosition)
-    if not LoadProvider() then return end
+local function NearestGiver(entities, start, makePosition)
     local faction = UnitFactionGroup("player")
     local best, bestDistance
-    for _, point in ipairs(EntityLocations(provider.Quest.finishedBy(questID))) do
+    for _, point in ipairs(EntityLocations(entities)) do
         if GiverMatchesFaction(point, faction) and C_Map.GetMapInfo(point.mapID) then
             local position = makePosition(point.mapID, point.x, point.y)
             local distance = QuestLoomRouter.Distance(start, position)
@@ -464,6 +463,19 @@ function Locations.FindTurnIn(questID, start, makePosition)
         end
     end
     return best
+end
+
+function Locations.FindTurnIn(questID, start, makePosition)
+    if LoadProvider() then return NearestGiver(provider.Quest.finishedBy(questID), start, makePosition) end
+end
+
+-- A requested restart can be outside the normal nearby pickup search.
+function Locations.FindQuestStart(questID, start, makePosition)
+    if not LoadProvider() then return end
+    local quest = provider.Quest
+    if quest.startedBy then return NearestGiver(quest.startedBy(questID), start, makePosition) end
+    local row = quest.GetAll and quest.GetAll(questID, START_FIELDS)
+    if row then return NearestGiver(row[1], start, makePosition) end
 end
 
 local function BuildPickupIndex(onReady)

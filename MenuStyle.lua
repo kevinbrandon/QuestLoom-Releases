@@ -1,19 +1,21 @@
 local _, addon = ...
 
--- Blizzard pools popup frames across addons. Keep a reusable, mouse-transparent
--- fill on each frame and hide it before the frame returns to the pool.
-local fills = {}
+-- Blizzard reuses these popups across addons. Keep our drawing and the
+-- level adjustment separate so a child frame never paints over ScrollBox.
+local styles = {}
 
-local function CreateFill(popup)
-    local fill = CreateFrame("Frame", nil, popup)
-    fill:Hide()
-    fill:EnableMouse(false)
+local function CreateStyle(popup)
+    local watcher = CreateFrame("Frame", nil, popup)
+    watcher:Hide()
+    watcher:EnableMouse(false)
+    watcher:SetSize(1, 1)
+    watcher:SetPoint("CENTER")
+    local fill = popup:CreateTexture(nil, "BACKGROUND", nil, -8)
     fill:SetPoint("TOPLEFT", 2, -2)
     fill:SetPoint("BOTTOMRIGHT", -2, 2)
-    local texture = fill:CreateTexture(nil, "BACKGROUND")
-    texture:SetAllPoints()
-    texture:SetColorTexture(0, 0, 0, 1)
-    fill:SetScript("OnShow", function(self)
+    fill:SetColorTexture(0, 0, 0, 1)
+    watcher.fill = fill
+    watcher:SetScript("OnShow", function(self)
         -- The client assigns popup levels just before Show. Rows draw 20
         -- levels above their popup, so allow space for the previous rows.
         local previous = self.previous
@@ -22,8 +24,8 @@ local function CreateFill(popup)
             if popup:GetFrameLevel() < minimum then popup:SetFrameLevel(minimum) end
         end
     end)
-    fills[popup] = fill
-    return fill
+    styles[popup] = watcher
+    return watcher
 end
 
 function addon.StyleMenu(menu)
@@ -31,14 +33,16 @@ function addon.StyleMenu(menu)
     -- Root callbacks cover the whole chain. Submenus close deepest first.
     local previous
     menu:AddMenuAcquiredCallback(function(popup)
-        local fill = fills[popup] or CreateFill(popup)
-        fill.previous, previous = previous, popup
-        fill:Show()
+        local style = styles[popup] or CreateStyle(popup)
+        style.previous, previous = previous, popup
+        style.fill:Show()
+        style:Show()
     end)
     menu:AddMenuReleasedCallback(function(popup)
-        local fill = fills[popup]
-        previous, fill.previous = fill.previous, nil
-        fill:Hide()
+        local style = styles[popup]
+        previous, style.previous = style.previous, nil
+        style:Hide()
+        style.fill:Hide()
     end)
 end
 

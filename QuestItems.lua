@@ -304,7 +304,8 @@ local function MatchQuestItems(all, names)
     local db = LibQuestieDB
     local provider = db and db.flavor and db.flavor.name == "Forever"
         and db.RequireContract and db.RequireContract(4) and db.Quest or nil
-    for id, entry in pairs(ActiveQuests()) do
+    local active = ActiveQuests()
+    for id, entry in pairs(active) do
         local title = entry.title or ("Quest " .. id)
         local function Link(itemID, required, collection, objectiveName)
             local item = all[itemID]
@@ -375,6 +376,22 @@ local function MatchQuestItems(all, names)
             end
         end
     end
+    return active
+end
+
+-- Older versions kept explicit itemless abandonments only in this character's history.
+local function RestoreAbandons(history)
+    if saved.abandonsRestored or not (history and history.Records) then return end
+    if not (addon.CharacterStorage and addon.CharacterStorage.Current()) then return end
+    for id, quest in pairs(history.Records()) do
+        if quest.abandonedAt and not quest.completed and not saved.abandoned[id]
+            and quest.abandonedAt > (quest.acceptedAt or 0) and quest.abandonedAt >= (quest.activeAt or 0)
+            and not (history.Completion and history.Completion(id)) then
+            local title = Plain(quest.title) or C_QuestLog.GetTitleForQuestID and Plain(C_QuestLog.GetTitleForQuestID(id))
+            saved.abandoned[id] = { title = title or ("Quest " .. id), items = {} }
+        end
+    end
+    saved.abandonsRestored = true
 end
 
 local function CollectAbandoned(all, snapshot)
@@ -405,10 +422,8 @@ local function CollectAbandoned(all, snapshot)
                     if a.item.name ~= b.item.name then return a.item.name < b.item.name end
                     return a.item.id < b.item.id
                 end)
-                groups[#groups + 1] = group
-            elseif not next(record.items) then
-                saved.abandoned[id] = nil
             end
+            groups[#groups + 1] = group
         end
     end
     table.sort(groups, function(a, b)
@@ -499,7 +514,7 @@ local function Queue(scanBags, scanBank)
         for id, record in pairs(pendingAbandons) do
             local onQuest = C_QuestLog.IsOnQuest(id)
             if Readable(onQuest) and onQuest == false then
-                if next(record.items) then saved.abandoned[id] = record end
+                saved.abandoned[id] = record
                 if addon.GuildQuestHistory then addon.GuildQuestHistory.Abandoned(id) end
                 pendingAbandons[id] = nil
             end
@@ -537,15 +552,11 @@ local function ObserveAbandons()
         if not Readable(onQuest) or onQuest ~= true then return end
         bags = ScanBags() or bags
         local all, names = OwnedItems()
-        MatchQuestItems(all, names)
-        local title = C_QuestLog.GetTitleForQuestID and Plain(C_QuestLog.GetTitleForQuestID(id))
-        local record = { title = title or ("Quest " .. id), items = {} }
+        local entry = MatchQuestItems(all, names)[id]
+        local title = entry and entry.title or C_QuestLog.GetTitleForQuestID and Plain(C_QuestLog.GetTitleForQuestID(id))
+        local record = { title = title or ("Quest " .. id), items = {}, start = saved.starts[id] }
         for itemID, item in pairs(all) do
-            local quest = item.quests[id]
-            if quest then
-                record.title = quest.title
-                record.items[itemID] = true
-            end
+            if item.quests[id] then record.items[itemID] = true end
         end
         local native = C_QuestLog.GetAbandonQuestItems and C_QuestLog.GetAbandonQuestItems()
         if IsTable(native) then
@@ -575,6 +586,13 @@ local function ForgetAbandon(id)
     if not IsNumber(id, 1) then return end
     saved.abandoned[id], pendingAbandons[id] = nil, nil
     if abandonSelection and abandonSelection.id == id then abandonSelection = nil end
+end
+
+-- Save only the observed pickup, never a later objective or the abandonment location.
+function QuestItems.RememberStart(id, offer)
+    if not saved then return end
+    saved.starts[id] = offer and { mapID = offer.mapID, x = offer.x, y = offer.y,
+        giver = offer.pickupGiver, name = offer.pickupGiverName } or nil
 end
 
 function QuestItems.Get()
@@ -611,6 +629,7 @@ function QuestItems.Init(storage, onChanged)
     saved, changed = storage, onChanged
     if not IsTable(saved.knownQuests) then saved.knownQuests = {} end
     if not IsTable(saved.abandoned) then saved.abandoned = {} end
+    if not IsTable(saved.starts) then saved.starts = {} end
     ObserveAbandons()
     if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType
         and Enum.TooltipDataType.Item and GameTooltip and GameTooltip.GetPrimaryTooltipInfo then
@@ -632,6 +651,7 @@ function QuestItems.Init(storage, onChanged)
         local history = addon.GuildQuestHistory
         if history and (event == "PLAYER_ENTERING_WORLD" or event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED"
             or event == "QUEST_REMOVED" or event == "QUEST_TURNED_IN") then historyQueued = true end
+        if event == "PLAYER_ENTERING_WORLD" then RestoreAbandons(history) end
         if event == "BAG_UPDATE_DELAYED" or event == "PLAYER_ENTERING_WORLD" then
             Queue(true, true)
         elseif event == "BANK_TABS_CHANGED" or event == "PLAYERBANKSLOTS_CHANGED"
@@ -643,7 +663,7 @@ function QuestItems.Init(storage, onChanged)
             ForgetAbandon(arg)
             Queue(false, false)
         elseif event == "QUEST_REMOVED" or event == "QUEST_TURNED_IN" then
-            if IsNumber(arg, 1) then saved.knownQuests[arg] = nil end
+            if IsNumber(arg, 1) then saved.knownQuests[arg], saved.starts[arg] = nil, nil end
             if event == "QUEST_TURNED_IN" then
                 if history then history.TurnedIn(arg) end
                 ForgetAbandon(arg)

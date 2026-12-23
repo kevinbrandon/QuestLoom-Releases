@@ -1364,8 +1364,10 @@ local function LayoutAbandoned(inventory, offset, width, partyFiltered)
     section:SetWidth(width)
     local expanded = options.abandonedItemsExpanded
     local groups = inventory.abandoned
-    section.header.label:SetText((expanded and "−  " or "+  ") .. "Abandoned quest items · "
-        .. (inventory.abandonedCount or 0))
+    local count = inventory.abandonedCount or 0
+    section.header.label:SetText((expanded and "−  " or "+  ") .. "Abandoned quests · " .. (groups and #groups or 0)
+        .. "  ·  " .. count .. (count == 1 and " item" or " items"))
+    section.message:Hide()
     local height, usedTitles, usedItems = 24, 0, 0
     local empty = expanded and (not groups or #groups == 0)
     section.empty:SetShown(empty == true)
@@ -1374,18 +1376,44 @@ local function LayoutAbandoned(inventory, offset, width, partyFiltered)
     elseif expanded then
         for _, group in ipairs(groups) do
             usedTitles = usedTitles + 1
-            local title = section.titles[usedTitles]
+            local title, button = section.titles[usedTitles], section.buttons[usedTitles]
             if not title then
                 title = NewText(section, "GameFontNormalSmall")
-                section.titles[usedTitles] = title
+                button = Button(section, "", 112, function(self)
+                    if not Tracker.CanChangeRoute() then return end
+                    section.messageID = self.questID
+                    if self.chosen then
+                        section.actions.makeNext(self.questID, false)
+                        section.error = nil
+                    else
+                        section.error = section.actions.restartQuest(self.questID)
+                    end
+                    QueueRefresh()
+                end)
+                section.titles[usedTitles], section.buttons[usedTitles] = title, button
             end
+            button.questID = group.id
+            button.chosen = routeStops[1] and routeStops[1].manualQuestID == group.id
+            button:SetText(button.chosen and "Clear next" or "Add waypoint")
+            button:SetEnabled(Tracker.CanChangeRoute())
+            button:ClearAllPoints()
+            button:SetPoint("TOPRIGHT", -4, -height)
+            button:Show()
             title:ClearAllPoints()
-            title:SetPoint("TOPLEFT", 8, -height)
-            title:SetPoint("TOPRIGHT", -4, -height)
+            title:SetPoint("TOPLEFT", 8, -height - 4)
+            title:SetPoint("TOPRIGHT", button, "TOPLEFT", -6, -4)
             title:SetText(group.title)
             TextColor(title, "quest")
             title:Show()
-            height = height + title:GetStringHeight() + 3
+            height = height + math.max(21, title:GetStringHeight() + 4) + 3
+            if section.messageID == group.id and section.error then
+                section.message:ClearAllPoints()
+                section.message:SetPoint("TOPLEFT", 8, -height)
+                section.message:SetPoint("TOPRIGHT", -4, -height)
+                section.message:SetText(section.error)
+                section.message:Show()
+                height = height + section.message:GetStringHeight() + 3
+            end
             for _, entry in ipairs(group.items) do
                 usedItems = usedItems + 1
                 height = ItemRows.LayoutInventory(section, entry, inventory, usedItems, height, 14, group.title)
@@ -1394,6 +1422,7 @@ local function LayoutAbandoned(inventory, offset, width, partyFiltered)
         end
     end
     HideUnusedLines(section.titles, usedTitles)
+    HideUnusedLines(section.buttons, usedTitles)
     HideUnusedLines(section.itemLines, usedItems)
     section:SetHeight(height)
     section:Show()
@@ -3940,7 +3969,7 @@ local function DescribeOptions(menu, actions)
     if addon.CharacterInventoryView then
         quests:CreateButton("Characters bank and inventories", addon.CharacterInventoryView.Show)
     end
-    if addon.QuestItems then quests:CreateButton("Abandoned quest items", ShowAbandonedItems) end
+    if addon.QuestItems then quests:CreateButton("Abandoned quests", ShowAbandonedItems) end
     quests:CreateButton("Abandon advisor", Tracker.ShowQuestReview)
     quests:CreateButton("Quest gear", Tracker.ShowGear)
 end
@@ -4172,7 +4201,10 @@ local function CreatePanel(actions)
     panel.rows, panel.taskRows, panel.locationHeaders = {}, {}, {}
     local abandoned = CreateFrame("Frame", nil, panel.content)
     panel.abandoned = abandoned
-    abandoned.titles, abandoned.itemLines = {}, {}
+    abandoned.titles, abandoned.buttons, abandoned.itemLines = {}, {}, {}
+    abandoned.actions = actions
+    abandoned.message = NewText(abandoned, "GameFontHighlightSmall")
+    ThemeText(abandoned.message, "detail")
     abandoned.header = HeaderButton(abandoned, "", WIDTH - 38, function()
         options.abandonedItemsExpanded = not options.abandonedItemsExpanded
         Refresh()
@@ -4191,7 +4223,7 @@ local function CreatePanel(actions)
     abandoned.empty = NewText(abandoned, "GameFontHighlightSmall")
     abandoned.empty:SetPoint("TOPLEFT", 8, -24)
     abandoned.empty:SetPoint("TOPRIGHT", -4, -24)
-    abandoned.empty:SetText("No leftovers recorded. QuestLoom can only identify quests it saw you abandon.")
+    abandoned.empty:SetText("No abandoned quests recorded for this character.")
     ThemeText(abandoned.empty, "detail")
     abandoned:Hide()
     CreateListControls(panel.body, actions)

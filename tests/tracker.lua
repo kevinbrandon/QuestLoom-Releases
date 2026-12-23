@@ -79,7 +79,11 @@ function widget:CreateFontString(_, _, template)
     label.fontTemplate = template
     return label
 end
-function widget:CreateTexture() return CreateFrame("Texture", nil, self) end
+function widget:CreateTexture(_, layer, _, sublevel)
+    local texture = CreateFrame("Texture", nil, self)
+    texture.layer, texture.sublevel = layer, sublevel
+    return texture
+end
 
 function widget:SetBackdropColor(...) self.background={...} end
 function widget:SetAlpha(alpha) self.alpha = alpha end
@@ -885,11 +889,28 @@ inventory.bankLive=false
 addon.Tracker.InventoryChanged(inventory)
 flush()
 local section=tracker.abandoned
-assert(section.visible and section.header.label.text:find("+  Abandoned quest items · 1",1,true))
+assert(section.visible and section.header.label.text:find("+  Abandoned quests · 1  ·  1 item",1,true))
 assert(not section.itemLines[1], "collapsed by default")
 OpenSettings()
-context.children["Quest tools"].children["Abandoned quest items"].action()
+context.children["Quest tools"].children["Abandoned quests"].action()
 assert(saved.abandonedItemsExpanded and section.titles[1].text=="Abandoned raptor quest")
+do
+    local clicked
+    section.actions.restartQuest=function(id) clicked=id return "Quest pickup location unknown." end
+    assert(section.buttons[1].visible and section.buttons[1].text=="Add waypoint")
+    section.buttons[1]:Click()
+    flush()
+    assert(clicked==10 and section.message.visible and section.message.text=="Quest pickup location unknown.")
+    table.insert(inventory.abandoned,1,{id=11,title="Itemless quest",items={}})
+    addon.Tracker.InventoryChanged(inventory)
+    flush()
+    assert(section.titles[1].text=="Itemless quest" and section.header.label.text:find("2  ·  1 item",1,true))
+    section.buttons[1]:Click()
+    assert(clicked==11, "a reused button must target the new quest")
+    table.remove(inventory.abandoned,1)
+    flush()
+    assert(not section.message.visible and not section.buttons[2].visible)
+end
 local abandonedEntry=section.itemLines[1]
 assert(abandonedEntry.visible and abandonedEntry.label.text:find("Sunscale Feather",1,true))
 assert(abandonedEntry.label.text:find("active quest too",1,true))
@@ -898,7 +919,7 @@ assert(itemTip.text=="Sunscale Feather" and not itemTip.icon.visible and itemTip
 assert(itemTip.lines[1]=="Abandoned quest · Abandoned raptor quest" and itemTip.lines[2]=="Also used by an active quest.")
 assert(itemTip.lines[4]=="Bank last seen (1)  Main bank")
 section.header.scripts.OnClick(section.header)
-assert(not abandonedEntry.visible and not itemTip.visible)
+assert(not abandonedEntry.visible and not itemTip.visible and not section.buttons[1].visible)
 inventory.pickups={feather}
 inventory.bankQuests={[3]=unwatchedQuest}
 addon.Tracker.InventoryChanged(inventory)
@@ -1150,11 +1171,15 @@ do
         popup.level = 9500 + depth
         function popup:GetFrameLevel() return self.level end
         function popup:SetFrameLevel(level) self.level = level end
+        -- Professions and Share filter use Blizzard's child ScrollBox at depths 2 and 4.
+        if depth % 2 == 0 then popup.ScrollBox = CreateFrame("Frame", nil, popup) end
         context.acquire(popup)
-        local fill, texture = created[#created - 1], created[#created]
-        assert(fill.parent == popup and fill:IsShown() and texture.parent == fill and texture.color[4] == 1)
+        local texture = created[#created]
+        assert(texture.parent == popup and texture.layer == "BACKGROUND" and texture.sublevel < 0,
+            "Use the popup's own background so the scroll list cannot be covered by a sibling frame")
+        assert(texture:IsShown() and texture.color[4] == 1)
         if depth > 1 then assert(popup.level > popups[depth - 1].level + 20, "Cover the previous menu's labels") end
-        popups[depth], fills[depth] = popup, fill
+        popups[depth], fills[depth] = popup, texture
     end
     context.release(popups[4])
     assert(not fills[4]:IsShown() and fills[3]:IsShown())

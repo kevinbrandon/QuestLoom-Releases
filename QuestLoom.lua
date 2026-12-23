@@ -1939,9 +1939,24 @@ local function TaxiContinuation(start, sort)
     end
 end
 
-local function PrioritizeManualStop()
+local function PrioritizeManualStop(start)
     if not manualNext then return end
     local stop, index, pickup = FindRoutedQuest(manualNext.id)
+    -- Ordinary pickup routing is opportunistic. Keep an explicitly requested
+    -- restart even when it is off the route, reusing a scheduled visit if present.
+    if manualNext.restart then
+        if not start then return end
+        local id = manualNext.id
+        if not DB.questInventory.abandoned[id] or not CanPickUp(id) then
+            manualNext = nil
+            return
+        end
+        if not stop then
+            pickup = manualNext.restart
+            stop, index = MergeNearbyStops({ pickup })[1], 1
+            table.insert(route, index, stop)
+        end
+    end
     if not stop or QuestAction(manualNext.id, stop, pickup) ~= manualNext.action then
         manualNext = nil
         return
@@ -2053,12 +2068,12 @@ local function ApplyRouteOrder(start)
     end
     if start and not continuation and routing.completionist and (completing or #route == 0)
         and not QuestLoomRouter.UrgentTurnIn(route[1]) then AddNearbyFollowUp(start) end
-    if not manualNext or manualNext.action ~= "pickup" then PrioritizeManualStop() end
+    if not manualNext or manualNext.action ~= "pickup" then PrioritizeManualStop(start) end
     if start and hasQuestRoom and #pickupCandidates > 0 then
         QuestLoomRouter.AddRoutePickups(route, MergeNearbyStops(pickupCandidates), start, questSlots,
             addon.MinimapOverlay.DifferentFloors)
     end
-    if manualNext and manualNext.action == "pickup" then PrioritizeManualStop() end
+    if manualNext and manualNext.action == "pickup" then PrioritizeManualStop(start) end
     if start and not completing and not DungeonFocus() and routing.gatheringDetours and #route > 0 then
         local nodes = Gathering.GetNodes(start.mapID, MapPosition)
         route = Gathering.AddDetours(route, nodes, start, visitedGathering, lastSortRefresh,
@@ -2342,6 +2357,42 @@ local function RebuildResettingSkips()
     StartRoute()
 end
 
+local function KnownQuestOffer(id)
+    local offer = questOffers[id]
+    if offer and offer.expiresAt > GetTime() and offer.pickupGiver then return offer end
+    for _, candidate in ipairs(pickupCandidates) do
+        if candidate.questID == id and candidate.nativeOffer then return candidate end
+    end
+end
+
+local function RestartQuest(id)
+    if not IsQuestID(id) or PartyPlan.ControlsLocked() then return end
+    local record = DB.questInventory.abandoned[id]
+    if not record or C_QuestLog.IsOnQuest(id) or C_QuestLog.IsQuestFlaggedCompleted(id) then
+        return "Quest already active or completed."
+    end
+    local player = PlayerPosition()
+    if not player then return "Your map position is unavailable." end
+    local offer = KnownQuestOffer(id)
+    if not offer then
+        local point = record.start
+        if point and not (IsWaypoint(point.mapID, point.x, point.y) and C_Map.GetMapInfo(point.mapID)) then point = nil end
+        local observed = point ~= nil
+        point = point or addon.QuestieLocations.FindQuestStart(id, player, MapPosition)
+        if not point then return "Quest pickup location unknown." end
+        offer = MakeQuestStop(point.mapID, point.x, point.y, id, record.title, "possiblePickup")
+        offer.pickupReason = observed and "Previously accepted here" or "Quest start from QuestieDB"
+        offer.recordedStart = observed
+        addon.QuestieLocations.DescribePickup(offer, point.giver)
+        offer.pickupGiverName = point.name or offer.pickupGiverName
+        addon.MinimapOverlay.ApplyGiverElevation(offer, DB.questGiverElevations, point.giver)
+        offer.difficulty, offer.level = QuestLoomRouter.QuestDifficulty(id, nil, QuestLoomRouter.DifficultyContext())
+    end
+    DB.skipped[id], skippedPickups[id], taxiIntent = nil, nil, nil
+    manualNext = { id = id, action = "pickup", restart = offer }
+    if routeEnabled then Rebuild() else StartRoute() end
+end
+
 local function InspectQuest(id)
     if not IsQuestID(id) then return end
     local stop, index, pickup = FindRoutedQuest(id)
@@ -2355,6 +2406,7 @@ local function InspectQuest(id)
         details.target = (chosen and (chosen.targetLabel or chosen.pickupGiverName or chosen.label) or stop.label)
         details.location = DescribePosition(stop)
         details.source = (pickup and (pickup.nativeOffer and "Game map · quest start"
+            or pickup.recordedStart and "Previously accepted here"
             or pickup.kind == "pickup" and "Game-confirmed offer · observed position"
             or "QuestieDB · unconfirmed offer")) or (candidate and candidate.locationSource)
         if chosen and (stop.x ~= chosen.x or stop.y ~= chosen.y or stop.mapID ~= chosen.mapID) then
@@ -2632,6 +2684,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             rebuild = RebuildResettingSkips,
             skip = SkipCurrentStop,
             inspectQuest = InspectQuest,
+            restartQuest = RestartQuest,
             preferGameMarker = function(id, enabled)
                 if not IsQuestID(id) or PartyPlan.ControlsLocked() then return end
                 DB.options.preferGameWaypoints[id] = enabled and true or nil
@@ -2798,7 +2851,12 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             or event == "QUEST_DETAIL" or event == "QUEST_PROGRESS" or event == "QUEST_COMPLETE" then
             if not ObserveQuestGiver(event) then return end
         elseif IsQuestID(arg1) then
-            if event == "QUEST_ACCEPTED" then questOffers[arg1] = nil end
+            if event == "QUEST_ACCEPTED" then
+                if addon.QuestItems then addon.QuestItems.RememberStart(arg1, KnownQuestOffer(arg1)) end
+                questOffers[arg1] = nil
+            end
+            if (event == "QUEST_ACCEPTED" or event == "QUEST_TURNED_IN")
+                and manualNext and manualNext.restart and manualNext.id == arg1 then manualNext = nil end
             if event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED" then knownTurnIns[arg1] = nil end
         end
         if event == "PLAYER_LEVEL_UP" and DB.options.danceOnLevelUp then DanceOnLevelUp() end

@@ -361,7 +361,8 @@ bankViewable = true
 fire("BANKFRAME_OPENED")
 bags[0][4], bags[1][2], bags[7][8] = nil,nil,nil
 fire("BAG_UPDATE_DELAYED")
-assert(state.abandonedCount==0 and not storage.abandoned[1486], "gone items prune the record")
+assert(state.abandonedCount==0 and not next(storage.abandoned[1486].items)
+    and state.abandoned[1].title=="Deviate Hides", "gone items prune only the item references")
 bags[0][4]={ids.hide,1}
 fire("BAG_UPDATE_DELAYED")
 assert(state.abandonedCount==0, "newly looted copies must not reappear after the record is pruned")
@@ -374,6 +375,7 @@ do
     C_QuestLog.GetAbandonQuestItems = function() return {} end
     activeSession.GuildQuestHistory = { Abandoned = function(id) observed = id end, Seed = function() end,
         Observe = function() end }
+    activeSession.QuestItems.RememberStart(itemless, {mapID=101,x=.35,y=.61,pickupGiver="1:22",pickupGiverName="Scout"})
     selectedID = itemless
     C_QuestLog.SetAbandonQuest()
     C_QuestLog.AbandonQuest()
@@ -381,7 +383,23 @@ do
     assert(observed == nil)
     onQuest = false
     fire("QUEST_REMOVED", itemless)
-    assert(observed == itemless and not storage.abandoned[itemless], "Record an itemless abandonment independently")
+    local record = storage.abandoned[itemless]
+    assert(observed == itemless and record and not next(record.items) and #state.abandoned == 2)
+    assert(not storage.starts[itemless] and record.start.giver == "1:22" and record.start.x == .35)
+    local session = newSession()
+    assert(#state.abandoned == 2 and state.abandonedCount == 0, "itemless quests survive reload")
+    session.CharacterStorage = {Current=function() return {} end, RecordInventory=function() end}
+    session.GuildQuestHistory = {Seed=function() end, Observe=function() end, Records=function() return {
+        [777]={title="Lost quest",abandonedAt=10,activeAt=9},
+        [778]={abandonedAt=10,acceptedAt=11},
+        [779]={abandonedAt=10,completed=true},
+    } end}
+    fire("PLAYER_ENTERING_WORLD")
+    assert(#state.abandoned == 3 and storage.abandoned[777].title == "Lost quest")
+    session.GuildQuestHistory = nil
+    fire("QUEST_TURNED_IN",777)
+    fire("QUEST_ACCEPTED",itemless)
+    assert(#state.abandoned == 1 and not storage.abandoned[itemless] and not storage.abandoned[777])
     activeSession.GuildQuestHistory, C_QuestLog.IsOnQuest, C_QuestLog.GetAbandonQuestItems = nil, prior, items
 end
 

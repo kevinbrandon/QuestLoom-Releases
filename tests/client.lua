@@ -1178,6 +1178,52 @@ C_QuestLog.GetNumQuestLogEntries = function() return 0, 0 end
 C_QuestLog.IsOnQuest = function() return false end
 C_QuestLog.IsQuestFlaggedCompleted = function() return false end
 QuestLoomDB.options.partyQuestSort = "route"
+do
+    local id, inventory = 91999, QuestLoomDB.questInventory
+    GetQuestID = function() return id end
+    GetTitleText = function() return "Restart me" end
+    events:OnEvent("QUEST_DETAIL")
+    flush(Timers)
+    local x, y = TerrainRoute[1].x, TerrainRoute[1].y
+    events:OnEvent("QUEST_ACCEPTED", id)
+    flush(Timers)
+    local original = inventory.starts[id]
+    assert(original and original.x == x and original.y == y and original.giver)
+    inventory.abandoned[id] = {title="Restart me", items={}, start=original}
+    inventory.starts[id] = nil
+    events:OnEvent("QUEST_REMOVED", id)
+    flush(Timers)
+    assert(#TerrainRoute == 0, "Abandoning a quest alone must not force a return")
+    QuestLoomDB.skipped[id] = true
+    assert(not TerrainActions.restartQuest(id))
+    assert(TerrainRoute[1].manualQuestID == id and TerrainRoute[1].pickups[1].recordedStart)
+    assert(TerrainActions.inspectQuest(id).source == "Previously accepted here")
+    rebuild()
+    local _, pins = WorldTrailOn(1420)
+    assert(#TerrainRoute == 1 and pins[1].stop.questID == id and TerrainRoute[1].x == x)
+    TerrainActions.makeNext(id, false)
+    assert(#TerrainRoute == 0 and inventory.abandoned[id])
+    inventory.abandoned[id].start = nil
+    assert(TerrainActions.restartQuest(id):find("unknown") and #TerrainRoute == 0)
+    local previous = QL.QuestieLocations.FindQuestStart
+    QL.QuestieLocations.FindQuestStart = function(quest)
+        assert(quest == id)
+        return {mapID=1420,x=.25,y=.66,giver="1:2129"}
+    end
+    TerrainActions.restartQuest(id)
+    assert(TerrainRoute[1].manualQuestID == id and TerrainRoute[1].x == .25)
+    assert(TerrainRoute[1].possiblePickupCount == 1 and TerrainRoute[1].floorNumber == 2)
+    QL.QuestieLocations.FindQuestStart = previous
+    events:OnEvent("QUEST_DETAIL")
+    flush(Timers)
+    assert(#TerrainRoute == 1 and TerrainRoute[1].kind == "pickup", "Reuse the living offer")
+    events:OnEvent("QUEST_ACCEPTED",id)
+    inventory.abandoned[id] = nil
+    flush(Timers)
+    assert(#TerrainRoute == 0 and not TerrainActions.inspectQuest(id).manual)
+    inventory.starts[id] = nil
+end
+print("Verified optional abandoned quest waypoints, observed and database starts, deduplication and reacceptance")
 GetQuestID = function() return 92010 end
 GetTitleText = function() return "Available quest" end
 events:OnEvent("QUEST_DETAIL")

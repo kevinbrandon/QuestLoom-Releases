@@ -55,6 +55,16 @@ LibQuestieDB = provider()
 assert(not lib.FindTurnIn(1, start, point))
 contracts = 4
 LibQuestieDB = provider()
+assert(not lib.FindQuestStart(1, start, point), "A hand-in cannot stand in for a missing quest start")
+LibQuestieDB.Quest.startedBy = function(id)
+    if id == 1 then return {{21,22},{23}} end
+    return {[3]={55}}
+end
+LibQuestieDB.Object = {spawns=function() return {[7]={{52,50}}} end}
+local starter = assert(lib.FindQuestStart(1, start, point))
+assert(starter.giver == "2:23" and starter.x == .52, "Choose the closest friendly NPC or object")
+assert(not lib.FindQuestStart(2, start, point), "An item alone is not a known start location")
+LibQuestieDB.Object, LibQuestieDB.Quest.startedBy = nil, nil
 local answer = assert(lib.FindTurnIn(1, start, point))
 assert(answer.npcID == 22 and answer.x == 0.6 and answer.mapID == 101)
 
