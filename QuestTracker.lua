@@ -3772,6 +3772,31 @@ local function AddCompletionVoice(parent, voice)
     end
 end
 
+function Tracker.AddTargetNameplateSetting(minimap)
+    local cvars, radial = _G.C_CVar, "nameplateTargetRadialPosition"
+    if not (cvars and cvars.GetCVar and cvars.SetCVar) then return end
+    local function Mode()
+        local ok, value = pcall(cvars.GetCVar, radial)
+        -- Leave WoW's broader all-combat nameplate mode alone.
+        if ok and (value == "0" or value == "1") then return value end
+    end
+    if not Mode() then return end
+    local control = minimap:CreateCheckbox("Keep target nameplate at screen edge (WoW)",
+        function() return Mode() == "1" end, function()
+            if InCombatLockdown() then
+                print("QuestLoom: Change the target nameplate setting after combat.")
+                return
+            end
+            local current = Mode()
+            if not current then return end
+            local desired = current == "0" and "1" or "0"
+            if not pcall(cvars.SetCVar, radial, desired) or Mode() ~= desired then
+                print("QuestLoom: WoW could not change the target nameplate setting.")
+            end
+        end)
+    control.hint = "Moves WoW’s target nameplate to the screen edge when possible. This setting also applies when QuestLoom is off."
+end
+
 local function DescribeConfig(menu, actions)
     local minimap = menu:CreateButton("Minimap")
     minimap:CreateTitle("Minimap")
@@ -3781,7 +3806,7 @@ local function DescribeConfig(menu, actions)
     ToggleOption(minimap, "Show quest pickup and turn-in pins", "minimapInterests", actions.minimapChanged)
     ToggleOption(minimap, "Show gathering areas", "gatheringPins")
     ToggleOption(minimap, "Show current target", "minimapTarget")
-    minimap:CreateTitle("A bracketed ? means WoW has no target position to show.")
+    Tracker.AddTargetNameplateSetting(minimap)
     minimap:CreateDivider()
     minimap:CreateTitle("Nearby services")
     if addon.MinimapServices then

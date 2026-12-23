@@ -155,30 +155,6 @@ function Overlay.Project(stop, player, radius, cosine, sine)
     return ProjectOffset(player.worldY - stop.worldY, player.worldX - stop.worldX, radius, cosine, sine)
 end
 
-local targetPin
-local function CreateTargetPin()
-    -- Hollow corners leave the player arrow, service icons and numbered stops visible.
-    local pin = CreateFrame("Frame", nil, Minimap)
-    pin:SetFrameStrata("HIGH")
-    pin:SetSize(20, 20)
-    pin:EnableMouse(false)
-    for _, corner in ipairs({ "TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT" }) do
-        local dx = corner:find("LEFT") and 1 or -1
-        local dy = corner:find("TOP") and -1 or 1
-        for _, horizontal in ipairs({ true, false }) do
-            local edge = pin:CreateTexture(nil, "BACKGROUND")
-            edge:SetPoint(corner, pin, corner)
-            edge:SetSize(horizontal and 8 or 4, horizontal and 4 or 8)
-            edge:SetColorTexture(0, 0, 0, .9)
-            local line = pin:CreateTexture(nil, "ARTWORK")
-            line:SetPoint(corner, pin, corner, dx, dy)
-            line:SetSize(horizontal and 6 or 2, horizontal and 2 or 6)
-            line:SetColorTexture(1, .82, .12, 1)
-        end
-    end
-    return pin
-end
-
 -- The client may only publish coordinates under the group unit token.
 local function TargetUnit()
     local exists = UnitExists and UnitExists("target")
@@ -209,6 +185,7 @@ local function TargetOffset(unit, player, project)
             return
         end
     end
+    if not player then return end
     local pos = C_Map.GetPlayerMapPosition(player.mapID, unit)
     if (issecretvalue and issecretvalue(pos)) or not pos or not pos.GetXY then return end
     local x, y = pos:GetXY()
@@ -219,69 +196,117 @@ local function TargetOffset(unit, player, project)
     end
 end
 
--- Keep unknown locations outside the map so they never imply a bearing.
-local targetBadge
-local function TargetHint(badge)
-    if not GameTooltip or (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then return end
-    GameTooltip:SetOwner(badge, "ANCHOR_LEFT")
-    GameTooltip:SetText(badge.label)
-    GameTooltip:AddLine("WoW has not supplied a map position for this target.", .85, .88, .94, true)
-    if _G.C_Ping and _G.C_Ping.SendMacroPing then
-        GameTooltip:AddLine("Try /ping [@target] for a temporary ping. Your group may see it.", 1, .82, .35, true)
-    end
-    GameTooltip:Show()
-end
-
-local function ShowTargetBadge()
-    if not targetBadge then
-        targetBadge = CreateTargetPin()
-        targetBadge:SetPoint("BOTTOMRIGHT", Minimap, "BOTTOMRIGHT", -2, 2)
-        local mark = targetBadge:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        mark:SetPoint("CENTER")
-        mark:SetText("?")
-        if targetBadge.EnableMouseMotion then targetBadge:EnableMouseMotion(true) end
-        local function Clear(badge)
-            if GameTooltip and GameTooltip:IsOwned(badge) then GameTooltip:Hide() end
-        end
-        targetBadge:SetScript("OnEnter", TargetHint)
-        targetBadge:SetScript("OnLeave", Clear)
-        targetBadge:SetScript("OnHide", Clear)
-    end
-    local ok, name = pcall(UnitName, "target")
-    if not ok or (issecretvalue and issecretvalue(name)) or type(name) ~= "string" then name = "Current target" end
-    if name ~= targetBadge.label then
-        targetBadge.label = name
-        if GameTooltip and GameTooltip:IsOwned(targetBadge) then TargetHint(targetBadge) end
-    end
-    targetBadge:Show()
-end
-
-function Overlay.UpdateTarget(player, radius, facing, hw, hh, project)
-    local selected, unit
-    if player then selected, unit = pcall(TargetUnit) end
-    if selected and unit then
-        local ok, dx, dy = pcall(TargetOffset, unit, player, project)
-        if not ok or not dx then
-            if targetPin then targetPin:Hide() end
-            ShowTargetBadge()
-            return
-        end
-        if targetBadge then targetBadge:Hide() end
-        if dx * dx + dy * dy <= (.9 * radius) ^ 2 then
-            local x, y = ProjectOffset(dx, dy, radius, math.cos(facing), math.sin(facing))
-            x, y = x * hw, y * hh
-            if not targetPin then targetPin = CreateTargetPin() end
-            if targetPin.lastX ~= x or targetPin.lastY ~= y then
-                targetPin:ClearAllPoints()
-                targetPin:SetPoint("CENTER", Minimap, "CENTER", x, y)
-                targetPin.lastX, targetPin.lastY = x, y
+-- Nameplates provide a screen anchor only. The map diamond needs live coordinates.
+local targetPin, plateMarker, edgeMarker
+local function Diamond(parent, size)
+    local marker = CreateFrame("Frame", nil, parent)
+    marker:SetSize(size, size)
+    marker:SetFrameStrata("HIGH")
+    marker:EnableMouse(false)
+    local r = size / 2
+    for _, x in ipairs({ -r, r }) do
+        for _, y in ipairs({ -r, r }) do
+            for _, outline in ipairs({ true, false }) do
+                local line = marker:CreateLine(nil, outline and "BACKGROUND" or "ARTWORK")
+                line:SetStartPoint("CENTER", marker, x, 0)
+                line:SetEndPoint("CENTER", marker, 0, y)
+                line:SetThickness(outline and 5 or 2)
+                if outline then line:SetColorTexture(0, .05, .12, .95)
+                else line:SetColorTexture(.2, .8, 1, 1) end
             end
-            targetPin:Show()
-            return
         end
     end
+    return marker
+end
+
+local function PlaceDiamond(marker, parent, x, y)
+    if marker.lastX ~= x or marker.lastY ~= y then
+        marker:ClearAllPoints()
+        marker:SetPoint("CENTER", parent, "CENTER", x, y)
+        marker.lastX, marker.lastY = x, y
+    end
+    marker:Show()
+end
+
+local function ShowPlateMarker()
+    local api = _G.C_NamePlate
+    if not (api and api.GetNamePlateForUnit) then return end
+    local plate = api.GetNamePlateForUnit("target")
+    if (issecretvalue and issecretvalue(plate)) or not plate or (plate.IsForbidden and plate:IsForbidden())
+        or not plate:IsVisible() then return end
+    if not plateMarker then
+        plateMarker = Diamond(UIParent, 18)
+        plateMarker:SetClampedToScreen(true)
+        plateMarker:SetClampRectInsets(-10, 10, 10, -10)
+    end
+    if plateMarker.plate ~= plate then
+        plateMarker:ClearAllPoints()
+        plateMarker:SetPoint("BOTTOM", plate, "TOP", 0, 6)
+        plateMarker.plate = plate
+    end
+    plateMarker:Show()
+    return true
+end
+
+local function HidePlateMarker()
+    if plateMarker and plateMarker.plate then
+        plateMarker:Hide()
+        plateMarker:ClearAllPoints()
+        plateMarker.plate = nil
+    end
+end
+
+-- With no plate, a live offset gives a bearing relative to the character.
+-- Leave the forward 90 degrees clear since a missing plate can be in view.
+local function ShowEdgeMarker(dx, dy)
+    local heading = GetPlayerFacing()
+    if not Number(heading) then return end
+    local x, y = ProjectOffset(dx, dy, 1, math.cos(heading), math.sin(heading))
+    if y >= math.abs(x) then return end
+    local w, h = UIParent:GetWidth(), UIParent:GetHeight()
+    if not Number(w) or not Number(h) or w <= 48 or h <= 48 then return end
+    -- Keep the bottom marker above the action bars on short displays too.
+    local halfWidth = w / 2 - 24
+    local limit = h / 2 - (y < 0 and math.min(110, h * .18) or 24)
+    -- Normalize before scaling so diagonal bearings stay on the same side
+    -- on ultrawide and standard displays.
+    local scale = math.max(math.abs(x), math.abs(y))
+    x, y = x / scale * halfWidth, y / scale * limit
+    if not edgeMarker then edgeMarker = Diamond(UIParent, 18) end
+    PlaceDiamond(edgeMarker, UIParent, x, y)
+    return true
+end
+
+function Overlay.ClearTarget()
+    HidePlateMarker()
+    if edgeMarker then edgeMarker:Hide() end
     if targetPin then targetPin:Hide() end
-    if targetBadge then targetBadge:Hide() end
+end
+
+function Overlay.UpdateTarget(enabled, player, radius, facing, hw, hh, project)
+    if not enabled then return Overlay.ClearTarget() end
+    local selected, unit = pcall(TargetUnit)
+    if not selected or not unit then return Overlay.ClearTarget() end
+
+    local readable, shown = pcall(ShowPlateMarker)
+    local positioned, dx, dy = pcall(TargetOffset, unit, player, project)
+    local edge
+    if not readable or not shown then
+        HidePlateMarker()
+        if positioned and dx and GetPlayerFacing and UIParent then
+            local ok, visibleEdge = pcall(ShowEdgeMarker, dx, dy)
+            edge = ok and visibleEdge
+        end
+    end
+    if edgeMarker and not edge then edgeMarker:Hide() end
+
+    if player and positioned and dx and dx * dx + dy * dy <= (.9 * radius) ^ 2 then
+        local x, y = ProjectOffset(dx, dy, radius, math.cos(facing), math.sin(facing))
+        if not targetPin then targetPin = Diamond(Minimap, 14) end
+        PlaceDiamond(targetPin, Minimap, x * hw, y * hh)
+    elseif targetPin then
+        targetPin:Hide()
+    end
 end
 
 function Overlay.ItemBadgePosition(x, y, hw, hh, width, height)
@@ -526,16 +551,21 @@ local function PaintArea(index, radius, reach)
     if index > activeAreas then area:Show() end
 end
 
+local function CursorOffset()
+    local cx, cy = Minimap:GetCenter()
+    local mx, my = GetCursorPosition()
+    local scale = Minimap:GetEffectiveScale()
+    if not (Number(cx) and Number(cy) and Number(mx) and Number(my) and Number(scale) and scale > 0) then return end
+    return mx / scale - cx, my / scale - cy
+end
+
 local function HoveredAreas()
     if not Minimap:IsVisible() or not Minimap:IsMouseOver() then return 0 end
     -- A route pin, button or window over the map gets its own hover.
     local foci = _G.GetMouseFoci and _G.GetMouseFoci()
     if foci and foci[1] and foci[1] ~= Minimap then return 0 end
-    local cx, cy = Minimap:GetCenter()
-    local mx, my = GetCursorPosition()
-    local scale = Minimap:GetEffectiveScale()
-    if not (Number(cx) and Number(cy) and Number(mx) and Number(my) and Number(scale) and scale > 0) then return 0 end
-    local x, y = mx / scale - cx, my / scale - cy
+    local x, y = CursorOffset()
+    if not x then return 0 end
     local mask = 0
     for i = 1, activeAreas do
         local area = areas[i]

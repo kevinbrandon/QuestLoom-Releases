@@ -409,7 +409,7 @@ local function UpdateMinimapRoute(pulse)
     local showTarget = DB and DB.options.minimapTarget
     local player = (routeEnabled or showGathering or showServices or showTarget) and Minimap:IsShown() and PlayerPosition()
     if not player or not player.worldX or not player.worldY then
-        overlay.UpdateTarget()
+        overlay.UpdateTarget(showTarget)
         if not minimapLayout then return end
         minimapLayout = nil
         SetTravelPin(minimapTravelPin, 1)
@@ -429,7 +429,7 @@ local function UpdateMinimapRoute(pulse)
     local facing = rotates and GetPlayerFacing() or 0
     local hw, hh = Minimap:GetWidth() / 2, Minimap:GetHeight() / 2
     -- The selected unit can move even while the entire route layout is cached.
-    overlay.UpdateTarget(showTarget and player, radius, facing, hw, hh, MapPosition)
+    overlay.UpdateTarget(showTarget, player, radius, facing, hw, hh, MapPosition)
     local trailLegs = VisibleTrailLegs()
     local info = travelPins and travelPins[1]
     local lead = info and travelAdvice.index == 1
@@ -2600,7 +2600,7 @@ end
 
 local events = CreateFrame("Frame")
 for _, event in ipairs({
-    "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "QUEST_LOG_UPDATE", "QUEST_ACCEPTED",
+    "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "PLAYER_TARGET_CHANGED", "QUEST_LOG_UPDATE", "QUEST_ACCEPTED",
     "QUEST_TURNED_IN", "QUEST_REMOVED", "QUEST_DATA_LOAD_RESULT", "QUEST_WATCH_LIST_CHANGED",
     "PLAYER_LEVEL_UP", "PLAYER_EQUIPMENT_CHANGED", "ITEM_DATA_LOAD_RESULT", "BAG_UPDATE_DELAYED", "MERCHANT_SHOW",
     "SKILL_LINES_CHANGED", "CHAT_MSG_SKILL", "SPELLS_CHANGED", "MODIFIER_STATE_CHANGED",
@@ -2615,6 +2615,10 @@ for _, event in ipairs({
     pcall(events.RegisterEvent, events, event)
 end
 events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
+    if event == "PLAYER_TARGET_CHANGED" or event == "PLAYER_LEAVING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+        addon.MinimapOverlay.ClearTarget()
+        if event == "PLAYER_TARGET_CHANGED" then return end
+    end
     if event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
         addon.ActionLog.Record(event, arg1, arg2)
         return

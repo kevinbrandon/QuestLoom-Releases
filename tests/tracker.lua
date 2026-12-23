@@ -488,6 +488,16 @@ assert(ConfigMenu().Minimap.children["Show gathering areas"])
 do
     assert(loadfile("MinimapServices.lua"))("QuestLoom", addon)
     saved.minimapServices = {}
+    local mode, writes = "0", 0
+    local label = "Keep target nameplate at screen edge (WoW)"
+    assert(not ConfigMenu().Minimap.children[label])
+    _G.C_CVar = {
+        GetCVar=function(key) assert(key=="nameplateTargetRadialPosition") return mode end,
+        SetCVar=function(key, value)
+            assert(key=="nameplateTargetRadialPosition" and not inCombat)
+            mode, writes = value, writes+1
+        end,
+    }
     local choices = ConfigMenu().Minimap.children
     local trainer, target = choices.Trainers, choices["Show current target"]
     assert(not trainer.selected() and not target.selected())
@@ -496,7 +506,22 @@ do
     target.click()
     trainer.click()
     assert(saved.minimapTarget and not trainer.selected() and saved.gatheringPins)
+    local radial = choices[label]
+    assert(writes==0 and not radial.selected())
+    radial.click()
+    assert(writes==1 and radial.selected())
     target.click()
+    assert(writes==1 and radial.selected(), "only explicit clicks change native preferences")
+    inCombat = true
+    radial.click()
+    inCombat = false
+    assert(writes==1)
+    radial.click()
+    assert(writes==2 and not radial.selected())
+    mode = "2"
+    radial.click()
+    assert(writes==2 and not ConfigMenu().Minimap.children[label], "preserve all-combat mode")
+    _G.C_CVar = nil
 end
 assert(not returnButton.visible)
 addon.Tracker.SetEnabled(false)

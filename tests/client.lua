@@ -73,6 +73,9 @@ GetCVar=function() return "0" end
 GameTooltip={IsOwned=function() return false end}
 CreateFrame=function(_,_,parent)
     local f=widget({parent=parent, registered={},
+        CreateLine=function() return widget({}) end,
+        SetClampedToScreen=function(self, enabled) self.clamped=enabled end,
+        SetClampRectInsets=function(self, l, r, t, b) self.insets={l,r,t,b} end,
         EnableMouseMotion=function(self, enabled) self.motion=enabled end,
         RegisterEvent=function(self, event) self.registered[event]=true end,
         SetScript=function(self,key,fn) self[key]=fn end,
@@ -2352,16 +2355,33 @@ do
     issecretvalue = function(value) return value == secret end
     update(nil,.2)
     assert(not targetPin.visible)
-    local badge = TerrainFrames[#TerrainFrames]
-    assert(badge ~= targetPin and badge.visible and badge.anchor == "BOTTOMRIGHT")
-    local oldIsUnit, oldRaid, oldGroup, oldName = UnitIsUnit, UnitInRaid, IsInGroup, UnitName
+    assert(TerrainFrames[#TerrainFrames] == targetPin, "no corner badge for unknown positions")
+    local oldIsUnit, oldRaid, oldGroup, oldPlates = UnitIsUnit, UnitInRaid, IsInGroup, C_NamePlate
+    local oldParent = UIParent
+    UIParent = widget({GetWidth=function() return 1600 end, GetHeight=function() return 900 end})
     C_Map.GetPlayerMapPosition = function(id, unit)
         if unit == "player" then return oldMap(id, unit) end
     end
-    UnitName = function() return "Nearby player" end
     UnitPosition = function() error("restricted") end
+    local plate = { IsVisible=function() return true end }
+    C_NamePlate = { GetNamePlateForUnit=function(unit) assert(unit=="target") return plate end }
     update(nil,.2)
-    assert(not targetPin.visible and badge.visible and badge.label == "Nearby player")
+    local overhead = TerrainFrames[#TerrainFrames]
+    assert(overhead.visible and overhead.relative == plate and overhead.anchor == "BOTTOM")
+    assert(overhead.clamped and overhead.insets[1] < 0 and overhead.insets[2] > 0, "keep the diamond inside the screen")
+    assert(not targetPin.visible and overhead.parent == UIParent, "only the visible nameplate gets a diamond")
+    plate.IsVisible = function() return false end
+    update(nil,.2)
+    assert(not overhead.visible, "hidden nameplates cannot keep a diamond")
+    plate.IsVisible = function() return true end
+    plate.IsForbidden = function() return true end
+    update(nil,.2)
+    assert(not overhead.visible, "never anchor to a forbidden plate")
+    plate = { IsVisible=function() return true end }
+    update(nil,.2)
+    assert(overhead.visible and overhead.relative == plate)
+    events:OnEvent("PLAYER_TARGET_CHANGED")
+    assert(not overhead.visible and not targetPin.visible)
     UnitPosition = function(unit)
         if unit == "player" then return 100, 200, 5, 1 end
         if unit == "party3" then return 115, 180, 5, 1 end
@@ -2369,20 +2389,73 @@ do
     end
     GetCVar = function() return "0" end
     update(nil,.2)
-    assert(badge.visible and not targetPin.visible, "a stranger has no known bearing")
+    assert(overhead.visible and not targetPin.visible, "a stranger has no known bearing")
     IsInGroup = function() return true end
     UnitIsUnit = function(a, b) return a == "target" and b == "party3" end
     update(nil,.2)
-    assert(not badge.visible and targetPin.visible and targetPin.x == 20 and targetPin.y == 15)
+    assert(overhead.visible and targetPin.visible and targetPin.x == 20 and targetPin.y == 15)
+    do
+        local groupPosition = UnitPosition
+        local east, south, heading = 200, 0, 0
+        GetPlayerFacing = function() return heading end
+        UnitPosition = function(unit)
+            if unit == "player" then return 100, 200, 5, 1 end
+            if unit == "party3" then return 100-south, 200-east, 5, 1 end
+        end
+        plate.IsVisible = function() return false end
+        update(nil,.2)
+        local edge = TerrainFrames[#TerrainFrames]
+        assert(edge.visible and edge.parent == UIParent and edge.x == 776 and edge.y == 0)
+        assert(not overhead.visible and not targetPin.visible, "right edge even beyond minimap range")
+        UIParent.GetWidth = function() return 3440 end
+        east, south = 160, 80
+        update(nil,.2)
+        assert(edge.x == 1696 and edge.y == -170, "diagonal on ultrawide stays on the right edge")
+        UIParent.GetWidth = function() return 1600 end
+        east, south = -25, 0
+        update(nil,.2)
+        assert(edge.visible and edge.x == -776 and targetPin.visible and targetPin.x == -25)
+        heading = math.pi/2
+        update(nil,.2)
+        assert(not edge.visible and targetPin.x == -25, "turning toward target clears the edge on a north-up minimap")
+        east = 25
+        update(nil,.2)
+        assert(edge.visible and math.abs(edge.x) < .001 and edge.y == -340, "behind the character")
+        heading = secret
+        update(nil,.2)
+        assert(not edge.visible and targetPin.visible, "unreadable facing clears only the edge")
+        heading = 0
+        update(nil,.2)
+        assert(edge.visible)
+        UnitPosition = function() error("restricted") end
+        update(nil,.2)
+        assert(not edge.visible and not targetPin.visible, "never reuse a lost bearing")
+        UnitPosition = groupPosition
+        update(nil,.2)
+        assert(edge.visible)
+        events:OnEvent("PLAYER_TARGET_CHANGED")
+        assert(not edge.visible)
+        update(nil,.2)
+        assert(edge.visible)
+        plate.IsVisible = function() return true end
+        update(nil,.2)
+        assert(overhead.visible and not edge.visible, "a visible plate takes priority")
+    end
+    local oldShown = Minimap.IsShown
+    Minimap.IsShown = function() return false end
+    update(nil,.2)
+    assert(overhead.visible and not targetPin.visible, "nameplate tracking is independent of minimap visibility")
+    Minimap.IsShown = oldShown
     UnitInRaid = function(unit) if unit == "target" then return 12 end end
     update(nil,.2)
-    assert(not badge.visible and targetPin.visible and targetPin.x == 50 and targetPin.y == 20)
-    UnitIsUnit, UnitInRaid, IsInGroup, UnitName = oldIsUnit, oldRaid, oldGroup, oldName
+    assert(overhead.visible and targetPin.visible and targetPin.x == 50 and targetPin.y == 20)
+    UnitIsUnit, UnitInRaid, IsInGroup = oldIsUnit, oldRaid, oldGroup
     update(nil,.2)
-    assert(badge.visible and not targetPin.visible)
+    assert(overhead.visible and not targetPin.visible)
     selected = false
     update(nil,.2)
-    assert(not badge.visible and not targetPin.visible)
+    assert(not overhead.visible and not targetPin.visible)
+    C_NamePlate, UIParent = oldPlates, oldParent
     selected = true
     UnitPosition = nil
     GetCVar = function() return "0" end
