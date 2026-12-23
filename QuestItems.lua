@@ -487,6 +487,7 @@ local function Queue(scanBags, scanBank)
         local scannedBags
         if pendingBags and not BankWindow.IsOpening() then
             scannedBags = ScanBags()
+            if addon.GearRoute then addon.GearRoute.BagsChanged(bags, scannedBags) end
             bags = scannedBags
         end
         if pendingBank then

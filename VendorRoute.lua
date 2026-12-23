@@ -109,6 +109,7 @@ function Vendor.ObserveMerchant(player)
         sites[siteKey] = { mapID = player.mapID, x = player.x, y = player.y, name = name, giver = key }
         Vendor.InventoryChanged()
     end
+    return key
 end
 
 -- Count potential new stacks from the work left, keeping the estimate independent of quest IDs.

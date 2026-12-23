@@ -498,8 +498,8 @@ function Recipes.Init(saved, options, mapPosition, position, changed)
     settings, merchants, project, playerPosition, rerank = options, saved.recipeMerchants, mapPosition, position, changed
     skipped, itemBindings, waiting = {}, {}, {}
     merchantOpen, merchantScan, pendingMerchantItems = nil, nil, {}
-    storage.Listen(function()
-        if Recipes.Enabled() then rerank() end
+    storage.Listen(function(kind)
+        if kind ~= "money" and Recipes.Enabled() then rerank() end
     end)
     local frame = CreateFrame("Frame")
     for _, event in ipairs({ "MERCHANT_SHOW", "MERCHANT_UPDATE", "MERCHANT_CLOSED", "UPDATE_FACTION",

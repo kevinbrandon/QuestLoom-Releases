@@ -28,7 +28,9 @@ local function Item(id, ref, metric)
     local score, stats = Clear(level), nil
     if metric ~= "Item level" then
         stats = link and C_Item.GetItemStats and Clear(C_Item.GetItemStats(link))
-        score = stats and (Clear(stats["ITEM_MOD_" .. metric:upper() .. "_SHORT"]) or 0)
+        local value = stats and stats["ITEM_MOD_" .. metric:upper() .. "_SHORT"]
+        score = nil
+        if stats and not (issecretvalue and issecretvalue(value)) then score = value or 0 end
     end
     setID = Clear(setID)
     local item = {id=id, name=name, link=link, stats=stats, score=score, required=Clear(required),
@@ -79,11 +81,11 @@ local function Sources(quests, level)
     local byItem = {}
     for _, quest in ipairs(quests) do
         local verifiedRewards
-        local function Add(id, kind, mob)
+        local function Add(id, kind, mob, npcID)
             if kind == "possible" and verifiedRewards then return end
             local list = byItem[id] or {}
             byItem[id] = list
-            list[#list + 1] = { quest=quest, kind=kind, mob=mob }
+            list[#list + 1] = { quest=quest, kind=kind, mob=mob, npcID=npcID }
         end
         if quest.active then verifiedRewards = Gear.VisitNativeQuestRewards(quest.id, Add) end
         addon.QuestieLocations.VisitQuestGear(quest.id, quest.active, level, Add)
@@ -177,9 +179,63 @@ local function AffordableBuyout(item)
 end
 
 local function Wearable(item, level)
-    return positions[item.loc] and item.score and item.required and item.required <= level
+    return addon.LootAvailability.GearItem(item.id) and positions[item.loc] and item.score and item.required and item.required <= level
         and (item.loc ~= "WEAPONOFFHAND" or (_G.CanDualWield and _G.CanDualWield()))
         and _G.C_PlayerInfo and _G.C_PlayerInfo.CanUseItem and Clear(_G.C_PlayerInfo.CanUseItem(item.id))
+end
+
+-- Use the same set, uniqueness and hand restrictions as the suggested loadout.
+-- Compare actual links so random enchants count toward the selected stat.
+local function WithNewLoot(equipped, metric, pending, acquired)
+    if not next(acquired) then return end
+    local level = UnitLevel and Clear(UnitLevel("player"))
+    if not level then return end
+    local sets, options = WornSets(equipped), {}
+    for ref, id in pairs(acquired) do
+        local item = Item(id, ref, metric)
+        if not item then
+            pending[id] = true
+        elseif Wearable(item, level) then
+            for _, slot in ipairs(positions[item.loc]) do
+                local gain = Gain(item, slot, equipped, metric)
+                if gain and gain > 0 and not ProtectedSet(item, slot, equipped, sets) then
+                    options[#options+1] = {item=item, slot=slot, gain=gain, sources={{kind="drop"}}}
+                end
+            end
+        end
+    end
+    if #options == 0 then return end
+    table.sort(options, function(a, b)
+        if a.gain ~= b.gain then return a.gain > b.gain end
+        if a.item.id ~= b.item.id then return a.item.id < b.item.id end
+        return a.slot < b.slot
+    end)
+    local plan = {equipped=equipped, sets=sets, options=options}
+    Gear.ApplyLoadout(plan, {}, true)
+    return plan.projected
+end
+
+-- A ring or trinket remains useful if it improves either slot. Keep a
+-- selection when a comparison is unknown or a bag alternative merely ties.
+local function Superseded(target, slots, equipment, carried)
+    for _, slot in ipairs(slots) do
+        local gain = Gain(target, slot, equipment, target.metric)
+        if not gain or gain > 0 or (carried and gain == 0) then return false end
+    end
+    return true
+end
+
+function Gear.WaypointCheck(metric, pending, acquired)
+    local equipped = Equipped(metric, pending)
+    local projected = WithNewLoot(equipped, metric, pending, acquired)
+    return function(target)
+        local slots = positions[target.loc]
+        if not slots or not target.score then return false end
+        for _, slot in ipairs(slots) do
+            if equipped[slot] and equipped[slot].id == target.id then return true end
+        end
+        return Superseded(target, slots, equipped) or (projected and Superseded(target, slots, projected, true))
+    end
 end
 
 -- One equipment snapshot per discovery pass. Only request rewards on reachable branches.
@@ -215,37 +271,34 @@ function Gear.RewardUpgradeCheck(level, request)
     end
 end
 
-function Gear.Build(quests, metric, requests, overrides, suggest, previewSetSwaps)
-    requests = requests or {}
-    local requested = 0
+-- The quest gear and drop views share one loadout model. Area drops use
+-- preloaded item details so the drawer can limit work per frame.
+local function BuildPlan(byItem, metric, level, settings)
+    local previewSetSwaps = settings.previewSetSwaps
     local pending = {}
     local equipped = Equipped(metric, pending)
     local sets = WornSets(equipped)
     local options, bySlot = {}, {}
-    local level = Clear(UnitLevel("player")) or 0
     local db = _G.AuctionDB
     local selfFound = _G.C_PlayerInfo and _G.C_PlayerInfo.IsSelfFoundActive and _G.C_PlayerInfo.IsSelfFoundActive()
     local house = not selfFound and db and db.sv and db.PlayerHouse and db.LastPrice and db:PlayerHouse()
     local money = GetMoney and Clear(GetMoney())
-    for id, sources in pairs(Sources(quests, level)) do
-        local item
-        if not C_Item.IsItemDataCachedByID or C_Item.IsItemDataCachedByID(id) then
-            item = Item(id, id, metric)
-        elseif not requests[id] and requested < 24 then
-            requested, requests[id] = requested + 1, true
-            C_Item.RequestLoadItemDataByID(id)
-        end
+    for id, sources in pairs(byItem) do
+        local item = settings.read(id)
         if not item then
             pending[id] = true
         elseif Wearable(item, level) then
+            local owned
             for _, slot in ipairs(positions[item.loc]) do
                 local gain = Gain(item, slot, equipped, metric)
                 if gain and gain > 0 and (previewSetSwaps or not ProtectedSet(item, slot, equipped, sets)) then
-                    if item.owned == nil then
+                    if owned == nil then
                         local count = C_Item.GetItemCount or GetItemCount
-                        local owned = count and Clear(count(id, false))
-                        item.owned = type(owned) == "number" and owned > 0
-                        item.auction = not item.owned and Auction(item, house, money)
+                        local quantity = count and Clear(count(id, true))
+                        owned = type(quantity) == "number" and quantity > 0
+                        if settings.drops and owned then break end
+                        item.owned = owned
+                        item.auction = not owned and Auction(item, house, money)
                     end
                     options[#options + 1] = {item=item, slot=slot, gain=gain, sources=sources}
                 end
@@ -255,6 +308,10 @@ function Gear.Build(quests, metric, requests, overrides, suggest, previewSetSwap
     table.sort(options, function(a, b)
         if a.gain ~= b.gain then return a.gain > b.gain end
         if a.item.owned ~= b.item.owned then return a.item.owned end
+        if settings.drops then
+            local ac, bc = a.sources[1].drop.chance or -1, b.sources[1].drop.chance or -1
+            if ac ~= bc then return ac > bc end
+        end
         local ak, bk = kinds[a.sources[1].kind], kinds[b.sources[1].kind]
         if ak ~= bk then return ak < bk end
         local ap, bp = AffordableBuyout(a.item), AffordableBuyout(b.item)
@@ -269,7 +326,76 @@ function Gear.Build(quests, metric, requests, overrides, suggest, previewSetSwap
     end
     local plan = { equipped=equipped, options=options, bySlot=bySlot, pending=pending, house=house, selfFound=selfFound,
         sets=sets, previewSetSwaps=previewSetSwaps }
-    Gear.ApplyLoadout(plan, overrides or {}, suggest ~= false)
+    Gear.ApplyLoadout(plan, settings.overrides or {}, settings.suggest ~= false)
+    return plan
+end
+
+function Gear.Build(quests, metric, requests, overrides, suggest, previewSetSwaps)
+    requests = requests or {}
+    local level = Clear(UnitLevel("player")) or 0
+    local requested = 0
+    local function Read(id)
+        if not C_Item.IsItemDataCachedByID or C_Item.IsItemDataCachedByID(id) then
+            return Item(id, id, metric)
+        elseif not requests[id] and requested < 24 then
+            requested, requests[id] = requested + 1, true
+            C_Item.RequestLoadItemDataByID(id)
+        end
+    end
+    return BuildPlan(Sources(quests, level), metric, level, { read=Read, overrides=overrides,
+        suggest=suggest, previewSetSwaps=previewSetSwaps })
+end
+
+-- Prefer a recorded rate to an unknown one, then nearby and ordinary targets.
+local function BetterSource(a, b)
+    local ac, bc = a.drop.chance or -1, b.drop.chance or -1
+    if ac ~= bc then return ac > bc end
+    if a.nearby ~= b.nearby then return a.nearby end
+    local ar, br = a.unit.rank or 0, b.unit.rank or 0
+    if (ar == 0) ~= (br == 0) then return ar == 0 end
+    local al, bl = a.unit.maxLevel or math.huge, b.unit.maxLevel or math.huge
+    if al ~= bl then return al < bl end
+    return a.unit.key < b.unit.key
+end
+
+function Gear.BuildDrops(byItem, items, metric)
+    local level = UnitLevel and Clear(UnitLevel("player"))
+    if not (level and level > 0 and GetInventoryItemID and C_Item and C_Item.GetItemInfo
+        and _G.C_PlayerInfo and _G.C_PlayerInfo.CanUseItem) then return end
+    local function Read(id)
+        if items[id] and #byItem[id] > 1 then table.sort(byItem[id], BetterSource) end
+        return items[id]
+    end
+    local plan = BuildPlan(byItem, metric, level, { drops=true, read=Read })
+    -- Keep drops from one target together, with the largest improvement first.
+    local groups, targets = {}, {}
+    for _, slot in ipairs(Gear.slots) do
+        local pick = plan.chosen[slot[1]]
+        if pick then
+            local source = pick.source
+            local group = groups[source.unit.key]
+            if not group then
+                group = {unit=source.unit, nearby=source.nearby, picks={}}
+                groups[source.unit.key] = group
+                targets[#targets+1] = group
+            end
+            pick.slot, pick.previous = slot[2], plan.equipped[slot[1]]
+            pick.sources = byItem[pick.item.id]
+            group.picks[#group.picks+1] = pick
+        end
+    end
+    local function HigherGain(a, b)
+        if a.gain ~= b.gain then return a.gain > b.gain end
+        return a.item.id < b.item.id
+    end
+    for _, group in ipairs(targets) do table.sort(group.picks, HigherGain) end
+    table.sort(targets, function(a, b)
+        local bestA, bestB = a.picks[1], b.picks[1]
+        if bestA.gain ~= bestB.gain then return bestA.gain > bestB.gain end
+        if #a.picks ~= #b.picks then return #a.picks > #b.picks end
+        return BetterSource(bestA.source, bestB.source)
+    end)
+    plan.targets = targets
     return plan
 end
 

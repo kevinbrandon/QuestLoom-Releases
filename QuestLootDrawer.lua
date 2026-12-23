@@ -255,6 +255,36 @@ local function UnitLabel(unit)
     return unit.name .. (role and ("  ·  " .. role) or "") .. (levels and ("  ·  " .. levels) or "")
 end
 
+local function UpgradeText(pick, metric)
+    local change = pick.bothHands and "Replaces both hands"
+        or pick.previous and ("Replaces " .. pick.previous.name) or "Empty slot"
+    return ("|cff91f5bf%s · +%g %s|r · %s"):format(pick.slot, pick.gain, metric:lower(), change)
+end
+
+local function RateText(item)
+    if not item.chanceLabel then return "Drop chance not recorded" end
+    local source = item.rateSource or (item.classic and "Classic reference" or "Recorded chance")
+    local sample = item.sample and (" · " .. item.sample .. " samples") or ""
+    return source .. " · " .. item.chanceLabel .. sample
+end
+
+local function UpgradeTip(pick)
+    GameTooltip:AddLine(pick.comparison, .86, .9, .9, true)
+    for i = 2, math.min(4, #(pick.sources or EMPTY)) do
+        local other = pick.sources[i]
+        local rate = other.drop.rateSource and RateText(other.drop) or other.drop.chanceLabel or "Unknown rate"
+        GameTooltip:AddLine("Also from " .. other.unit.name .. " · " .. rate,
+            .68, .77, .78, true)
+    end
+    if pick.actionHint then GameTooltip:AddLine(pick.actionHint, .57, .96, .75, true) end
+    local price = pick.item.auction
+    if price then
+        local age = price.hours == 0 and "<1h" or price.hours .. "h"
+        GameTooltip:AddLine("AHDB base-item buyout · " .. addon.QuestGold.Coins(price.cost) .. " · " .. age .. " ago"
+            .. (price.affordable and " · affordable" or " · over budget"), .93, .8, .45, true)
+    end
+end
+
 local function CreateRow(content)
     local row = CreateFrame("Button", nil, content)
     local label = Label(row, "GameFontHighlightSmall")
@@ -270,12 +300,22 @@ local function CreateRow(content)
         local item = self.lootItem
         if not item then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        local previous = self.upgrade and self.upgrade.previous
+        if previous and previous.link and IsControlKeyDown and IsControlKeyDown() then
+            GameTooltip:SetHyperlink(previous.link)
+            GameTooltip:AddLine("Currently equipped", .57, .96, .75)
+            GameTooltip:Show()
+            return
+        end
         GameTooltip:SetHyperlink("item:" .. item.id)
         GameTooltip:AddLine(item.source, .68, .77, .78, true)
-        local rate = item.chanceLabel and ((item.classic and "Classic reference · " or "Recorded chance · ") .. item.chanceLabel)
-            or "Drop chance not recorded"
-        GameTooltip:AddLine(rate, .68, .77, .78, true)
+        if not item.reward then GameTooltip:AddLine(RateText(item), .68, .77, .78, true) end
+        if self.upgrade then UpgradeTip(self.upgrade) end
+        if previous and previous.link then
+            GameTooltip:AddLine("Hold Ctrl while hovering to see equipped gear", .68, .77, .78, true)
+        end
         GameTooltip:Show()
+        if self.upgrade and _G.GameTooltip_ShowCompareItem then pcall(_G.GameTooltip_ShowCompareItem, GameTooltip) end
     end)
     local function HideTip(self)
         if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
@@ -307,7 +347,7 @@ local function LayoutLootRow(row, item)
             row.rate:Show()
             row.lootLayout = true
         end
-        row.rate:SetText(item.chanceLabel or "—")
+        row.rate:SetText(item.reward and "Reward" or item.chanceLabel or "—")
         if item.chanceLabel then row.rate:SetTextColor(.93, .95, .95)
         else row.rate:SetTextColor(.68, .77, .78) end
     elseif row.lootLayout then
@@ -321,6 +361,7 @@ end
 
 function Drawer.Attach(owner, keepVisible, options)
     local locations = addon.QuestieLocations
+    local availability, noblegarden = addon.LootAvailability, false
     local controller = {}
     local frame, model, dungeon, dungeonName, dungeonMap, areaMap, areaName
     local questID, questName, questAction
@@ -333,6 +374,11 @@ function Drawer.Attach(owner, keepVisible, options)
     local gearTypes, classLimits = {}, {}
     local dataQueue, filterRefreshQueued
     local qualityFilter, rankFilter
+    local gear, upgrades, metric = addon.GearPlanner, false, "Item level"
+    local questGear, overrides, suggest, protectedLoadout = false, {}, true, nil
+    local waypoints, visiblePicks = addon.GearRoute, {}
+    local routeMessage
+    local gearItems, equipmentPending, showStats = {}, {}, false
     local classChoice = options and options.lootClassFilter
     if classChoice ~= "all" and not classRules[classChoice] then classChoice = "player" end
     local playerClass, playerClassName, classFilter
@@ -340,9 +386,10 @@ function Drawer.Attach(owner, keepVisible, options)
     local function RefreshFilteredSoon()
         if filterRefreshQueued then return end
         filterRefreshQueued = true
-        C_Timer.After(.05, function()
+        -- Coalesce large zone scans instead of rebuilding the loadout for every batch.
+        C_Timer.After(upgrades and dataQueue and .2 or .05, function()
             filterRefreshQueued = nil
-            if qualityFilter or classFilter then Render() end
+            if upgrades or qualityFilter or classFilter then Render() end
         end)
     end
 
@@ -351,6 +398,21 @@ function Drawer.Attach(owner, keepVisible, options)
         local limit = ReadClassLimit(id)
         if limit then classLimits[id] = limit end
         return type(limit) == "table"
+    end
+
+    -- Use the existing bounded item queue. A shared drop only needs one
+    -- native item/stat lookup per comparison, even across many creatures.
+    local function ResolveGear(id)
+        if gearItems[id] ~= false or not (C_Item and C_Item.GetItemInfo) then return end
+        if C_Item.IsItemDataCachedByID then
+            local cached = C_Item.IsItemDataCachedByID(id)
+            if not Readable(cached) or not cached then return end
+        end
+        local item = gear.ReadItem(id, id, metric)
+        if item and (not item.loc or item.score ~= nil) then
+            gearItems[id] = item
+            return true
+        end
     end
 
     local function QueueItemData(id)
@@ -365,7 +427,9 @@ function Drawer.Attach(owner, keepVisible, options)
                     local itemID = queue[index]
                     if pendingData[itemID] then
                         if ResolveClassLimit(itemID) and classFilter then RefreshFilteredSoon() end
-                        if (itemQualities[itemID] == false or gearTypes[itemID] == false or classLimits[itemID] == false)
+                        if ResolveGear(itemID) then RefreshFilteredSoon() end
+                        if (itemQualities[itemID] == false or gearTypes[itemID] == false or classLimits[itemID] == false
+                            or gearItems[itemID] == false or equipmentPending[itemID])
                             and C_Item and C_Item.RequestLoadItemDataByID then
                             C_Item.RequestLoadItemDataByID(itemID)
                         else
@@ -390,10 +454,12 @@ function Drawer.Attach(owner, keepVisible, options)
         return itemQualities[id]
     end
 
-    local function ItemText(item)
+    local function ItemText(item, pick)
         local quality = ItemQuality(item.id)
         if quality and qualityColors[quality] == nil then qualityColors[quality] = LootColor(quality) or false end
-        return LootLabel(item, quality and qualityColors[quality])
+        local text = LootLabel(item, quality and qualityColors[quality])
+        if pick and waypoints.Selected(item.id) then text = "|cff91f5bf[Route]|r " .. text end
+        return pick and (text .. "\n" .. pick.comparison) or text
     end
 
     local function MatchesQuality(quality)
@@ -425,7 +491,8 @@ function Drawer.Attach(owner, keepVisible, options)
     local function ItemDataReady(id, success)
         if not Readable(id) or type(id) ~= "number" or not Readable(success) then return end
         local needsQuality, needsType = itemQualities[id] == false, gearTypes[id] == false
-        if not (needsQuality or needsType or classLimits[id] == false) then return end
+        local needsGear = gearItems[id] == false or equipmentPending[id]
+        if not (needsQuality or needsType or classLimits[id] == false or needsGear) then return end
         local wasPending = pendingData[id]
         pendingData[id] = nil
         local quality, kind, restricted
@@ -439,15 +506,16 @@ function Drawer.Attach(owner, keepVisible, options)
                 gearTypes[id] = kind or false
             end
             restricted = ResolveClassLimit(id)
+            if needsGear then ResolveGear(id) end
         end
-        if (qualityFilter and needsQuality and (quality or wasPending)) or (classFilter and (kind or restricted)) then
+        if needsGear or (qualityFilter and needsQuality and (quality or wasPending)) or (classFilter and (kind or restricted)) then
             RefreshFilteredSoon()
             return
         end
         if not quality then return end
         -- With no quality filter only the label changes, so leave the scroll alone.
         for _, row in ipairs(rows) do
-            if row:IsShown() and row.itemID == id then row.label:SetText(ItemText(row.lootItem)) end
+            if row:IsShown() and row.itemID == id then row.label:SetText(ItemText(row.lootItem, row.upgrade)) end
         end
     end
 
@@ -464,10 +532,121 @@ function Drawer.Attach(owner, keepVisible, options)
             playerClassName = Readable(name) and type(name) == "string" and name or nil
             playerClass = Readable(token) and type(token) == "string" and token or nil
         end
-        local selected = classChoice == "player" and playerClass or classChoice
+        local selected = upgrades and "player" or classChoice
+        if selected == "player" then selected = playerClass end
         classFilter = classRules[selected] and selected or nil
-        local name = classFilter and (classChoice == "player" and playerClassName or ClassName(classFilter))
+        local name = classFilter and (classFilter == playerClass and playerClassName or ClassName(classFilter))
         frame.classPicker:SetText(name and ("Class · " .. name) or "All classes")
+        frame.classPicker:SetEnabled(not upgrades)
+    end
+
+    local function SetNotes(plan)
+        local notes, sets = {}, {}
+        if plan.previewSetSwaps then
+            notes[1] = "|cffffc176Set swap preview · Item stats only|r"
+            notes[2] = "Set effects are not scored. These swaps are not upgrade recommendations."
+            for id, count in pairs(plan.setLosses) do
+                sets[#sets + 1] = gear.SetLabel(id) .. " · " .. plan.sets[id] .. " to " .. count .. " pieces"
+            end
+        else
+            for id, count in pairs(plan.sets) do
+                sets[#sets + 1] = "Keeping " .. gear.SetLabel(id) .. " · " .. count .. " pieces"
+            end
+        end
+        table.sort(sets)
+        for _, text in ipairs(sets) do notes[#notes + 1] = text end
+        if #notes > 0 then return table.concat(notes, "\n") .. "\n\n" end
+        return ""
+    end
+
+    local function RestoreGearSetProtection()
+        if not protectedLoadout then return end
+        overrides, suggest = protectedLoadout.overrides, protectedLoadout.suggest
+        protectedLoadout = nil
+    end
+
+    local function LoadoutMenu(button)
+        if not frame.plan then return end
+        local function Reset(useSuggested)
+            overrides, suggest = {}, useSuggested
+            Render()
+        end
+        MenuUtil.CreateContextMenu(button, function(_, menu)
+            menu:CreateButton("Use suggested gear", function() Reset(true) end)
+            menu:CreateButton("Start from equipped gear", function() Reset(false) end)
+            if protectedLoadout or next(frame.plan.sets) then
+                menu:CreateButton(protectedLoadout and "Keep equipped sets" or "Preview set swaps (item stats only)", function()
+                    if protectedLoadout then RestoreGearSetProtection()
+                    else
+                        protectedLoadout = {overrides = overrides, suggest = suggest}
+                        overrides, suggest = {}, true
+                    end
+                    frame.scroll:SetVerticalScroll(0)
+                    Render()
+                end)
+            end
+            menu:CreateDivider()
+            for _, entry in ipairs(gear.slots) do
+                local slot = entry[1]
+                local slotOptions = frame.plan.bySlot[slot] or {}
+                if #slotOptions > 0 or overrides[slot] then
+                    local sub = menu:CreateButton(entry[2])
+                    if sub.SetScrollMode then sub:SetScrollMode(360) end
+                    local function IsSelected(id) return overrides[slot] == id end
+                    local function Select(id)
+                        local plan = frame.plan
+                        local old, previous = overrides[slot], plan.blocked
+                        overrides[slot] = id
+                        local blocked = gear.ApplyLoadout(plan, overrides, suggest)
+                        local reason = blocked[slot]
+                        for other, problem in pairs(blocked) do
+                            if not previous[other] then reason = problem end
+                        end
+                        if reason then
+                            overrides[slot] = old
+                        end
+                        Render()
+                        if reason then frame.footer:SetText(entry[2] .. " · " .. reason) end
+                    end
+                    sub:CreateRadio("Use loadout default", IsSelected, Select)
+                    sub:CreateRadio("Keep equipped", IsSelected, Select, 0)
+                    local worn = frame.plan.equipped[slot]
+                    if frame.plan.previewSetSwaps or not worn or not frame.plan.sets[worn.setID] then
+                        sub:CreateRadio("Leave empty", IsSelected, Select, -1)
+                    end
+                    for _, option in ipairs(slotOptions) do
+                        local item = option.item
+                        local choice = sub:CreateRadio(item.name .. ("  (%+g)"):format(option.gain), IsSelected, Select, item.id)
+                        if choice.SetTooltip then
+                            choice:SetTooltip(function(tooltip) tooltip:SetHyperlink(item.link or ("item:" .. item.id)) end)
+                        end
+                    end
+                end
+            end
+        end)
+    end
+
+    local function SetUpgrades(enabled, comparison)
+        if not enabled then
+            RestoreGearSetProtection()
+            questGear, frame.plan = false, nil
+        end
+        routeMessage = nil
+        upgrades, metric = enabled, comparison or metric
+        gearItems, equipmentPending = {}, {}
+        frame.upgrades:SetText(enabled and "All drops" or "Find upgrades")
+        frame.compare:SetText(metric .. "…")
+        UpdateClassFilter()
+        FilterChanged()
+    end
+
+    local function ComparisonMenu(button)
+        MenuUtil.CreateContextMenu(button, function(_, menu)
+            menu:CreateTitle("Find upgrades by")
+            for _, name in ipairs(gear.metrics) do
+                menu:CreateRadio(name, function() return metric == name end, function() SetUpgrades(true, name) end)
+            end
+        end)
     end
 
     local function ClassMenu(button)
@@ -539,54 +718,208 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function SelectMode(selected)
-        if selected == "dungeon" and not dungeon or mode == selected then return end
+        if selected == "dungeon" and not dungeon or mode == selected and not questGear then return end
+        if questGear then
+            RestoreGearSetProtection()
+            questGear, frame.plan = false, nil
+        end
         mode = selected
         frame.search:SetText("")
         frame.scroll:SetVerticalScroll(0)
         Refresh()
     end
 
-    Render = function()
-        if not frame or not frame:IsShown() or not model then return end
-        frame.title:SetText(model.title)
-        frame.quest:SetEnabled(mode ~= "quest")
-        frame.area:SetEnabled(mode ~= "area")
-        frame.area:SetShown(dungeon == nil)
-        frame.dungeon:SetEnabled(mode ~= "dungeon")
-        frame.dungeon:SetShown(dungeon ~= nil)
+    local function MatchesRank(unit)
+        return rankFilter == nil or (unit.kind == 1 and unit.rank == rankFilter)
+    end
+
+    local function DropSources(query, match, showNearby)
+        local byItem, seen = {}, {}
+        local function Include(units, exclude)
+            for _, unit in ipairs(units or EMPTY) do
+                if unit.searchLoot and not exclude[unit.key] and MatchesRank(unit)
+                    and not availability.Egg(unit.kind, unit.id) and not availability.BetaSource(unit.kind, unit.id) then
+                    local nameMatch = query == "" or unit.name:lower():find(query, 1, true)
+                    for _, drop in ipairs(unit.items or EMPTY) do
+                        local id = drop.id
+                        if gearTypes[id] == nil then gearTypes[id] = ReadGearType(id) or false end
+                        if gearTypes[id] ~= 0 and drop.chance ~= 0 and availability.GearItem(id) and match(drop, nameMatch) then
+                            if gearItems[id] == nil then
+                                gearItems[id] = false
+                                QueueItemData(id)
+                            end
+                            local sources = byItem[id] or {}
+                            byItem[id] = sources
+                            sources[#sources+1] = {kind="drop", unit=unit, drop=drop, nearby=seen[unit.key] == true}
+                        end
+                    end
+                end
+            end
+        end
+        if showNearby then
+            for _, unit in ipairs(nearby.units) do seen[unit.key] = true end
+            Include(nearby.units, model.unitKeys or EMPTY)
+        end
+        Include(model.units, EMPTY)
+        return byItem
+    end
+
+    local function Stats(line, plan, label)
+        local toggle = (showStats and "-  " or "+  ") .. label .. (showStats and " · Hide stats" or " · Show stats")
+        line(toggle, "heading", 0, function()
+            showStats = not showStats
+            Render()
+        end)
+        if showStats then
+            for _, text in ipairs(addon.Tracker.GearStatLines(plan)) do
+                line(text, "muted", 12, nil, nil, true)
+            end
+        end
+    end
+
+    local function AddWaypoints(picks)
+        local region = not questGear and mode == "area" and areaMap or nil
+        local message = waypoints.Add(picks, region, dungeon, metric)
+        routeMessage = message
+        Render()
+        C_Timer.After(4, function()
+            if routeMessage == message then routeMessage = nil Render() end
+        end)
+    end
+
+    local function WaypointMenu(button)
+        MenuUtil.CreateContextMenu(button, function(_, menu)
+            if menu.SetScrollMode then menu:SetScrollMode(350) end
+            local adding = {}
+            for _, pick in ipairs(visiblePicks) do
+                if not waypoints.Selected(pick.item.id) then adding[#adding+1] = pick end
+            end
+            if #adding > 0 then
+                menu:CreateButton("Add all shown (" .. #adding .. ")", function() AddWaypoints(adding) end)
+                menu:CreateDivider()
+                for _, pick in ipairs(adding) do
+                    menu:CreateButton("Add " .. pick.item.name, function() AddWaypoints({pick}) end)
+                end
+            end
+            local selected = waypoints.List()
+            if #selected > 0 then
+                menu:CreateTitle("Selected gear")
+                for _, item in ipairs(selected) do
+                    menu:CreateButton("Remove " .. item.name, function() waypoints.Remove({item}) end)
+                end
+                menu:CreateButton("Clear gear waypoints", function() waypoints.Remove(selected) end)
+            elseif #adding == 0 then
+                menu:CreateTitle("No upgrades to route")
+            end
+        end)
+    end
+
+    local function UpgradeRow(line, plan, pick, item)
+        pick.bothHands = pick.item.loc == "2HWEAPON" and plan.equipped[17] ~= nil
+        pick.comparison = UpgradeText(pick, metric)
+        local action
+        if pick.item.owned then
+            pick.comparison = pick.comparison .. " · Already owned"
+        elseif not plan.previewSetSwaps then
+            visiblePicks[#visiblePicks + 1] = pick
+            pick.actionHint = waypoints.Selected(item.id) and "Click to remove waypoint" or "Click to add waypoint"
+            action = function()
+                if _G.IsShiftKeyDown and _G.IsShiftKeyDown() or IsControlKeyDown and IsControlKeyDown() then return end
+                if waypoints.Selected(item.id) then waypoints.Remove({item})
+                else AddWaypoints({pick}) end
+            end
+        end
+        line(nil, nil, 12, action, item, true, pick)
+    end
+
+    local sourceLabels = {reward="Quest reward", choice="Reward choice", possible="Possible reward", drop="Drop"}
+    local function DrawQuestGear(line, query)
+        local state = locations.PrepareGear(RefreshFilteredSoon)
+        local rate = locations.DropLookup()
+        local plan = gear.Build(addon.Tracker.GearQuests(), metric, frame.requests, overrides, suggest, protectedLoadout ~= nil)
+        frame.plan = plan
+        local label = plan.previewSetSwaps and "Set swap preview" or next(overrides) and "Custom loadout"
+            or suggest and "Suggested set" or "Equipped gear"
+        Stats(line, plan, label)
+        local notes = SetNotes(plan)
+        if notes ~= "" then line(notes, "muted", 0, nil, nil, true) end
+        local count = 0
+        for _, slot in ipairs(gear.slots) do
+            local pick = plan.chosen[slot[1]]
+            if pick then
+                local source = pick.source
+                local title = source.quest.title or ("Quest " .. source.quest.id)
+                local description = sourceLabels[source.kind] .. (source.mob and (" from " .. source.mob) or "") .. " · " .. title
+                if query == "" or (description .. " " .. pick.item.name .. " " .. slot[2]):lower():find(query, 1, true) then
+                    pick.slot, pick.previous = slot[2], plan.equipped[slot[1]]
+                    line(description, "heading", 0, nil, nil, true)
+                    local item = {id=pick.item.id, name=pick.item.name, source=description, reward=source.kind ~= "drop"}
+                    if not item.reward and source.npcID then
+                        local details = rate(1, source.npcID, item.id)
+                        if details then
+                            item.chanceLabel, item.classic = ChanceText(details.chance), details.classic
+                            item.rateSource, item.sample = details.rateSource, details.sample
+                            source.drop = item
+                        end
+                    end
+                    UpgradeRow(line, plan, pick, item)
+                    count = count + 1
+                end
+            end
+            if plan.blocked[slot[1]] then line(slot[2] .. " · " .. plan.blocked[slot[1]], "muted", 0, nil, nil, true) end
+        end
+        if count == 0 then
+            line(query ~= "" and "No matching gear." or #plan.options > 0 and "No upgrades selected. Check Loadout."
+                or "No quest upgrades found.", "muted", 0, nil, nil, true)
+        end
+        if state == "loading" then line("Indexing QuestieDB drop sources…", "muted")
+        elseif state ~= "ready" then line("Enable QuestieDB for drop sources.", "muted") end
+        local status = next(plan.pending) and "Some gear data unavailable" or "Click an item to toggle its waypoint"
+        frame.footer:SetText(plan.previewSetSwaps and "Preview only · Waypoints unavailable"
+            or count .. (count == 1 and " upgrade · " or " upgrades · ") .. status)
+    end
+
+    local function DrawUpgrades(line, sources, loading, waiting)
+        local plan = gear.BuildDrops(sources, gearItems, metric)
+        if not plan then
+            line("Equipment comparisons are unavailable.", "muted")
+            return
+        end
+        for id in pairs(equipmentPending) do
+            if not plan.pending[id] then equipmentPending[id] = nil end
+        end
+        for id in pairs(plan.pending) do
+            if not sources[id] and not equipmentPending[id] then
+                equipmentPending[id] = true
+                QueueItemData(id)
+            end
+        end
+        if #plan.targets > 0 then Stats(line, plan, "Suggested set") end
+        local count = 0
+        for _, target in ipairs(plan.targets) do
+            local label = UnitLabel(target.unit)
+            line(target.nearby and ("Nearby · " .. label) or label, "heading", 0, nil, nil, true)
+            for _, pick in ipairs(target.picks) do
+                count = count + 1
+                UpgradeRow(line, plan, pick, pick.source.drop)
+            end
+        end
+        local pending = waiting or next(plan.pending)
+        local status = pending and (dataQueue and "Checking gear…" or "Some gear data unavailable")
+            or "— means unrecorded rate"
+        frame.footer:SetText(count .. (count == 1 and " upgrade · " or " upgrades · ") .. status)
+        if count == 0 and not loading and not model.notice then
+            line(pending and "Waiting for equipment details."
+                or "No wearable upgrades match these filters for " .. metric:lower() .. ".", "muted", 0, nil, nil, true)
+        end
+    end
+
+    local function DrawLoot(Line, query)
         local showNearby = not dungeon and #nearby.units > 0
         frame.footer:SetText((model.available or showNearby) and "Estimated drop rates · — means unrecorded" or "")
-        local query = (frame.search:GetText() or ""):lower():match("^%s*(.-)%s*$")
-        frame.hint:SetShown(query == "")
-        local used, height = 0, 2
-        local function Line(text, style, inset, action, item, wrap)
-            used = used + 1
-            local row = rows[used]
-            if not row then row = CreateRow(frame.content) rows[used] = row end
-            local itemID = item and item.id
-            if GameTooltip:IsOwned(row) and row.lootItem ~= item then GameTooltip:Hide() end
-            row.itemID, row.lootItem = itemID, item
-            row.guildDungeon = mode == "dungeon" and dungeon or nil
-            row:SetScript("OnClick", action)
-            row:EnableMouse(action ~= nil or itemID ~= nil)
-            row:ClearAllPoints()
-            row:SetPoint("TOPLEFT", frame.content, "TOPLEFT", inset or 0, -height)
-            row:SetPoint("TOPRIGHT", frame.content, "TOPRIGHT", 0, -height)
-            LayoutLootRow(row, item)
-            row.label:SetWordWrap(wrap == true)
-            row.label:SetText(item and ItemText(item) or text)
-            if style == "heading" then row.label:SetTextColor(.96, .80, .45)
-            elseif style == "muted" then row.label:SetTextColor(.68, .77, .78)
-            else row.label:SetTextColor(.93, .95, .95) end
-            local rowHeight = wrap and math.max(ROW, row.label:GetStringHeight() + 5) or ROW
-            row:SetHeight(rowHeight)
-            row:Show()
-            height = height + rowHeight
-        end
         if #model.lines > 0 and query == "" then
             Line("Remaining objectives", "heading")
             for _, line in ipairs(model.lines) do Line(line, "muted", 5, nil, nil, true) end
-            height = height + 5
         end
         local loading = model.loading or (showNearby and nearbyScan ~= nil)
         local notice = model.notice or (loading and "Looking up recorded drops…")
@@ -595,15 +928,18 @@ function Drawer.Attach(owner, keepVisible, options)
         local areaClassFilter = mode == "area" and classFilter
         local expansion = (qualityFilter or rankFilter) and "filteredExpanded" or "expanded"
         local function Match(item, nameMatch)
+            if not noblegarden and availability.HolidayOutfit(item.id) and not item.required then return false end
             if (not nameMatch and not item.name:lower():find(query, 1, true)) or not MatchesClass(item) then return false end
             if not qualityFilter or MatchesQuality(ItemQuality(item.id)) then return true end
             if pendingData[item.id] then waiting = true end
         end
         local function UnitLines(entry, section, exclude)
+            local eggShown = false
             local filterSources = qualityFilter or (areaClassFilter and entry == model)
             for _, unit in ipairs(entry.units or EMPTY) do
-                if (not exclude or not exclude[unit.key])
-                    and (rankFilter == nil or (unit.kind == 1 and unit.rank == rankFilter)) then
+                local egg = availability.Egg(unit.kind, unit.id)
+                if (not egg or noblegarden and not eggShown) and (not exclude or not exclude[unit.key]) and MatchesRank(unit) then
+                    if egg then eggShown = true end
                     local items = unit.items or EMPTY
                     local nameMatch = query == "" or unit.name:lower():find(query, 1, true)
                     local matches = 0
@@ -643,11 +979,11 @@ function Drawer.Attach(owner, keepVisible, options)
                                     Line(unavailable and "Loot data unavailable." or "No drops recorded for this unit.", "muted", 16)
                                 end
                             else
-                                local before = used
+                                local matched = false
                                 for _, item in ipairs(items) do
-                                    if Match(item, nameMatch) then Line(nil, nil, 16, nil, item) end
+                                    if Match(item, nameMatch) then matched = true Line(nil, nil, 16, nil, item) end
                                 end
-                                if used == before and classFilter then
+                                if not matched and classFilter then
                                     Line("No recorded drops match this class.", "muted", 16)
                                 end
                             end
@@ -656,14 +992,67 @@ function Drawer.Attach(owner, keepVisible, options)
                 end
             end
         end
-        if showNearby then
-            UnitLines(nearby, "Nearby rares and elites", model.unitKeys)
+        if upgrades then
+            local sources = DropSources(query, Match, showNearby)
+            DrawUpgrades(Line, sources, loading, waiting)
+        else
+            if showNearby then UnitLines(nearby, "Nearby rares and elites", model.unitKeys) end
+            UnitLines(model, hits > 0 and (mode == "area" and "Area sources" or "Quest sources"))
+            if waiting then frame.footer:SetText("Checking item quality…") end
+            if hits == 0 and not notice and (mode == "area" or qualityFilter or rankFilter or query ~= "") then
+                Line(waiting and "Checking item quality…" or "No matching creatures or drops.", "muted")
+            end
         end
-        UnitLines(model, hits > 0 and (mode == "area" and "Area sources" or "Quest sources"))
-        if waiting then frame.footer:SetText("Checking item quality…") end
-        if hits == 0 and (qualityFilter or rankFilter or areaClassFilter or query ~= "") and not loading and not model.notice then
-            Line(waiting and "Checking item quality…" or "No matching creatures or drops.", "muted")
+    end
+
+    Render = function()
+        if not frame or not frame:IsShown() or not (questGear or model) then return end
+        visiblePicks = {}
+        frame.title:SetText(questGear and "Quest gear" or model.title)
+        frame.hint:SetText(questGear and "Filter quests, sources or gear" or "Filter creatures, objects or drops")
+        frame.rarity:SetShown(not questGear)
+        frame.loadout:SetShown(questGear)
+        frame.classPicker:SetShown(not upgrades or questGear)
+        frame.questGear:SetShown(not questGear)
+        frame.questGear:ClearAllPoints()
+        frame.questGear:SetPoint("TOPRIGHT", -12, upgrades and -39 or -99)
+        frame.waypoints:SetShown(upgrades)
+        frame.waypoints:SetEnabled(not protectedLoadout)
+        frame.quest:SetEnabled(questGear or mode ~= "quest")
+        frame.area:SetEnabled(questGear or mode ~= "area")
+        frame.area:SetShown(dungeon == nil)
+        frame.dungeon:SetEnabled(questGear or mode ~= "dungeon")
+        frame.dungeon:SetShown(dungeon ~= nil)
+        local query = (frame.search:GetText() or ""):lower():match("^%s*(.-)%s*$")
+        frame.hint:SetShown(query == "")
+        local used, height = 0, 2
+        local function Line(text, style, inset, action, item, wrap, pick)
+            used = used + 1
+            local row = rows[used]
+            if not row then row = CreateRow(frame.content) rows[used] = row end
+            local itemID = item and item.id
+            if GameTooltip:IsOwned(row) and (row.lootItem ~= item or row.upgrade and not pick) then GameTooltip:Hide() end
+            row.itemID, row.lootItem, row.upgrade = itemID, item, pick or false
+            row.guildDungeon = mode == "dungeon" and dungeon or nil
+            row:SetScript("OnClick", action)
+            row:EnableMouse(action ~= nil or itemID ~= nil)
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", frame.content, "TOPLEFT", inset or 0, -height)
+            row:SetPoint("TOPRIGHT", frame.content, "TOPRIGHT", 0, -height)
+            LayoutLootRow(row, item)
+            row.label:SetWordWrap(wrap == true)
+            row.label:SetText(item and ItemText(item, pick) or text)
+            if style == "heading" then row.label:SetTextColor(.96, .80, .45)
+            elseif style == "muted" then row.label:SetTextColor(.68, .77, .78)
+            else row.label:SetTextColor(.93, .95, .95) end
+            local rowHeight = wrap and math.max(ROW, row.label:GetStringHeight() + 5) or ROW
+            row:SetHeight(rowHeight)
+            row:Show()
+            height = height + rowHeight
         end
+        if questGear then DrawQuestGear(Line, query)
+        else DrawLoot(Line, query) end
+        if upgrades and routeMessage then frame.footer:SetText(routeMessage) end
         local viewHeight = frame.scroll:GetHeight()
         frame.content:SetHeight(math.max(viewHeight, height))
         frame.scroll:SetVerticalScroll(math.min(frame.scroll:GetVerticalScroll(), math.max(0, height - viewHeight)))
@@ -740,7 +1129,7 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function UpdateNearby()
-        if dungeon or not frame:IsShown() then return end
+        if questGear or dungeon or not frame:IsShown() then return end
         local units, seen = NearbyUnits(locations, nearbyCatalog)
         local changed = #units ~= #nearby.units
         if not changed then
@@ -779,11 +1168,13 @@ function Drawer.Attach(owner, keepVisible, options)
         if model and model ~= entry and model.loading then
             models[model.mode] = nil -- Its scheduled scan will see that it is no longer current.
         end
+        if upgrades and model ~= entry then gearItems, equipmentPending = {}, {} end
         model, models[entry.mode] = entry, entry
     end
 
     Refresh = function()
         if not frame or not frame:IsShown() then return end
+        if questGear then Render() return end
         local cached = models[mode]
         if mode ~= "quest" then
             local inDungeon = mode == "dungeon"
@@ -903,31 +1294,62 @@ function Drawer.Attach(owner, keepVisible, options)
         end)
         search:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
         search:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+        frame.upgrades = Button(frame, "Find upgrades", 112, function()
+            local leaving = questGear
+            SetUpgrades(not upgrades)
+            if leaving then frame.search:SetText("") Refresh() UpdateNearby() end
+        end)
+        frame.upgrades:SetPoint("TOPLEFT", 10, -99)
+        frame.compare = Button(frame, "Item level…", 99, ComparisonMenu)
+        frame.compare:SetPoint("LEFT", frame.upgrades, "RIGHT", 5, 0)
+        frame.questGear = Button(frame, "Quest gear", 99, function() controller:ShowQuestGear() end)
+        frame.questGear:SetPoint("TOPRIGHT", -12, -99)
+        frame.loadout = Button(frame, "Loadout…", 82, LoadoutMenu)
+        frame.loadout:SetPoint("TOPRIGHT", -12, -69)
+        frame.waypoints = Button(frame, "Waypoints…", 99, WaypointMenu)
+        frame.waypoints:SetPoint("TOPRIGHT", -12, -99)
         local scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
         frame.scroll = scroll
-        scroll:SetPoint("TOPLEFT", 10, -100)
+        scroll:SetPoint("TOPLEFT", 10, -130)
         scroll:SetPoint("BOTTOMRIGHT", -31, 27)
         frame.content = CreateFrame("Frame", nil, scroll)
         frame.content:SetSize(WIDTH - 41, 1)
         scroll:SetScrollChild(frame.content)
         frame.footer = Label(frame, "GameFontDisableSmall")
         frame.footer:SetPoint("BOTTOMLEFT", 12, 10)
+        frame.footer:SetPoint("BOTTOMRIGHT", -12, 10)
+        frame.footer:SetWordWrap(false)
         frame:SetScript("OnHide", function(self)
             self:SetScript("OnUpdate", nil)
             self:UnregisterAllEvents()
+            RestoreGearSetProtection()
+            frame.plan, frame.requests, visiblePicks, routeMessage = nil, nil, {}, nil
+            if questGear then SetUpgrades(false) end
             if model and model.loading then models[model.mode] = nil end
             model = nil
             ClearNearby()
             dataQueue, pendingData = nil, {}
             gearTypes, classLimits = {}, {}
+            gearItems, equipmentPending = {}, {}
             for id, quality in pairs(itemQualities) do if quality == false then itemQualities[id] = nil end end
         end)
         frame:SetScript("OnEvent", function(_, event, name, success)
+            if event == "CALENDAR_UPDATE_EVENT_LIST" then
+                local active = availability.NoblegardenActive()
+                if active ~= noblegarden then noblegarden = active Render() end
+                return
+            end
             if event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED" then
+                if questGear and frame.plan and frame.plan.pending[name] then RefreshFilteredSoon() end
                 ItemDataReady(name, success)
                 return
             end
             if nearbyEvents[event] then QueueNearbyUpdate() return end
+            if event == "PLAYER_EQUIPMENT_CHANGED" or event == "PLAYER_LEVEL_UP"
+                or event == "BAG_UPDATE_DELAYED" or event == "PLAYER_MONEY" then
+                if upgrades then RefreshFilteredSoon() end
+                return
+            end
             if event == "ADDON_LOADED" and name ~= "QuestieDB" then return end
             local zoneChanged = event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA"
             if zoneChanged then
@@ -938,6 +1360,7 @@ function Drawer.Attach(owner, keepVisible, options)
             elseif event == "ADDON_LOADED" then
                 models = {}
                 ClearNearby()
+            elseif questGear then RefreshFilteredSoon() return
             elseif mode ~= "quest" then return end
             Refresh()
             if zoneChanged or event == "ADDON_LOADED" then UpdateNearby() end
@@ -947,22 +1370,39 @@ function Drawer.Attach(owner, keepVisible, options)
     function controller.SetQuest(_, id, title, action)
         if not id then title, action = nil, nil end
         if questID == id and questName == title and questAction == action then return end
-        if questID ~= id and frame and mode == "quest" then
+        if not questGear and questID ~= id and frame and mode == "quest" then
             frame.search:SetText("")
             frame.scroll:SetVerticalScroll(0)
         end
         questID, questName, questAction = id, title, action
-        if mode == "quest" then Refresh() end
+        if not questGear and mode == "quest" then Refresh() end
     end
 
     function controller.Close(_)
         if frame then frame:Hide() end
     end
 
+    function controller.RefreshWaypoints(_)
+        if frame and frame:IsShown() and upgrades then
+            routeMessage = nil
+            RefreshFilteredSoon()
+        end
+    end
+
+    function controller:ShowQuestGear()
+        questGear = true
+        if not frame then Build() end
+        frame.requests = {}
+        frame.search:SetText("")
+        SetUpgrades(true)
+        if not frame:IsShown() then self:Toggle() end
+    end
+
     function controller:Toggle()
         if frame and frame:IsShown() then self:Close() return end
         if not frame then Build() end
         UpdateClassFilter()
+        noblegarden = availability.NoblegardenActive()
         UpdateLocation(true)
         controller:Place()
         frame:Show()
@@ -975,8 +1415,9 @@ function Drawer.Attach(owner, keepVisible, options)
             Anchors(19 * fraction * fraction)
             if fraction == 0 then drawerFrame:SetScript("OnUpdate", nil) end
         end)
-        for _, event in ipairs({"ADDON_LOADED", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA",
+        for _, event in ipairs({"ADDON_LOADED", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "CALENDAR_UPDATE_EVENT_LIST",
             "QUEST_LOG_UPDATE", "QUEST_DATA_LOAD_RESULT", "QUEST_TURNED_IN", "QUEST_REMOVED",
+            "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED", "PLAYER_MONEY",
             "ITEM_DATA_LOAD_RESULT", "GET_ITEM_INFO_RECEIVED"}) do
             pcall(frame.RegisterEvent, frame, event)
         end

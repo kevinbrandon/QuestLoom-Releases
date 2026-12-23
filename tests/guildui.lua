@@ -64,7 +64,7 @@ local function Load(files) for _, name in ipairs(files) do assert(loadfile(name 
 Load({ "GearPlanner", "GuildParties", "GuildFlags", "GuildManifest", "GuildGearCatalog", "GuildGearCardinality",
     "GuildGearModel", "GuildGear", "GuildQuestCatalog", "GuildQuestHistory", "GuildQuestCoverage",
     "GuildServices", "GuildTalentCatalog", "GuildBuildReader", "GuildOwners", "GuildGroups", "GuildSync", "GuildProfile", "GuildCrafting",
-    "GuildWorkspace", "GuildPresentation" })
+    "GuildWorkspace", "GuildPresentation", "GuildWire" })
 local time, bankOpen, sent, watching = 1767225600 + 103 * 86400, false, 0, nil
 local scope, player = "Fixture Guild", "Fixture-Self"
 GetServerTime = function() return time end
@@ -132,7 +132,14 @@ addon.GuildFinder = {
 Load({ "GuildLootView", "GuildQuestsView", "GuildGroupsView", "GuildSharingView", "GuildServiceView", "GuildFinderView" })
 local ui = addon.GuildWorkspace
 ui.Init(prefs)
+local insertLink
+_G.ChatFrameUtil = {InsertLink = Noop}
+hooksecurefunc = function(owner, key, fn)
+    assert(owner == _G.ChatFrameUtil and key == "InsertLink")
+    insertLink = fn
+end
 addon.GuildLootView.Init(prefs)
+hooksecurefunc = nil
 
 local function Find(rows, text)
     for _, row in ipairs(rows or {}) do if row.title == text or row.label == text then return row end end
@@ -164,7 +171,36 @@ local offset = resultsList:GetVerticalScroll()
 assert(offset > 0)
 ui.Draw()
 assert(resultsList:GetVerticalScroll() == offset, "A visible refresh retains the scroll anchor")
-Action(equipment.controls, "Find recipients")
+do
+    local window, state = Window("QuestLoomGuildFinder"), ui.State("Loot")
+    local link = "|cff0070dd|Hitem:6682:0:0:0:0:0:0|h[Fixture Mage Robe]|h|r"
+    local focused, modified = nil, true
+    _G.GetCurrentKeyBoardFocus = function() return focused end
+    _G.IsModifiedClick = function(key) return modified and key == "CHATLINK" end
+    insertLink(link)
+    assert(not state.query, "Equipped does not capture links")
+    Action(equipment.controls, "Find recipients")
+    assert(not window.query:HasFocus() and ui.CurrentModel().search:find("Shift-click a bag", 1, true))
+    focused = CreateFrame("EditBox")
+    insertLink(link)
+    assert(not state.query, "Leave links intended for chat alone")
+    focused, modified = nil, false
+    insertLink(link)
+    assert(not state.query, "Ignore programmatic links")
+    modified = true
+    Action(ui.CurrentModel().controls, "Now")
+    insertLink(link)
+    assert(not state.query, "A picker blocks the background search")
+    ui.Escape()
+    insertLink(link)
+    assert(window.query:GetText() == link and state.query == link and not window.query:HasFocus())
+    assert(Find(ui.CurrentModel().rows, "Fixture Mage Robe"), "Shift-click evaluates the exact link immediately")
+    _G.GetCurrentKeyBoardFocus, _G.IsModifiedClick = nil, nil
+    window.query:SetFocus()
+    insertLink("item:6682")
+    assert(state.query == "item:6682", "Explicitly focused insertion remains available")
+    window.query:ClearFocus()
+end
 assert(addon.GuildLootView.InsertLink("item:6682:0:0:0:0:0:0", true))
 local recipient = assert(Find(ui.CurrentModel().rows, roster[1].name))
 assert(recipient.right == "Clear score upgrade")
@@ -178,13 +214,115 @@ ui.Escape()
 assert(not ui.CurrentModel().detail)
 ui.Open("Characters")
 assert(Find(ui.CurrentModel().rows, "Fixture roster only"))
+do
+    local window = Window("QuestLoomGuildFinder")
+    local list, details = window.list.frame, window.details.frame
+    local oldCount, oldXP = #roster, own.xpText
+    for i = 1, 30 do
+        roster[#roster + 1] = {name = "Member " .. i, identity = "member-" .. i, classID = 8, skills = own.skills}
+        if i <= 12 then own.skills[i] = "Skill " .. i end
+    end
+    own.snapshot = {builds = {}, trees = {{5, 3, 2}, {2, 3, 5}}, ranks = {}, times = {}, source = "Direct"}
+    for i = 1, 8 do own.displayGoals[i] = { id = i } end
+    ui.Draw()
+    Action(ui.CurrentModel().rows, "You · " .. own.name)
+    list:SetVerticalScroll(165)
+    details:SetVerticalScroll(211)
+    assert(not ui.State("Characters").detailAnchor.key, "Reading a line without a result key")
+    own.xpText = "Updated XP"
+    ui.Refresh()
+    details.scripts.OnMouseWheel(details, -1)
+    local reading = details:GetVerticalScroll()
+    Tick()
+    assert(details:GetVerticalScroll() == reading, "A queued update must respect scrolling after the update was queued")
+    assert(list:GetVerticalScroll() == 165 and ui.CurrentModel().detail.rows[2].title == own.xpText)
+    local member = table.remove(roster, 1)
+    ui.Refresh()
+    Tick()
+    assert(list:GetVerticalScroll() == 133 and details:GetVerticalScroll() == reading,
+        "Moving the roster must keep the same member in view without moving the details")
+    table.remove(roster, 4)
+    ui.Refresh()
+    Tick()
+    assert(list:GetVerticalScroll() == 133, "Losing the top member preserves the previous scroll depth")
+    local function ScrollTo(pane, key)
+        for i, row in ipairs(pane.rows) do
+            if row.key == key then
+                local position = pane.offsets[i] + 5
+                assert(position <= pane.range)
+                pane.frame:SetVerticalScroll(position)
+                return position
+            end
+        end
+        error("Missing scroll target " .. key)
+    end
+    UIParent:SetSize(1280, 370)
+    ui.Draw()
+    local talent = ScrollTo(window.details, "build:1:tree:2")
+    own.snapshot.trees[1][2] = 4
+    table.insert(own.skills, "New profession")
+    ui.Refresh()
+    Tick()
+    assert(details:GetVerticalScroll() == talent + 32, "Keep the same talent tree in view as profile sections arrive")
+    Action(ui.CurrentModel().rows, "Member 10")
+    assert(details:GetVerticalScroll() == 0 and list:GetVerticalScroll() == 133)
+    UIParent:SetSize(560, 350)
+    ui.Draw()
+    Action(ui.CurrentModel().rows, "You · " .. own.name)
+    local priorQuest = ScrollTo(window.list, "goal:1")
+    ScrollTo(window.list, "goal:2")
+    table.remove(own.displayGoals, 1)
+    ui.Refresh()
+    Tick()
+    assert(list:GetVerticalScroll() == priorQuest and ui.State("Characters").detailAnchor.key == "goal:2",
+        "Compact details follow the quest ID even with duplicate labels")
+    ui.Escape()
+    assert(list:GetVerticalScroll() == 133, "Back restores the separate roster position")
+    UIParent:SetSize(1280, 720)
+    table.insert(roster, 1, member)
+    while #roster > oldCount do table.remove(roster) end
+    own.skills, own.xpText, own.snapshot, own.displayGoals = {}, oldXP, nil, {}
+    ui.Draw()
+    assert(list:GetVerticalScroll() == 0, "A shorter list clamps its scroll position")
+end
 ui.Open("My Characters")
 local alt = assert(Find(ui.CurrentModel().rows, record.name))
 assert(alt.meta:find("0 free bag slots", 1, true) and alt.right == "50% XP")
+addon.CharacterMoney = { Rows = function(character, characters)
+    assert(character == record and characters[1].record == record)
+    return { { title = "On hand · 1|Tcoin|t" }, { title = "Account total · 1|Tcoin|t" },
+        { title = "Guild bank · Fixture Guild · 3|Tcoin|t" } }
+end }
 alt.action()
 ui.Draw()
+assert(Find(ui.CurrentModel().detail.rows, "On hand · 1|Tcoin|t"))
+assert(Find(ui.CurrentModel().detail.rows, "Account total · 1|Tcoin|t"))
+assert(Find(ui.CurrentModel().detail.rows, "Guild bank · Fixture Guild · 3|Tcoin|t"))
 assert(Find(ui.CurrentModel().detail.rows, "Hearthstone · The Sepulcher"))
 assert(Find(ui.CurrentModel().detail.rows, "Guild opportunities").meta == "Guildmate leveling in the last seen zone")
+do
+    local window = Window("QuestLoomGuildFinder")
+    local function CheckXP(row)
+        assert(row.meter:IsShown() and row.track:IsShown())
+        local barLeft = row.w + row.meter.anchor[2] - row.meter.w
+        local labelLeft = row.w + row.right.anchor[2] - row.right.w
+        for _, text in ipairs({row.primary, row.secondary}) do
+            assert(text.anchor[2] + text.w + 8 <= math.min(barLeft, labelLeft),
+                "Character text must stop before the XP column")
+        end
+    end
+    for _, width in ipairs({872, 1280}) do
+        UIParent:SetSize(width, 720)
+        ui.Draw()
+        CheckXP(window.list.pool[1])
+        CheckXP(window.details.pool[2])
+    end
+    UIParent:SetSize(560, 350)
+    ui.Draw()
+    CheckXP(window.list.pool[1])
+    UIParent:SetSize(1280, 720)
+    ui.Draw()
+end
 ui.Open("Crafting")
 Action(ui.CurrentModel().rows, recipe.name)
 assert(Find(ui.CurrentModel().detail.rows, "Linen Cloth").right == "1 missing")
@@ -317,7 +455,7 @@ offline.blocks.E = {priority=3,requests={{id=1,quantity=127}}}
 local request = addon.GuildCrafting.MaterialRequests(roster)[1]
 assert(request.quantity==127 and not request.capped and request.at==time-200)
 -- Exercise the real saved-scan adapter with the window closed. No guild traffic is required.
-Load({"GuildWire","GuildCache","GuildCapture","GuildTransport","GuildConsent","GuildExchange","GuildRelay",
+Load({"GuildCache","GuildCapture","GuildTransport","GuildConsent","GuildExchange","GuildRelay",
     "GuildCompare","GuildPermissions","GuildOutfit"})
 local X=addon.GuildExchange
 local account={}

@@ -133,6 +133,19 @@ bankEvents = events[#events]
 addon.QuestItems.Init(storage,function(s) state=s end)
 flush()
 assert(state.bagsKnown and state.at==nil and #state.pickups==0)
+do
+    local observed
+    addon.GearRoute = {BagsChanged=function(before, after)
+        assert(not before[1].items[5] and after[1].items[5].id == ids.normal)
+        assert(after[1].items[5].link:find("item:" .. ids.normal, 1, true))
+        observed = true
+    end}
+    bags[0][5] = {ids.normal,1}
+    fire("BAG_UPDATE_DELAYED")
+    assert(observed, "The farming route receives bag changes even with the drawer closed")
+    addon.GearRoute, bags[0][5] = nil, nil
+    fire("BAG_UPDATE_DELAYED")
+end
 local current = account.characters[currentID]
 assert(current.bags.containers[1].items[4].id == ids.hide)
 assert(current.bags.containers[1].size == 16 and #addon.CharacterStorage.Characters() == 2)

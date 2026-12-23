@@ -82,6 +82,7 @@ function Overlay.ElevationHint(point, player)
         end
         return nil
     end
+    if point.floorNumber == "upper" then return "UP", point.floorHint end
     if point.floorNumber then return point.floorNumber == 0 and "B" or point.floorNumber .. "F", point.floorHint end
 end
 
@@ -102,7 +103,7 @@ local function CreateElevationBadge(pin)
     return badge
 end
 
-function Overlay.PaintElevation(pin, point, player, x, y, hw, hh)
+function Overlay.PaintElevation(pin, point, player, x, y, hw, hh, occupied)
     local symbol, hint = Overlay.ElevationHint(point, player)
     pin.elevationHint = hint or false
     if not symbol then
@@ -112,7 +113,7 @@ function Overlay.PaintElevation(pin, point, player, x, y, hw, hh)
     if not pin.elevationLabel then pin.elevationLabel = CreateElevationBadge(pin) end
     local badge = pin.elevationLabel
     local arrow = symbol == "↑" or symbol == "↓"
-    local width, height = (arrow or symbol == "B") and 18 or 24, 18
+    local width, height = (arrow or symbol == "B") and 18 or (symbol == "UP" and 28 or 24), 18
     -- Prefer the side away from the player arrow, unless the rim is in the way.
     local left = x < 0
     if ((math.abs(x) + 11 + width) / hw) ^ 2
@@ -136,6 +137,10 @@ function Overlay.PaintElevation(pin, point, player, x, y, hw, hh)
         pin.elevationSymbol, pin.elevationLeft = symbol, left
     end
     badge:Show()
+    if occupied then
+        local offset = (point.questIDs and 11 or 8) + width / 2
+        Overlay.Occupy(occupied, x + (left and -offset or offset), y, width / 2 + 5)
+    end
 end
 
 function Overlay.Project(stop, player, radius, cosine, sine)
@@ -250,17 +255,26 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
         local function Add(point, style, priority)
             local x, y = Overlay.Project(point, player, radius, cosine, sine)
             local distance = x and x * x + y * y
-            if distance and distance <= 0.9 ^ 2
-                and (distance > 0.025 ^ 2 or point.serviceKind or Overlay.ElevationHint(point, player)) then
-                local clearance = point.serviceKind and 14 or 12
-                local pinX = distance <= 0.025 ^ 2 and (x < 0 and -clearance or clearance) or x * hw
+            if distance and distance <= 0.9 ^ 2 then
+                local elevated = (point.floorNumber or point.elevation) and Overlay.ElevationHint(point, player)
+                local pinX, pinY = x * hw, y * hh
+                -- Show floor hints before ordinary interests in crowded hubs.
+                -- Directly overhead, leave the player arrow and numbered stops clear.
+                if elevated and point.questID then priority = 0 end
+                if elevated and pinX * pinX + pinY * pinY < 16 ^ 2 then
+                    pinX = x < 0 and -16 or 16
+                    if not Overlay.HasSpace(pinX, pinY, occupied) then pinX = -pinX end
+                elseif distance <= 0.025 ^ 2 then
+                    if not point.serviceKind then return end
+                    pinX = x < 0 and -14 or 14
+                end
                 count = count + 1
                 local location = locations[count]
                 if not location then
                     location = {}
                     locations[count] = location
                 end
-                location.x, location.y, location.distance = pinX, y * hh, distance
+                location.x, location.y, location.distance = pinX, pinY, distance
                 location.point, location.style, location.priority = point, style, priority
                 visible[count] = location
             end
@@ -315,7 +329,7 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
                 end
                 pin:ClearAllPoints()
                 pin:SetPoint("CENTER", Minimap, "CENTER", location.x, location.y)
-                Overlay.PaintElevation(pin, location.point, player, location.x, location.y, hw, hh)
+                Overlay.PaintElevation(pin, location.point, player, location.x, location.y, hw, hh, occupied)
                 pin:Show()
                 Overlay.Occupy(occupied, location.x, location.y)
             end

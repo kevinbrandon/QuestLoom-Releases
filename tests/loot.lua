@@ -1,5 +1,5 @@
 local addon, tasks, widgets = {}, {}, {}
-for _, file in ipairs({"Router", "QuestieLocations", "QuestLootDrawer"}) do
+for _, file in ipairs({"Router", "LootAvailability", "ForeverDropData", "DropRates", "QuestieLocations", "GearPlanner", "GearRoute", "QuestLootDrawer"}) do
     assert(loadfile(file .. ".lua"))("QuestLoom", addon)
 end
 local function drain()
@@ -19,6 +19,7 @@ MenuUtil = {CreateContextMenu=function(owner, build)
     build(owner, {
         CreateTitle=function(_, title) group = {}; rarityMenu[title] = group end,
         CreateDivider=function() end,
+        CreateButton=function(_, label, action) rarityMenu[label] = action end,
         CreateRadio=function(_, label, selected, pick) group[label] = {selected=selected, pick=pick} end,
     })
 end}
@@ -432,6 +433,257 @@ do
     controller:Close()
     drain()
     print("Verified class filters in area, quest and dungeon loot, class-restricted runes, delayed item data, and saved choices")
+end
+
+do
+    local oldDrops = LibQuestieDB.Item.npcDrops
+    local equipped, bank, ready, inspected = 81, false, false, 0
+    local info = {
+        [79] = {"Marsh boots", "FEET", 14, 4},
+        [80] = {"River boots", "FEET", 11, 7},
+        [81] = {"Old shoes", "FEET", 9, 2},
+        [82] = {"Hunter cap", "HEAD", 8, 2},
+        [83] = {"Spare boots", "FEET", 9, 2},
+        [84] = {"Future boots", "FEET", 30, 8, 15},
+        [85] = {"Locked cap", "HEAD", 35, 10},
+    }
+    local extraReads = 0
+    for id = 2001, 2060 do info[id] = {"Common shoes " .. id, "FEET", 1, 1} end
+    for id, item in pairs(info) do
+        itemIDs[#itemIDs+1] = id
+        itemNames[id], qualities[id] = item[1], id == 80 and 2 or 3
+    end
+    LibQuestieDB.Item.npcDrops = function(id)
+        if id == 79 then return {13,14} end
+        if id == 80 then return {14} end
+        if info[id] and id ~= 56 then return {13} end
+        return oldDrops(id)
+    end
+    info[56] = {"Captain's belt", "WAIST", 12, 3}
+    UnitClass = function() return "Hunter", "HUNTER" end
+    UnitLevel = function() return 10 end
+    C_PlayerInfo = {CanUseItem=function(id) return id ~= 85 end}
+    GetInventoryItemID = function(_, slot) if slot == 8 then return equipped end end
+    C_Item.GetItemCount = function(id, includeBank)
+        assert(includeBank)
+        return bank and id == 82 and 1 or 0
+    end
+    C_Item.GetItemInfoInstant = function(id)
+        if info[id] then return id, nil, nil, "INVTYPE_" .. info[id][2], nil, 4, 2 end
+        return id, nil, nil, "", nil, 7, 0
+    end
+    C_Item.IsItemDataCachedByID = function(id) return id ~= 79 or ready end
+    C_Item.GetItemInfo = function(id)
+        local item = assert(info[id], "Do not load crafting items to check gear")
+        if id == 79 then inspected = inspected + 1 end
+        if id >= 2001 then extraReads = extraReads + 1 end
+        return item[1], id, qualities[id], item[3], item[5] or 1, "", "", 1, "INVTYPE_" .. item[2]
+    end
+    C_Item.GetItemStats = function(id) return {ITEM_MOD_AGILITY_SHORT=info[id][4]} end
+    addon.BankWindow = {Listen=noop}
+    assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+    local function point(map, x, y) return {mapID=map, x=x, y=y, continentID=1} end
+    addon.GearRoute.Init(point, function() return point(101, .21, .25) end, function() controller:RefreshWaypoints() end)
+    local saved = {lootClassFilter="MAGE"}
+    controller = addon.QuestLootDrawer.Attach(owner, noop, saved)
+    controller:SetQuest(101, "First quest", "objective")
+    controller:Toggle()
+    frame = assert(find(nil, "QuestLoomLootDrawer"))
+    drain()
+    local reads = itemReads
+    assert(not requests[79] and not find("Marsh boots"), "Normal browsing keeps the selected class")
+    frame.upgrades.scripts.OnClick()
+    assert(frame.classPicker.text == "Class · Hunter" and saved.lootClassFilter == "MAGE")
+    drain()
+    assert(extraReads == 60, "Check each additional item once during an area comparison")
+    assert(requests[79] == 1 and inspected == 0 and find("River boots") and find("Hunter cap"))
+    assert(not find("Future boots") and not find("Locked cap") and not find("Spare boots"))
+    ready = true
+    frame.scripts.OnEvent(frame,"ITEM_DATA_LOAD_RESULT",79,true)
+    drain()
+    local boots = assert(find("Marsh boots")).parent
+    assert(boots.rate.text == "—" and boots.label.text:find("Feet · +5 item level", 1, true) and boots.label.text:find("Old shoes"))
+    assert(inspected == 1 and not find("River boots") and frame.footer.text:find("2 upgrades"))
+    local compared
+    _G.GameTooltip_ShowCompareItem = function(tip) compared = tip.link end
+    boots.scripts.OnEnter(boots)
+    assert(compared == "item:79")
+    _G.GameTooltip_ShowCompareItem = nil
+    assert(GameTooltip.link == "item:79" and GameTooltip.lines[1] == "From Cellar creature"
+        and GameTooltip.lines[2] == "Drop chance not recorded" and GameTooltip.lines[4]:find("Remote rare"))
+    boots.scripts.OnLeave(boots)
+    find("Suggested set · Show stats").parent.scripts.OnClick()
+    assert(find("Agility   2   to   6") and find("Replaces Old shoes"))
+    find("Suggested set · Hide stats").parent.scripts.OnClick()
+    chooseRank("Rare")
+    assert(find("Remote rare") and find("Marsh boots") and not find("Cellar creature"))
+    chooseRank("All creature ranks")
+    chooseQuality("Uncommon")
+    assert(find("River boots") and not find("Hunter cap"), "Compute the best loadout inside the filter")
+    chooseQuality("All item qualities")
+    frame.compare.scripts.OnClick(frame.compare)
+    rarityMenu["Find upgrades by"].Agility.pick()
+    drain()
+    assert(find("River boots") and find("Feet · +5 agility") and not find("Marsh boots"))
+    frame.search:SetText("marsh")
+    frame.search.scripts.OnTextChanged(frame.search, true)
+    assert(find("Feet · +2 agility") and not find("Hunter cap"))
+    frame.search:SetText("")
+    frame.search.scripts.OnTextChanged(frame.search, true)
+    bank = true
+    frame.scripts.OnEvent(frame, "BAG_UPDATE_DELAYED")
+    drain()
+    assert(not find("Hunter cap") and find("River boots") and itemReads == reads)
+    equipped = 80
+    frame.scripts.OnEvent(frame, "PLAYER_EQUIPMENT_CHANGED")
+    drain()
+    assert(find("No wearable upgrades") and not find("River boots"))
+    instance = "The Deadmines"
+    frame.scripts.OnEvent(frame, "PLAYER_ENTERING_WORLD")
+    drain()
+    local waist = assert(find("Waist · +3 agility")).parent
+    assert(waist.rate.text == "5%" and find("Dungeon guard") and not find("Test captain"))
+    waist.scripts.OnEnter(waist)
+    assert(GameTooltip.lines[2] == "Classic reference · 5%" and GameTooltip.lines[4]:find("Test captain · 2.5%",1,true))
+    waist.scripts.OnLeave(waist)
+    frame.quest.scripts.OnClick()
+    drain()
+    assert(find("0/1 Test captain slain") and find("Captain's belt").parent.rate.text == "2.5%")
+    frame.waypoints.scripts.OnClick(frame.waypoints)
+    rarityMenu["Add all shown (1)"]()
+    assert(frame.footer.text:find("without a mapped source") and not addon.GearRoute.Selected(56))
+    frame.dungeon.scripts.OnClick()
+    drain()
+    find("Captain's belt").parent.scripts.OnClick()
+    drain()
+    local routed = addon.GearRoute.List()[1]
+    assert(routed.metric == "Agility" and routed.score == 3 and routed.loc == "WAIST")
+    assert(routed.label == "Dungeon guard" and routed.point.mapID == 201 and routed.point.x == .4 and routed.rate == "5%")
+    assert(find("[Route] Captain's belt"))
+    frame.waypoints.scripts.OnClick(frame.waypoints)
+    rarityMenu["Clear gear waypoints"]()
+    drain()
+    assert(not find("[Route]") and #addon.GearRoute.List() == 0)
+    instance = nil
+    frame.scripts.OnEvent(frame, "PLAYER_ENTERING_WORLD")
+    drain()
+    frame.upgrades.scripts.OnClick()
+    assert(frame.classPicker.text == "Class · Magicien" and frame.upgrades.text == "Find upgrades")
+    extraReads = 0
+    frame.upgrades.scripts.OnClick()
+    assert(extraReads == 0 and #tasks > 0, "Do not synchronously load an entire zone of gear")
+    table.remove(tasks, 1)()
+    assert(extraReads > 0 and extraReads <= 12, "Limit native drop reads per batch")
+    local partialReads = extraReads
+    frame.quest.scripts.OnClick()
+    drain()
+    assert(extraReads == partialReads, "Changing scope cancels pending area gear comparisons")
+    frame.area.scripts.OnClick()
+    controller:Close()
+    local before = inspected
+    drain()
+    assert(before == inspected, "Close cancels queued comparisons")
+    C_Item.GetItemInfo, C_Item.GetItemInfoInstant, C_Item.IsItemDataCachedByID = nil, nil, nil
+    LibQuestieDB.Item.npcDrops = oldDrops
+    print("Verified gear targets, alternate sources, delayed item data, filters, metric, ownership and equipment changes")
+end
+
+do
+    -- Starter-zone enemies have real drops alongside beta copies of raid gear.
+    local db = LibQuestieDB
+    local npc, object, item, native, inventory = db.Npc, db.Object, db.Item, C_Item, GetInventoryItemID
+    local creatures = {[448]="Hogger", [278256]="Super Hogger", [3128]="Kul Tiras Sailor"}
+    local eggs = {113768,113769,113770,113771,113772}
+    local names = {[7809]="Easter Dress", [6835]="Black Tuxedo Pants", [288927]="Beta ring",
+        [289303]="Beta bow", [18821]="Original ring", [9101]="Field boots", [9102]="Boss boots"}
+    db.Npc = {
+        GetAllIds=function() return {448,278256,3128} end, name=function(id) return creatures[id] end,
+        zoneID=function() return 7 end, spawns=function() return {[7]={{35,25}}} end,
+    }
+    db.Object = {GetAllIds=function() return eggs end, name=function() return "Brightly Colored Egg" end,
+        zoneID=function() return 7 end}
+    db.Item = {
+        GetAllIds=function() return {7809,6835,288927,289303,18821,9101,9102} end,
+        name=function(id) return names[id] end,
+        npcDrops=function(id)
+            if id == 288927 or id == 7809 or id == 18821 then return {3128} end
+            if id == 9101 then return {448} end
+            if id == 289303 or id == 9102 then return {278256} end
+        end,
+        objectDrops=function(id) if id == 7809 or id == 6835 then return eggs end end,
+    }
+    GetInventoryItemID = noop
+    C_Item = {
+        GetItemCount=function() return 0 end,
+        GetItemInfoInstant=function(id) return id,nil,nil,"INVTYPE_FEET",nil,4,2 end,
+        GetItemInfo=function(id)
+            return names[id],id,2,id==9101 and 8 or 45,id==18821 and 60 or 1,"","",1,"INVTYPE_FEET"
+        end,
+    }
+    local active = addon.LootAvailability.NoblegardenActive
+    assert(not active())
+    local today = {year=2026,month=12,monthDay=23,hour=12}
+    local holiday = {name="Winter Veil"}
+    _G.C_DateAndTime = {GetCurrentCalendarTime=function() return today end}
+    C_Calendar = {
+        GetMonthInfo=function() return {year=2026,month=today.month-1} end,
+        GetNumDayEvents=function(offset,day) return offset == 1 and day == today.monthDay and 1 or 0 end,
+        GetHolidayInfo=function() return holiday end,
+    }
+    local original = addon.ForeverDropData[448]
+    addon.ForeverDropData[448] = "100 80 40 9101:3"
+    controller = addon.QuestLootDrawer.Attach(owner,noop,{lootClassFilter="all"})
+    controller:Toggle()
+    frame = assert(find(nil,"QuestLoomLootDrawer"))
+    drain()
+    local function filterLoot(text)
+        frame.search:SetText(text)
+        frame.search.scripts.OnTextChanged(frame.search,true)
+        drain()
+    end
+    assert(find("Hogger") and not find("Super Hogger") and not find("Brightly Colored Egg"))
+    filterLoot("ring")
+    assert(find("Original ring") and not find("Beta ring"))
+    filterLoot("dress")
+    assert(not find("Easter Dress"))
+    today = {year=2026,month=4,monthDay=7,hour=9}
+    holiday = {name="Noblegarden",startTime={year=2026,month=4,monthDay=7,hour=10},
+        endTime={year=2026,month=4,monthDay=7,hour=18}}
+    assert(not active())
+    today.hour=10
+    frame.scripts.OnEvent(frame,"CALENDAR_UPDATE_EVENT_LIST")
+    assert(find("Easter Dress") and find("Brightly Colored Egg"))
+    local count = 0
+    for _,w in ipairs(widgets) do
+        if visible(w) and w.text and w.text:find("Brightly Colored Egg") then count=count+1 end
+    end
+    assert(count==1, "Five egg variants should share one heading")
+    filterLoot("")
+    frame.upgrades.scripts.OnClick()
+    drain()
+    assert(find("Field boots") and not find("Easter Dress") and not find("Black Tuxedo Pants"))
+    local boots = find("Field boots").parent
+    assert(boots.rate.text=="6%")
+    boots.scripts.OnEnter(boots)
+    assert(GameTooltip.lines[2]=="Forever Drop Tables · 6% · 40 samples")
+    boots.scripts.OnLeave(boots)
+    frame.waypoints.scripts.OnClick(frame.waypoints)
+    rarityMenu["Add all shown (1)"]()
+    assert(#addon.GearRoute.List()==1 and addon.GearRoute.Selected(9101))
+    assert(addon.GearRoute.List()[1].rate=="6%")
+    addon.ForeverDropData[448] = original
+    addon.GearRoute.Remove(addon.GearRoute.List())
+    frame.upgrades.scripts.OnClick()
+    today.hour=18
+    frame.scripts.OnEvent(frame,"CALENDAR_UPDATE_EVENT_LIST")
+    assert(not active() and not find("Brightly Colored Egg"))
+    C_Calendar.GetHolidayInfo=function() error("Unavailable") end
+    assert(not active())
+    controller:Close()
+    drain()
+    db.Npc, db.Object, db.Item, C_Item, GetInventoryItemID = npc, object, item, native, inventory
+    _G.C_DateAndTime, C_Calendar = nil, nil
+    print("Verified beta loot exclusions, seasonal browsing, calendar boundaries and legitimate farming targets")
 end
 
 do

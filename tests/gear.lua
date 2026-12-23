@@ -1,4 +1,5 @@
 local addon = {}
+assert(loadfile("LootAvailability.lua"))("QuestLoom",addon)
 assert(loadfile("QuestGold.lua"))("QuestLoom",addon)
 assert(loadfile("GearPlanner.lua"))("QuestLoom",addon)
 local gear = addon.GearPlanner
@@ -79,6 +80,32 @@ assert(stat.projected[1].id == 19 and not stat.bySlot[16] and not stat.bySlot[17
 _G.AuctionDB=nil
 assert(gear.Build(log,"Item level").projected[11].id==13)
 do
+    local first = {key="npc:1", rank=0}
+    local second = {key="npc:2", rank=1}
+    local function Drop(unit, chance)
+        return {kind="drop", unit=unit, drop={chance=chance}}
+    end
+    local sources = {
+        [10]={Drop(first, .03)}, [11]={Drop(first)}, [12]={Drop(second, .01)},
+        [13]={Drop(first, .02)}, [16]={Drop(first, .10)}, [17]={Drop(second, .25)},
+        [18]={Drop(first, .12)}, [14]={Drop(second)}, [15]={Drop(first)}, [99]={Drop(first, .5)},
+    }
+    local function Project()
+        local items = {}
+        for id in pairs(sources) do items[id] = gear.ReadItem(id, id, "Item level") end
+        return gear.BuildDrops(sources, items, "Item level")
+    end
+    local drops = Project()
+    assert(drops.pending[99] and #drops.targets == 2 and drops.targets[1].unit == first)
+    assert(drops.targets[1].picks[1].previous.name == "Old helm" and drops.targets[1].picks[1].gain == 10)
+    assert(drops.projected[16].id == 12 and not drops.projected[17], "The suggested set must leave both hands for a staff")
+    assert(drops.projected[11].id == 17 and drops.projected[12].id == 13,
+        "Prefer the better rate for equal gains and respect unique categories")
+    assert(not drops.chosen[5] and not drops.chosen[7])
+    print("Verified drop target grouping, ranking, unknown items, hand slots and unique categories")
+end
+
+do
     local originalInfo, originalInventory = C_Item.GetItemInfo, GetInventoryItemID
     local originalSources = addon.QuestieLocations.VisitQuestGear
     local setByItem = {[1]=44, [2]=44, [30]=44}
@@ -93,6 +120,13 @@ do
         originalSources(id, active, level, add)
         if id == 21 then add(30, "drop", "Set keeper") end
     end
+    local choices, items = {}, {}
+    for _, id in ipairs({10, 12, 30}) do
+        choices[id] = {{kind="drop", unit={key="npc:1"}, drop={}}}
+        items[id] = gear.ReadItem(id, id, "Item level")
+    end
+    local farm = gear.BuildDrops(choices, items, "Item level")
+    assert(farm.chosen[1].item.id == 30 and not farm.chosen[16] and not next(farm.setLosses))
     local protected = gear.Build(log, "Item level")
     assert(protected.sets[44] == 2 and gear.SetLabel(44) == "Sample Vestments")
     assert(#protected.bySlot[1] == 1 and protected.projected[1].id == 30, "Same-set upgrades stay available")
@@ -126,9 +160,9 @@ print("Verified gear comparisons, exclusive choices, class and level, two-handed
 -- A database objective can point to a creature or to an item dropped by one.
 local qdb = {flavor={name="Forever"}, RequireContract=function(n) return n==4 end,
     Support={Get=function() return {private={areaIdToUiMapId="return {}"}} end},
-    Item={GetAllIds=function() return {201,202,203} end, class=function(id) return id==203 and 0 or 4 end,
+    Item={GetAllIds=function() return {201,202,203,288927,7809} end, class=function(id) return id==203 and 0 or 4 end,
         questRewards=function(id) if id==201 then return {20} end end,
-        npcDrops=function(id) if id==202 or id==700 then return {77} end end,
+        npcDrops=function(id) if id==202 or id==700 or id==288927 or id==7809 then return {77} end end,
         objectDrops=function() end, name=function() return "River stone" end, requiredLevel=function() return 8 end},
     Quest={objectives=function() return {[3]={{700}}} end}, Npc={name=function() return "River beast" end}}
 LibQuestieDB=qdb
@@ -142,9 +176,13 @@ assert(addon.QuestieLocations.PrepareGear(ready)=="loading" and #tasks==1)
 table.remove(tasks,1)()
 assert(callbacks==1 and addon.QuestieLocations.PrepareGear(ready)=="ready")
 local found={}
-local function visit(id,kind,mob) found[id]=mob or kind end
+local function visit(id,kind,mob,npc)
+    if mob then assert(npc == 77) end
+    found[id]=mob or kind
+end
 addon.QuestieLocations.VisitQuestGear(20,true,10,visit)
 assert(found[201]=="possible" and found[202]=="River beast" and not found[203])
+assert(not found[288927] and not found[7809], "Event gear cannot enter the quest objective index")
 found={}
 C_QuestLog.IsComplete=function() return true end
 addon.QuestieLocations.VisitQuestGear(20,true,10,visit)
@@ -158,6 +196,8 @@ do
     local upgrade = gear.RewardUpgradeCheck(10, function(id) pending[id] = true end)
     assert(upgrade(11) == "Boots" and upgrade(12) == "Staff")
     assert(not upgrade(1) and not upgrade(10) and not upgrade(14) and not upgrade(15))
+    records[7809], records[288927], records[18821] = records[11], records[13], records[13]
+    assert(not upgrade(7809) and not upgrade(288927) and upgrade(18821) == "Plain ring")
     assert(not upgrade(9999) and pending[9999])
     print("Verified pickup gear exception uses wearable, unowned upgrades and handles uncached item data")
 end

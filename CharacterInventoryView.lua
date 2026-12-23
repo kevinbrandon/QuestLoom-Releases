@@ -119,6 +119,7 @@ local function DrawHeading(label, template, color, x, y, width)
     text:SetWidth(width)
     text:SetText(label)
     text:Show()
+    return text
 end
 
 local function DrawSection(snapshot, title, missing, x, y, width, isLive)
@@ -373,13 +374,21 @@ Render = function()
     if frame.showRecipes then
         height = DrawProfessions(record, width)
     else
+        local top = 0
+        if entry then
+            for _, row in ipairs(addon.CharacterMoney.Rows(record, characters)) do
+                local line = DrawHeading(row.title .. "  ·  " .. row.meta, "GameFontHighlight", GOLD, 0, top, width)
+                top = top + math.max(16, line:GetStringHeight()) + 4
+            end
+            top = top + 6
+        end
         local sideBySide = width >= 610
         local bankWidth = sideBySide and math.floor(width * .54) - 10 or width
         local inventory = addon.QuestItems and addon.QuestItems.Get()
-        local bankHeight = DrawSection(record.bank, "Personal bank", "Open this character's bank to scan it.", 0, 0,
+        local bankHeight = DrawSection(record.bank, "Personal bank", "Open this character's bank to scan it.", 0, top,
             bankWidth, entry and entry.current and inventory and inventory.bankLive)
         local bagHeight = DrawSection(record.bags, "Bags", "Log in on this character to scan their bags.",
-            sideBySide and bankWidth + 20 or 0, sideBySide and 0 or bankHeight + 8,
+            sideBySide and bankWidth + 20 or 0, sideBySide and top or bankHeight + 8,
             sideBySide and width - bankWidth - 20 or width, entry and entry.current and inventory and inventory.bagsKnown)
         height = math.max(bankHeight, bagHeight)
     end
@@ -468,6 +477,7 @@ local function CreatePanel()
 end
 
 function View.Show(character, recipes)
+    addon.CharacterMoney.Refresh()
     if not frame then CreatePanel() end
     if not frame:IsShown() then selected, tabPage = nil, 1 end
     if type(character) == "string" then

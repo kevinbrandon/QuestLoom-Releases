@@ -41,18 +41,23 @@ local function Builds(rows,profile,class)
         local build = profile.builds[group]
         local totals = profile.trees[group]
         local ranks = profile.ranks[group]
-        rows[#rows+1] = {title=title, meta=build and ("Gear · "..present.Age(build.observedAt)) or "Gear private or unscanned",
+        local prefix = "build:" .. group .. ":"
+        rows[#rows+1] = {key=prefix.."summary", title=title,
+            meta=build and ("Gear · "..present.Age(build.observedAt)) or "Gear private or unscanned",
             right=totals and table.concat(totals," / ") or "Totals unknown"}
         if build then
             local scored,empty = GearCount(build)
-            rows[#rows+1] = {title=present.Build(class,build.tree),meta=("%d scored · %d empty · %d unknown"):format(scored,empty,17-scored-empty)}
+            rows[#rows+1] = {key=prefix.."gear", title=present.Build(class,build.tree),
+                meta=("%d scored · %d empty · %d unknown"):format(scored,empty,17-scored-empty)}
         end
         if totals then
-            for t,n in ipairs(totals) do rows[#rows+1] = {title=present.Build(class,t),right=n.." points"} end
+            for t,n in ipairs(totals) do
+                rows[#rows+1] = {key=prefix.."tree:"..t, title=present.Build(class,t), right=n.." points"}
+            end
         end
         if ranks and ranks.class == class then
             for t,tree in ipairs(addon.GuildTalentCatalog[class]) do
-                rows[#rows+1] = present.Action("Inspect "..present.Build(class,t),function()
+                local inspect = present.Action("Inspect "..present.Build(class,t),function()
                     local talents = {}
                     for i,node in ipairs(tree) do
                         local name,icon = present.Recipe(node.spell)
@@ -62,6 +67,8 @@ local function Builds(rows,profile,class)
                     end
                     ui.Popup(title.." · "..present.Build(class,t),talents)
                 end)
+                inspect.key = prefix.."inspect:"..t
+                rows[#rows+1] = inspect
             end
         end
     end
@@ -97,15 +104,17 @@ local function CharacterDetail(row)
         end
         if note.coverage then rows[#rows + 1] = { title = #note.coverage.order .. " covered quest completions" } end
     else rows[#rows + 1] = { title = "Equipment coverage unknown", meta = "This roster member has no shared equipment profile." } end
-    local function QuestAction(id, completed)
-        return present.Action(present.Quest(id), function() addon.GuildQuestsView.Show(id) end, completed)
+    local function QuestAction(id, label, prefix)
+        local action = present.Action(present.Quest(id), function() addon.GuildQuestsView.Show(id) end, label)
+        action.key = prefix .. id
+        return action
     end
     if note and note.blocks and note.blocks.F then
-        for _,id in ipairs(note.blocks.F.quests) do rows[#rows+1]=QuestAction(id,"Pinned interest") end
+        for _,id in ipairs(note.blocks.F.quests) do rows[#rows+1]=QuestAction(id,"Pinned interest","pinned:") end
     end
     for i, goal in ipairs(row.displayGoals or EMPTY) do
         if i > 8 then break end
-        rows[#rows + 1] = QuestAction(goal.id, row.live and "Shared active goal" or "Last shared quest goal")
+        rows[#rows + 1] = QuestAction(goal.id, row.live and "Shared active goal" or "Last shared quest goal", "goal:")
     end
     rows[#rows + 1] = present.Action("Copy name", function() ui.Copy("Copy character name", row.name) end)
     if not row.localView and present.CanWhisper(row) then rows[#rows + 1] = present.Action("Whisper", function() present.Whisper(row) end) end
@@ -244,7 +253,8 @@ end
 
 local function MyCharacters(state)
     local rows, detail = {}, nil
-    for _, alt in ipairs(Alts()) do
+    local alts = Alts()
+    for _, alt in ipairs(alts) do
         if present.NameMatches(state.query, alt.name) then
             rows[#rows + 1] = AltRow(alt, function() Select(state, alt.key) end, state.selected == alt.key)
             if state.selected == alt.key then
@@ -258,6 +268,10 @@ local function MyCharacters(state)
                     present.Action("View bank and bags", function() Inventory(alt, false) end),
                     present.Action("View recipes", function() Inventory(alt, true) end),
                 } }
+                for _, balance in ipairs(addon.CharacterMoney.Rows(alt.record, alts)) do
+                    balance.wrap = true
+                    detail.rows[#detail.rows + 1] = balance
+                end
                 if reason and reason.reason ~= "" then
                     table.insert(detail.rows, 4, { title = "Guild opportunities", meta = reason.reason, wrap = true })
                 end

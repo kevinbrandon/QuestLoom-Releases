@@ -1,5 +1,6 @@
 local _, addon = ...
 local QuestLoomRouter = addon.Router
+local availability = addon.LootAvailability
 local Locations = {}
 addon.QuestieLocations = Locations
 
@@ -309,14 +310,14 @@ end
 local function ReadEntityLocations(entity, kind, id, key, filterMap)
     local points = {}
     local spawns = entity.spawns(id)
-    local faction = kind == 1 and entity.friendlyToFaction(id)
+    local faction = kind == 1 and entity.friendlyToFaction and entity.friendlyToFaction(id)
     for areaID, spawnsInArea in pairs(spawns or EMPTY) do
         local mapID = areaMaps[areaID]
         if mapID and mapID > 0 and (not filterMap or mapID == filterMap) then
             for _, spawn in ipairs(spawnsInArea) do
                 local x, y, phase = spawn[1], spawn[2], spawn[3]
-                if (not phase or phase == 0) and x >= 0 and x <= 100 and y >= 0 and y <= 100
-                    and (x ~= 0 or y ~= 0) then
+                if (not phase or phase == 0) and type(x) == "number" and type(y) == "number"
+                    and x >= 0 and x <= 100 and y >= 0 and y <= 100 and (x ~= 0 or y ~= 0) then
                     points[#points + 1] = { mapID = mapID, x = x / 100, y = y / 100,
                         giver = key, faction = faction, npcID = kind == 1 and id or nil }
                 end
@@ -324,6 +325,23 @@ local function ReadEntityLocations(entity, kind, id, key, filterMap)
         end
     end
     return points
+end
+
+-- Resolve only the sources the player chooses, never the whole loot table.
+function Locations.GearSpawns(kind, id, region, dungeon)
+    if not id or availability.BetaSource(kind, id) or availability.Egg(kind, id) or not LoadProvider() then return EMPTY end
+    local entity = kind == 1 and provider.Npc or kind == 2 and provider.Object
+    if not (entity and entity.spawns) then return EMPTY end
+    local result, allowed = {}, {}
+    for _, point in ipairs(ReadEntityLocations(entity, kind, id)) do
+        local map = point.mapID
+        if allowed[map] == nil then
+            local instance = MapDungeon(map, dungeon)
+            allowed[map] = instance == dungeon and (not region or map == region or Locations.RegionMap(map) == region)
+        end
+        if allowed[map] then result[#result + 1] = point end
+    end
+    return result
 end
 
 -- Keep only a working set of static sights, not the decoded database or live
@@ -1103,7 +1121,7 @@ end
 
 -- The ordinary zone map and Questie spawn coordinates are 2D. Only add
 -- indoor directions where the giver and building are known.
-local pickupNotes = {
+local brillNotes = {
     ["1:1500"] = { name = "Coleman Farthing", site = "gallows-end", hint = "Inside Gallows' End Tavern" },
     ["1:1521"] = { name = "Gretchen Dedmar", site = "gallows-end", floor = 2, hint = "Upstairs in Gallows' End Tavern" },
     ["1:2129"] = { name = "Dark Cleric Beryl", site = "gallows-end", floor = 2, hint = "Upstairs in Gallows' End Tavern" },
@@ -1111,8 +1129,29 @@ local pickupNotes = {
         hint = "Cellar of Gallows' End Tavern" },
 }
 
+-- Forever's Meal Appeal starts upstairs. The quest ends at a different NPC.
+local mealAppeal = { id = 97246, title = "Meal Appeal", level = 15, mapID = 1454,
+    giver = "1:268701", x = .557, y = .721 }
+local pickupNotes = {
+    [1420] = brillNotes,
+    [mealAppeal.mapID] = {
+        [mealAppeal.giver] = { name = "Thatog", site = "sorans-armory", floor = "upper",
+            hint = "Upstairs in Soran's Leather and Steel Armory" },
+    },
+}
+
+-- A stock exclamation mark may have no quest POI. Only fill a gap in the
+-- local minimap, never override an indexed quest's eligibility checks.
+function Locations.IndoorPickup(mapID, level)
+    if mapID ~= mealAppeal.mapID or not level or level < 5 or level + MAX_SUGGESTED_LEVEL_GAP < mealAppeal.level
+        or (startsByMap[mapID] or EMPTY)[mealAppeal.id]
+        or (observedGivers[mealAppeal.giver] or 0) > GetTime() then return end
+    local faction = UnitFactionGroup and UnitFactionGroup("player")
+    if Readable(faction) and faction == "Horde" then return mealAppeal end
+end
+
 function Locations.DescribeGiverFloor(stop, key)
-    local note = stop.mapID == 1420 and pickupNotes[key]
+    local note = (pickupNotes[stop.mapID] or EMPTY)[key]
     if note and note.floor then
         stop.floorSite, stop.floorNumber, stop.floorHint = note.site, note.floor, note.hint
     end
@@ -1126,8 +1165,9 @@ function Locations.KnownTurnInGiver(questID, mapID)
 end
 
 function Locations.DescribePickup(stop, key)
+    if not key and stop.mapID == mealAppeal.mapID and stop.questID == mealAppeal.id then key = mealAppeal.giver end
     stop.pickupGiver = key
-    local note = stop.mapID == 1420 and pickupNotes[key]
+    local note = (pickupNotes[stop.mapID] or EMPTY)[key]
     if note then
         stop.pickupGiverName, stop.pickupSite, stop.pickupHint = note.name, note.site, note.hint
     end
@@ -1138,9 +1178,8 @@ function Locations.DescribePickup(stop, key)
 end
 
 function Locations.ObserveGiver(guid, expiresAt)
-    if not LoadProvider() then return false end
     local key = Locations.GiverKey(guid)
-    if not key then return false end
+    if not key or (key ~= mealAppeal.giver and not LoadProvider()) then return false end
     observedGivers[key] = expiresAt
     return true
 end
@@ -1480,6 +1519,7 @@ local function SortLootUnits(units)
 end
 
 local function LootUnit(kind, id)
+    if availability.BetaSource(kind, id) then return end
     local npc = kind == 1
     local entity = npc and provider.Npc or provider.Object
     if not entity then return end
@@ -1728,6 +1768,20 @@ local function DropChance(item, npc)
     if type(rate) == "number" and rate >= 0 then return math.min(1, rate / 100), classic end
 end
 
+-- Restrict supplemental rates to loot browsing and gear comparisons. Generic
+-- corpse samples cannot measure quest eligibility for XP sweep estimates.
+function Locations.DropLookup()
+    local fallback
+    return function(kind, source, item)
+        if kind == 1 then
+            local chance, classic = DropChance(item, source)
+            if chance then return {chance=chance, classic=classic} end
+        end
+        fallback = fallback or addon.DropRates.ForScan()
+        return fallback(kind, source, item)
+    end
+end
+
 function Locations.ScanUnitDrops(units, current, done)
     if not LoadProvider() then return false end
     local item = provider.Item
@@ -1741,18 +1795,15 @@ function Locations.ScanUnitDrops(units, current, done)
         end
     end
     if not next(loot) then done(loot) return true end
+    local rate = Locations.DropLookup()
     local getters = {item.npcDrops, item.objectDrops}
     ScanProviderIDs(item.GetAllIds, current, function(itemID)
+        if availability.BetaItem(itemID) then return end
         for kind, lookup in ipairs(wanted) do
             if getters[kind] and next(lookup) then
                 for _, source in ipairs(getters[kind](itemID) or EMPTY) do
                     local drops = lookup[source]
-                    if drops then
-                        local chance, classic
-                        -- The provider's rates are item-to-NPC, not item-to-object.
-                        if kind == 1 then chance, classic = DropChance(itemID, source) end
-                        drops[itemID] = chance and { chance = chance, classic = classic } or true
-                    end
+                    if drops then drops[itemID] = rate(kind, source, itemID) or true end
                 end
             end
         end
@@ -1943,7 +1994,7 @@ function Locations.PrepareGear(onReady)
         for i = cursor, last do
             local id = ids[i]
             local class = item.class(id)
-            if class == 2 or class == 4 then
+            if (class == 2 or class == 4) and availability.GearItem(id) then
                 Index(drops, item.npcDrops(id), id)
                 Index(rewards, item.questRewards(id), id)
             end
@@ -1961,10 +2012,10 @@ end
 
 function Locations.VisitQuestGear(id, active, level, visit)
     if not gearDrops then return end
-    local function Visit(items, kind, npc)
+    local function Visit(items, kind, npc, npcID)
         for _, item in ipairs(items or EMPTY) do
             local required = provider.Item.requiredLevel and provider.Item.requiredLevel(item)
-            if not required or required <= level then visit(item, kind, npc) end
+            if not required or required <= level then visit(item, kind, npc, npcID) end
         end
     end
     Visit(gearRewards[id], "possible")
@@ -1974,7 +2025,9 @@ function Locations.VisitQuestGear(id, active, level, visit)
     end
     for key in pairs(PickupTargets(id, active)) do
         local npc = tonumber(key:match("^npc:(%d+)$"))
-        if npc and gearDrops[npc] then Visit(gearDrops[npc], "drop", provider.Npc.name(npc) or ("NPC " .. npc)) end
+        if npc and gearDrops[npc] and not availability.BetaSource(1, npc) then
+            Visit(gearDrops[npc], "drop", provider.Npc.name(npc) or ("NPC " .. npc), npc)
+        end
     end
 end
 

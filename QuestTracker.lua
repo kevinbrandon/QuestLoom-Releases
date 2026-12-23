@@ -59,13 +59,20 @@ local THEMES = {
     } },
 }
 local SORT_CHOICES = {
-    { id = "log", label = "Quest log order", short = "Quest log" },
-    { id = "route", label = "Route order", short = "Route" },
-    { id = "distance", label = "Nearest first", short = "Nearest" },
-    { id = "xp", label = "XP per minute", short = "XP/min" },
-    { id = "gold", label = "Gold per hour", short = "Gold/hr" },
-    { id = "name", label = "Quest name" },
-    { id = "teammates", label = "Most teammates", short = "Teammates" },
+    { id = "log", label = "Quest log order", short = "Quest log",
+        description = "Follows the order of accepted quests in your quest log." },
+    { id = "route", label = "Route order", short = "Route",
+        description = "Plans several stops ahead to reduce travel. Favors nearby turn-ins and fits pickups along the way." },
+    { id = "distance", label = "Nearest first", short = "Nearest",
+        description = "Puts the closest quest waypoints first, even if the whole trip takes longer." },
+    { id = "xp", label = "XP per minute", short = "XP/min",
+        description = "Compares quest and kill XP with the time to travel, finish objectives and turn in several quests." },
+    { id = "gold", label = "Gold per hour", short = "Gold/hr",
+        description = "Ranks quests by net gold per hour. Adds cash and the vendor value of rewards, then subtracts quest costs and flight fares." },
+    { id = "name", label = "Quest name",
+        description = "Orders accepted quests alphabetically by title." },
+    { id = "teammates", label = "Most teammates", short = "Teammates",
+        description = "Puts quests shared by the most party members first. Ties follow quest log order." },
 }
 
 local function Readable(value)
@@ -955,6 +962,44 @@ local function AddInspectHint()
     if inspectActions then GameTooltip:AddLine("Right-click to inspect quest", 0.72, 0.80, 0.80, true) end
 end
 
+local RouteRows = {}
+
+function RouteRows.Decorate(row)
+    row.focusWash = row:CreateTexture(nil, "BACKGROUND")
+    row.focusWash:SetAllPoints(row)
+    row.focusWash:Hide()
+    row.rule = row:CreateTexture(nil, "ARTWORK")
+    row.rule:SetPoint("TOPLEFT")
+    row.rule:SetWidth(2)
+end
+
+function RouteRows.Accent(row, current, color)
+    row.focusWash:SetShown(current)
+    row.rule:SetWidth(current and 4 or 2)
+    if current then TextureColor(row.focusWash, "accent", .18) end
+    if color then
+        row.rule:SetColorTexture(color[1], color[2], color[3], 1)
+    elseif current then
+        TextureColor(row.rule, "accent", 1)
+    else
+        TextureColor(row.rule, "detail", 0.5)
+    end
+end
+
+function RouteRows.NumberedTitle(title, index, current)
+    local prefix = current and ColorCode("accent") .. "NOW|r   " or ""
+    return prefix .. string.format("%s%d.|r  %s", ColorCode("accent"), index, title)
+end
+
+function RouteRows.WithDistance(title, displayDistance, showUnknown)
+    if displayDistance then
+        title = title .. string.format("  %s%.0f yd|r", ColorCode("detail"), math.sqrt(displayDistance))
+    elseif showUnknown then
+        title = title .. "  " .. ColorCode("detail") .. "Distance unknown|r"
+    end
+    return title
+end
+
 local function CreateQuestRow()
     local row = CreateFrame("Frame", nil, panel.content)
     row:SetScript("OnEnter", EnterQuestRow)
@@ -964,12 +1009,7 @@ local function CreateQuestRow()
     else
         row:EnableMouse(true)
     end
-    row.focusWash = row:CreateTexture(nil, "BACKGROUND")
-    row.focusWash:SetAllPoints(row)
-    row.focusWash:Hide()
-    row.rule = row:CreateTexture(nil, "ARTWORK")
-    row.rule:SetPoint("TOPLEFT")
-    row.rule:SetWidth(2)
+    RouteRows.Decorate(row)
     row.header = CreateFrame("Button", nil, row)
     row.header:SetPoint("TOPLEFT", QUEST_TITLE_INSET, 0)
     row.header:SetPoint("TOPRIGHT", -QUEST_RIGHT_INSET, 0)
@@ -1149,9 +1189,8 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     row.header.gameDistanceSq = stopNumber and not partyOnly and not pickup and addon.PartyProgress.QuestDistanceSq(quest.id) or nil
     local title = quest.title
     if quest.level and quest.level > 0 then title = string.format("[%d] %s", quest.level, title) end
-    if stopNumber then title = string.format("%s%d.|r  %s", ColorCode("accent"), stopNumber, title) end
     local current = stopNumber == 1 and (partyOnly or quest.id == panel.focusID)
-    if current then title = ColorCode("accent") .. "NOW|r   " .. title end
+    if stopNumber then title = RouteRows.NumberedTitle(title, stopNumber, current) end
     local complete = not partyOnly and not pickup and C_QuestLog.IsComplete(quest.id)
     complete = Readable(complete) and complete
     local iconHeight = LayoutQuestUseIcon(row, quest, complete)
@@ -1194,11 +1233,7 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     elseif collapsed and pickup then
         title = title .. "  " .. ColorCode(pickup.kind == "possiblePickup" and "possible" or "pickup") .. PickupAction(pickup) .. "|r"
     end
-    if displayDistance then
-        title = title .. string.format("  %s%.0f yd|r", ColorCode("detail"), math.sqrt(displayDistance))
-    elseif quest.dungeonContext or stopNumber then
-        title = title .. "  " .. ColorCode("detail") .. "Distance unknown|r"
-    end
+    title = RouteRows.WithDistance(title, displayDistance, quest.dungeonContext or stopNumber)
     if row.readyPrefix then
         row.readySuffix = title
         ReadyPulse.Draw(row, pulse)
@@ -1220,17 +1255,8 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     end
     row.header:SetHeight(headerHeight)
 
-    row.focusWash:SetShown(current)
-    row.rule:SetWidth(current and 4 or 2)
-    if current then TextureColor(row.focusWash, "accent", .18) end
-    if partyStop then
-        local color = partyStop.partyColor or addon.Gathering.LegColor(nil, partyStop)
-        row.rule:SetColorTexture(color[1], color[2], color[3], 1)
-    elseif current then
-        TextureColor(row.rule, "accent", 1)
-    else
-        TextureColor(row.rule, "detail", 0.5)
-    end
+    local partyColor = partyStop and (partyStop.partyColor or addon.Gathering.LegColor(nil, partyStop))
+    RouteRows.Accent(row, current, partyColor)
     QuestTitleColor(row.header.label, quest.difficulty, current and "accent" or "quest")
 
     local used, height = 0, headerHeight + 3
@@ -1372,13 +1398,139 @@ local function LayoutAbandoned(inventory, offset, width, partyFiltered)
     return offset + height
 end
 
-local function WithPickupRows(quests, routePositions, nearbyOnly)
+function RouteRows.RecipeLine(recipe)
+    return recipe.name .. " · " .. table.concat(recipe.recipients, ", ")
+end
+
+-- A merchant or gathering node has no quest ID. Keep its controls and hover
+-- details separate from quest log actions, item buttons and party progress.
+function RouteRows.CreateTask()
+    local row = CreateFrame("Button", nil, panel.content)
+    RouteRows.Decorate(row)
+    row.label = NewText(row, "GameFontNormal")
+    row.label:SetPoint("TOPLEFT", QUEST_TITLE_INSET, 0)
+    row.label:SetPoint("TOPRIGHT", -QUEST_RIGHT_INSET, 0)
+    row.detail = NewText(row, "GameFontHighlightSmall")
+    row.detail:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -4)
+    row.detail:SetPoint("TOPRIGHT", row.label, "BOTTOMRIGHT", 0, -4)
+    ThemeText(row.detail, "text")
+    row.gearLines = {}
+    local function Toggle()
+        row.open = not row.expanded
+        ResetIdleFade(panel)
+        QueueRefresh()
+    end
+    row.disclosure = IconButton(row, "Interface\\Buttons\\UI-PlusButton-UP", "Show task details", Toggle)
+    row.disclosure:SetSize(16, 16)
+    row.disclosure:SetPoint("TOPLEFT", 6, 0)
+    row:SetScript("OnClick", Toggle)
+    row:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:SetText(self.stop.label)
+        Tracker.AddStopEntries(GameTooltip, self.stop, { titleShown = true })
+        GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", HideTooltip)
+    row:SetScript("OnHide", HideTooltip)
+    return row
+end
+
+function RouteRows.GearLine(item)
+    return item.name .. (item.rate and (" · " .. item.rate) or "")
+end
+
+-- Each drop needs its own hit area, including when a long name wraps.
+function RouteRows.CreateGearLine(row)
+    local line = CreateFrame("Button", nil, row)
+    line.label = NewText(line, "GameFontHighlightSmall")
+    line.label:SetPoint("TOPLEFT")
+    line.label:SetPoint("TOPRIGHT")
+    ThemeText(line.label, "text")
+    line:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    line:SetScript("OnClick", row:GetScript("OnClick"))
+    line:SetScript("OnEnter", function(self)
+        local item = self.item
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:SetHyperlink("item:" .. item.id)
+        GameTooltip:AddLine("From " .. row.stop.label .. (item.rate and (" · " .. item.rate) or ""), .68, .77, .78, true)
+        GameTooltip:Show()
+        if _G.GameTooltip_ShowCompareItem then pcall(_G.GameTooltip_ShowCompareItem, GameTooltip) end
+    end)
+    line:SetScript("OnLeave", HideTooltip)
+    line:SetScript("OnHide", HideTooltip)
+    return line
+end
+
+function RouteRows.LayoutTask(row, entry)
+    local stop, current = entry.task, entry.stopIndex == 1
+    local key = stop.nodeKey or (stop.kind .. ":" .. stop.mapID .. ":" .. (stop.vendorGiver or stop.label))
+    if row.stop ~= stop then HideTooltip(row) end
+    if row.key ~= key then row.key, row.open = key, nil end
+    row.stop = stop
+    local expanded = row.open == true or (row.open == nil and current)
+    local style = addon.Gathering.Styles[stop.profession]
+    RouteRows.Accent(row, current, style)
+    if style then row.label:SetTextColor(style[1], style[2], style[3])
+    else TextColor(row.label, current and "accent" or "quest") end
+    local action = stop.kind == "vendor" and "Sell items" or stop.kind == "gear" and "Farm gear" or style and "Gather" or ""
+    if stop.recipeItems then
+        local count = #stop.recipeItems
+        local buy = (stop.recipeSeenAt and "Buy " or "Check for ") .. count .. (count == 1 and " recipe" or " recipes")
+        action = action == "" and buy or action .. " · " .. buy
+    end
+    local title = RouteRows.NumberedTitle(stop.label .. " · " .. action, entry.stopIndex, current)
+    row.label:SetText(RouteRows.WithDistance(title, entry.distanceSq, true))
+    local height = math.max(16, row.label:GetStringHeight()) + 3
+    row.disclosure:SetNormalTexture(expanded and "Interface\\Buttons\\UI-MinusButton-UP" or "Interface\\Buttons\\UI-PlusButton-UP")
+    row.disclosure.tooltip = expanded and "Hide task details" or "Show task details"
+    row.expanded = expanded
+    local used = 0
+    row.detail:SetShown(expanded and stop.kind ~= "gear")
+    if expanded and stop.kind == "gear" then
+        height = height + 4
+        for i, item in ipairs(stop.gearItems) do
+            local line = row.gearLines[i] or RouteRows.CreateGearLine(row)
+            row.gearLines[i], used = line, i
+            if line.item and line.item.id ~= item.id then HideTooltip(line) end
+            line.item = item
+            line:ClearAllPoints()
+            line:SetPoint("TOPLEFT", QUEST_TITLE_INSET, -height)
+            line:SetPoint("TOPRIGHT", -QUEST_RIGHT_INSET, -height)
+            line.label:SetText(RouteRows.GearLine(item))
+            local size = math.max(12, line.label:GetStringHeight()) + 2
+            line:SetHeight(size)
+            line:Show()
+            height = height + size
+        end
+    elseif expanded then
+        local lines = {}
+        if stop.kind == "vendor" then lines[#lines + 1] = QuestLoomRouter.StopReason(stop) end
+        if stop.detail then lines[#lines + 1] = stop.detail end
+        for _, recipe in ipairs(stop.recipeItems or {}) do
+            lines[#lines + 1] = RouteRows.RecipeLine(recipe)
+        end
+        row.detail:SetText(table.concat(lines, "\n"))
+        height = height + 4 + row.detail:GetStringHeight()
+    end
+    HideUnusedLines(row.gearLines, used)
+    row.rule:SetHeight(height)
+    row:SetHeight(height)
+    return height
+end
+
+function RouteRows.Merge(quests, routePositions, nearbyOnly, focus)
     if bankOnly then return quests end
     local routing = Tracker.RouteOptions()
     local rangeSq = routing.partyNearbyRange ^ 2
-    local picks, known = {}, {}
+    local extras, known = {}, {}
     for _, quest in ipairs(quests) do known[quest.id] = true end
     for index, stop in ipairs(routeStops) do
+        if stop.kind == "gear" or not focus and (stop.kind == "vendor" or stop.kind == "recipe" or stop.profession) then
+            local distanceSq = routedDistances and routedDistances[stop]
+            if not nearbyOnly or (distanceSq and distanceSq <= rangeSq) then
+                extras[#extras + 1] = { task = stop, stopIndex = index, distanceSq = distanceSq }
+            end
+        end
         for _, pickup in ipairs(stop.pickups or {}) do
             local id = pickup.questID
             local accepted = C_QuestLog.IsOnQuest and C_QuestLog.IsOnQuest(id)
@@ -1386,21 +1538,21 @@ local function WithPickupRows(quests, routePositions, nearbyOnly)
             if not known[id] and Readable(accepted) and not accepted
                 and QuestLoomRouter.WithinDifficulty(pickup.difficulty, routing.questDifficulty)
                 and (not nearbyOnly or (distanceSq and distanceSq <= rangeSq)) then
-                picks[#picks + 1] = { id = id, title = pickup.title, pickup = pickup, distanceSq = distanceSq,
+                extras[#extras + 1] = { id = id, title = pickup.title, pickup = pickup, distanceSq = distanceSq,
                     level = pickup.level, difficulty = pickup.difficulty, stopIndex = index }
                 known[id] = true
             end
         end
     end
-    if #picks == 0 then return quests end
-    local merged, nextPickup = {}, 1
+    if #extras == 0 then return quests end
+    local merged, nextExtra = {}, 1
     for _, quest in ipairs(quests) do
-        while picks[nextPickup] and picks[nextPickup].stopIndex < (routePositions[quest.id] or math.huge) do
-            merged[#merged + 1], nextPickup = picks[nextPickup], nextPickup + 1
+        while extras[nextExtra] and extras[nextExtra].stopIndex < (routePositions[quest.id] or math.huge) do
+            merged[#merged + 1], nextExtra = extras[nextExtra], nextExtra + 1
         end
         merged[#merged + 1] = quest
     end
-    for index = nextPickup, #picks do merged[#merged + 1] = picks[index] end
+    for index = nextExtra, #extras do merged[#merged + 1] = extras[index] end
     return merged
 end
 
@@ -1409,11 +1561,14 @@ local function GroupQuestLocations(quests, routePositions, focus)
     local grouped, byKey, spawnCache = {}, {}, {}
     local viewedMaps = locations and locations.ViewedQuestMaps and locations.ViewedQuestMaps() or {}
     for _, quest in ipairs(quests) do
-        local stop = routeStops[routePositions[quest.id]]
-        local point = quest.pickup or (routePriorities and routePriorities[quest.id])
-        local mapID = stop and stop.mapID or point and point.mapID
         local key, name
-        if locations and locations.QuestListLocation then
+        if quest.task then
+            if locations and locations.RegionMap then key, name = locations.RegionMap(quest.task.mapID) end
+            key, name = key or quest.task.mapID, name or quest.task.mapName
+        elseif locations and locations.QuestListLocation then
+            local stop = routeStops[routePositions[quest.id]]
+            local point = quest.pickup or (routePriorities and routePriorities[quest.id])
+            local mapID = stop and stop.mapID or point and point.mapID
             key, name = locations.QuestListLocation(quest.id, quest.header, mapID, focus, spawnCache, viewedMaps[quest.id])
         end
         key, name = key or OTHER_LOCATION, name or "Other quests"
@@ -1542,7 +1697,7 @@ local function Refresh()
     UpdateHeaderLayout()
     local partyFiltered = #members > 0
     if not partyFiltered and (not hasPartyRoute or bankOnly) then
-        quests = WithPickupRows(quests, routePositions, nearbyOnly)
+        quests = RouteRows.Merge(quests, routePositions, nearbyOnly, focus)
     end
     local groups, areas, showLocations = GroupQuestLocations(quests, routePositions, focus)
     local width = panel:GetWidth() - 38
@@ -1569,15 +1724,24 @@ local function Refresh()
         offset = offset + 22
     end
     local top = offset
-    local usedRows, usedHeaders, displayed = 0, 0, 0
+    local usedRows, usedTasks, usedHeaders = 0, 0, 0
     local function DrawRow(quest, index, partyStop)
-        usedRows, displayed = usedRows + 1, displayed + 1
-        local row = panel.rows[usedRows] or CreateQuestRow()
-        panel.rows[usedRows] = row
+        local row
+        if quest.task then
+            usedTasks = usedTasks + 1
+            row = panel.taskRows[usedTasks] or RouteRows.CreateTask()
+            panel.taskRows[usedTasks] = row
+        else
+            usedRows = usedRows + 1
+            row = panel.rows[usedRows] or CreateQuestRow()
+            panel.rows[usedRows] = row
+        end
         row:ClearAllPoints()
         row:SetPoint("TOPLEFT", panel.content, "TOPLEFT", 0, -offset)
         row:SetWidth(width)
-        offset = offset + LayoutQuest(row, quest, index, inventory, partyStop) + 8
+        local height = quest.task and RouteRows.LayoutTask(row, quest)
+            or LayoutQuest(row, quest, index, inventory, partyStop)
+        offset = offset + height + 8
         row:Show()
     end
     local inItinerary = {}
@@ -1609,13 +1773,13 @@ local function Refresh()
         if not areas or areas[group.key] then
             local headed
             for _, quest in ipairs(group.quests) do
-                if not inItinerary[quest.id] then
+                if quest.task or not inItinerary[quest.id] then
                     if showLocations and not headed then
                         usedHeaders = usedHeaders + 1
                         offset = LayoutLocationHeader(usedHeaders, group.name, offset)
                         headed = true
                     end
-                    local index = routePositions[quest.id]
+                    local index = quest.task and quest.stopIndex or routePositions[quest.id]
                     local stop = routeStops[index]
                     DrawRow(quest, index, stop and stop.partyMembers and stop)
                 end
@@ -1623,6 +1787,8 @@ local function Refresh()
         end
     end
     SyncIdleUpdates()
+    local displayed = usedRows + usedTasks
+    HideUnusedLines(panel.taskRows, usedTasks)
     HideUnusedLines(panel.rows, usedRows)
     HideUnusedLines(panel.locationHeaders, usedHeaders)
     panel.empty:SetText(partyLabel and ("No quests confirmed with " .. partyLabel .. " in this view.")
@@ -1866,286 +2032,73 @@ local function ReviewActiveQuests()
     return active
 end
 
-do
-    local frame, metric = nil, "Item level"
-    local overrides, suggest, showStats = {}, true, false
-    local protectedLoadout
-    local sourceLabels = { reward="Quest reward", choice="Reward choice", possible="Possible reward", drop="Drop" }
-
-    local function GearQuests()
-        local byID, list = {}, {}
-        for _, quest in ipairs(ReviewActiveQuests()) do
-            quest.active = true
-            byID[quest.id], list[#list + 1] = quest, quest
-        end
-        local function Include(id, title, index)
-            if not id then return end
-            local quest = byID[id]
-            if not quest then
-                quest = { id=id, title=title }
-                byID[id], list[#list + 1] = quest, quest
-            end
-            quest.order = quest.order or index
-        end
-        for index, stop in ipairs(routeStops) do
-            for i, id in ipairs(stop.questIDs or {}) do
-                Include(id, stop.questNames and stop.questNames[i] or stop.label, index)
-            end
-            for _, pickup in ipairs(stop.pickups or {}) do Include(pickup.questID, pickup.label, index) end
-        end
-        return list
+function Tracker.GearQuests()
+    local byID, list = {}, {}
+    for _, quest in ipairs(ReviewActiveQuests()) do
+        quest.active = true
+        byID[quest.id], list[#list + 1] = quest, quest
     end
-
-    local function StatLines(plan)
-        local gear = addon.GearPlanner
-        local before, beforeKnown = gear.LoadoutStats(plan.equipped)
-        local after, afterKnown = gear.LoadoutStats(plan.projected)
-        local lines = { "|cff8ff1d7Item stats   ·   Equipped to planned|r" }
-        if not beforeKnown or not afterKnown then lines[#lines + 1] = "Some item stats are unavailable." end
-        local seen = {}
-        local function Add(key, name)
-            seen[key] = true
-            local old, new = before[key] or 0, after[key] or 0
-            local delta = ""
-            if beforeKnown and afterKnown and old ~= new then
-                delta = (new > old and "  |cff88de9a(+" or "  |cffff9785(") .. (new-old) .. ")|r"
-            end
-            lines[#lines + 1] = name .. "   " .. (beforeKnown and old or "?") .. "   to   "
-                .. (afterKnown and new or "?") .. delta
+    local function Include(id, title, index)
+        if not id then return end
+        local quest = byID[id]
+        if not quest then
+            quest = { id=id, title=title }
+            byID[id], list[#list + 1] = quest, quest
         end
-        for i = 2, #gear.metrics do
-            local name = gear.metrics[i]
-            Add("ITEM_MOD_" .. name:upper() .. "_SHORT", name)
-        end
-        local extra = {}
-        for _, totals in ipairs({before, after}) do
-            for key in pairs(totals) do
-                if not seen[key] then seen[key] = true; extra[#extra + 1] = key end
-            end
-        end
-        table.sort(extra)
-        for _, key in ipairs(extra) do
-            local name = _G[key] or key:gsub("^ITEM_MOD_", ""):gsub("_SHORT$", ""):lower():gsub("_", " ")
-            Add(key, name)
-        end
-        lines[#lines + 1] = "\nTotals cover item attributes. Buffs, procs and set bonuses are excluded."
-        return lines
+        quest.order = quest.order or index
     end
-
-    local function SetNotes(gear, plan)
-        local notes, sets = {}, {}
-        if plan.previewSetSwaps then
-            notes[1] = "|cffffc176Set swap preview · Item stats only|r"
-            notes[2] = "Set effects are not scored. These swaps are not upgrade recommendations."
-            for id, count in pairs(plan.setLosses) do
-                sets[#sets + 1] = gear.SetLabel(id) .. " · " .. plan.sets[id] .. " to " .. count .. " pieces"
-            end
-        else
-            for id, count in pairs(plan.sets) do
-                sets[#sets + 1] = "Keeping " .. gear.SetLabel(id) .. " · " .. count .. " pieces"
-            end
+    for index, stop in ipairs(routeStops) do
+        for i, id in ipairs(stop.questIDs or {}) do
+            Include(id, stop.questNames and stop.questNames[i] or stop.label, index)
         end
-        table.sort(sets)
-        for _, text in ipairs(sets) do notes[#notes + 1] = text end
-        if #notes > 0 then return table.concat(notes, "\n") .. "\n\n" end
-        return ""
+        for _, pickup in ipairs(stop.pickups or {}) do Include(pickup.questID, pickup.label, index) end
     end
+    return list
+end
 
-    local function RenderGear()
-        local plan, state = frame.plan, frame.providerState
-        local gear = addon.GearPlanner
-        local lines, routable, matches = {}, false, 0
-        for _, entry in ipairs(addon.GearPlanner.slots) do
-            local slot, label = entry[1], entry[2]
-            local pick = plan.chosen[slot]
-            if pick then
-                local old, new = plan.equipped[slot], pick.item
-                matches = matches + 1
-                local source, price = pick.source, new.auction
-                local title = source.quest.title or ("Quest " .. source.quest.id)
-                lines[#lines + 1] = "|cff8ff1d7" .. label .. "|r  " .. gear.ItemLink(old)
-                    .. "  to  " .. gear.ItemLink(new) .. ("  (%+g %s)"):format(pick.gain, metric:lower())
-                lines[#lines + 1] = "    " .. sourceLabels[source.kind] .. (source.mob and " from " .. source.mob or "")
-                    .. " · " .. title
-                if new.owned then lines[#lines + 1] = "    Already owned · check your bags" end
-                if price and not new.owned then
-                    local age = price.hours == 0 and "<1h" or price.hours .. "h"
-                    lines[#lines + 1] = "    AHDB base-item buyout · " .. addon.QuestGold.Coins(price.cost)
-                        .. " · " .. age .. " ago" .. (price.affordable and " · affordable" or " · over budget")
-                end
-                routable = routable or (not new.owned and source.quest.order ~= nil)
-                if new.loc == "2HWEAPON" and plan.equipped[17] then
-                    lines[#lines + 1] = "    Replaces both equipped hands"
-                end
-            end
+function Tracker.GearStatLines(plan)
+    local gear = addon.GearPlanner
+    local before, beforeKnown = gear.LoadoutStats(plan.equipped)
+    local after, afterKnown = gear.LoadoutStats(plan.projected)
+    local lines = { "|cff8ff1d7Item stats   ·   Equipped to planned|r" }
+    if not beforeKnown or not afterKnown then lines[#lines + 1] = "Some item stats are unavailable." end
+    local seen = {}
+    local function Add(key, name)
+        seen[key] = true
+        local old, new = before[key] or 0, after[key] or 0
+        local delta = ""
+        if beforeKnown and afterKnown and old ~= new then
+            delta = (new > old and "  |cff88de9a(+" or "  |cffff9785(") .. (new-old) .. ")|r"
         end
-        if matches == 0 then
-            lines[1] = plan.previewSetSwaps and "No higher-scoring item swaps selected."
-                or #plan.options > 0 and "No upgrades selected. Check Loadout for available upgrades."
-                or "No upgrades found over your equipped gear for " .. metric:lower() .. "."
-        end
-        if state == "loading" then lines[#lines + 1] = "\nIndexing QuestieDB drop sources…"
-        elseif state ~= "ready" then lines[#lines + 1] = "\nEnable QuestieDB for drop sources." end
-        if next(plan.pending) then lines[#lines + 1] = "Some item details are still unavailable." end
-        if not plan.house and not plan.selfFound then lines[#lines + 1] = "Enable Auction House DataBase for historical buyouts." end
-        if showStats then lines = StatLines(plan) end
-        for _, entry in ipairs(gear.slots) do
-            if plan.blocked[entry[1]] then lines[#lines + 1] = entry[2] .. " · " .. plan.blocked[entry[1]] end
-        end
-        local mode = plan.previewSetSwaps and "Set swap preview"
-            or (next(overrides) and "Custom loadout") or (suggest and "Suggested loadout") or "Equipped loadout"
-        local countLabel = plan.previewSetSwaps and (matches == 1 and " item change" or " item changes")
-            or (matches == 1 and " upgrade" or " upgrades")
-        frame.status:SetText(mode .. "  ·  " .. metric .. "  ·  " .. matches .. countLabel)
-        frame.stats:SetText(showStats and (plan.previewSetSwaps and "Show swaps" or "Show upgrades") or "Show stats")
-        frame.text:SetText(SetNotes(gear, plan) .. table.concat(lines, "\n"))
-        frame.content:SetHeight(math.max(frame.scroll:GetHeight(), frame.text:GetStringHeight() + 4))
-        frame.pursue:SetEnabled(Tracker.CanChangeRoute() and not plan.previewSetSwaps
-            and routable and inspectActions and inspectActions.makeNext ~= nil)
+        lines[#lines + 1] = name .. "   " .. (beforeKnown and old or "?") .. "   to   "
+            .. (afterKnown and new or "?") .. delta
     end
+    for i = 2, #gear.metrics do
+        local name = gear.metrics[i]
+        Add("ITEM_MOD_" .. name:upper() .. "_SHORT", name)
+    end
+    local extra = {}
+    for _, totals in ipairs({before, after}) do
+        for key in pairs(totals) do
+            if not seen[key] then seen[key] = true; extra[#extra + 1] = key end
+        end
+    end
+    table.sort(extra)
+    for _, key in ipairs(extra) do
+        local name = _G[key] or key:gsub("^ITEM_MOD_", ""):gsub("_SHORT$", ""):lower():gsub("_", " ")
+        Add(key, name)
+    end
+    lines[#lines + 1] = "\nTotals cover item attributes. Buffs, procs and set bonuses are excluded."
+    return lines
+end
 
-    local function RefreshGear()
-        if not frame or not frame:IsShown() then return end
-        frame.providerState = addon.QuestieLocations.PrepareGear(RefreshGear)
-        frame.plan = addon.GearPlanner.Build(GearQuests(), metric, frame.requests, overrides, suggest, protectedLoadout ~= nil)
-        RenderGear()
-    end
+function Tracker.ShowGear()
+    Tracker.Show()
+    if panel.lootDrawer then panel.lootDrawer:ShowQuestGear() end
+end
 
-    local function RestoreGearSetProtection()
-        if not protectedLoadout then return end
-        overrides, suggest = protectedLoadout.overrides, protectedLoadout.suggest
-        protectedLoadout = nil
-    end
-
-    local function LoadoutMenu(button)
-        local gear = addon.GearPlanner
-        local function Reset(useSuggested)
-            overrides, suggest = {}, useSuggested
-            gear.ApplyLoadout(frame.plan, overrides, suggest)
-            RenderGear()
-        end
-        MenuUtil.CreateContextMenu(button, function(_, menu)
-            menu:CreateButton("Use suggested gear", function() Reset(true) end)
-            menu:CreateButton("Start from equipped gear", function() Reset(false) end)
-            if protectedLoadout or next(frame.plan.sets) then
-                menu:CreateButton(protectedLoadout and "Keep equipped sets" or "Preview set swaps (item stats only)", function()
-                    if protectedLoadout then RestoreGearSetProtection()
-                    else
-                        protectedLoadout = {overrides = overrides, suggest = suggest}
-                        overrides, suggest = {}, true
-                    end
-                    frame.scroll:SetVerticalScroll(0)
-                    RefreshGear()
-                end)
-            end
-            menu:CreateDivider()
-            for _, entry in ipairs(gear.slots) do
-                local slot = entry[1]
-                local slotOptions = frame.plan.bySlot[slot] or {}
-                if #slotOptions > 0 or overrides[slot] then
-                    local sub = menu:CreateButton(entry[2])
-                    if sub.SetScrollMode then sub:SetScrollMode(360) end
-                    local function IsSelected(id) return overrides[slot] == id end
-                    local function Select(id)
-                        local plan = frame.plan
-                        local old, previous = overrides[slot], plan.blocked
-                        overrides[slot] = id
-                        local blocked = gear.ApplyLoadout(plan, overrides, suggest)
-                        local reason = blocked[slot]
-                        for other, problem in pairs(blocked) do
-                            if not previous[other] then reason = problem end
-                        end
-                        if reason then
-                            overrides[slot] = old
-                            gear.ApplyLoadout(plan, overrides, suggest)
-                        end
-                        RenderGear()
-                        if reason then frame.status:SetText(entry[2] .. " · " .. reason) end
-                    end
-                    sub:CreateRadio("Use loadout default", IsSelected, Select)
-                    sub:CreateRadio("Keep equipped", IsSelected, Select, 0)
-                    local worn = frame.plan.equipped[slot]
-                    if frame.plan.previewSetSwaps or not worn or not frame.plan.sets[worn.setID] then
-                        sub:CreateRadio("Leave empty", IsSelected, Select, -1)
-                    end
-                    for _, option in ipairs(slotOptions) do
-                        local item = option.item
-                        local choice = sub:CreateRadio(item.name .. ("  (%+g)"):format(option.gain), IsSelected, Select, item.id)
-                        if choice.SetTooltip then
-                            choice:SetTooltip(function(tooltip) tooltip:SetHyperlink(item.link or ("item:" .. item.id)) end)
-                        end
-                    end
-                end
-            end
-        end)
-    end
-
-    function Tracker.ShowGear()
-        if not frame then
-            frame = CreateDetailsPanel("Gear planner", 548, 470)
-            frame.content:SetHyperlinksEnabled(true)
-            frame.content:SetScript("OnHyperlinkEnter", function(owner, link)
-                if link:match("^item:") then
-                    GameTooltip:SetOwner(owner, "ANCHOR_CURSOR")
-                    GameTooltip:SetHyperlink(link)
-                    GameTooltip:Show()
-                end
-            end)
-            frame.content:SetScript("OnHyperlinkClick", function(owner, link, text, button)
-                if link:match("^item:") and _G.SetItemRef then _G.SetItemRef(link, text, button, owner) end
-            end)
-            frame.content:SetScript("OnHyperlinkLeave", HideTooltip)
-            frame.content:SetScript("OnHide", HideTooltip)
-            frame.scroll:SetPoint("TOPLEFT", 14, -99)
-            local compare = Button(frame, "Compare by…", 118, function(button)
-                MenuUtil.CreateContextMenu(button, function(_, menu)
-                    for _, name in ipairs(addon.GearPlanner.metrics) do
-                        menu:CreateButton(name, function() metric = name; RefreshGear() end)
-                    end
-                end)
-            end)
-            compare:SetPoint("TOPLEFT", 14, -66)
-            frame.pursue = Button(frame, "Make quest next…", 142, function(button)
-                if protectedLoadout then return end
-                RefreshGear()
-                MenuUtil.CreateContextMenu(button, function(_, menu)
-                    for _, slot in ipairs(addon.GearPlanner.slots) do
-                        local pick = frame.plan.chosen[slot[1]]
-                        local quest = pick and pick.source.quest
-                        if quest and quest.order and not pick.item.owned then
-                            menu:CreateButton(pick.item.name .. " · " .. (quest.title or quest.id), function()
-                                inspectActions.makeNext(quest.id, true)
-                                frame:Hide()
-                            end)
-                        end
-                    end
-                end)
-            end)
-            frame.loadout = Button(frame, "Loadout…", 92, LoadoutMenu)
-            frame.loadout:SetPoint("LEFT", compare, "RIGHT", 6, 0)
-            frame.stats = Button(frame, "Show stats", 95, function()
-                showStats = not showStats
-                frame.scroll:SetVerticalScroll(0)
-                RenderGear()
-            end)
-            frame.stats:SetPoint("LEFT", frame.loadout, "RIGHT", 6, 0)
-            frame.pursue:SetPoint("LEFT", frame.stats, "RIGHT", 6, 0)
-            frame:HookScript("OnHide", RestoreGearSetProtection)
-            for _, event in ipairs({"PLAYER_EQUIPMENT_CHANGED","PLAYER_LEVEL_UP","QUEST_LOG_UPDATE",
-                "QUEST_DATA_LOAD_RESULT","GET_ITEM_INFO_RECEIVED","ITEM_DATA_LOAD_RESULT","PLAYER_MONEY"}) do frame:RegisterEvent(event) end
-            frame:SetScript("OnEvent", function(_, event, id)
-                if not frame:IsShown() or frame.queued then return end
-                if (event == "GET_ITEM_INFO_RECEIVED" or event == "ITEM_DATA_LOAD_RESULT")
-                    and not (frame.requests[id] or (frame.plan and frame.plan.pending[id])) then return end
-                frame.queued = true
-                C_Timer.After(0.3, function() frame.queued = nil; RefreshGear() end)
-            end)
-        end
-        frame.requests = {}
-        frame:Show()
-        frame.scroll:SetVerticalScroll(0)
-        RefreshGear()
-    end
+function Tracker.RefreshGearWaypoints()
+    if panel and panel.lootDrawer then panel.lootDrawer:RefreshWaypoints() end
 end
 
 local function ReviewStatus(quest, inventory, shared)
@@ -2615,6 +2568,9 @@ function Tracker.AddStopEntries(tooltip, stop, view)
         if color then tooltip:AddLine(label, color[1], color[2], color[3], true)
         else tooltip:AddLine(label, .72, .92, .89, true) end
     end
+    for _, item in ipairs(stop.gearItems or {}) do
+        tooltip:AddLine("Gear · " .. RouteRows.GearLine(item), .57, .96, .75, true)
+    end
     if stop.kind == "vendor" then
         tooltip:AddLine(QuestLoomRouter.StopReason(stop), 0.72, 0.80, 0.80, true)
         if stop.vendorHandIns then
@@ -2633,7 +2589,7 @@ function Tracker.AddStopEntries(tooltip, stop, view)
         local visible = compact and 2 or 8
         for index = 1, math.min(visible, #stop.recipeItems) do
             local recipe = stop.recipeItems[index]
-            tooltip:AddLine(recipe.name .. " · " .. table.concat(recipe.recipients, ", "), 1, .89, .70, true)
+            tooltip:AddLine(RouteRows.RecipeLine(recipe), 1, .89, .70, true)
             if not compact and (recipe.price or recipe.extended) then
                 local detail = recipe.price and addon.QuestGold.Coins(recipe.price) or ""
                 if recipe.extended then detail = (detail ~= "" and detail .. " + " or "") .. "merchant trade cost" end
@@ -2892,6 +2848,7 @@ local function FocusAtStop(stop)
         return id, "Party route · " .. action, stop.title, id and stop.kind ~= "pickup", nil, id and stop.kind
     end
     if stop.kind == "vendor" then return nil, "Current stop · Vendor", stop.label end
+    if stop.kind == "gear" then return nil, "Current stop · Farm gear", stop.label end
     if stop.kind == "recipe" then return nil, "Current stop · Buy recipes", stop.label end
     if stop.profession then return nil, "Current stop · Gather", stop.label end
     local id = stop.manualQuestID or stop.questID or stop.questIDs[1]
@@ -2971,6 +2928,7 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
         else
             local reason = stop.partyMembers and ("For " .. stop.partyMembers)
                 or stop.approachHint or stop.fieldStep and id == stop.questID and stop.fieldStep.label
+                or stop.gearItems and stop.kind ~= "gear" and ("Gear · " .. stop.gearItems[1].name)
                 or QuestLoomRouter.StopReason(stop, Tracker.RouteOptions().partyQuestSort, Tracker.RouteOptions().completionist)
             panel.routeDetail:SetText(reason
                 .. (distance and string.format("  ·  %.0f yd", distance) or ""))
@@ -3228,6 +3186,14 @@ local function CreateListControls(parent, actions)
     end
     LayoutSortControl()
     sort:SetupMenu(function(_, menu)
+        local function Describe(item, title, description)
+            if item.SetTooltip then
+                item:SetTooltip(function(tooltip)
+                    tooltip:SetText(title)
+                    tooltip:AddLine(description, 1, 1, 1, true)
+                end)
+            end
+        end
         local function IsSelected(choice) return Tracker.RouteOptions().partyQuestSort == choice end
         local function Select(choice)
             if not Tracker.CanChangeRoute() then return end
@@ -3236,16 +3202,20 @@ local function CreateListControls(parent, actions)
             ApplyListOptions()
         end
         for _, choice in ipairs(SORT_CHOICES) do
-            Tracker.RouteControl(menu:CreateRadio(choice.label, IsSelected, Select, choice.id))
+            local item = Tracker.RouteControl(menu:CreateRadio(choice.label, IsSelected, Select, choice.id))
+            Describe(item, choice.label, choice.description)
         end
         menu:CreateDivider()
-        Tracker.RouteControl(menu:CreateCheckbox("Completionist",
+        local completionist = Tracker.RouteControl(menu:CreateCheckbox("Completionist",
             function() return Tracker.RouteOptions().completionist == true end, function()
                 if not Tracker.CanChangeRoute() then return end
                 options.completionist = not options.completionist
                 actions.sortChanged()
                 ApplyListOptions()
-            end)):SetSelectionIgnored()
+            end))
+        completionist:SetSelectionIgnored()
+        Describe(completionist, "Completionist",
+            "Favors ready turn-ins, then quests with progress. Keeps your sort and may move nearby work up to save a trip.")
         PartyFilterMenu(menu)
     end)
 
@@ -3807,7 +3777,7 @@ local function DescribeOptions(menu, actions)
     end
     if addon.QuestItems then quests:CreateButton("Abandoned quest items", ShowAbandonedItems) end
     quests:CreateButton("Abandon advisor", Tracker.ShowQuestReview)
-    quests:CreateButton("Gear planner", Tracker.ShowGear)
+    quests:CreateButton("Quest gear", Tracker.ShowGear)
 end
 
 function Tracker.OpenOptions()
@@ -4007,7 +3977,7 @@ local function CreatePanel(actions)
     panel.empty:SetPoint("TOPRIGHT", -3, -2)
     panel.empty:SetText("Track a quest in the quest log to see it here.")
     ThemeText(panel.empty, "detail")
-    panel.rows, panel.locationHeaders = {}, {}
+    panel.rows, panel.taskRows, panel.locationHeaders = {}, {}, {}
     local abandoned = CreateFrame("Frame", nil, panel.content)
     panel.abandoned = abandoned
     abandoned.titles, abandoned.itemLines = {}, {}

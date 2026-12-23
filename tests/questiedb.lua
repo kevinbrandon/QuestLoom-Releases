@@ -1,5 +1,6 @@
 -- Small, synthetic database. No QuestieDB source or database snapshot is bundled.
 local addon = {}
+assert(loadfile("LootAvailability.lua"))("QuestLoom", addon)
 assert(loadfile("Router.lua"))("QuestLoom", addon)
 local function locations()
     assert(loadfile("QuestieLocations.lua"))("QuestLoom", addon)

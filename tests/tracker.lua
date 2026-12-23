@@ -233,6 +233,7 @@ local function menu()
         self.order[#self.order+1]=label
         local item = {selected=function() return state(data) end, click=function() action(data) end,
             SetEnabled=function(description, enabled) description.enabled = enabled end,
+            SetTooltip=function(description, callback) description.tooltip = callback end,
             SetSelectionIgnored=function(description) description.selectionIgnored = true end}
         self.children[label] = item
         return item
@@ -325,6 +326,27 @@ nearby.scripts.OnClick(nearby)
 assert(saved.partyNearbyOnly)
 local sorts = menu()
 dropdown.menu(dropdown,sorts)
+do
+    local hints = {
+        ["Quest log order"] = "your quest log",
+        ["Route order"] = "several stops",
+        ["Nearest first"] = "closest quest waypoints",
+        ["XP per minute"] = "quest and kill XP",
+        ["Gold per hour"] = "vendor value",
+        ["Quest name"] = "alphabetically",
+        ["Most teammates"] = "party members",
+        Completionist = "quests with progress",
+    }
+    for label, phrase in pairs(hints) do
+        local tooltip = {}
+        function tooltip:SetText(text) self.title = text end
+        function tooltip:AddLine(text, _, _, _, wrap) self.description, self.wrap = text, wrap end
+        sorts.children[label].tooltip(tooltip)
+        assert(tooltip.title == label and tooltip.wrap and tooltip.description:find(phrase, 1, true), label)
+    end
+    assert(saved.partyQuestSort == "log" and not saved.completionist and not sortChanged,
+        "Hovering over routing choices must not change the route")
+end
 sorts.children["Most teammates"].click()
 assert(saved.partyQuestSort == "teammates" and sortChanged)
 assert(optionsButton, "Quick options belong on the tracker header")
@@ -608,6 +630,12 @@ do
         CharacterName=function(record) return record.name end, Characters=function()
         return {{key="main",record=player,current=true},{key="alt",record=alt,current=false}}
     end}
+    local bankMoney = { test = { copper = 23456, at = 1 } }
+    addon.CharacterStorage.Account = function() return { guildBankMoney = bankMoney } end
+    player.money = { copper = 10506, at = 1 }
+    alt.moneyGuildKey, alt.moneyGuildName = "test", "Test guild"
+    assert(loadfile("CharacterMoney.lua"))("QuestLoom", addon)
+    addon.CharacterMoney.Init()
     local snapshotGlow, snapshotTooltip
     addon.BagAuctionHighlights = {PriceContext=function() return true end,
         ShowSnapshot=function(_, item, cache) if item and cache then snapshotGlow = item.id end end,
@@ -619,7 +647,14 @@ do
     local window
     for _, candidate in ipairs(created) do if candidate.name == "QuestLoomCharacterInventory" then window = candidate end end
     assert(window and window:IsShown() and window.tabs[1].entry.current)
+    assert(window.headings[1].text:find("On hand · 1|T", 1, true))
+    local total = window.headings[2].text
+    assert(total:find("Account total · 1|T", 1, true) and total:find("1 of 2 characters recorded", 1, true))
     window.tabs[2].scripts.OnClick(window.tabs[2])
+    assert(window.headings[1].text:find("Log in", 1, true))
+    assert(window.headings[2].text == total)
+    assert(window.headings[3].text:find("Guild bank · Test guild · 2|T", 1, true))
+    assert(window.headings[3].text:find("Last seen", 1, true))
     assert(window.slots[1].item == items[1] and snapshotGlow == 6443 and window.slots[1].star.visible)
     assert(window.slots[2].item == nil and window.slots[2].visible, "Keep empty bank slots visible")
     local hyperlink = GameTooltip.SetHyperlink
@@ -1641,6 +1676,99 @@ do
     area.scripts.OnClick(area)
     assert(context.children["East Vale"] and not context.children["West Vale"])
     WorldMapFrame, C_QuestLog.GetQuestsOnMap, C_QuestLog.GetMapForQuestPOIs = priorWorldMap, priorPOIs, priorPOIMap
+    do
+        local priorRange = saved.partyNearbyRange
+        local seller, node = stop("Ronald Burch", {}), stop("Peacebloom", {})
+        seller.kind, seller.mapID, seller.recipeSeenAt = "recipe", 21, 123456
+        seller.recipeItems = {
+            {name="Recipe: Bristle Whisker Catfish", recipients={"Main"}},
+            {name="Recipe: Rainbow Fin Albacore", recipients={"Main", "Alt"}},
+            {name="Recipe: Brilliant Smallfish", recipients={"Alt"}, price=40, stock=3},
+        }
+        node.kind, node.profession, node.mapID, node.nodeKey = "herb", "herb", 23, "23:recorded:1"
+        node.detail = "Herbalism · Gathered here · Approximate position"
+        node.questNames[2] = node.detail
+        local distances = {[seller]=0, [node]=2000^2, [501]=100^2}
+        addon.Tracker.SetRouteState(true, {seller, route[1], node}, 0, {}, {}, distances)
+        flush()
+        local first, later = tracker.taskRows[1], tracker.taskRows[2]
+        assert(first.visible and first.focusWash.visible and first.label.text:find("NOW", 1, true))
+        assert(first.label.text:find("1.|r  Ronald Burch · Buy 3 recipes", 1, true)
+            and first.label.text:find("0 yd", 1, true))
+        assert(first.detail.visible and first.detail.text:find("Catfish · Main", 1, true)
+            and first.detail.text:find("Albacore · Main, Alt", 1, true)
+            and first.detail.text:find("Smallfish · Alt", 1, true))
+        assert(first.anchor[5] > tracker.rows[1].anchor[5] and tracker.rows[1].anchor[5] > later.anchor[5]
+            and tracker.rows[1].header.label.text:find("2.|r", 1, true))
+        assert(later.visible and not later.detail.visible and later.label.text:find("3.|r  Peacebloom", 1, true))
+        first.scripts.OnEnter(first)
+        assert(table.concat(GameTooltip.lines, " "):find("3 last seen in stock", 1, true))
+        first.scripts.OnLeave(first)
+        assert(not GameTooltip.visible)
+        first.disclosure:Click()
+        later:Click()
+        flush()
+        assert(not first.detail.visible and later.detail.visible and later.detail.text == node.detail)
+        area:Click()
+        context.children["East Vale"].click()
+        assert(first.stop == node and not later.visible and not shown(501) and not tracker.empty.visible,
+            "A resource in a subzone can be the only row in the selected region")
+        context.children["All areas"].click()
+        quests, watched = {}, {}
+        saved.partyNearbyOnly, saved.partyNearbyRange = true, 250
+        seller.kind, seller.vendorFree, seller.recipeSeenAt = "vendor", 0, nil
+        seller.recipeItems = {seller.recipeItems[1]}
+        addon.Tracker.SetRouteState(true, {seller, node}, 0, {}, {}, distances)
+        flush()
+        assert(first.visible and not later.visible and not tracker.empty.visible and not tracker.rows[1].visible)
+        assert(first.label.text:find("Sell items · Check for 1 recipe", 1, true)
+            and first.detail.visible and first.detail.text:find("Bags full", 1, true)
+            and first.detail.text:find("Catfish", 1, true), "Sell and buy at the same stop even with no quests")
+        seller.recipeItems = nil
+        addon.Tracker.SetRouteState(true, {seller}, 0, {}, {}, distances)
+        flush()
+        assert(not first.detail.text:find("Catfish", 1, true) and not first.label.text:find("recipe", 1, true))
+        local farm = stop("River beast", {})
+        farm.kind, farm.mapID = "gear", 21
+        farm.gearItems = {{id=901, name="River boots", rate="4%"}, {id=902, name="Hunter cap"}}
+        addon.Tracker.SetRouteState(true, {farm}, 30, {}, {}, {[farm]=30^2})
+        flush()
+        local boots, cap = first.gearLines[1], first.gearLines[2]
+        assert(first.label.text:find("River beast · Farm gear", 1, true) and not first.detail.visible)
+        assert(boots.label.text == "River boots · 4%" and cap.label.text == "Hunter cap")
+        assert(tracker.focusKind.text == "Current stop · Farm gear" and tracker.routeDetail.text:find("2 gear upgrades"))
+        first.scripts.OnEnter(first)
+        assert(table.concat(GameTooltip.lines, " "):find("Gear · River boots · 4%", 1, true))
+        first.scripts.OnLeave(first)
+        local original, compared = GameTooltip.SetHyperlink
+        GameTooltip.SetHyperlink = function(self, link) self.itemLink = link self.lines = {} end
+        _G.GameTooltip_ShowCompareItem = function(tip) compared = tip.itemLink end
+        boots.scripts.OnEnter(boots)
+        assert(GameTooltip:IsOwned(boots) and compared == "item:901" and GameTooltip.lines[1] == "From River beast · 4%")
+        boots.scripts.OnLeave(boots)
+        assert(not GameTooltip.visible)
+        cap.scripts.OnEnter(cap)
+        assert(GameTooltip:IsOwned(cap) and compared == "item:902")
+        cap:Click()
+        flush()
+        assert(not cap.visible and not boots.visible and not GameTooltip.visible)
+        first.disclosure:Click()
+        flush()
+        assert(cap.visible and boots.visible)
+        _G.GameTooltip_ShowCompareItem = nil
+        boots.scripts.OnEnter(boots)
+        assert(GameTooltip.visible and GameTooltip.itemLink == "item:901")
+        farm.gearItems = {farm.gearItems[2]}
+        addon.Tracker.SetRouteState(true, {farm}, 30, {}, {}, {[farm]=30^2})
+        flush()
+        assert(not GameTooltip.visible and boots.item.id == 902 and not cap.visible)
+        GameTooltip.SetHyperlink = original
+        addon.Tracker.SetRouteState(false, {}, nil, {})
+        flush()
+        assert(not first.visible and tracker.empty.visible)
+        saved.partyNearbyRange = priorRange
+    end
+    print("Verified numbered recipe, sell and gathering rows, task disclosure, area and Nearby filters, and pause")
     quests, C_Map, Enum.UIMapType = priorQuests, priorMap, priorTypes
     C_QuestLog.GetNumQuestWatches, C_QuestLog.GetQuestIDForQuestWatchIndex = watchCount, watchID
     C_QuestLog.IsComplete = priorComplete
@@ -2159,15 +2287,31 @@ end
 print("Verified full-size native quest-use icons, compact drops, folded rows, tooltips and row reuse")
 
 do
-    local pursuit, wearingSet
-    InitManualDetails({}, {inspectQuest=noop, makeNext=function(id,value) if value then pursuit=id end end})
+    local wearingSet
+    local oldLocations, oldDrawer = addon.QuestieLocations, addon.QuestLootDrawer
     addon.QuestieLocations = {
+        CurrentDungeon=noop, DungeonLabel=noop, RegionMap=noop,
         PrepareGear=function() return "ready" end,
-        VisitQuestGear=function(id,_,_,add)
-            if id == 1 then for item = 500, 502 do add(item, "drop", "Sample creature") end end
+        DropLookup=function()
+            return function(kind, npc, item)
+                assert(kind==1 and npc==88 and item==500)
+                return {chance=.125, rateSource="Forever Drop Tables", sample=80}
+            end
         end,
+        VisitQuestGear=function(id,_,_,add)
+            if id == 1 then for item = 500, 502 do add(item, "drop", "Sample creature", 88) end end
+        end,
+        GearSpawns=function(kind, id)
+            assert(kind == 1 and id == 88)
+            return {{mapID=1, x=.2, y=.3}}
+        end
     }
-    assert(loadfile("GearPlanner.lua"))("QuestLoom",addon)
+    for _, name in ipairs({"LootAvailability", "GearPlanner", "GearRoute", "QuestLootDrawer"}) do
+        assert(loadfile(name .. ".lua"))("QuestLoom", addon)
+    end
+    local function position(map,x,y) return {mapID=map,x=x,y=y} end
+    addon.GearRoute.Init(position, function() return position(1,.1,.1) end, addon.Tracker.RefreshGearWaypoints)
+    InitManualDetails({}, {})
     GetInventoryItemID=function(_,slot) return ({[1]=499, [3]=498})[slot] end
     local equippedLink="|cff00aa00|Hitem:499:0:0:0:0:0:17|h[Old helm]|h|r"
     _G.GetInventoryItemLink=function(_, slot) if slot == 1 then return equippedLink end end
@@ -2194,59 +2338,69 @@ do
     UnitLevel=function() return 20 end
     addon.Tracker.SetRouteState(true,{stop("Shared quest",{1})},150,{}, {}, {})
     addon.Tracker.ShowGear()
-    local planner
-    for _, frame in ipairs(created) do if frame.pursue then planner=frame end end
-    assert(planner and planner.text.text:find("Test helm",1,true) and planner.text.text:find("Drop from Sample creature",1,true))
-    assert(planner.status.text:find("1 upgrade",1,true) and not planner.text.text:find("Other loadout slots",1,true)
-        and not planner.text.text:find("Unchanged shawl",1,true))
-    assert(planner.pursue.enabled and not pursuit, "Previewing gear alone must not change the route")
-    assert(planner.text.text:find(equippedLink,1,true) and planner.text.text:find("|Hitem:500|h",1,true))
+    local drawer
+    for _, frame in ipairs(created) do if frame.name == "QuestLoomLootDrawer" then drawer=frame end end
+    assert(drawer and drawer.title.text == "Quest gear" and drawer.waypoints:IsShown())
+    local function findText(text)
+        for _, entry in ipairs(created) do
+            if entry.parent == drawer.content and entry:IsShown() and entry.label and entry.label.text:find(text,1,true) then return entry end
+        end
+    end
+    local helm = assert(findText("Test helm"))
+    assert(helm.rate.text=="12.5%" and helm.lootItem.sample==80)
+    assert(findText("Drop from Sample creature") and not findText("Unchanged shawl"))
+    assert(drawer.footer.text:find("1 upgrade",1,true) and #addon.GearRoute.List()==0)
+    local oldHyperlink = GameTooltip.SetHyperlink
     GameTooltip.SetHyperlink=function(self,link) self.itemLink=link end
-    local content=planner.content
-    content.scripts.OnHyperlinkEnter(content,"item:499:0:0:0:0:0:17")
-    assert(GameTooltip:IsOwned(content) and GameTooltip.itemLink=="item:499:0:0:0:0:0:17")
-    local clicked
-    _G.SetItemRef=function(link) clicked=link end
-    content.scripts.OnHyperlinkClick(content,"item:499:0:0:0:0:0:17",equippedLink,"LeftButton")
-    assert(clicked==GameTooltip.itemLink)
-    _G.SetItemRef=nil
-    content.scripts.OnHyperlinkLeave(content)
-    assert(not GameTooltip:IsShown())
-    local function loadout() planner.loadout.scripts.OnClick(planner.loadout); return context.children end
+    local compared
+    _G.GameTooltip_ShowCompareItem = function(tip) compared = tip.itemLink end
+    helm.scripts.OnEnter(helm)
+    assert(compared == "item:500")
+    assert(GameTooltip:IsOwned(helm) and GameTooltip.itemLink=="item:500")
+    helm.scripts.OnLeave(helm)
+    ctrlDown = true
+    helm.scripts.OnEnter(helm)
+    assert(GameTooltip.itemLink==equippedLink and compared=="item:500")
+    _G.GameTooltip_ShowCompareItem = nil
+    helm.scripts.OnLeave(helm)
+    ctrlDown = false
+    GameTooltip.SetHyperlink = oldHyperlink
+    assert(helm.upgrade.previous.link==equippedLink and findText("Replaces Old helm"))
+    local function loadout() drawer.loadout.scripts.OnClick(drawer.loadout); return context.children end
     local choices = loadout()
     assert(not choices.Shoulders and not choices.Head.children["Equal helm  (+0)"] and not choices.Head.children["Worse helm  (-2)"])
-    planner.stats.scripts.OnClick(planner.stats)
-    assert(planner.text.text:find("Stamina   2   to   6",1,true))
+    findText("Show stats").scripts.OnClick()
+    assert(findText("Stamina   2   to   6"))
     loadout()["Start from equipped gear"].action()
-    assert(planner.text.text:find("Stamina   2   to   2",1,true) and not planner.pursue.enabled)
+    assert(findText("Stamina   2   to   2") and not findText("Test helm"))
     loadout().Head.children["Test helm  (+15)"].click()
-    assert(planner.text.text:find("Stamina   2   to   6",1,true) and planner.pursue.enabled)
-    planner.stats.scripts.OnClick(planner.stats)
-    assert(planner.text.text:find(equippedLink,1,true))
+    assert(findText("Stamina   2   to   6") and findText("Test helm"))
+    findText("Hide stats").scripts.OnClick()
     loadout().Head.children["Leave empty"].click()
-    assert(not planner.text.text:find("to  Empty",1,true) and not planner.text.text:find("Test helm",1,true)
-        and planner.text.text:find("No upgrades selected",1,true) and not planner.pursue.enabled)
+    assert(not findText("Test helm") and findText("No upgrades selected"))
     loadout().Head.children["Test helm  (+15)"].click()
-    planner.pursue.scripts.OnClick(planner.pursue)
-    for _, entry in pairs(context.children) do entry.action() end
-    assert(pursuit==1 and not planner:IsShown())
+    drawer.waypoints.scripts.OnClick(drawer.waypoints)
+    context.children["Add all shown (1)"].action()
+    assert(addon.GearRoute.List()[1].rate=="12.5%")
+    assert(addon.GearRoute.Selected(500) and findText("[Route]") and drawer:IsShown())
+    findText("Test helm").scripts.OnClick()
+    assert(not addon.GearRoute.Selected(500))
     wearingSet = true
     addon.Tracker.ShowGear()
     loadout()["Use suggested gear"].action()
-    assert(planner.text.text:find("Keeping Sample Vestments · 2 pieces",1,true)
-        and not planner.text.text:find("Test helm",1,true) and not loadout().Head and not planner.pursue.enabled)
+    assert(findText("Keeping Sample Vestments · 2 pieces") and not findText("Test helm") and not loadout().Head)
     loadout()["Preview set swaps (item stats only)"].action()
-    assert(planner.text.text:find("Sample Vestments · 2 to 1 pieces",1,true)
-        and planner.text.text:find("Test helm",1,true) and not planner.pursue.enabled)
-    planner.stats.scripts.OnClick(planner.stats)
-    assert(planner.text.text:find("Stamina   2   to   6",1,true)
-        and planner.text.text:find("not upgrade recommendations",1,true))
+    assert(findText("Sample Vestments · 2 to 1 pieces") and not findText("Test helm").scripts.OnClick and not drawer.waypoints.enabled)
+    findText("Show stats").scripts.OnClick()
+    assert(findText("Stamina   2   to   6") and findText("not upgrade recommendations"))
     loadout()["Keep equipped sets"].action()
-    assert(planner.text.text:find("Stamina   2   to   2",1,true))
+    assert(findText("Stamina   2   to   2"))
     loadout()["Preview set swaps (item stats only)"].action()
-    planner:Hide()
+    drawer:Hide()
     addon.Tracker.ShowGear()
-    assert(planner.text.text:find("Keeping Sample Vestments",1,true) and not planner.plan.previewSetSwaps)
+    assert(findText("Keeping Sample Vestments") and not drawer.plan.previewSetSwaps)
+    drawer:Hide()
+    addon.QuestieLocations, addon.QuestLootDrawer = oldLocations, oldDrawer
 end
 print("Verified upgrade-only gear, route actions, set protection and explicit whole-loadout previews")
 

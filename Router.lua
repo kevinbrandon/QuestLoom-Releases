@@ -545,6 +545,10 @@ function QuestLoomRouter.StopReason(stop, sort, completionist)
     if stop.kind == "vendor" then
         return stop.vendorFree == 0 and "Bags full · sell items" or ("Bags may fill · " .. stop.vendorFree .. " free")
     end
+    if stop.kind == "gear" then
+        local count = #stop.gearItems
+        return count == 1 and stop.gearItems[1].name or count .. " gear upgrades"
+    end
     if stop.kind == "recipe" then
         local count = #stop.recipeItems
         return (stop.recipeSeenAt and "" or "Possible · ") .. count .. (count == 1 and " recipe to buy" or " recipes to buy")

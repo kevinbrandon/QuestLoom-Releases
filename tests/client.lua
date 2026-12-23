@@ -114,6 +114,7 @@ local routedDistanceSq, hearthHint
 QL.Tracker={
     AddStopEntries=QL.Tracker.AddStopEntries,
     PartySettingsChanged=none,
+    RefreshGearWaypoints=none,
     PartyAreas=none,
     Init=function(options, actions)
         options.partyQuestSort, options.minimapInterests="xp",false
@@ -163,6 +164,35 @@ TerrainFrames[1]:OnUpdate(.2)
 bridgeDot, miniBridgeDot, miniPins, worldPins=TrailStats()
 assert(not bridgeDot and not miniBridgeDot and miniPins==1 and worldPins==1)
 print("Verified installed-style route tick records ground, bridge bends appear on both maps without extra pins, and toggle restores direct ETA and trail")
+
+do
+    local spawns = QL.QuestieLocations.GearSpawns
+    QL.QuestieLocations.GearSpawns = function() return {{mapID=map, x=position.x+.01, y=position.y}} end
+    local picks = {}
+    for id=1,2 do
+        picks[id] = {item={id=id, name="Gear " .. id}, source={kind="drop", npcID=10, mob="River beast"}}
+    end
+    picks[1].item.score, picks[1].item.loc = 10, "FEET"
+    QL.GearRoute.Add(picks)
+    flush(Timers)
+    assert(#TerrainRoute==2 and TerrainRoute[1].kind=="gear" and #TerrainRoute[1].gearItems==2)
+    TerrainFrames[1]:OnUpdate(.2)
+    local _,_,mini,world = TrailStats()
+    assert(mini==2 and world==2)
+    local inventoryID, api = GetInventoryItemID, C_Item
+    GetInventoryItemID = function(_,slot) if slot == 8 then return 90 end end
+    C_Item = {GetItemInfo=function() return "Better boots", 90, 2, 12, 1, "", "", 1, "INVTYPE_FEET" end}
+    TerrainFrames[2]:OnEvent("PLAYER_EQUIPMENT_CHANGED", 8, true)
+    flush(Timers)
+    GetInventoryItemID, C_Item = inventoryID, api
+    assert(#TerrainRoute==2 and #TerrainRoute[1].gearItems==1 and TerrainRoute[1].gearItems[1].id==2)
+    TerrainActions.skip()
+    flush(Timers)
+    assert(#TerrainRoute==1 and TerrainRoute[1].questID==547 and #QL.GearRoute.List()==0)
+    QL.QuestieLocations.GearSpawns = spawns
+    TerrainFrames[1]:OnUpdate(.2)
+end
+print("Verified personal gear stops on the tracker route and both maps, source grouping and skip")
 
 do
     local update = TerrainFrames[1].OnUpdate
@@ -400,6 +430,67 @@ playerZ = 96
 update(nil, .2)
 assert(not minimapMarker.elevationLabel.visible)
 print("Verified A New Plague shows the cellar before visiting, down when measured and below, and hides the badge on the same level")
+
+do
+    local oldMap, oldInfo = C_Map.GetBestMapForUnit, C_Map.GetMapInfo
+    local oldCount, oldPosition = C_QuestLog.GetNumQuestLogEntries, UnitPosition
+    local options = QuestLoomDB.options
+    local accepted, completed, faction = false, false, "Horde"
+    C_Map.GetBestMapForUnit = function() return 1454 end
+    C_Map.GetMapInfo = function() return {name="Orgrimmar", mapType=3} end
+    C_Map.GetPlayerMapPosition = function() return vector(.557, .721) end
+    C_QuestLog.GetNumQuestLogEntries = function() return 0, 0 end
+    C_QuestLog.IsOnQuest = function(id) return id == 97246 and accepted end
+    C_QuestLog.IsQuestFlaggedCompleted = function(id) return id == 97246 and completed end
+    UnitLevel = function() return 15 end
+    UnitFactionGroup = function() return faction end
+    UnitPosition = nil
+    options.minimapInterests = true
+    local function check()
+        rebuild()
+        update(nil, .2)
+        return pin.visible and pin.point.questID == 97246
+    end
+    assert(check() and pin.elevationSymbol == "UP" and pin.elevationHint:find("Armory"))
+    assert(#TerrainRoute == 0 and pin.point.kind == "possiblePickup" and pin.point.pickupGiverName == "Thatog")
+    assert(pin.x == 16 and pin.elevationLabel.visible)
+    local at = pin.point
+    O.Update({at}, at, 200, 1, 0, 100, 100, {{x=16, y=0}}, {}, nil, {})
+    assert(pin.visible and pin.x == -16 and pin.elevationLeft, "Clear the numbered stop on the right")
+    local crowd = {at}
+    for i = 1, 6 do
+        crowd[#crowd + 1] = {questID=i, kind="turnIn", continentID=at.continentID,
+            worldX=at.worldX + i * 24, worldY=at.worldY}
+    end
+    O.Update(crowd, {continentID=at.continentID, worldX=at.worldX, worldY=at.worldY + 60},
+        200, 1, 0, 100, 100, {}, {}, nil, {})
+    assert(pin.visible and pin.point == at, "The six-pin limit must not hide the upstairs pickup")
+    accepted = true
+    assert(not check(), "The upstairs hint is for the pickup, never the delivery")
+    accepted, completed = false, true
+    assert(not check())
+    completed, faction = false, "Alliance"
+    assert(not check())
+    faction, options.questDifficulty = "Horde", "green"
+    assert(not check())
+    options.questDifficulty, options.minimapInterests = nil, false
+    assert(not check())
+    C_QuestLog.GetQuestsOnMap = function()
+        return {{questID=97246, isQuestStart=true, x=.557, y=.721, title="Meal Appeal", level=15}}
+    end
+    check()
+    assert(#TerrainRoute == 1 and TerrainRoute[1].nativeOffer and minimapMarker.elevationSymbol == "UP")
+    assert(minimapMarker.elevationLabel.visible and not pin.visible)
+    UnitPosition = function() return 30, 40, 100, 1 end
+    at.elevationMap = 1
+    O.RememberGiver(QuestLoomDB.questGiverElevations, at.pickupGiver, at, 111, 1)
+    check()
+    assert(minimapMarker.elevationHint == "About 11 yd above you")
+    C_Map.GetBestMapForUnit, C_Map.GetMapInfo = oldMap, oldInfo
+    C_QuestLog.GetNumQuestLogEntries, UnitPosition = oldCount, oldPosition
+    C_QuestLog.IsOnQuest, C_QuestLog.IsQuestFlaggedCompleted = nil, nil
+end
+print("Verified Thatog's upstairs minimap fallback, quest filters, pin clearance, native offer and measured height")
 
 -- Rear Guard Patrol has a game marker in Venomweb Vale and a historical
 -- elite sighting much closer to the player. The sighting isn't a live target.
@@ -2149,6 +2240,8 @@ do
     }
     local options = QuestLoomDB.options
     options.partyQuestSort, options.vendorRouting = "xp", true
+    local oldPosition = UnitPosition
+    UnitPosition = function(unit) return 30, 40, unit == "npc" and 100 or 116, 1 end
     assert(events.registered.MERCHANT_SHOW and events.registered.BAG_UPDATE_DELAYED)
     events:OnEvent("MERCHANT_SHOW")
     assert(QuestLoomDB.vendorLocations["1:1000@1421"].name=="Roadside merchant")
@@ -2161,6 +2254,7 @@ do
     events:OnEvent("BAG_UPDATE_DELAYED")
     flush(Timers)
     assert(TerrainRoute[1].kind=="vendor" and TerrainRoute[1].vendorFree==0 and TerrainRoute[2].questID==id)
+    assert(routedDistanceSq[TerrainRoute[1]] == TerrainDistance^2, "Pass the merchant distance to the tracker")
     TerrainFrames[1]:OnUpdate(.2)
     local worldPin, miniPin
     for _, frame in ipairs(TerrainFrames) do
@@ -2171,9 +2265,11 @@ do
     end
     assert(worldPin and worldPin.worldQuestIcon.path=="Interface\\Icons\\INV_Misc_Coin_01")
     assert(miniPin and miniPin.number.text=="1")
+    assert(miniPin.elevationHint == "About 16 yd below you")
 
     position.x = .49
     events:OnEvent("MERCHANT_SHOW")
+    UnitPosition = oldPosition
     flush(Timers)
     assert(TerrainRoute[1].kind=="vendor", "Arriving at a merchant preserves the stop until there is room")
     free = 6
@@ -2207,7 +2303,7 @@ do
     character.professions = {[185]={name="Cooking",rank=22,cap=75,scannedAt=1,recipes={}}}
     local vendorLookup, freeSlots = QL.QuestieLocations.GetRecipeVendors, C_Container.GetContainerNumFreeSlots
     QL.QuestieLocations.GetRecipeVendors = function()
-        return {{mapID=map,x=.50,y=.50,name="Roadside merchant",giver="1:1000",
+        return {{mapID=map,x=.495,y=.50,name="Roadside merchant",giver="1:1000",
             recipes={{id=6325,name="Recipe: Brilliant Smallfish",skill=185}}}}
     end
     C_Container.GetContainerNumFreeSlots = function() return 6,0 end
@@ -2215,6 +2311,7 @@ do
     SlashCmdList.QUESTLOOM("start")
     flush(Timers)
     assert(TerrainRoute[1].kind == "recipe" and TerrainRoute[2].questID == 93300)
+    assert(routedDistanceSq[TerrainRoute[1]] == TerrainDistance^2, "Pass the merchant distance to the tracker")
     TerrainFrames[1]:OnUpdate(.2)
     local worldPin, miniPin
     for _, frame in ipairs(TerrainFrames) do
@@ -2225,6 +2322,12 @@ do
     end
     assert(worldPin and worldPin.worldQuestIcon.path == "Interface\\Icons\\INV_Scroll_03")
     assert(miniPin and miniPin.number.text == "1")
+    assert(TerrainRoute[1].elevation == 100, "A recipe stop reuses the merchant's measured height")
+    local oldPosition = UnitPosition
+    UnitPosition = function() return 30, 40, 125, 1 end
+    TerrainFrames[1]:OnUpdate(.2)
+    assert(miniPin.elevationHint == "About 25 yd below you")
+    UnitPosition = oldPosition
     TerrainActions.skip()
     flush(Timers)
     assert(TerrainRoute[1].questID == 93300 and not QuestLoomDB.skipped[93300])

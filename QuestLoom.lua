@@ -104,6 +104,7 @@ local function ShowRouteTooltip(marker)
     if IsPickupStop(stop) then
         action = stop.possiblePickupCount == stop.pickupCount and "Possible pickup" or "Pick up quest"
     elseif stop.kind == "vendor" then action = "Vendor"
+    elseif stop.kind == "gear" then action = "Farm gear"
     elseif stop.kind == "recipe" then action = "Buy recipes"
     elseif stop.turnInCount > 0 then action = "Turn in quest" end
     GameTooltip:SetOwner(marker, "ANCHOR_LEFT")
@@ -514,14 +515,14 @@ local function UpdateMinimapRoute(pulse)
             if itemBadge then
                 overlay.Occupy(occupied, x, y)
                 x, y = overlay.ItemBadgePosition(x, y, hw, hh, ITEM_BADGE_WIDTH, ITEM_BADGE_HEIGHT)
-            elseif (IsPickupStop(stop) or stop.kind == "vendor" or stop.kind == "recipe") and x * x + y * y < 13 ^ 2 then
+            elseif (IsPickupStop(stop) or stop.kind == "gear" or stop.kind == "vendor" or stop.kind == "recipe") and x * x + y * y < 13 ^ 2 then
                 x = 16
             end
             marker:ClearAllPoints()
             marker:SetPoint("CENTER", Minimap, "CENTER", x, y)
             local numberOffset = OffsetMinimapTurnInNumber(marker, not itemBadge and stop.turnInCount > 0, x, y, hw, hh)
             if numberOffset ~= 0 then overlay.Occupy(occupied, x, y + numberOffset) end
-            overlay.PaintElevation(marker, stop, player, x, y, hw, hh)
+            overlay.PaintElevation(marker, stop, player, x, y, hw, hh, occupied)
             marker:Show()
             overlay.Occupy(occupied, x, y, itemBadge and ITEM_BADGE_WIDTH / 2 + 5 or nil)
         else
@@ -651,6 +652,7 @@ end
 
 local function StyleWorldMapQuest(marker, stop, nativePin)
     local style = nativePin and WORLD_NUMBER_ONLY or stop.kind == "vendor" and addon.VendorRoute.WorldMarker
+        or stop.kind == "gear" and addon.GearRoute.WorldMarker
         or stop.kind == "recipe" and addon.ProfessionRoutes.WorldMarker
         or stop.turnInCount > 0 and WORLD_TURN_IN or IsPickupStop(stop) and WORLD_PICKUP
         or (not stop.profession and WORLD_OBJECTIVE) or false
@@ -1399,12 +1401,17 @@ local function GetPickupCandidates(start, nativePOIs, difficultyContext)
         return not seen[id] and CanPickUp(id) and (focus and locations.MatchesDungeon(focus, id)
             or not focus and (PartyPlan.RouteOptions(DB.options).includeDungeonQuests or not IsDungeonQuest(info)))
     end
-    local function Add(stop, suggestedLevel)
+    local function Add(stop, suggestedLevel, destination)
         stop.difficulty, stop.level = QuestLoomRouter.QuestDifficulty(stop.questID, suggestedLevel, difficultyContext)
         local reason = locations.RouteQuestReason(stop.questID, stop.difficulty, nil, false, QueueRebuild)
         if reason then
+            if not stop.giver then
+                locations.DescribePickup(stop, stop.pickupGiver)
+                addon.MinimapOverlay.ApplyGiverElevation(stop, DB.questGiverElevations, stop.pickupGiver)
+            end
             stop.pickupReason = type(reason) == "string" and reason or nil
-            pickups[#pickups + 1], seen[stop.questID] = stop, true
+            destination = destination or pickups
+            destination[#destination + 1], seen[stop.questID] = stop, true
         end
     end
     for id, offer in pairs(questOffers) do
@@ -1445,14 +1452,19 @@ local function GetPickupCandidates(start, nativePOIs, difficultyContext)
             if Eligible(pickup.id, { questID = pickup.id, title = pickup.title, isDungeonQuest = pickup.isDungeonQuest }) then
                 local point = pickup.point
                 local stop = MakeQuestStop(point.mapID, point.x, point.y, pickup.id, pickup.title, "possiblePickup")
-                stop.pickupReason = pickup.reason
-                locations.DescribePickup(stop, point.giver)
-                addon.MinimapOverlay.ApplyGiverElevation(stop, DB.questGiverElevations, point.giver)
+                stop.pickupGiver = point.giver
                 Add(stop)
             end
         end
     end
     Scan(start)
+    if DB.options.minimapInterests and not focus then
+        local offer = locations.IndoorPickup(start.mapID, difficultyContext.level)
+        if offer and Eligible(offer.id, offer) then
+            local stop = MakeQuestStop(offer.mapID, offer.x, offer.y, offer.id, offer.title, "possiblePickup")
+            Add(stop, offer.level, minimapInterests)
+        end
+    end
     -- Upcoming zone stops can also pick up work before the next travel leg.
     for _, stop in ipairs(routeCandidates) do
         if stop.continentID == start.continentID then Scan(stop) end
@@ -1790,7 +1802,7 @@ local function UpdateDisplay(player)
         end
         for _, waypoint in ipairs(route) do
             local routedDistance = WorldDistanceSq(player, waypoint)
-            if waypoint.partyMembers then routedDistances[waypoint] = routedDistance end
+            routedDistances[waypoint] = routedDistance
             for _, id in ipairs(waypoint.questIDs) do routedDistances[id] = routedDistance end
             for _, pickup in ipairs(waypoint.pickups or {}) do
                 waypointDistances[pickup.questID] = WorldDistanceSq(player, pickup)
@@ -1803,7 +1815,7 @@ local function UpdateDisplay(player)
             target = stop.partyForYou and stop or nil
         else
             for _, candidate in ipairs(route) do
-                if candidate.kind ~= "vendor" and candidate.kind ~= "recipe" then target = candidate break end
+                if candidate.kind ~= "vendor" and candidate.kind ~= "recipe" and candidate.kind ~= "gear" then target = candidate break end
             end
         end
         XPMonitor.SetTarget(target, PartyPlan.RouteOptions(DB.options).partyQuestSort)
@@ -1844,6 +1856,9 @@ end
 local function RefreshRouteIndex()
     routedQuests, routedGathering = {}, {}
     for _, stop in ipairs(route) do
+        if stop.vendorGiver then
+            addon.MinimapOverlay.ApplyGiverElevation(stop, DB.questGiverElevations, stop.vendorGiver)
+        end
         for _, id in ipairs(stop.questIDs) do routedQuests[id] = true end
         if stop.nodeKey then routedGathering[stop.nodeKey] = true end
     end
@@ -2050,6 +2065,7 @@ local function ApplyRouteOrder(start)
         end
     end
     route = PartyPlan.Apply(route, routePriorities, start) or route
+    addon.GearRoute.Insert(route, start, currentDungeon, DungeonFocus())
     RefreshRouteIndex()
     UpdateDisplay(start)
 end
@@ -2263,6 +2279,10 @@ local function SkipCurrentStop()
     if not route[1] or PartyPlan.ControlsLocked() then return end
     if route[1].partyMembers then
         PartyPlan.Skip(route[1])
+        return
+    end
+    if route[1].kind == "gear" then
+        addon.GearRoute.Remove(route[1].gearItems)
         return
     end
     if route[1].kind == "vendor" then
@@ -2518,6 +2538,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         EnsureDB()
         if type(QuestLoomAccount) ~= "table" then QuestLoomAccount = {} end
         addon.CharacterStorage.Init(QuestLoomAccount)
+        addon.CharacterMoney.Init()
         addon.ActionLog.Init(DB)
         addon.BankWindow.Init()
         if addon.WindowMover then addon.WindowMover.Init(DB.options) end
@@ -2529,6 +2550,11 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             end)
         end
         addon.ProfessionKnowledge.Init()
+        addon.GearRoute.Init(MapPosition, PlayerPosition, function(added)
+            if routeEnabled then QueueRouteRefresh("rank")
+            elseif added then StartRoute() end
+            addon.Tracker.RefreshGearWaypoints()
+        end)
         addon.ProfessionRoutes.Init(QuestLoomAccount, DB.options, MapPosition, PlayerPosition, function()
             if routeEnabled then QueueRouteRefresh("rank") end
         end)
@@ -2675,6 +2701,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         if addon.BagAuctionHighlights then addon.BagAuctionHighlights.ProviderLoaded() end
     elseif DB and event ~= "ADDON_LOADED" then
         if event == "ITEM_DATA_LOAD_RESULT" then
+            addon.GearRoute.ItemLoaded(arg1, arg2)
             if addon.QuestieLocations.PickupRewardLoaded(arg1, arg2) and routeEnabled then QueueRebuild() end
             return
         end
@@ -2706,6 +2733,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             or event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED"
             or event == "PLAYER_DEAD" or event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST"
             or event == "GROUP_ROSTER_UPDATE" then return end
+        if event == "BAG_UPDATE_DELAYED" or event == "PLAYER_EQUIPMENT_CHANGED" or event == "QUEST_TURNED_IN" then
+            addon.GearRoute.Update(event == "QUEST_TURNED_IN" and IsQuestID(arg1) and arg1,
+                event ~= "PLAYER_EQUIPMENT_CHANGED")
+        end
         if event == "BAG_UPDATE_DELAYED" then
             if routeEnabled then
                 if addon.QuestieLocations.PickupInventoryChanged() then QueueRebuild()
@@ -2715,7 +2746,12 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         end
         if event == "MERCHANT_SHOW" then
             if addon.VendorRoute and not currentDungeon and not (IsInInstance and IsInInstance()) then
-                addon.VendorRoute.ObserveMerchant(PlayerPosition())
+                local position = PlayerPosition()
+                local key = addon.VendorRoute.ObserveMerchant(position)
+                if key then
+                    local overlay = addon.MinimapOverlay
+                    overlay.RememberGiver(DB.questGiverElevations, key, position, overlay.UnitElevation("npc"))
+                end
             end
             return
         end

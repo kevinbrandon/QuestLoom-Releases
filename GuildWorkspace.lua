@@ -12,6 +12,7 @@ local observationRevision, equipmentRevision = 0, 0
 local EMPTY = {}
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local ROW, PAD, GAP = 32, 16, 8
+local METER_MAX, RIGHT_INSET = 82, 5
 
 local function Plain(value, kind)
     return (not issecretvalue or not issecretvalue(value)) and type(value) == kind
@@ -68,8 +69,11 @@ function UI.InvalidateEquipment()
     UI.InvalidatePreview()
 end
 function UI.EquipmentRevision() return equipmentRevision end
+function UI.SearchVisible()
+    return UI.Visible() and not popup and window.searchPage == active and window.query:IsShown()
+end
 function UI.HasFocusedSearch()
-    return UI.Visible() and not popup and window.query:IsShown() and window.query:HasFocus()
+    return UI.SearchVisible() and window.query:HasFocus()
 end
 function UI.SetQuery(page, value)
     if UI.Visible() and window.searchPage == page then window.query:SetText(value) end
@@ -239,10 +243,9 @@ local function MakeLine(list)
     row.secondary:SetJustifyV("TOP")
     row.right = Text(row, "GameFontHighlightSmall")
     row.right:SetJustifyH("RIGHT")
-    row.right:SetPoint("RIGHT", -4, 0)
     row.meter = CreateFrame("StatusBar", nil, row)
-    row.meter:SetSize(82, 4)
-    row.meter:SetPoint("BOTTOMRIGHT", -5, 5)
+    row.meter:SetHeight(4)
+    row.meter:SetPoint("BOTTOMRIGHT", -RIGHT_INSET, 5)
     row.meter:SetStatusBarTexture(WHITE)
     row.meter:SetStatusBarColor(.57, .40, .87, 1)
     row.meter:SetMinMaxValues(0, 1)
@@ -343,6 +346,16 @@ local function Paint(list, position)
         row.right:SetText(model.right or "")
         local rightWidth = model.right and math.min(list.width * .45, math.max(51, row.right:GetStringWidth() + GAP)) or 7
         local right = model.step and 103 or model.checked ~= nil and 35 or buttonWidth > 0 and buttonWidth + GAP or rightWidth
+        local hasMeter = model.meter ~= nil
+        row.track:SetShown(hasMeter)
+        row.meter:SetShown(hasMeter)
+        if hasMeter then
+            -- Reserve the full XP column even when the percentage is shorter than the bar.
+            local meterWidth = math.min(METER_MAX, math.floor(list.width * .18))
+            row.meter:SetWidth(meterWidth)
+            row.meter:SetValue(math.max(0, math.min(1, model.meter)))
+            right = math.max(rightWidth, meterWidth) + RIGHT_INSET + GAP
+        end
         row.primary:SetWidth(math.max(20, list.width - left - right))
         row.primary:SetWordWrap(model.wrap == true and not model.meta)
         row.secondary:SetPoint("TOPLEFT", left, duplicateAction and -8 or -17)
@@ -351,10 +364,7 @@ local function Paint(list, position)
         row.right:SetWidth(math.max(1, model.step and 39 or rightWidth))
         row.right:SetShown(model.setCount == nil)
         row.right:ClearAllPoints()
-        row.right:SetPoint("RIGHT", model.step and -31 or -5, 0)
-        row.track:SetShown(model.meter ~= nil)
-        row.meter:SetShown(model.meter ~= nil)
-        if model.meter ~= nil then row.meter:SetValue(math.max(0, math.min(1, model.meter))) end
+        row.right:SetPoint("RIGHT", model.step and -31 or -RIGHT_INSET, hasMeter and 3 or 0)
         row.action:ClearAllPoints()
         if duplicateAction and not model.meta then row.action:SetPoint("LEFT", 6, 0)
         else row.action:SetPoint("RIGHT", -4, 0) end
@@ -382,6 +392,9 @@ local function Paint(list, position)
     for i = shown + 1, #list.pool do list.pool[i]:Hide() end
     local firstRow = rows[first]
     if list.anchor then
+        -- Detail text often has no key, and a roster entry can disappear.
+        -- Save the latest scroll position even while a refresh is queued.
+        list.anchor.position = position
         list.anchor.key, list.anchor.offset = firstRow and firstRow.key, firstRow and position - offsets[first] or 0
     end
 end
@@ -405,13 +418,14 @@ local function ScrollList(parent)
 end
 
 local function BindList(list, rows, x, y, width, height, anchor)
-    local scroll, offsets, pos, at = list.frame, {}, 0, 0
+    local scroll, offsets, at = list.frame, {}, 0
+    local previous = anchor and anchor.position or 0
+    local pos, nearest = previous, math.huge
     rows = rows or EMPTY
     list.binding, list.rows, list.anchor = true, rows, anchor
     list.width, list.height = math.max(1, width - 18), math.max(1, height)
     for i, model in ipairs(rows) do
         offsets[i] = at
-        if anchor and anchor.key and model.key == anchor.key then pos = at + (anchor.offset or 0) end
         local rowHeight = ROW
         if model.wrap then
             local text = model.meta or model.title or ""
@@ -425,6 +439,12 @@ local function BindList(list, rows, x, y, width, height, anchor)
             local estimated = math.ceil(#text * 6 / measureWidth) * 13
             rowHeight = math.max(ROW, math.min(104, math.max(nativeHeight or 0, estimated)) + (model.meta and 20 or 13))
         end
+        if anchor and anchor.key and model.key == anchor.key then
+            -- Action labels can repeat. Prefer the occurrence closest to the reader.
+            local candidate = at + math.min(anchor.offset or 0, rowHeight - 1)
+            local distance = math.abs(candidate - previous)
+            if distance < nearest then pos, nearest = candidate, distance end
+        end
         at = at + rowHeight
     end
     offsets[#rows + 1] = at
@@ -434,8 +454,8 @@ local function BindList(list, rows, x, y, width, height, anchor)
     scroll:SetSize(list.width, list.height)
     list.content:SetSize(list.width, math.max(1, at))
     if scroll.ScrollBar then scroll.ScrollBar:SetShown(list.range > 0) end
-    pos = math.min(list.range, pos)
-    scroll:SetVerticalScroll(pos)
+    pos = math.max(0, math.min(list.range, pos))
+    if scroll:GetVerticalScroll() ~= pos then scroll:SetVerticalScroll(pos) end
     list.binding = false
     scroll:Show()
     Paint(list, pos)
@@ -915,15 +935,17 @@ function UI.Draw()
     y = Toolbar(controls, x, y, size.content)
     local height = size.height - y - PAD
     local subtitle = model.detail and model.detail.title
+    if model.detail and (not state.detailAnchor or state.detailAnchor.selection ~= state.selected) then
+        state.detailAnchor = { selection = state.selected }
+    end
     if window.detailOnly then
         window.details.frame:Hide()
-        state.detailAnchor = state.detailAnchor or {}
         BindList(window.list, model.detail.rows, x, y, size.content, height, state.detailAnchor)
     elseif size.split then
         local left = math.floor((size.content - GAP) * .44)
         local detailRows = { { key = "detail-title", title = subtitle or "Details", wrap = true } }
         for _, row in ipairs(model.detail.rows or EMPTY) do detailRows[#detailRows + 1] = row end
-        state.detailAnchor, state.anchor = state.detailAnchor or {}, state.anchor or {}
+        state.anchor = state.anchor or {}
         BindList(window.list, model.rows, x, y, left, height, state.anchor)
         BindList(window.details, detailRows, x + left + GAP, y, size.content - left - GAP, height, state.detailAnchor)
     else

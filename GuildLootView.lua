@@ -153,6 +153,10 @@ function View.Recipients()
     ui.Open("Loot")
 end
 
+local function DirectLinks()
+    return _G.GetCurrentKeyBoardFocus and _G.IsModifiedClick
+end
+
 local function Loot(state)
     local rows, detail = {}, nil
     local equipped = state.tab == "equipped"
@@ -180,7 +184,7 @@ local function Loot(state)
             if addon.GuildExchange then addon.GuildExchange.Mark("gear") addon.GuildExchange.Scan() end
             ui.InvalidateEquipment()
         end }
-        controls[#controls + 1] = { label = "Personal gear planner", action = addon.Tracker.ShowGear }
+        controls[#controls + 1] = { label = "Quest gear", action = function() ui.Suspend() addon.Tracker.ShowGear() end }
         controls[#controls + 1] = { label = "Equipment sharing", action = function()
             local sharing = ui.State("Sharing")
             sharing.panel,sharing.anchor = "Character data",{}
@@ -217,7 +221,8 @@ local function Loot(state)
     state.item, state.summary = item, nil
     if not item then
         rows[1] = { title = partial and partial.name or (ref ~= "" and itemState or "Find an upgrade for a guildmate"),
-            meta = ref ~= "" and failure or "Paste or Shift-click an item link, or choose a copy from your bags.",
+            meta = ref ~= "" and failure or (DirectLinks() and "Shift-click an item in your bags, paste a link here, or choose from bags."
+                or "Click the search box first, then Shift-click an item in your bags or paste a link."),
             wrap = true, link = gear.ItemID(ref) and ref or nil, icon = partial and partial.icon }
     else
         local transfer, transferText = gear.Transfer(item)
@@ -261,7 +266,8 @@ local function Loot(state)
             end
         end
     end
-    return { title = "Loot", search = "Paste or Shift-click an item link", controls = controls, rows = rows, detail = detail }
+    return { title = "Loot", search = DirectLinks() and "Shift-click a bag item or paste a link" or "Click here, then Shift-click a bag item",
+        controls = controls, rows = rows, detail = detail }
 end
 
 ui.Register("Loot", Loot)
@@ -336,9 +342,17 @@ function View.Init(options)
     registered = true
     if hooksecurefunc and _G.ChatFrameUtil and _G.ChatFrameUtil.InsertLink then
         hooksecurefunc(_G.ChatFrameUtil, "InsertLink", function(link)
-            if ui.PickerLink(link) or not ui.HasFocusedSearch() then return end
-            if ui.Current() == "Loot" then View.InsertLink(link, nil)
-            elseif addon.GuildServiceView and addon.GuildServiceView.InsertLink then addon.GuildServiceView.InsertLink(link) end
+            if ui.PickerLink(link) or not ui.SearchVisible() then return end
+            if ui.Current() == "Loot" then
+                -- Observe the normal link gesture without taking keyboard focus
+                -- or treating chat, macro or other edit-box input as a search.
+                if not ui.HasFocusedSearch() then
+                    if not DirectLinks() or _G.GetCurrentKeyBoardFocus() or not _G.IsModifiedClick("CHATLINK") then return end
+                end
+                View.InsertLink(link, nil)
+            elseif ui.HasFocusedSearch() and addon.GuildServiceView and addon.GuildServiceView.InsertLink then
+                addon.GuildServiceView.InsertLink(link)
+            end
         end)
     end
     local processor = TooltipDataProcessor
