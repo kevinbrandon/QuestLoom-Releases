@@ -467,7 +467,8 @@ local function PaintStrip(area, index, y, left, right)
     end
     local style = area.style
     if strip.style ~= style then
-        strip:SetColorTexture(style[1], style[2], style[3], .075)
+        local tint = style.areaTint or style
+        strip:SetColorTexture(tint[1], tint[2], tint[3], tint[4] or .075)
         strip.style = style
     end
     if strip.left ~= left or strip.right ~= right or strip.spanY ~= y then

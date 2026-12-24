@@ -19,7 +19,7 @@ local function Sharing(state)
     if panel == "Live profile" then
         local seeking = addon.GuildSync.Seeking()
         rows = {
-            { heading = true, title = "Live profile", meta = "Shared with guildmates while this character is online." },
+            { heading = true, title = "Live profile", meta = "See Character data for separate sharing and retention settings." },
             present.Check("Share my guild profile", live, function() finder.SetSharing(not live) end),
             present.Check("Share my BattleTag", tag, function() finder.SetAccountSharing(not tag) end,
                 "Requires live profile sharing and an available BattleTag.", not live or finder.OwnBattleTag() == nil),

@@ -831,7 +831,7 @@ function Finder.OwnProfile()
     if withdrawal then
         profile.shareStatus = "Withdrawal pending"
     elseif not sharing then
-        profile.shareStatus = "Private preview"
+        profile.shareStatus = "Live profile off"
     elseif not submitted then
         profile.shareStatus = "Waiting to share"
     else

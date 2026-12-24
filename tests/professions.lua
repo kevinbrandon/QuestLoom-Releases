@@ -102,6 +102,7 @@ local function inventory(item, bound)
 end
 local account = {characters={alt={name="Alt",realm="Realm",professions={
     [185]={name="Cooking",rank=15,cap=75,scannedAt=now,recipes={[501]={name="Seaweed Stew",learned=true}}},
+    [197]={name="Tailoring",rank=5,cap=75},
 }}}}
 storage.Init(account)
 addon.ProfessionKnowledge.Init()
@@ -130,15 +131,15 @@ local function plan(protect)
     recipes.Insert(route, player, protect)
     return route
 end
-assert(plan()[1] == objective and catalogReads == 0, "Recipe routing starts off")
-options.recipeProfessions[185] = true
+assert(options.recipeProfessions[185] and not options.recipeProfessions[197], "Default only the player's learned skills")
+assert(catalogReads == 0, "Enabling a profession should not scan vendors until needed")
 assert(plan()[1] == objective)
 flush()
 assert(catalogReads == 1 and updates > 0)
 local route = plan()
 assert(route[1].kind == "recipe" and route[1].label == "Bay Cook" and #route[1].recipeItems == 2)
 current.professions[164] = {name="Blacksmithing",rank=72,cap=150,scannedAt=now}
-options.recipeProfessions[185], options.recipeProfessions[164] = nil, true
+options.recipeProfessions[185], options.recipeProfessions[164] = false, true
 assert(plan()[1] == objective, "Do not suggest Nightclaw plans below Friendly")
 reaction = 5
 fire("UPDATE_FACTION")
@@ -159,13 +160,13 @@ assert(route[1] == urgent, "Keep a player-chosen waypoint ahead of a nearby reci
 reaction = 6
 fire("UPDATE_FACTION")
 assert(#plan()[1].recipeItems == 2, "Honored unlocks the additional plans")
-options.recipeProfessions[185], options.recipeProfessions[164] = true, nil
+options.recipeProfessions[185], options.recipeProfessions[164] = true, false
 current.professions[356] = {name="Fishing",rank=140,cap=150}
-options.recipeProfessions[185], options.recipeProfessions[356] = nil, true
+options.recipeProfessions[185], options.recipeProfessions[356] = false, true
 assert(plan()[1].recipeItems[1].name == names[16083], "Expert books use the recipient's skill cap")
 current.professions[356].cap = 225
 assert(plan()[1] == objective, "Skip an already unlocked skill tier")
-options.recipeProfessions[185], options.recipeProfessions[356] = true, nil
+options.recipeProfessions[185], options.recipeProfessions[356] = true, false
 assert(plan(true)[1] == ready and plan(true)[2].kind == "recipe")
 assert(plan()[1].recipeItems[1].recipients[1] == "Player")
 current.bank = inventory(102, false)
@@ -220,6 +221,38 @@ assert(current.professions[185].recipes[502].learned and plan()[1] == objective)
 skillRank = 0
 fire("SKILL_LINES_CHANGED")
 assert(not current.professions[185] and account.characters.alt.professions[185].rank == 15)
+-- Both the tracker menu and the config tab use these checkbox callbacks.
+local menu, checks, refreshes = {}, {}, 0
+function menu:CreateButton() return self end
+function menu.CreateTitle() end
+function menu.CreateDivider() end
+function menu.CreateCheckbox(_, _, checked, toggle, id)
+    if type(id) == "number" then
+        checks[id] = {checked=function() return checked(id) end, toggle=function() toggle(id) end}
+    end
+end
+addon.CharacterInventoryView = {}
+addon.SettingsPanel = {RefreshTab=function(tab) assert(tab == "Professions") refreshes = refreshes + 1 end}
+recipes.Describe(menu, true)
+checks[185].toggle()
+assert(not recipes.Enabled() and not checks[185].checked(), "Disabling the final profession stops recipe routing")
+local before = updates
+local original = _G.C_SkillInfo.GetSkillLineInfoByID
+_G.C_SkillInfo.GetSkillLineInfoByID = function(id)
+    if id == 171 or id == 186 then return {rank=1,maxRank=75} end
+    return original(id)
+end
+fire("SKILL_LINES_CHANGED")
+assert(checks[171].checked() and recipes.Enabled() and refreshes == 1 and updates > before)
+assert(options.recipeProfessions[186] == nil and not checks[197].checked(), "Skip Mining and alt-only Tailoring")
+checks[171].toggle()
+skillRank = 1
+fire("CHAT_MSG_SKILL")
+assert(not recipes.Enabled() and refreshes == 1, "A later skill change respects manual choices")
+recipes.Init(account, options, point, function() return player end, function() end)
+assert(not recipes.Enabled() and not checks[171].checked(), "Saved opt-outs survive initialization")
+checks[171].toggle()
+assert(checks[171].checked() and recipes.Enabled())
 print("Verified own profession scans, alt opt-in, recipe ownership and binding, vendor catalog, observed stock and prices, and route priority")
 
 -- The Forever catalog contains both versions of the same recipe and two

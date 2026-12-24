@@ -163,7 +163,7 @@ local function Characters(state)
     if own then
         own.localView = true
         rows[#rows + 1] = present.Result("my-profile", "You · " .. own.name,
-            (own.shareStatus or "Private preview") .. " · " .. (own.zone or "Location unknown"),
+            (own.shareStatus or "Live profile off") .. " · " .. (own.zone or "Location unknown"),
             function() Select(state, "my-profile") end, { selfPortrait = true, right = own.xpText, selected = state.selected == "my-profile" })
         if state.selected == "my-profile" then chosen = own end
     end
@@ -331,7 +331,7 @@ local function Overview()
     if #alts == 0 then rows[#rows + 1] = { title = "No local character scans yet." } end
     if sharing and not (sharing.grants and next(sharing.grants)) then
         Header(rows, "Privacy")
-        rows[#rows + 1] = Open("Sharing", "Sharing", "Quest history is private.")
+        rows[#rows + 1] = Open("Sharing", "Sharing", "Review character data and live profile settings.")
     end
     return { title = "Today", rows = rows }
 end

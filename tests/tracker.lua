@@ -3117,7 +3117,7 @@ do
                 level = 18, xpText = "20% · 200 / 1000 XP", percent = 20, maximum = 1000,
                 skills = { "Cooking 35/75" },
                 displayGoals = sharingQuests and { { id = 23, stage = "t" } } or {},
-                shareStatus = shared and "Sent to guild" or "Private preview" }
+                shareStatus = shared and "Sent to guild" or "Live profile off" }
         end,
         Status = function() return "Test Guild", shared, account, sharingQuests end,
         GuildSettings = function() return guildSettings end,
@@ -3170,7 +3170,7 @@ do
 
     ui.Open("Characters")
     local characters = ui.CurrentModel()
-    assert(characters.rows[1].title == "You · Test Player" and characters.rows[1].meta:find("Private preview", 1, true))
+    assert(characters.rows[1].title == "You · Test Player" and characters.rows[1].meta:find("Live profile off", 1, true))
     assert(characters.rows[1].right == "20% · 200 / 1000 XP")
     assert(characters.rows[2].title == "Example#12001")
 

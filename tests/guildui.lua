@@ -126,7 +126,7 @@ local roster = {
         map = 1421, classID = 3, live = true, availableNow = true, skills = {} },
 }
 local own = { key = "self", name = record.name, level = 33, classID = 8, displayGoals = {}, skills = {},
-    xpText = "50% · 50 / 100 XP", zone = "Silverpine Forest", shareStatus = "Private preview" }
+    xpText = "50% · 50 / 100 XP", zone = "Silverpine Forest", shareStatus = "Live profile off" }
 addon.GuildFinder = {
     UIContext = function() return scope, player end,
     GuildRoster = function() return scope, {} end, GuildSettings = function() return saved end,
@@ -642,7 +642,10 @@ clubID=777
 X.Tick()
 addon.GuildFinder.GuildRoster = oldRoster
 local engine=assert(X.Current())
-assert(not engine.scanError and not next(engine.inventory))
+assert(not engine.scanError and next(engine.inventory))
+for _,offer in pairs(engine.inventory) do
+    assert(offer.subject==player and offer.origin==player and offer.audience=="D")
+end
 local observed=assert(X.Snapshot(me))
 assert(observed.trees[1] and table.concat(observed.trees[1],",")=="22,0,2")
 assert(observed.recipes[2963]==197 and not observed.recipes[2964] and observed.recipeTimes[2963]==time-100)
@@ -659,7 +662,7 @@ local copy={guildScan={dictionary=addon.GuildWire.dictionary,combo=record.guildS
 local clean=addon.GuildCapture.Saved(copy,time)
 assert(clean.builds[1].at==time-10 and clean.builds[2].at==time and not clean.sections.exact and not next(clean.sections.recipes))
 ui.Open("Sharing")
-assert(Find(ui.CurrentModel().rows,"Both equipment scores").button=="Private")
+assert(Find(ui.CurrentModel().rows,"Both equipment scores").button=="Retained")
 do
     local window = Window("QuestLoomGuildFinder")
     local C, W = addon.GuildConsent, addon.GuildWire
@@ -671,7 +674,10 @@ do
         assert(not window.modal:IsShown() and Row(title).button==expected,title)
     end
     local all,recipes,checks = "All categories","Learned recipes","Answer live item checks"
-    assert(Row(all).button=="Private")
+    assert(Row(all).button=="Retained" and Row(checks).button=="Session only")
+    assert(Row("Exact equipped items").button=="Retained" and Row("Dressing Room set").button=="Import set")
+    Cycle(all,"Private")
+    assert(not next(engine.inventory))
     -- Exercise the actual recycled row button, including repaint after a click.
     for _,line in ipairs(window.list.pool) do
         if line.drawn and line.drawn.title==all then
@@ -747,6 +753,11 @@ do
     Action(ui.CurrentModel().rows,me.name)
     Action(window.modal.list.rows,"Another character")
     assert(Row(all).button=="Private" and Row("Dressing Room set").disabled)
+    assert(C.Unconfigured(saved,altID))
+    _G.IsShiftKeyDown = function() return true end
+    Cycle(all,"Private")
+    _G.IsShiftKeyDown = nil
+    assert(not C.Unconfigured(saved,altID) and not saved.grants[altID])
     local stale = Row(all).action
     engine.members[altID]=nil
     stale()

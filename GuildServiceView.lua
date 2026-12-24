@@ -278,7 +278,7 @@ local function SaveRequest(saved, state)
     list[slot or #list + 1] = { item = state.item, quantity = state.quantity or 1 }
     saved.materialRequests, saved.materialPriority = list, state.priority or 1
     Changed(saved)
-    state.item, state.slot, state.message = nil, nil, "Request saved locally. Choose who can see it in Sharing."
+    state.item, state.slot, state.message = nil, nil, "Request saved. Review material sharing in Sharing → Character data."
     ui.InvalidateEquipment()
 end
 
@@ -400,7 +400,7 @@ local function Reputation(state)
                     settings.reputationTargets[faction] = not tracked or nil
                     if addon.GuildExchange then addon.GuildExchange.Mark("settings") end
                     ui.InvalidatePreview()
-                end, "Share reputation separately. The current catalog requires all its standings.", not settings)
+                end, "Reputation sharing includes every standing in the catalog.", not settings)
                 for _, peer in ipairs(finder.Profiles("")) do
                     local snapshot = peer.snapshot
                     local block = snapshot and snapshot.blocks.D

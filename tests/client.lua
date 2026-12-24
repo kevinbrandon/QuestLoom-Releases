@@ -2589,7 +2589,8 @@ do
             recipes={{id=6325,name="Recipe: Brilliant Smallfish",skill=185}}}}
     end
     C_Container.GetContainerNumFreeSlots = function() return 6,0 end
-    options.recipeProfessions[185] = true
+    events:OnEvent("PLAYER_ENTERING_WORLD")
+    assert(options.recipeProfessions[185], "Pick up cached skills when the player becomes available at world entry")
     SlashCmdList.QUESTLOOM("start")
     flush(Timers)
     assert(TerrainRoute[1].kind == "recipe" and TerrainRoute[2].questID == 93300)
@@ -2613,11 +2614,11 @@ do
     TerrainActions.skip()
     flush(Timers)
     assert(TerrainRoute[1].questID == 93300 and not QuestLoomDB.skipped[93300])
-    options.recipeProfessions[185] = nil
+    options.recipeProfessions[185] = false
     QL.QuestieLocations.GetRecipeVendors, C_Container.GetContainerNumFreeSlots = vendorLookup, freeSlots
     UnitGUID, UnitName, GetServerTime = oldGUID, oldName, oldServerTime
 end
-print("Verified opt-in recipe routing through the live route entry points, both map pins, and skip")
+print("Verified automatic recipe routing through the live route entry points, both map pins, and skip")
 
 do
     local ids, x = {93301, 93302, 93303}, {.23, .85, .21}

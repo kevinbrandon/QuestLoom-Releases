@@ -5,7 +5,8 @@ addon.Gathering = Gathering
 
 Gathering.Styles = {
     herb = { 0.35, 0.98, 0.43, skill = 182, name = "Herbalism", spot = "Herb spot" },
-    ore = { 1, 0.64, 0.25, skill = 186, name = "Mining", spot = "Ore vein" },
+    -- A deeper orange distinguishes ore from brown terrain and gold tracking dots.
+    ore = { 1, 0.64, 0.25, skill = 186, name = "Mining", spot = "Ore vein", areaTint = { 1, .52, .06, .17 } },
     fish = { 0.85, 0.56, 1, skill = 356, name = "Fishing", spot = "Fishing spot" },
 }
 Gathering.Types = { "herb", "ore", "fish" } -- Stable order for older party plans.

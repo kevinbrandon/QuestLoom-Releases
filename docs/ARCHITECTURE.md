@@ -157,7 +157,7 @@ The generator subtracts the identified beta contribution where present. It sums 
 | `blockedUIActions` | Recent blocked actions reported for this character, including bounded stack traces and diagnostic context. |
 | `xpRun` | Last completed comparison between the route estimate and actual XP/time. |
 
-`QuestLoomAccount` stores character identities, inventory snapshots, known professions and recipes, and merchant offers for the local inventory viewer and opt-in recipe routing. Quest item counts and bag-space forecasts use the current character’s data.
+`QuestLoomAccount` stores character identities, inventory snapshots, known professions and recipes, and merchant offers for the local inventory viewer and recipe routing. Each character’s recipe settings default to enabled on first detection of a supported profession. An explicit false keeps the profession off across scans and reloads. Quest item counts and bag-space forecasts use the current character’s data.
 
 Each local character record keeps its latest `money` snapshot, `moneyGuildKey` and `moneyGuildName`. The key points to a single `QuestLoomAccount.guildBankMoney` snapshot per guild. QuestLoom uses the guild club ID when available and falls back to realm, faction and guild name. Snapshots contain integer `copper` and an observation time `at`. Both views compute the account total from all recorded wallets before display filtering and exclude guild funds. These fields stay outside guild profiles, party plans and trade recommendations.
 

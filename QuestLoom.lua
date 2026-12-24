@@ -2879,6 +2879,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             local character = addon.CharacterStorage.Current()
             Gathering.SetProfessions(character)
             Gathering.SetInventory(character)
+            addon.ProfessionRoutes.EnableLearnedProfessions(character)
         end
         if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
             if Terrain then Terrain.ResetSample() end

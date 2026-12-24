@@ -89,7 +89,15 @@ local function Permissions(e,id,state,rows)
                 if target~=modes[name] or target=="P" and current[name] then changes[name]=target end
             end
         end
-        if not next(changes) then return end
+        if not next(changes) then
+            -- A yet-to-log-in alt has no grants to revoke. An explicit Private
+            -- choice still needs to prevent defaults on its first login.
+            if mode=="P" and not next(current) and C.Unconfigured(settings,id) then
+                C.Withdraw(settings,e.origin,id,e.now())
+                Refresh(e)
+            end
+            return
+        end
         local now = e.now()
         for name,target in pairs(changes) do
             local audience = target=="P" and "Private" or target=="U" and "Guild-wide" or "Direct"
@@ -141,8 +149,8 @@ local function Permissions(e,id,state,rows)
     end
     local nextAll = NextMode(all)
     rows[#rows+1] = {key="all",title="All categories",heading=true,button=labels[all],buttonWidth=128,
-        meta="Saves automatically. Includes exact gear and any saved look.",wrap=true,
-        hint="Next · "..labels[nextAll]..". Shift-click for Private. Live checks are session only.",
+        meta="Saves automatically. Guildmates can keep retained data for up to 90 days.",wrap=true,
+        hint="Next · "..labels[nextAll]..". Includes exact gear and any saved look. Shift-click for Private. Live checks are session only.",
         action=function() Cycle(nil,nextAll) end}
     for _,key in ipairs(W.order) do
         local spec = W.sections[key]
@@ -223,6 +231,9 @@ function View.Sharing(rows,state)
     local preview = state.panel == "Audience preview"
     local help = subject == e.origin and "These choices follow this character across your account in this guild."
         or "Changes follow this alt. Sharing here links it to "..e.members[e.origin].name.."."
+    if subject ~= e.origin and C.Unconfigured(settings,subject) then
+        help = "Defaults to Retained on login. Shift-click All categories to keep this alt private."
+    end
     local characterRow = {key="subject",title=member.name,button="Choose character",meta=help,wrap=true,
         hint="Switch characters to review or edit their sharing choices.",action=function()
             ui.Picker("Your guild characters",choices,function(id)

@@ -51,7 +51,26 @@ local function SelectedProfessions()
 end
 
 function Recipes.Enabled()
-    return next(SelectedProfessions()) ~= nil
+    for _, enabled in pairs(SelectedProfessions()) do
+        if enabled then return true end
+    end
+    return false
+end
+
+-- Only nil is undecided. Keep an explicit opt-out across scans and reloads.
+-- Write local preferences even when a party leader supplies the active route.
+function Recipes.EnableLearnedProfessions(player)
+    local skills = player and player.professions
+    if not skills then return end
+    local changed = false
+    for _, id in pairs(knowledge.RecipeSkills) do
+        local skill = skills[id]
+        if settings.recipeProfessions[id] == nil and skill and (skill.rank or 0) > 0 then
+            settings.recipeProfessions[id] = true
+            changed = true
+        end
+    end
+    return changed
 end
 
 local function Owned(record)
@@ -460,7 +479,7 @@ function Recipes.Describe(menu, inConfig)
         local choice = category:CreateCheckbox(row.label, function(id) return SelectedProfessions()[id] == true end,
             function(id)
                 if plan and plan.ControlsLocked() then return end
-                settings.recipeProfessions[id] = not settings.recipeProfessions[id] or nil
+                settings.recipeProfessions[id] = not settings.recipeProfessions[id]
                 rerank()
             end, row.id)
         if plan and choice and choice.SetEnabled then choice:SetEnabled(plan.CanEdit) end
@@ -498,7 +517,11 @@ function Recipes.Init(saved, options, mapPosition, position, changed)
     settings, merchants, project, playerPosition, rerank = options, saved.recipeMerchants, mapPosition, position, changed
     skipped, itemBindings, waiting = {}, {}, {}
     merchantOpen, merchantScan, pendingMerchantItems = nil, nil, {}
+    Recipes.EnableLearnedProfessions(storage.Current())
     storage.Listen(function(kind)
+        if kind == "professions" and Recipes.EnableLearnedProfessions(storage.Current()) and addon.SettingsPanel then
+            addon.SettingsPanel.RefreshTab("Professions")
+        end
         if kind ~= "money" and Recipes.Enabled() then rerank() end
     end)
     local frame = CreateFrame("Frame")

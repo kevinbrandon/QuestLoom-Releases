@@ -63,7 +63,7 @@ local function QuestDetail(id, entry, records, roster, saved, mode)
         rows[#rows + 1] = present.Action(isPinned and "Unpin quest" or "Pin quest", function()
             history.Pin(saved, id)
             ui.InvalidateEquipment()
-        end, "Recovery interests stay private until you share them.")
+        end, "Control recovery interests in Sharing → Character data.")
         if isPinned then
             rows[#rows + 1] = present.Action("Pin intent", function()
                 ui.Picker("What would you like to do?", { { label = "Recover", value = 4 },

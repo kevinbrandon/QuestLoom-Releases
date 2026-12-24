@@ -146,7 +146,7 @@ local alt = Client("Dara Brook", "Sample Guild", "Crafting#12002", 1421, { [9829
 local outsider = Client("Elli Hill", "Different Guild", "Crafting#12002", 1421, {})
 assert(#wire == 0 and beta.registered and not beta.tick, "Guild profile sharing starts in receive-only mode")
 local own = beta.finder.OwnProfile()
-assert(own.name == beta.name and own.shareStatus == "Private preview" and own.tag == nil)
+assert(own.name == beta.name and own.shareStatus == "Live profile off" and own.tag == nil)
 assert(own.zone == "Silverpine Forest" and own.percent == 75 and own.skills[1] == "Alchemy 145/225")
 assert(#wire == 0 and not beta.record.guildMatchProfile, "The local preview never shares or saves a profile")
 
@@ -230,7 +230,7 @@ beta.throttled = false
 beta.tick()
 assert(not beta.tick and Deliver()[1].body == "X")
 assert(#alpha.finder.Profiles("bela") == 0, "Withdrawing after a throttle removes the profile")
-assert(beta.finder.OwnProfile().shareStatus == "Private preview")
+assert(beta.finder.OwnProfile().shareStatus == "Live profile off")
 
 beta.finder.SetSharing(true)
 Deliver()

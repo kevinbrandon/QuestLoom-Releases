@@ -91,9 +91,15 @@ assert(#areas == 3 and #occupied == 1 and not occupied.count, "areas must coexis
 local green, purple, orange = unpack(areas)
 local function checkFill(area)
     local color = area.strips[1].color
+    local mining = area.style == gathering.Styles.ore
     for _, strip in ipairs(area.strips) do
         if strip.visible then
-            assert(strip.height == 2 and strip.width > 0 and strip.color[4] <= .08)
+            assert(strip.height == 2 and strip.width > 0)
+            if mining then
+                assert(strip.color[4] >= .15 and strip.color[4] <= .19, "keep mining visible and translucent")
+            else
+                assert(strip.color[4] == .075, "preserve herb and fishing opacity on reused strips")
+            end
             local x, y = math.abs(strip.x) + strip.width / 2, math.abs(strip.y) + strip.height / 2
             assert(x*x + y*y <= 96^2 + .001, "shading leaked beyond minimap edge")
             assert(hover(strip.x - .49 * strip.width, strip.y) and hover(strip.x + .49 * strip.width, strip.y),
@@ -105,7 +111,7 @@ end
 local g, p, o = checkFill(green), checkFill(purple), checkFill(orange)
 assert(g[2] > g[1] and g[2] > g[3])
 assert(p[3] > p[1] and p[1] > p[2])
-assert(o[1] > o[2] and o[2] > o[3])
+assert(o[1] == 1 and o[2] >= .45 and o[2] <= .6 and o[3] < .1, "use saturated orange for ore")
 assert(hover(50, 0):find("Herb spot") and hover(0, 0):find("Fishing spot"))
 assert(hover(0, 89):find("Ore vein") and not hover(0, 98))
 draw(nodes, 200, 0, 1)
@@ -232,6 +238,10 @@ do
     assert(count == reads, "editing settings reuses QuestieDB cells")
     gathering.Configure({})
 end
+character.professions = {[186] = {rank=4}}
+gathering.SetProfessions(character)
+draw(gathering.GetAreas(player, 100, position), 100, 1, 0)
+assert(hover(30, 0) == "Possible resources/Copper Vein" and checkFill(areas[1])[4] == o[4])
 character.professions = {[186] = {rank=1}, [356] = {rank=1}}
 gathering.SetProfessions(character)
 draw(gathering.GetAreas(player, 100, position), 100, 1, 0)
@@ -242,6 +252,7 @@ gathering.SetRecordedSpawns({[1421]={{kind="herb", name="Bruiseweed", x=.5, y=.4
 gathering.SetProfessions({professions = {[182]={rank=120}}})
 draw(gathering.GetAreas(player, 100, position), 100, 1, 0)
 assert(hover(30, 0) == herbNames, "merge duplicate names from personal and database records")
+assert(checkFill(areas[1])[4] == g[4], "switching back from copper restores the subtle herb tint")
 
 -- Without a provider, use recorded object IDs, known legacy names and
 -- the water's minimum skill. Changing a rank must also clear cached hovers.

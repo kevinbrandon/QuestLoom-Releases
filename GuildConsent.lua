@@ -87,6 +87,11 @@ function C.Choices(settings)
     return bound[settings] and bound[settings].choices or settings.grants
 end
 
+function C.Unconfigured(settings,id)
+    local policy = bound[settings]
+    return policy and not policy.withdrawnAll and not policy.managed[id]
+end
+
 local function SaveChoice(policy,origin,subject,name,mode,retain,outfit)
     local list = policy.choices[subject] or {}
     local previous = list[name]
@@ -171,6 +176,18 @@ function C.Bind(settings,account,scope,origin,now)
                     local choice = SaveChoice(policy,origin,id,name,g.mode,g.retain,g.outfit)
                     g.version = choice.version
                 end
+            end
+        end
+    end
+
+    -- Seed only the verified character's first policy in this guild. A prior
+    -- publisher may have withdrawn everything, leaving no grants to import.
+    -- Privately imported looks require a choice for that specific appearance.
+    if C.Unconfigured(settings,origin) and settings.serial == 0
+        and not next(settings.grants) and not next(settings.revoked) then
+        for _,name in ipairs(W.order) do
+            if name ~= "outfit" then
+                SaveChoice(policy,origin,origin,name,"Direct",name ~= "compare")
             end
         end
     end
