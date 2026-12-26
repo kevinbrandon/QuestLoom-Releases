@@ -39,6 +39,7 @@ function Picker.SetFadeDelay(delay)
 end
 
 local function Position()
+    if panel.dragHeader.detached then return end
     local rootWidth, rootHeight = UIParent:GetSize()
     local x, y = GAP, rootHeight * .4
     local player = _G.PlayerFrame
@@ -75,7 +76,11 @@ local function Build()
     panel = CreateFrame("Frame", "QuestLoomSayPicker", UIParent, "BackdropTemplate")
     panel:Hide()
     panel:SetFrameStrata("HIGH")
-    panel:SetClampedToScreen(true)
+    panel.dragHeader = addon.DragWindow(panel, "SayPicker", HEADER, 0, function()
+        panel.anchorX, panel.anchorY = nil, nil
+        Position()
+    end)
+    addon.WindowLayout.Resizable(panel, 240, 142, Picker.Layout)
     panel:EnableMouse(true)
     panel:SetBackdrop({
         bgFile = "Interface\\FrameGeneral\\UI-Background-Rock",
@@ -96,18 +101,20 @@ local function Build()
     end
 
     local skip = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    skip:SetPoint("BOTTOMRIGHT", -10, 7)
+    skip:SetPoint("BOTTOMRIGHT", -20, 7)
     skip:SetSize(64, 22)
     skip:SetScript("OnClick", function() panel.dismiss(panel.entry) end)
     panel.skip = skip
 
     local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    title:SetPoint("TOPLEFT", 17, -10)
-    title:SetPoint("TOPRIGHT", -17, -10)
+    addon.WindowLayout.Font(title, "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 17, -6)
+    title:SetPoint("TOPRIGHT", -17, -6)
     title:SetJustifyH("CENTER")
     title:SetWordWrap(false)
     panel.title = title
     local hint = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    addon.WindowLayout.Font(hint, "GameFontHighlightSmall")
     hint:SetPoint("TOPLEFT", LIST_LEFT + ROW_PADDING, -HEADER - 8)
     hint:SetPoint("TOPRIGHT", -LIST_RIGHT, -HEADER - 8)
     hint:SetJustifyH("LEFT")
@@ -131,7 +138,7 @@ local function Build()
         end
         local delay = Picker.GetFadeDelay()
         if delay == 0 then return end
-        if self:IsMouseOver() then
+        if self.dragHeader.moving or self:IsMouseOver() then
             ResetFade(self)
             return
         end
@@ -154,6 +161,7 @@ local function Row(index)
     row:RegisterForClicks("LeftButtonUp")
     row:SetScript("OnClick", function() panel.choose(panel.entry, index) end)
     local text = row:CreateFontString(nil, "OVERLAY", "QuestFontLeft")
+    addon.WindowLayout.Font(text, "QuestFontLeft")
     text:SetPoint("LEFT", ROW_PADDING, 0)
     text:SetJustifyH("LEFT")
     text:SetWordWrap(true)
@@ -164,37 +172,41 @@ local function Row(index)
     return row
 end
 
+function Picker.Layout()
+    local entry = panel.entry
+    if not entry then return end
+    local width = math.min(panel.dragHeader.customWidth or WIDTH, UIParent:GetWidth() - 2 * GAP)
+    panel.title:SetText(entry.title)
+    panel.skip:SetText(entry.example and "Close" or "Skip")
+    local contentWidth = width - LIST_LEFT - LIST_RIGHT
+    local total = 0
+    panel.content:SetWidth(contentWidth)
+    for index, choice in ipairs(entry.choices) do
+        local row = Row(index)
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", panel.content, "TOPLEFT", 0, -total)
+        row:SetWidth(contentWidth)
+        row.text:SetWidth(contentWidth - 2 * ROW_PADDING)
+        row.text:SetText(choice.text)
+        row:SetHeight(math.max(25, row.text:GetStringHeight() + 2 * ROW_PADDING))
+        total = total + row:GetHeight()
+        row:Show()
+    end
+    for index = #entry.choices + 1, #panel.rows do panel.rows[index]:Hide() end
+    panel.content:SetHeight(total)
+    addon.WindowLayout.Fit(panel, width, LIST_TOP + LIST_BOTTOM + math.min(total, math.max(96, UIParent:GetHeight() * .45)))
+    Position()
+end
+
 function Picker.Show(entry, count, choose, dismiss, restart)
     if not panel then Build() end
     local newEntry = panel.entry ~= entry
     if newEntry or restart or not panel:IsShown() then ResetFade(panel) end
-    local width = math.min(WIDTH, UIParent:GetWidth() - 2 * GAP)
-    if newEntry or panel:GetWidth() ~= width then
-        panel.title:SetText(entry.title)
-        panel.skip:SetText(entry.example and "Close" or "Skip")
-        local contentWidth = width - LIST_LEFT - LIST_RIGHT
-        local total = 0
-        panel.content:SetWidth(contentWidth)
-        for index, choice in ipairs(entry.choices) do
-            local row = Row(index)
-            row:ClearAllPoints()
-            row:SetPoint("TOPLEFT", panel.content, "TOPLEFT", 0, -total)
-            row:SetWidth(contentWidth)
-            row.text:SetWidth(contentWidth - 2 * ROW_PADDING)
-            row.text:SetText(choice.text)
-            row:SetHeight(math.max(25, row.text:GetStringHeight() + 2 * ROW_PADDING))
-            total = total + row:GetHeight()
-            row:Show()
-        end
-        for index = #entry.choices + 1, #panel.rows do panel.rows[index]:Hide() end
-        panel.content:SetHeight(total)
-        panel:SetSize(width, LIST_TOP + LIST_BOTTOM + math.min(total, math.max(96, UIParent:GetHeight() * .45)))
-        panel.scroll:SetVerticalScroll(0)
-    end
     panel.entry, panel.choose, panel.dismiss = entry, choose, dismiss
+    Picker.Layout()
+    if newEntry then panel.scroll:SetVerticalScroll(0) end
     local waiting = count - (entry.example and 0 or 1)
     panel.hint:SetText(waiting > 0 and ("Choose a line for /say · " .. waiting .. " waiting") or "Choose a line for /say")
-    Position()
     panel:Show()
 end
 

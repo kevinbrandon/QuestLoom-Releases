@@ -15,6 +15,7 @@ local Render
 
 local function Text(parent, template, color)
     local text = parent:CreateFontString(nil, "OVERLAY", template)
+    addon.WindowLayout.Font(text, template)
     text:SetJustifyH("LEFT")
     text:SetTextColor(unpack(color or LIGHT))
     return text
@@ -113,6 +114,7 @@ local function DrawHeading(label, template, color, x, y, width)
         frame.headings[frame.headingCount] = text
     end
     text:SetFontObject(template)
+    addon.WindowLayout.Font(text, template)
     text:SetTextColor(unpack(color))
     text:ClearAllPoints()
     text:SetPoint("TOPLEFT", x, -y)
@@ -126,8 +128,8 @@ local function DrawSection(snapshot, title, missing, x, y, width, isLive)
     local columns = math.max(1, math.floor((width + GAP) / (SLOT + GAP)))
     local slots = frame.slots
     local function Heading(label, template, color, height)
-        DrawHeading(label, template, color, x, y, width)
-        y = y + height
+        local line = DrawHeading(label, template, color, x, y, width)
+        y = y + math.max(height, line:GetStringHeight() + 4)
     end
     Heading(title, "GameFontNormalLarge", GOLD, 23)
     local status = snapshot and (isLive and "Live" or "Last seen " .. date("%b %d at %H:%M", snapshot.at)) or missing
@@ -227,7 +229,7 @@ local function ShowRecipeTooltip(button)
     tooltip:Show()
 end
 
-local function DrawRecipe(entry, x, y, width)
+local function DrawRecipe(entry, x, y, width, height)
     frame.recipeCount = frame.recipeCount + 1
     local button = frame.recipeRows[frame.recipeCount]
     if not button then
@@ -249,7 +251,7 @@ local function DrawRecipe(entry, x, y, width)
     button.label:SetText(entry.recipe.name)
     button:ClearAllPoints()
     button:SetPoint("TOPLEFT", frame.content, "TOPLEFT", x, -y)
-    button:SetSize(width, RECIPE_HEIGHT)
+    button:SetSize(width, height)
     button:Show()
 end
 
@@ -261,7 +263,8 @@ local function DrawProfessions(record, width)
         return 28
     end
     local query = (frame.recipeSearch:GetText() or ""):lower():match("^%s*(.-)%s*$")
-    local columns = width >= 580 and 2 or 1
+    local columns = width >= 580 * addon.WindowLayout.scale and 2 or 1
+    local rowHeight = math.max(RECIPE_HEIGHT, math.ceil(RECIPE_HEIGHT * addon.WindowLayout.scale))
     local columnWidth = width / columns
     for _, row in ipairs(profiles) do
         local skill, entries, learned = row.skill, {}, 0
@@ -279,18 +282,18 @@ local function DrawProfessions(record, width)
                 if a.recipe.name == b.recipe.name then return a.id < b.id end
                 return a.recipe.name < b.recipe.name
             end)
-            DrawHeading(row.name .. " " .. knowledge.RankLabel(skill), "GameFontNormalLarge", GOLD, 0, y, width)
-            y = y + 24
+            local title = DrawHeading(row.name .. " " .. knowledge.RankLabel(skill), "GameFontNormalLarge", GOLD, 0, y, width)
+            y = y + math.max(24, title:GetStringHeight() + 5)
             local count = #entries < learned and (#entries .. " of " .. learned) or learned
             local status = skill.scannedAt and (count .. " learned · Last scanned " .. date("%b %d at %H:%M", skill.scannedAt))
                 or "Open this profession to scan its recipe list."
-            DrawHeading(status, "GameFontHighlightSmall", LIGHT, 0, y, width)
-            y = y + 20
+            local line = DrawHeading(status, "GameFontHighlightSmall", LIGHT, 0, y, width)
+            y = y + math.max(20, line:GetStringHeight() + 4)
             for index, entry in ipairs(entries) do
                 DrawRecipe(entry, (index - 1) % columns * columnWidth + 2,
-                    y + math.floor((index - 1) / columns) * RECIPE_HEIGHT, columnWidth - 10)
+                    y + math.floor((index - 1) / columns) * rowHeight, columnWidth - 10, rowHeight)
             end
-            y = y + math.ceil(#entries / columns) * RECIPE_HEIGHT + 16
+            y = y + math.ceil(#entries / columns) * rowHeight + 16
         end
     end
     if y == 0 then
@@ -350,7 +353,7 @@ Render = function()
     local current = storage.Current()
     local record = entry and entry.record or {}
     frame.character, frame.currentRealm = record, current and current.realm
-    local panelWidth = frame:GetWidth()
+    local panelWidth = addon.WindowLayout.Fit(frame, 790, 543)
     DrawTabs(characters, panelWidth)
     local nameInset = 14
     if frame.recipeSearch then
@@ -407,7 +410,8 @@ local function CreatePanel()
     frame = CreateFrame("Frame", "QuestLoomCharacterInventory", UIParent, "BackdropTemplate")
     frame:SetFrameStrata("DIALOG")
     frame:SetPoint("CENTER")
-    frame:SetClampedToScreen(true)
+    addon.DragWindow(frame, "Inventory", 38, 36)
+    addon.WindowLayout.Resizable(frame, 380, 250, Render)
     frame:EnableMouse(true)
     frame:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
     frame:SetBackdropColor(.075, .085, .087, .98)
@@ -415,6 +419,8 @@ local function CreatePanel()
     frame.slots, frame.headings, frame.tabs, frame.recipeRows = {}, {}, {}, {}
     local title = Text(frame, "GameFontNormalLarge", GOLD)
     title:SetPoint("TOPLEFT", 15, -13)
+    title:SetPoint("TOPRIGHT", -36, -13)
+    title:SetWordWrap(false)
     title:SetText(TITLE)
     local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", -2, -1)
@@ -463,7 +469,7 @@ local function CreatePanel()
             frame.scroll:SetVerticalScroll(0)
             Render()
         end)
-        recipes:SetPoint("BOTTOMRIGHT", -15, 12)
+        recipes:SetPoint("BOTTOMRIGHT", -20, 12)
         frame.recipes = recipes
     end
     frame:SetScript("OnHide", function()
@@ -487,7 +493,6 @@ function View.Show(character, recipes)
             frame.recipes:SetText(frame.showRecipes and "View inventory" or "View recipes")
         end
     end
-    frame:SetSize(math.min(790, UIParent:GetWidth() - 30), math.min(543, UIParent:GetHeight() - 30))
     frame:Show()
     Render()
     if addon.QuestItems and addon.QuestItems.RefreshInventory then addon.QuestItems.RefreshInventory() end

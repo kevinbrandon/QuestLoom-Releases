@@ -49,6 +49,8 @@ function Share.Init(savedOptions)
         for key, selected in pairs(options.partyShareFilters) do
             if selected == true and ValidFilter(key) then filters[key] = true end
         end
+        -- Older saves used an empty set for the default. Only explicit All quests opts out.
+        if not next(filters) and options.partyShareFilters.all == true then filters.all = true end
     elseif ValidFilter(options.partyShareFilter) then
         filters[options.partyShareFilter] = true
     end
@@ -56,8 +58,15 @@ function Share.Init(savedOptions)
 end
 
 function Share.FilterSelected(key)
-    if key == nil then return next(filters) == nil end
+    if key == "currentRegion" then return next(filters) == nil end
+    if key == nil then return filters.all == true end
     return filters[key] == true
+end
+
+local function CurrentRegion()
+    if C_Map and C_Map.GetBestMapForUnit then
+        return addon.QuestieLocations.RegionMap(C_Map.GetBestMapForUnit("player"))
+    end
 end
 
 local function RegionLabel(key)
@@ -67,7 +76,8 @@ end
 
 function Share.FilterLabel()
     local key = next(filters)
-    if key == nil then return "All quests" end
+    if key == nil then return "Current region" end
+    if filters.all then return "All quests" end
     if next(filters, key) then
         local count = 0
         for _ in pairs(filters) do count = count + 1 end
@@ -87,9 +97,13 @@ local function QuestHeader(id, header)
 end
 
 local function Matches(id, header)
-    if not next(filters) then return true end
+    if filters.all then return true end
     header = QuestHeader(id, header)
     local locations = addon.QuestieLocations
+    if not next(filters) then
+        local current = CurrentRegion()
+        return current ~= nil and locations.QuestRegionMap(id, header) == current
+    end
     local region
     for key in pairs(filters) do
         if IsID(key) then
@@ -119,18 +133,9 @@ function Share.Clear()
     pending, presented, batch, recentAccepts = {}, nil, false, {}
 end
 
-function Share.ToggleFilter(key)
-    if key == nil then
-        if not next(filters) then return end
-        filters = {}
-        options.partyShareFilters = filters
-    elseif ValidFilter(key) then
-        filters[key] = not filters[key] or nil
-    else
-        return
-    end
+local function RefilterQueue()
     local previous, shown, wasBatch = pending, presented, batch
-    Share.Clear() -- Invalidate any scheduled advancement for the previous batch.
+    pending, presented = {}, nil -- Invalidate any scheduled advancement for the previous batch.
     for _, quest in ipairs(previous) do
         if Matches(quest.id, quest.header) then
             pending[#pending + 1] = quest
@@ -140,6 +145,21 @@ function Share.ToggleFilter(key)
     batch = wasBatch and #pending > 0
     local frame = _G.QuestLogPopupDetailFrame
     if shown and not presented and frame and frame.questID == shown and not InCombatLockdown() then frame:Hide() end
+end
+
+function Share.ToggleFilter(key)
+    if key == nil or key == "currentRegion" then
+        if Share.FilterSelected(key) then return end
+        filters = key == nil and { all = true } or {}
+        options.partyShareFilters = filters
+    elseif ValidFilter(key) then
+        filters.all = nil
+        filters[key] = not filters[key] or nil
+    else
+        return
+    end
+    recentAccepts = {}
+    RefilterQueue()
 end
 
 function Share.Count()
@@ -165,7 +185,7 @@ function Share.Regions()
             regions[#regions + 1] = { id = mapID, name = name }
         end
     end
-    if C_Map and C_Map.GetBestMapForUnit then Add(locations.RegionMap(C_Map.GetBestMapForUnit("player"))) end
+    Add(CurrentRegion())
     for key in pairs(filters) do
         if IsID(key) then Add(key, RegionLabel(key)) end
     end
@@ -192,7 +212,7 @@ end
 
 function Share.OnEvent(event, id, autoQueue)
     if event == "QUEST_ACCEPTED" and autoQueue and IsID(id) and InParty() then
-        if not Enqueue(id, nil, addon.PartyProgress.MissingQuestCheck()) and next(filters) then
+        if not Enqueue(id, nil, addon.PartyProgress.MissingQuestCheck()) and not filters.all then
             -- The log header or map can arrive in the first update after acceptance.
             recentAccepts[id] = true
         end
@@ -210,6 +230,9 @@ function Share.OnEvent(event, id, autoQueue)
             Remove(id)
             if id == presented then presented = nil end
         end
+    elseif (event == "ZONE_CHANGED_NEW_AREA" or event == "PLAYER_ENTERING_WORLD")
+        and not next(filters) and #pending > 0 then
+        RefilterQueue()
     elseif event == "GROUP_ROSTER_UPDATE" and not InParty() then
         Share.Clear()
     end
@@ -267,7 +290,7 @@ function Share.OpenNext()
     presented = pending[1] and pending[1].id
     if not presented then
         batch = false
-        local scope = next(filters) and " matching the share filter" or ""
+        local scope = filters.all and "" or " matching the share filter"
         print("QuestLoom: No queued quest" .. scope .. " is confirmed missing for an online party member.")
         return
     end

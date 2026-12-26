@@ -2,7 +2,7 @@ local _, addon = ...
 local Overlay = {}
 addon.MinimapOverlay = Overlay
 
-local pins, areas = {}, {}
+local pins, areas, questPins = {}, {}, {}
 local visible, locations, EMPTY = {}, {}, {} -- Sort projected positions separately from their pool.
 local MAX_QUEST_INTERESTS, MAX_AREAS = 6, 6
 local styles = {
@@ -634,14 +634,14 @@ function Overlay.UpdateGatheringTooltip()
     gatheringTooltip:Show()
 end
 
-function Overlay.Occupy(occupied, x, y, spacing)
+function Overlay.Occupy(occupied, x, y, spacing, questIDs)
     local index = (occupied.count or #occupied) + 1
     local point = occupied[index]
     if not point then
         point = {}
         occupied[index] = point
     end
-    point.x, point.y, point.spacing = x, y, spacing
+    point.x, point.y, point.spacing, point.questIDs = x, y, spacing, questIDs
     occupied.count = index
 end
 
@@ -649,7 +649,7 @@ function Overlay.HasSpace(x, y, occupied, padding)
     for index = 1, occupied.count or #occupied do
         local point = occupied[index]
         local dx, dy = point.x - x, point.y - y
-        if dx * dx + dy * dy < ((point.spacing or 10) + (padding or 0)) ^ 2 then return false end
+        if dx * dx + dy * dy < ((point.spacing or 10) + (padding or 0)) ^ 2 then return false, point end
     end
     return true
 end
@@ -661,11 +661,56 @@ local function NearerInterest(a, b)
         < (b.point.questID or b.point.nodeKey or b.point.serviceKey)
 end
 
+function Overlay.StyleQuestIcon(icon)
+    local atlas = "Quest-In-Progress-Icon-yellow"
+    if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(atlas) then
+        icon:SetAtlas(atlas, false)
+    else
+        icon:SetTexture("Interface\\Icons\\INV_Misc_Map_01")
+    end
+end
+
+local function FitsQuestIcon(location, size, hw, hh, occupied)
+    local half, x, y = size / 2, location.x, location.y
+    local free, blocker = Overlay.HasSpace(x, y, occupied, half)
+    if free then
+        return location.distance <= (1 - half / math.min(hw, hh)) ^ 2 and x * x + y * y >= (half + 6) ^ 2
+    end
+    -- At the exact same site, put the icon beside its route number. Other
+    -- crowded sightings stay hidden rather than shifting their coordinates.
+    if blocker.questIDs and DistanceSquared(location, blocker) <= 1 then
+        for _, id in ipairs(blocker.questIDs) do
+            if id == location.point.questID then
+                location.x, location.y = Overlay.ItemBadgePosition(blocker.x, blocker.y, hw, hh, size, size)
+                return Overlay.HasSpace(location.x, location.y, occupied, half)
+            end
+        end
+    end
+end
+
+local function PaintQuestPin(index, location, size, opacity)
+    local pin = questPins[index]
+    if not pin then
+        pin = CreatePin()
+        questPins[index] = pin
+        Overlay.StyleQuestIcon(pin.serviceIcon)
+        pin.serviceIcon:Show()
+    end
+    if pin.point ~= location.point and GameTooltip:IsOwned(pin) then GameTooltip:Hide() end
+    pin.point = location.point
+    pin:SetSize(size, size)
+    pin.serviceIcon:SetSize(size, size)
+    pin:SetAlpha(opacity / 100)
+    pin:ClearAllPoints()
+    pin:SetPoint("CENTER", Minimap, "CENTER", location.x, location.y)
+    pin:Show()
+end
+
 function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, routedQuests,
-    gatheringPoints, routedGathering, servicePoints)
+    gatheringPoints, routedGathering, servicePoints, known, size, opacity)
     local used, questUsed, gatheringUsed, serviceUsed = 0, 0, 0, 0
-    local count = 0
-    if points or gatheringPoints or servicePoints then
+    local count, knownUsed = 0, 0
+    if points or gatheringPoints or servicePoints or known then
         local function Add(point, style, priority)
             local x, y = Overlay.Project(point, player, radius, cosine, sine)
             local distance = x and x * x + y * y
@@ -705,6 +750,9 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
             Add(point, addon.Gathering.Styles[point.profession], priority)
         end
         for _, point in ipairs(servicePoints or EMPTY) do Add(point, nil, 4) end
+        if known and opacity > 0 then
+            for _, point in ipairs(known) do Add(point, nil, 8) end
+        end
     end
     for index = count + 1, #visible do
         locations[index].point, visible[index] = nil, nil
@@ -722,6 +770,12 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
                     local reach = mapRadius * math.min(LINK_RADIUS, LINK_YARDS / radius)
                     GroupArea(index, reach)
                     PaintArea(gatheringUsed, mapRadius, reach)
+                end
+            elseif location.point.questLocation then
+                if knownUsed < 32 and FitsQuestIcon(location, size, hw, hh, occupied) then
+                    knownUsed = knownUsed + 1
+                    PaintQuestPin(knownUsed, location, size, opacity)
+                    Overlay.Occupy(occupied, location.x, location.y, size / 2 + 1)
                 end
             elseif (isService and serviceUsed < 6 or not isService and questUsed < MAX_QUEST_INTERESTS)
                 and Overlay.HasSpace(location.x, location.y, occupied) then
@@ -757,6 +811,10 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
         end
     end
     for index = used + 1, #pins do pins[index]:Hide() end
+    for index = knownUsed + 1, #questPins do
+        questPins[index]:Hide()
+        questPins[index].point = nil
+    end
     for index = gatheringUsed + 1, activeAreas do areas[index]:Hide() end
     activeAreas = gatheringUsed
 end

@@ -167,14 +167,23 @@ function Voice.GetMode()
     return "off"
 end
 
+function Voice.SoundEnabled()
+    return options and options.questCompletionSound == true
+end
+
 local function StandardLine(title, turnedIn)
     return title .. (turnedIn and " complete." or " is ready to turn in.")
 end
 
 local function Announce(id, quest, turnedIn)
     quest.announced = true
-    local title = PlainText(quest.title) or "Quest"
+    if Voice.SoundEnabled() and _G.PlaySound then
+        local kit = _G.SOUNDKIT and _G.SOUNDKIT.IG_QUEST_LIST_COMPLETE
+        _G.PlaySound(kit or 878, "SFX")
+    end
     local mode = Voice.GetMode()
+    if mode == "off" then return end
+    local title = PlainText(quest.title) or "Quest"
     local entry = mode == "funny" and FunnyCompletion(id, title)
     if not entry then
         local line = StandardLine(title, turnedIn)
@@ -279,7 +288,7 @@ end
 local function Configure()
     tracked, pending, scanQueued, draftQueued, sample = {}, {}, nil, nil, nil
     ShowPrompt()
-    if Voice.GetMode() == "off" then
+    if Voice.GetMode() == "off" and not Voice.SoundEnabled() then
         if frame then frame:UnregisterAllEvents() end
         return
     end
@@ -290,6 +299,12 @@ local function Configure()
     for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "QUEST_ACCEPTED", "QUEST_LOG_UPDATE", "QUEST_WATCH_UPDATE",
         "QUEST_TURNED_IN", "QUEST_REMOVED" }) do frame:RegisterEvent(event) end
     Scan()
+end
+
+function Voice.ToggleSound()
+    options.questCompletionSound = not Voice.SoundEnabled()
+    -- Keep existing Say prompts and the picker intact when voice is already watching.
+    if Voice.GetMode() == "off" then Configure() end
 end
 
 function Voice.SetMode(mode)

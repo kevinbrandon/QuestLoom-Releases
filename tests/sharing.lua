@@ -29,6 +29,7 @@ local addon = { QuestItems={GetActiveQuests=function() return inventory end},
     PartyProgress={MissingQuestCheck=function() return function(id) return missing[id] end end} }
 assert(loadfile("PartyShare.lua"))("QuestLoom",addon)
 local share=addon.PartyShare
+share.ToggleFilter(nil) -- Exercise unrestricted sharing first.
 assert(not share.StartAll() and share.Count()==0)
 party, raid=true,true
 share.OnEvent("QUEST_ACCEPTED",101,true)
@@ -75,7 +76,8 @@ party, InputUtil = true, nil
 assert(loadfile("QuestieLocations.lua"))("QuestLoom", addon)
 local opts = {}
 share.Init(opts)
-assert(share.FilterLabel() == "All quests")
+assert(share.FilterLabel() == "Current region" and share.FilterSelected("currentRegion"))
+assert(not share.FilterSelected(nil))
 Enum = { UIMapType={Zone=3, Dungeon=4, Micro=5, Orphan=6} }
 local maps = {
     [21]={name="West Vale", mapID=21, mapType=3}, [22]={name="East Vale", mapID=22, mapType=3},
@@ -83,7 +85,8 @@ local maps = {
     [24]={name="Upper halls", mapType=4, parentMapID=22},
 }
 local indexBuilds = 0
-C_Map.GetBestMapForUnit = function() return 23 end
+local playerMap = 23
+C_Map.GetBestMapForUnit = function() return playerMap end
 C_Map.GetMapInfo = function(id) return maps[id] end
 C_Map.GetMapChildrenInfo = function(_,kind,all)
     assert(kind==3 and all)
@@ -99,6 +102,26 @@ C_QuestLog.GetNextWaypoint = function(id)
 end
 local regions = share.Regions()
 assert(#regions==2 and regions[1].id==22 and regions[2].id==21 and indexBuilds==1)
+assert(share.StartAll()==101 and share.Count()==2, "Default follows the player's parent zone")
+playerMap = 22
+share.OnEvent("ZONE_CHANGED_NEW_AREA")
+assert(share.Count()==0 and not QuestLogPopupDetailFrame:IsShown(), "Drop old-zone offers when travelling")
+share.OnEvent("QUEST_ACCEPTED", 101, true)
+share.OnEvent("QUEST_ACCEPTED", 102, true)
+share.OnEvent("QUEST_LOG_UPDATE", nil, true)
+assert(share.Count()==1 and share.OpenNext()==102, "Auto-queue follows the new zone after headers load")
+playerMap = nil
+assert(not share.OpenNext() and share.QueueActive()==0, "Unknown player zone never opens sharing to all quests")
+share.ToggleFilter(nil)
+share.Init(opts)
+assert(share.FilterSelected(nil) and share.FilterLabel()=="All quests" and share.QueueActive()==5)
+share.ToggleFilter("currentRegion")
+assert(share.Count()==0 and not share.FilterSelected(nil))
+share.Init({partyShareFilters={}})
+assert(share.FilterSelected("currentRegion"), "Older empty filters adopt the new default")
+share.Init(opts)
+assert(share.FilterSelected("currentRegion"))
+playerMap = 22
 share.ToggleFilter(21)
 assert(opts.partyShareFilters[21] and share.FilterLabel()=="West Vale")
 assert(share.StartAll()==101 and share.Count()==2, "Exclude a different zone, a dungeon and an unknown region")
@@ -137,7 +160,7 @@ assert(share.StartAll()==101 and share.Count()==3, "Queue the union of selected 
 share.ToggleFilter("deadmines")
 assert(share.Count()==2 and share.FilterSelected(21) and not share.FilterSelected("deadmines"))
 share.ToggleFilter(21)
-assert(share.FilterSelected(nil) and share.Count()==2, "Clearing the last checkbox restores all quests")
+assert(share.FilterSelected("currentRegion") and share.Count()==0, "Clearing the last checkbox restores the current region")
 share.Clear()
 -- Cold login with a selected scope and no inventory cache uses PartyProgress' log fallback.
 opts = {partyShareFilter="deadmines"}

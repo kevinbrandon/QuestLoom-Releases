@@ -154,7 +154,7 @@ function addon.CreateDungeonMap(parent, width)
         for _, tile in ipairs(tiles) do tile:Hide() end
         pin:Hide()
         if not art then map:Hide() return end
-        local scale = math.min(width / art.w, 200 / art.h)
+        local scale = math.min(width / art.w, math.max(200, width * .67) / art.h)
         map:SetSize(art.w * scale, art.h * scale)
         for index = 1, art.cols * art.rows do
             local tile = tiles[index] or map:CreateTexture(nil, "BACKGROUND")
@@ -176,7 +176,9 @@ function addon.CreateDungeonMap(parent, width)
         end
         map:Show()
     end
-    function map:Display(key, guide, playerMap)
+    function map:Display(key, guide, playerMap, availableWidth)
+        local resized = availableWidth and availableWidth ~= width
+        if resized then width = availableWidth end
         if selected ~= guide or playerMap ~= currentMap then
             currentMap = playerMap
             selected, pages, page = guide, {}, 1
@@ -186,6 +188,8 @@ function addon.CreateDungeonMap(parent, width)
             end
             Add(guide.mapID)
             for _, id in ipairs(addon.QuestieLocations.DungeonMaps(key)) do Add(id) end
+            ShowPage()
+        elseif resized then
             ShowPage()
         end
         if not pages[page] then return end

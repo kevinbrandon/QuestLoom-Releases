@@ -26,6 +26,16 @@ function frame:SetSize(w, h) self.w, self.h = w, h end
 function frame:SetHighlightTexture(texture) self.highlight = texture end
 function frame:EnableMouse(value) self.mouse = value end
 function frame:RegisterForDrag(button) self.dragButton = button end
+function frame:SetMovable(value) self.movable = value end
+function frame:SetResizable(value) self.resizable = value end
+function frame:SetResizeBounds(...) self.bounds = {...} end
+function frame:SetNormalTexture(texture) self.normal = texture end
+function frame:SetPushedTexture(texture) self.pushed = texture end
+function frame:StartSizing(corner) assert(self.resizable and corner == "BOTTOMRIGHT") self.dragging = true end
+function frame:SetClampedToScreen(value) self.clamped = value end
+function frame:StartMoving() assert(self.movable) self.dragging = true end
+function frame:StopMovingOrSizing() assert(self.dragging) self.dragging = false end
+function frame:SetUserPlaced(value) self.placed = value end
 function frame:SetFrameStrata(value) self.strata = value end
 function frame:SetFrameLevel(value) self.level = value end
 function frame:SetPoint(...)
@@ -158,6 +168,49 @@ end
 assert(loadfile("WindowMover.lua"))("QuestLoom", addon)
 addon.WindowMover.Init(options)
 assert(not bag.hooks.OnShow and #timers == 0, "Off by default and idle")
+do
+    local dialog = Make("TestOwnWindow", .4)
+    local header = addon.DragWindow(dialog, "Example", 36, 38)
+    local function resize() addon.WindowLayout.Fit(dialog, 320, 270) end
+    addon.WindowLayout.Resizable(dialog, 200, 150, resize)
+    resize()
+    assert(dialog.bounds[1] == 200 and dialog.bounds[4] == 780 and dialog.w == 320)
+    header.grip.scripts.OnDragStart(header.grip)
+    dialog:SetSize(495, 310)
+    resize()
+    assert(dialog.dragging and dialog.w == 495, "Refresh must leave sizing in progress alone")
+    header.grip.scripts.OnDragStop(header.grip)
+    assert(not dialog.dragging and dialog.h == 310)
+    assert(header.dragButton == "LeftButton" and header.mouse and header.h == 36 and dialog.clamped)
+    assert(select(4, header:GetPoint(2)) == -38, "Reserve the close button")
+    header.scripts.OnDragStart(header)
+    assert(dialog.dragging and header.detached and not ctrlDown and not options.movableWindows)
+    dialog:ClearAllPoints()
+    dialog:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 250, -150)
+    header.scripts.OnMouseUp(header, "LeftButton")
+    header.scripts.OnDragStop(header)
+    assert(not dialog.dragging and not dialog.placed and not header.moving)
+    local pos = assert(options.windowPositions["QuestLoom:Example"])
+    assert(pos.x == 125 and pos.y == -75)
+    assert(pos.width == 495 and pos.height == 310, "Moving keeps the chosen size")
+    local loaded = {}
+    assert(loadfile("WindowMover.lua"))("QuestLoom", loaded)
+    loaded.WindowMover.Init(options)
+    local copy = Make("TestReopened", .8)
+    local grip = loaded.DragWindow(copy, "Example", 36, 38)
+    local function reopen() loaded.WindowLayout.Fit(copy, 320, 270) end
+    loaded.WindowLayout.Resizable(copy, 200, 150, reopen)
+    reopen()
+    assert(copy.w == 495 and copy.h == 310)
+    assert(grip.detached and copy:GetLeft() == 125 and copy:GetTop() == 725)
+    grip.scripts.OnDragStart(grip)
+    grip.scripts.OnHide(grip)
+    assert(not copy.dragging and not grip.moving, "Hiding a window finishes its move")
+    loaded.WindowMover.ResetPositions()
+    Flush()
+    assert(not grip.detached and copy:GetPoint(1) == "CENTER" and not next(options.windowPositions))
+    assert(copy.w == 320 and copy.h == 270)
+end
 addon.WindowMover.SetEnabled(true)
 local event = frames[#frames]
 local observedLayouts = 0
@@ -192,7 +245,7 @@ local function Control(down)
 end
 local function AssertIdle()
     for _, f in ipairs(frames) do
-        assert(f.kind ~= "Button" or not f.visible, "No window move controls should be visible without Ctrl")
+        assert(f.kind ~= "Button" or not f.visible or f.parent.resizable, "Native title grips require Ctrl")
     end
 end
 local function Move(target, dx, dy, release)

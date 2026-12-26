@@ -180,8 +180,16 @@ Render = function()
             row.action.menuArrow:SetShown(#item.children > 0)
         end
         local height = item.kind == "divider" and 12 or 30
+        if item.create then
+            -- Inline editors share the page scroll area with the standard controls.
+            local view = views[item.label] or item.create(content)
+            views[item.label] = view
+            view:SetPoint("TOPLEFT", 3, -y)
+            view:Show()
+            height = view:GetHeight()
+        end
         row:SetHeight(height)
-        row:Show()
+        row:SetShown(not item.create)
         y = y + height
     end
     for index = #list + 1, #rows do rows[index]:Hide() end

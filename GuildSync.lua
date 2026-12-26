@@ -37,6 +37,7 @@ function Sync.Send(message, channel, target)
 end
 
 function Sync.ScopeChanged()
+    if addon.ProfilerShare then addon.ProfilerShare.Clear() end
     if addon.GuildExchange then addon.GuildExchange.Stop() end
     state, intents, lastSent, lastAt = nil, {}, nil, nil
 end
@@ -59,6 +60,7 @@ end
 function Sync.Tick(now)
     if not options then return end
     if addon.GuildExchange then addon.GuildExchange.Tick() end
+    if addon.ProfilerShare then addon.ProfilerShare.Prune() end
     if state or lastSent then
         local text = state and ("I%d,%d,%d,%d"):format(state.flags, state.dungeon or 0, state.access and 1 or 0,
             state.switching and 1 or 0) or "IX"
@@ -85,6 +87,10 @@ function Sync.Receive(prefix, body, channel, sender)
     local key = addon.GuildRoster.Key(sender)
     local member = key and members and members[key]
     if not scope or not member or member.current or member.ambiguous or not (member.identityGUID or member.identity) then return true end
+    if body:sub(1,2) == "P|" then
+        if channel == "GUILD" and addon.ProfilerShare then addon.ProfilerShare.Receive(member, body) end
+        return true
+    end
     if channel == "WHISPER" or body:sub(1,2) == "H|" then
         if addon.GuildExchange then addon.GuildExchange.Receive(member,body,channel) end
         return true

@@ -1,4 +1,7 @@
 local addon, tasks, widgets = {}, {}, {}
+assert(loadfile("WindowMover.lua"))("QuestLoom", addon)
+local windowSettings = {}
+addon.WindowMover.Init(windowSettings)
 assert(loadfile("MenuStyle.lua"))("QuestLoom", addon)
 for _, file in ipairs({"Router", "LootAvailability", "ForeverDropData", "DropRates", "QuestieLocations", "DungeonGuides", "GearPlanner", "GearRoute", "QuestLootDrawer"}) do
     assert(loadfile(file .. ".lua"))("QuestLoom", addon)
@@ -43,8 +46,14 @@ function widget:SetText(text) self.text = text end
 function widget:GetText() return self.text or "" end
 function widget:SetSize(w, h) self.width, self.height = w, h end
 function widget:SetHeight(h) self.height = h end
+function widget:SetWidth(w) self.width = w end
+function widget:GetWidth() return rawget(self, "width") or 1280 end
 function widget:GetHeight() return rawget(self, "height") or 350 end
 function widget:GetLeft() return self.left end
+function widget:GetTop() return self.top end
+function widget.GetEffectiveScale() return 1 end
+function widget:StartMoving() self.moving = true end
+function widget:StopMovingOrSizing() self.moving = false end
 function widget:GetRight() return self.right end
 function widget.GetStringHeight(_) return 12 end
 function widget:SetPoint(...) self.anchor = {...} end
@@ -76,6 +85,7 @@ function widget:CreateTexture() return New("Texture", nil, self) end
 CreateFrame = function(kind, name, parent) return New(kind, name, parent) end
 UIParent, GameTooltip = New("Frame"), New("GameTooltip")
 UIParent.left, UIParent.right, UIParent.height = 0, 1280, 720
+UIParent.top = 720
 local function visible(w)
     return w.shown and (not w.parent or visible(w.parent))
 end
@@ -285,11 +295,23 @@ do
     C_Map.GetMapArtLayerTextures = function(id) return {id,2,3,4,5,6} end
     controller:ShowDungeon("deadmines", true)
     assert(find("18–23") and find("Westfall") and find("Strategy") and find("Cruel Barb"))
+    local header = frame.dragHeader
+    header.scripts.OnDragStart(header)
+    frame.left, frame.top = 200, 600
+    frame.scripts.OnUpdate(frame, .08)
+    assert(frame.moving and not frame.scripts.OnUpdate, "Dragging cancels the slide-in")
+    header.scripts.OnDragStop(header)
+    controller:Place()
+    assert(not frame.moving and frame.anchor[2] == UIParent and frame.anchor[4] == 200 and frame.anchor[5] == -120)
     local map
     for _, w in ipairs(widgets) do
         if rawget(w, "Display") then map = w end
     end
     assert(map and map.shown and map.height <= 200)
+    header.grip.scripts.OnDragStart(header.grip)
+    frame:SetSize(540, 500)
+    header.grip.scripts.OnDragStop(header.grip)
+    assert(frame.content.width == 499 and map.height > 200, "Widening a guide expands its map and content")
     map.scripts.OnClick()
     assert(opened == 1436)
     find("Next map").parent.scripts.OnClick()
@@ -301,6 +323,12 @@ do
     assert(find("Dungeon guard") and not find("Other zone wolf"))
     controller:ShowDungeon("wailingcaverns", true)
     assert(find("15–25") and not find("Dungeon guard"))
+    assert(frame.width == 540 and frame.height == 500)
+    assert(frame.anchor[2] == UIParent and not frame.scripts.OnUpdate, "A new guide keeps the dragged position")
+    addon.WindowMover.ResetPositions()
+    drain()
+    assert(frame.anchor[2] == owner and frame.anchor[4] == -4, "Reset docks the drawer to its tracker again")
+    assert(frame.width == 342)
     controller:Close()
     drain()
     C_Map.GetMapChildrenInfo, C_Map.GetMapArtLayers, C_Map.GetMapArtLayerTextures = nil, nil, nil

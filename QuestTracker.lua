@@ -398,7 +398,7 @@ local function CurrentTheme()
     end
 end
 
-local TrackerText = { min = 80, max = 150, step = 5, fonts = {} }
+local TrackerText = { min = 80, max = 150, step = 5 }
 
 function TrackerText.Normalize(value)
     local percent = BackgroundValue(value, TrackerText.max, 100)
@@ -505,28 +505,9 @@ local function NewText(parent, template)
     return label
 end
 
--- Keep the original sizes for each WoW font, even when a pooled objective changes roles.
-function TrackerText.Apply(label, font)
-    label:SetFont(font.path, font.size * options.trackerTextSize / 100, font.flags)
-end
-
-function TrackerText.Register(label, template)
-    local font = TrackerText.fonts[template]
-    if not font then
-        local source = _G[template] or label
-        if not source.GetFont or not label.SetFont then return end
-        local path, size, flags = source:GetFont()
-        if not path or not size then return end
-        font = { path = path, size = size, flags = flags }
-        TrackerText.fonts[template] = font
-    end
-    if options.trackerTextSize ~= 100 or panel.textFonts[label] then TrackerText.Apply(label, font) end
-    panel.textFonts[label] = font
-end
-
 function TrackerText.New(parent, template)
     local label = NewText(parent, template)
-    TrackerText.Register(label, template)
+    addon.WindowLayout.Font(label, template)
     return label
 end
 
@@ -635,12 +616,7 @@ local function UpdateHeaderLayout()
         row:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -12, -bottom - 3)
         local line = math.max(15, math.ceil(math.max(row.label:GetStringHeight(), row.interval:GetStringHeight())) + 3)
         row.timer:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -line)
-        row.prompt:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, -line)
-        if row.prompt:IsShown() then
-            row.timer:SetPoint("TOPRIGHT", row.prompt, "TOPLEFT", -5, 0)
-        else
-            row.timer:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, -line)
-        end
+        row.timer:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, -line)
         row.timerHeight = row.timer:GetStringHeight()
         row:SetHeight(line + math.max(16, math.ceil(row.timerHeight) + 4))
         bottom = bottom + row:GetHeight() + 3
@@ -1352,7 +1328,7 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
         local font = (pickup or role == "detail") and "GameFontHighlightSmall" or "GameFontHighlight"
         if label.objectiveFont ~= font then
             label:SetFontObject(font)
-            TrackerText.Register(label, font)
+            addon.WindowLayout.Font(label, font)
             label.objectiveFont = font
         end
         label:ClearAllPoints()
@@ -1769,6 +1745,10 @@ local function LayoutSortControl()
     if sort.Update then sort:Update() else sort:GenerateMenu() end
 end
 
+function Tracker.ExpandedQuests()
+    if panel and panel:IsShown() and not options.trackerCollapsed then return panel.expandedQuests end
+end
+
 local function Refresh()
     if not panel or not panel:IsShown() or options.trackerCollapsed then return end
     for id in pairs(panel.remoteOpen) do panel.remoteOpen[id] = nil end
@@ -1819,6 +1799,7 @@ local function Refresh()
     end
     local top = offset
     local usedRows, usedTasks, usedHeaders = 0, 0, 0
+    local expanded, count, changed = {}, 0, false
     local function DrawRow(quest, index, partyStop)
         local row
         if quest.task then
@@ -1835,6 +1816,11 @@ local function Refresh()
         row:SetWidth(width)
         local height = quest.task and RouteRows.LayoutTask(row, quest)
             or LayoutQuest(row, quest, index, inventory, partyStop)
+        -- Hover previews, pickups and party-only rows don't open personal map locations.
+        if not quest.task and row.detailsExpanded and not quest.pickup and not expanded[quest.id] then
+            expanded[quest.id], count = true, count + 1
+            if not panel.expandedQuests or not panel.expandedQuests[quest.id] then changed = true end
+        end
         offset = offset + height + 8
         row:Show()
     end
@@ -1879,6 +1865,10 @@ local function Refresh()
                 end
             end
         end
+    end
+    -- Keep the snapshot stable on redraw so the minimap can reuse spawn coordinates.
+    if changed or count ~= panel.expandedCount then
+        panel.expandedQuests, panel.expandedCount = count > 0 and expanded or nil, count
     end
     SyncIdleUpdates()
     local displayed = usedRows + usedTasks
@@ -2002,32 +1992,42 @@ local function RefreshItemsPanel(state)
     scroll:SetVerticalScroll(math.min(scroll:GetVerticalScroll(), math.max(0, height - scroll:GetHeight())))
 end
 
-local function CreateDetailsPanel(heading, width, height)
+local function CreateDetailsPanel(heading, width, height, refresh, rightInset)
     local frame = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
     frame:SetFrameStrata("DIALOG")
-    frame:SetPoint("CENTER", UIParent, "CENTER", -80, 10)
-    frame:SetSize(width, height)
-    frame:SetClampedToScreen(true)
+    local function Center() frame:SetPoint("CENTER", UIParent, "CENTER", -80, 10) end
+    Center()
+    addon.DragWindow(frame, heading, 36, rightInset or 36, Center)
+    local function LayoutPanel()
+        local w = addon.WindowLayout.Fit(frame, width, height)
+        if frame.content then frame.content:SetWidth(w - 42) end
+    end
+    addon.WindowLayout.Resizable(frame, rightInset and 550 or 370, 230, function()
+        LayoutPanel()
+        if frame:IsShown() then refresh() end
+    end)
+    frame:SetScript("OnShow", LayoutPanel)
     frame:EnableMouse(true)
     frame:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8" })
     frame:SetBackdropColor(0.06, 0.10, 0.10, 0.96)
-    local title = NewText(frame, "GameFontHighlightLarge")
+    local title = TrackerText.New(frame, "GameFontHighlightLarge")
     title:SetPoint("TOPLEFT", 14, -12)
     title:SetText(heading)
     local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", -1, 0)
     close:SetScript("OnClick", function() frame:Hide() end)
-    frame.status = NewText(frame, "GameFontHighlightSmall")
+    frame.status = TrackerText.New(frame, "GameFontHighlightSmall")
     frame.status:SetTextColor(0.70, 0.79, 0.77)
     frame.status:SetPoint("TOPLEFT", 14, -39)
     frame.status:SetPoint("TOPRIGHT", -15, -39)
     frame.scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
-    frame.scroll:SetPoint("TOPLEFT", 14, -76)
-    frame.scroll:SetPoint("BOTTOMRIGHT", -28, 14)
+    frame.scroll:SetPoint("TOPLEFT", frame.status, "BOTTOMLEFT", 0, -12)
+    frame.scroll:SetPoint("BOTTOMRIGHT", -28, 18)
     frame.content = CreateFrame("Frame", nil, frame.scroll)
     frame.content:SetSize(width - 42, 1)
+    LayoutPanel()
     frame.scroll:SetScrollChild(frame.content)
-    frame.text = NewText(frame.content, "GameFontHighlightSmall")
+    frame.text = TrackerText.New(frame.content, "GameFontHighlightSmall")
     frame.text:SetPoint("TOPLEFT")
     frame.text:SetPoint("TOPRIGHT")
     frame.text:SetSpacing(3)
@@ -2073,9 +2073,9 @@ end
 function Tracker.ShowQuestInspector(questID, title)
     if not inspectActions then return end
     if not inspector then
-        local frame = CreateDetailsPanel("Inspect quest", 400, 342)
+        local frame = CreateDetailsPanel("Inspect quest", 400, 342, RefreshInspector)
         frame.scroll:ClearAllPoints()
-        frame.scroll:SetPoint("TOPLEFT", 14, -69)
+        frame.scroll:SetPoint("TOPLEFT", frame.status, "BOTTOMLEFT", 0, -12)
         frame.scroll:SetPoint("BOTTOMRIGHT", -28, 46)
         frame.prefer = Button(frame, "", 190, function(self)
             inspectActions.preferGameMarker(frame.questID, not self.selected)
@@ -2087,7 +2087,7 @@ function Tracker.ShowQuestInspector(questID, title)
             inspectActions.makeNext(frame.questID, not self.selected)
             RefreshInspector()
         end)
-        frame.next:SetPoint("BOTTOMRIGHT", -14, 13)
+        frame.next:SetPoint("BOTTOMRIGHT", -19, 13)
         SetControlHint(frame.next, "Move this quest's current stop to the front. Clear it here or skip the stop.")
         inspector = frame
     end
@@ -2103,7 +2103,9 @@ function Tracker.ShowQuestItems()
         print("QuestLoom: Restart WoW to load the quest-item tracker.")
         return
     end
-    itemsPanel = itemsPanel or CreateDetailsPanel("Quest items", 422, 376)
+    itemsPanel = itemsPanel or CreateDetailsPanel("Quest items", 422, 376, function()
+        RefreshItemsPanel(addon.QuestItems.Get())
+    end)
     itemsPanel:Show()
     RefreshItemsPanel(addon.QuestItems.Get())
 end
@@ -2205,10 +2207,10 @@ function Tracker.RefreshBooks()
         if not row then
             row = CreateFrame("Frame", nil, frame.content)
             frame.rows[i] = row
-            row.title = NewText(row, "GameFontNormal")
+            row.title = TrackerText.New(row, "GameFontNormal")
             row.title:SetPoint("TOPLEFT", 0, -4)
             row.title:SetPoint("TOPRIGHT", -104, -4)
-            row.detail = NewText(row, "GameFontHighlightSmall")
+            row.detail = TrackerText.New(row, "GameFontHighlightSmall")
             row.detail:SetPoint("TOPLEFT", row.title, "BOTTOMLEFT", 0, -3)
             row.detail:SetPoint("TOPRIGHT", row.title, "BOTTOMRIGHT", 0, -3)
             row.toggle = Button(row, "", 94, function() addon.LibraryBooks.Toggle(row.site) end)
@@ -2234,20 +2236,24 @@ end
 
 function Tracker.ShowBooks()
     if not panel.books then
-        local frame = CreateDetailsPanel("Library books", 580, 510)
+        local frame = CreateDetailsPanel("Library books", 580, 510, Tracker.RefreshBooks, 274)
         panel.books = frame
         frame.rows = {}
         frame.auto = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
         frame.auto:SetSize(24, 24)
-        frame.auto:SetPoint("TOPLEFT", 312, -9)
+        frame.auto:SetPoint("TOPRIGHT", -244, -9)
         frame.auto:SetHitRectInsets(0, -200, 0, 0)
-        local autoLabel = NewText(frame.auto, "GameFontHighlightSmall")
+        local autoLabel = TrackerText.New(frame.auto, "GameFontHighlightSmall")
         autoLabel:SetPoint("LEFT", frame.auto, "RIGHT", 3, 0)
+        autoLabel:SetWidth(204)
+        autoLabel:SetWordWrap(false)
         autoLabel:SetText("Auto-add books on zone entry")
         SetControlHint(frame.auto, "Add missing books while in this zone. Manual waypoints stay when you leave.")
         frame.auto:SetScript("OnClick", function(self) addon.LibraryBooks.SetAuto(self:GetChecked()) end)
+        frame.scroll:ClearAllPoints()
         frame.scroll:SetPoint("TOPLEFT", 14, -120)
-        local label = NewText(frame, "GameFontHighlightSmall")
+        frame.scroll:SetPoint("BOTTOMRIGHT", -28, 18)
+        local label = TrackerText.New(frame, "GameFontHighlightSmall")
         label:SetPoint("TOPLEFT", 14, -95)
         label:SetText("Book or location")
         frame.search = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
@@ -2355,7 +2361,7 @@ local function LayoutReviewCandidates(candidates, offset)
             reviewPanel.rows[index] = row
             row.action = Button(row, "Abandon…", 84, ReviewCandidateClicked)
             row.action:SetPoint("TOPRIGHT")
-            row.label = NewText(row, "GameFontHighlightSmall")
+            row.label = TrackerText.New(row, "GameFontHighlightSmall")
             row.label:SetPoint("TOPLEFT", 0, -3)
             row.label:SetPoint("TOPRIGHT", row.action, "TOPLEFT", -8, -3)
         end
@@ -2459,10 +2465,10 @@ end
 
 function Tracker.ShowQuestReview()
     if not reviewPanel then
-        reviewPanel = CreateDetailsPanel("Abandon advisor", 455, 430)
+        reviewPanel = CreateDetailsPanel("Abandon advisor", 455, 430, RefreshQuestReview)
         reviewPanel:SetFrameStrata("HIGH")
         reviewPanel.rows = {}
-        reviewPanel.keepText = NewText(reviewPanel.content, "GameFontHighlightSmall")
+        reviewPanel.keepText = TrackerText.New(reviewPanel.content, "GameFontHighlightSmall")
         reviewPanel.keepText:SetSpacing(3)
     end
     reviewPanel:Show()
@@ -2592,6 +2598,7 @@ local function AddShareFilter(sharing, share)
             filter:SetMaximumWidth(0)
         end
     end)
+    filter:CreateCheckbox("Current region", share.FilterSelected, share.ToggleFilter, "currentRegion")
     filter:CreateCheckbox("All quests", share.FilterSelected, share.ToggleFilter)
     local regions = share.Regions()
     if #regions > 0 then
@@ -2652,6 +2659,17 @@ local function FinishLayoutGesture()
         QueueRefresh()
     end
     SavePosition()
+    if panel.lootDrawer then panel.lootDrawer:Place() end
+end
+
+function Tracker.ResetPosition()
+    if not panel then return end
+    FinishLayoutGesture()
+    options.trackerPosition, options.trackerWidth, options.trackerHeight = nil, nil, nil
+    panel:SetWidth(WIDTH)
+    QueueRefresh()
+    panel:ClearAllPoints()
+    panel:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -24, -300)
     if panel.lootDrawer then panel.lootDrawer:Place() end
 end
 
@@ -3162,8 +3180,9 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
 end
 
 local function UpdateResizeGrips()
-    local show = not options.trackerCollapsed and IsControlKeyDown()
-    for _, grip in ipairs(panel.resizeGrips) do grip:SetShown(not not show) end
+    local expanded = not options.trackerCollapsed
+    panel.resizeGrips[1]:SetShown(expanded and not not IsControlKeyDown())
+    panel.resizeGrips[2]:SetShown(expanded)
 end
 
 -- Reflow only when a timer wraps, a dock changes or the number of rows changes.
@@ -3186,9 +3205,6 @@ function Tracker.SetTransitRows(docks)
             row.label:SetPoint("TOPRIGHT", row.interval, "TOPLEFT", -5, 0)
             ThemeText(row.label, "text")
             row.timer = TrackerText.New(row, "GameFontHighlightSmall")
-            row.prompt = TrackerText.New(row, "GameFontHighlightSmall")
-            row.prompt:SetText("Click when it docks")
-            ThemeText(row.prompt, "accent")
             row:SetScript("OnEnter", function(self)
                 local stop = self.dock
                 if not stop then return end
@@ -3196,10 +3212,13 @@ function Tracker.SetTransitRows(docks)
                 GameTooltip:SetText(stop.name .. " to " .. stop.destination)
                 GameTooltip:AddLine("Runs about every " .. stop.interval)
                 if stop.source then
-                    GameTooltip:AddLine("Estimated timing · " .. stop.source)
+                    GameTooltip:AddLine("Estimated timing · " .. stop.source .. (stop.observed and " · " .. stop.observed or ""))
+                    if stop.stale then GameTooltip:AddLine("The schedule may have shifted since this observation.", 1, .8, .35, true) end
                     GameTooltip:AddLine("Shift-click on arrival to correct the timer.")
                 else
-                    GameTooltip:AddLine("Click as the vessel docks to start the timer.")
+                    GameTooltip:AddLine("Watching for dock calls and rides by you or your group.")
+                    if options.transitSharing then GameTooltip:AddLine("Also checking guild and group timings.") end
+                    GameTooltip:AddLine("You can also click the row on arrival.")
                 end
                 GameTooltip:Show()
             end)
@@ -3216,7 +3235,6 @@ function Tracker.SetTransitRows(docks)
             row.dock, row.source = dock, dock.source
             row.label:SetText(dock.label)
             row.interval:SetText("Every ~" .. dock.interval)
-            row.prompt:SetShown(not dock.source)
             reflow = true
         end
         row.timer:SetText(dock.status)
@@ -3287,11 +3305,12 @@ local function CreateResizeGrip(corner, inset, flip)
         grip:GetHighlightTexture():SetTexCoord(1, 0, 0, 1)
         grip:GetPushedTexture():SetTexCoord(1, 0, 0, 1)
     end
-    SetControlHint(grip, "Ctrl-drag to resize QuestLoom")
+    SetControlHint(grip, flip and "Ctrl-drag to resize QuestLoom" or "Drag to resize QuestLoom")
     grip:RegisterForDrag("LeftButton")
     grip:SetScript("OnDragStart", function(self)
-        if not IsControlKeyDown() or options.trackerCollapsed or layoutGesture then return end
+        if (flip and not IsControlKeyDown()) or options.trackerCollapsed or layoutGesture then return end
         HideTooltip(self)
+        panel.ctrlMove = IsControlKeyDown()
         layoutGesture = "resize"
         panel:StartSizing(corner)
     end)
@@ -3656,6 +3675,45 @@ function Tracker.CreateSlider(frame, offset)
     return slider
 end
 
+function Tracker.CreateQuestLocationEditor(parent)
+    local frame = CreateFrame("Frame", nil, parent)
+    frame:Hide()
+    frame:SetSize(440, 145)
+    local function Label(text, x, y, template)
+        local label = NewText(frame, template or "GameFontHighlightSmall")
+        label:SetPoint("TOPLEFT", x, -y)
+        label:SetText(text)
+        return label
+    end
+    Label("Quest locations", 1, 8, "GameFontNormal")
+    local preview = frame:CreateTexture(nil, "ARTWORK")
+    preview:SetPoint("TOP", frame, "TOPLEFT", 409, -1)
+    addon.MinimapOverlay.StyleQuestIcon(preview)
+    local function Slider(title, key, suffix, offset, minimum, maximum)
+        Label(title, 14, offset)
+        local value = Label("", 370, offset)
+        local slider = Tracker.CreateSlider(frame, offset + 15)
+        slider:SetMinMaxValues(minimum, maximum)
+        local function Apply(_, n)
+            options[key] = math.floor(n + .5)
+            value:SetText(options[key] .. suffix)
+            preview:SetSize(options.questIconSize, options.questIconSize)
+            preview:SetAlpha(options.questIconOpacity / 100)
+        end
+        slider:SetScript("OnValueChanged", Apply)
+        Apply(slider, options[key])
+        return slider
+    end
+    frame.size = Slider("Icon size", "questIconSize", " px", 39, 8, 32)
+    frame.opacity = Slider("Icon opacity", "questIconOpacity", "%", 81, 0, 100)
+    Label("Expand a quest in the tracker to show its nearby locations.", 14, 122)
+    frame:SetScript("OnShow", function()
+        frame.size:SetValue(options.questIconSize)
+        frame.opacity:SetValue(options.questIconOpacity)
+    end)
+    return frame
+end
+
 function Tracker.CreateGatheringEditor(parent)
     local gathering = addon.Gathering
     local frame = CreateFrame("Frame", nil, parent)
@@ -3843,10 +3901,10 @@ function Tracker.CreateAppearanceEditor(parent)
 
     local title = NewText(frame, "GameFontNormal")
     title:SetPoint("TOPLEFT", 14, -4)
-    title:SetText("Tracker appearance")
+    title:SetText("QuestLoom appearance")
     local preview = NewText(frame, "GameFontHighlightSmall")
     preview:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
-    preview:SetText("Changes preview immediately on your tracker.")
+    preview:SetText("Text size applies to all QuestLoom windows. Colors apply to the tracker.")
 
     local themeLabel = NewText(frame, "GameFontNormal")
     themeLabel:SetPoint("TOPLEFT", 14, -44)
@@ -3898,7 +3956,7 @@ function Tracker.CreateAppearanceEditor(parent)
 
     local sizeLabel = NewText(frame, "GameFontNormal")
     sizeLabel:SetPoint("TOPLEFT", 14, -125)
-    sizeLabel:SetText("Text size")
+    sizeLabel:SetText("Text size · All QuestLoom windows")
     frame.textSizeValue = NewText(frame, "GameFontHighlightSmall")
     frame.textSizeValue:SetPoint("TOPRIGHT", -14, -126)
     local sizeSlider = Tracker.CreateSlider(frame, 143)
@@ -3910,7 +3968,7 @@ function Tracker.CreateAppearanceEditor(parent)
         local size = TrackerText.Normalize(value)
         if options.trackerTextSize == size then return end
         options.trackerTextSize = size
-        for label, font in pairs(panel.textFonts) do TrackerText.Apply(label, font) end
+        addon.WindowLayout.SetTextSize(size)
         ApplyAppearance()
         QueueRefresh()
     end)
@@ -4015,6 +4073,7 @@ end
 
 local function AddCompletionVoice(parent, voice)
     if not voice then return end
+    parent:CreateCheckbox("Play Quest Complete sound", voice.SoundEnabled, voice.ToggleSound)
     local mode = voice.GetMode()
     local modes = parent:CreateButton("Completion voice · " .. mode:gsub("^%l", string.upper))
     for _, choice in ipairs(voice.Modes) do
@@ -4061,6 +4120,8 @@ local function DescribeConfig(menu, actions)
     ToggleOption(minimap, "Show current target", "minimapTarget")
     Tracker.AddTargetNameplateSetting(minimap)
     minimap:CreateDivider()
+    minimap:CreatePanel("Quest locations", Tracker.CreateQuestLocationEditor)
+    minimap:CreateDivider()
     minimap:CreateTitle("Nearby services")
     if addon.MinimapServices then
         for _, kind in ipairs(addon.MinimapServices.Kinds) do
@@ -4080,11 +4141,13 @@ local function DescribeConfig(menu, actions)
     local mover, bagHighlights = addon.WindowMover, addon.BagAuctionHighlights
     if mover then
         local windows = menu:CreateButton("Windows")
-        windows:CreateTitle("Move game windows")
+        windows:CreateTitle("Drag QuestLoom windows by their titles.")
+        windows:CreateTitle("Drag the lower-right corner to resize. Reset restores sizes and positions.")
+        windows:CreateTitle("Blizzard windows")
         windows:CreateCheckbox("Enable movable windows",
             function() return options.movableWindows == true end,
             function() mover.SetEnabled(options.movableWindows ~= true) end)
-        windows:CreateTitle("Ctrl-drag the title bar to move a window.")
+        windows:CreateTitle("Ctrl-drag a game window by its title.")
         windows:CreateTitle("Positions are saved per character. Use the map in windowed mode.")
         windows:CreateButton("Reset window positions", mover.ResetPositions)
         if addon.LootSpace then
@@ -4131,7 +4194,10 @@ local function DescribeConfig(menu, actions)
 
     local travel = menu:CreateButton("Travel")
     travel:CreateTitle("Travel and path learning")
-    if addon.Transit then ToggleOption(travel, "Boat and zeppelin timers", "transitTimers", addon.Transit.Tick) end
+    if addon.Transit then
+        ToggleOption(travel, "Boat and zeppelin timers", "transitTimers", addon.Transit.SettingsChanged)
+        ToggleOption(travel, "Share timers with guild and group", "transitSharing", addon.Transit.SettingsChanged)
+    end
     ToggleOption(travel, "Add gathering detours", "gatheringDetours", actions.gatheringChanged, true)
     ToggleOption(travel, "Suggest when to hearth", "hearthstoneRouting", actions.hearthstoneChanged, true)
     ToggleOption(travel, "Use flight paths", "flightRouting", actions.flightsChanged, true)
@@ -4337,7 +4403,6 @@ end
 local function CreatePanel(actions)
     panel = CreateFrame("Frame", "QuestLoomTracker", UIParent, "BackdropTemplate")
     panel.themedText = {}
-    panel.textFonts = {}
     panel.detailStates, panel.remoteOpen = {}, {}
     panel.questReadiness, panel.readyPulses = {}, {}
     local meters = DEFAULT_DETAIL_RANGE_METERS
@@ -4368,10 +4433,11 @@ local function CreatePanel(actions)
     header:SetFrameLevel(panel:GetFrameLevel() + 3)
     header:EnableMouse(true)
     header:RegisterForDrag("LeftButton")
-    SetControlHint(header, "Ctrl-drag to move QuestLoom · Ctrl-drag a bottom corner to resize")
+    SetControlHint(header, "Drag to move QuestLoom · Drag the lower-right corner to resize")
     header:SetScript("OnDragStart", function(self)
-        if not IsControlKeyDown() or layoutGesture then return end
+        if layoutGesture then return end
         HideTooltip(self)
+        panel.ctrlMove = IsControlKeyDown()
         layoutGesture = "move"
         panel:StartMoving()
     end)
@@ -4553,6 +4619,7 @@ function Tracker.Init(savedOptions, actions)
     GetDungeonFocus = actions.getDungeonFocus or function() return options.dungeonFocus end
     options.trackerBackground = NormalizeBackground(options.trackerBackground)
     options.trackerTextSize = TrackerText.Normalize(options.trackerTextSize)
+    addon.WindowLayout.SetTextSize(options.trackerTextSize)
     options.trackerPalette = NormalizePalette(options.trackerPalette)
     if options.trackerFadeOnIdle == nil then options.trackerFadeOnIdle = true end
     local savedThemes = {}
@@ -4613,7 +4680,7 @@ function Tracker.Init(savedOptions, actions)
     for _, event in ipairs({ "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
         "QUEST_LOG_UPDATE", "QUEST_POI_UPDATE", "QUEST_WATCH_LIST_CHANGED", "QUEST_WATCH_UPDATE",
         "QUEST_DATA_LOAD_RESULT", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED",
-        "DISPLAY_SIZE_CHANGED", "MODIFIER_STATE_CHANGED", "PLAYER_LEVEL_UP",
+        "DISPLAY_SIZE_CHANGED", "UI_SCALE_CHANGED", "MODIFIER_STATE_CHANGED", "PLAYER_LEVEL_UP",
         "GROUP_ROSTER_UPDATE", "PARTY_LEADER_CHANGED", "UNIT_PORTRAIT_UPDATE", "UNIT_MODEL_CHANGED", "ZONE_CHANGED_NEW_AREA",
         "ZONE_CHANGED_INDOORS" }) do
         pcall(events.RegisterEvent, events, event)
@@ -4632,7 +4699,7 @@ function Tracker.Init(savedOptions, actions)
             if options.trackerEnabled then MaskNativeTracker() end
         elseif event == "MODIFIER_STATE_CHANGED" then
             if name == "LCTRL" or name == "RCTRL" then
-                if not IsControlKeyDown() then FinishLayoutGesture() end
+                if not IsControlKeyDown() and panel.ctrlMove then FinishLayoutGesture() end
                 UpdateResizeGrips()
             end
         elseif event == "GROUP_ROSTER_UPDATE" or event == "PARTY_LEADER_CHANGED" then
@@ -4643,9 +4710,10 @@ function Tracker.Init(savedOptions, actions)
                 partyPortraitVersion[name] = (partyPortraitVersion[name] or 0) + 1
                 QueueRefresh()
             end
-        elseif event == "DISPLAY_SIZE_CHANGED" then
+        elseif event == "DISPLAY_SIZE_CHANGED" or event == "UI_SCALE_CHANGED" then
             FinishLayoutGesture()
             panel:SetWidth(math.min(options.trackerWidth or WIDTH, UpdateResizeBounds()))
+            addon.WindowLayout.Refresh()
             if panel.lootDrawer then panel.lootDrawer:Place() end
             QueueRefresh()
         else

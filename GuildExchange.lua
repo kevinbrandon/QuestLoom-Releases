@@ -135,6 +135,7 @@ function X.New(api)
         for id in pairs(peers) do if not Valid(id) then Cancel(id) end end
     end
     function self.Reset()
+        if addon.ProfilerRequests then addon.ProfilerRequests.Clear(self) end
         nonce,lastHello = T.Random(),nil
         queue.Reset()
         for id in pairs(peers) do Cancel(id) end
@@ -142,7 +143,9 @@ function X.New(api)
         if self.relay then self.relay.Reset() end
     end
     local function Capabilities()
-        return table.concat({ "2",nonce,W.dictionary,(self.relay and self.relay.Capabilities() or "0").."O",settings.publisher,settings.generation },"|")
+        local caps = (self.relay and self.relay.Capabilities() or "0").."O"
+        if addon.ProfilerRequests then caps = caps.."P" end
+        return table.concat({ "2",nonce,W.dictionary,caps,settings.publisher,settings.generation },"|")
     end
     function self.Discover()
         if settings.paused or queue.blocked or not members[origin] then return end
@@ -298,6 +301,8 @@ function X.New(api)
             end
         elseif kind == "A" then
             if self.relay then self.relay.Ack(id,f[2],W.Number(f[3],4294967295)) end
+        elseif kind == "P" and addon.ProfilerRequests and peer.started and Hex(f[2]) then
+            addon.ProfilerRequests.Receive(self,id,f)
         elseif self.interactive and (kind == "Q" or kind == "R") then self.interactive(id,f)
         elseif self.relay then self.relay.Receive(id,f) end
     end
@@ -311,6 +316,7 @@ function X.New(api)
 
     function self.Tick()
         local t = clock()
+        if addon.ProfilerRequests then addon.ProfilerRequests.Tick(self) end
         if not lastHello or t-lastHello >= 55 then self.Discover() end
         for id,peer in pairs(peers) do
             if t-peer.at >= 120 or not Valid(id) then Cancel(id) retired[id] = nil

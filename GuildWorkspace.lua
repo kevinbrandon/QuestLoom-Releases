@@ -18,12 +18,15 @@ local function Plain(value, kind)
 end
 UI.Plain = Plain
 
-function UI.Layout(width, height, hasDetail)
-    local w, h = math.max(1, math.min(940, width - 32)), math.max(1, math.min(650, height - 32))
+local function ContentLayout(w, h, hasDetail)
     local desktop = w >= 840 and h >= 432
     local content = w - PAD * 2 - (desktop and 160 + GAP or 0)
     return { width = w, height = h, desktop = desktop, content = content,
         split = hasDetail and content >= 600, top = desktop and 78 or 108 }
+end
+
+function UI.Layout(width, height, hasDetail)
+    return ContentLayout(math.max(1, math.min(940, width - 32)), math.max(1, math.min(650, height - 32)), hasDetail)
 end
 
 function UI.Register(id, model) views[id] = model end
@@ -77,8 +80,9 @@ end
 function UI.Model(id) return views[id] and views[id](UI.State(id)) or { rows = {} } end
 function UI.CurrentModel() return rendered end
 
-local function Text(parent, template)
+local function Text(parent, template, fixed)
     local text = parent:CreateFontString(nil, "OVERLAY", template or "GameFontNormal")
+    if not fixed then addon.WindowLayout.Font(text, template or "GameFontNormal") end
     text:SetJustifyH("LEFT")
     text:SetWordWrap(false)
     return text
@@ -111,7 +115,7 @@ local function Chip(parent)
     button.fill = button:CreateTexture(nil, "BACKGROUND")
     button.fill:SetAllPoints()
     button.accent = Accent(button)
-    button.caption = Text(button, "GameFontHighlight")
+    button.caption = Text(button, "GameFontHighlight", true)
     button.caption:SetPoint("CENTER")
     button.caption:SetJustifyH("CENTER")
     Highlight(button)
@@ -351,7 +355,8 @@ local function Paint(list, position)
         end
         row.primary:SetWidth(math.max(20, list.width - left - right))
         row.primary:SetWordWrap(model.wrap == true and not model.meta)
-        row.secondary:SetPoint("TOPLEFT", left, duplicateAction and -8 or -17)
+        local extra = math.max(0, math.ceil(14 * (addon.WindowLayout.scale - 1)))
+        row.secondary:SetPoint("TOPLEFT", left, duplicateAction and -8 or -17 - extra)
         row.secondary:SetWidth(math.max(20, list.width - left - right))
         row.secondary:SetWordWrap(model.wrap == true)
         row.right:SetWidth(math.max(1, model.step and 39 or rightWidth))
@@ -417,20 +422,27 @@ local function BindList(list, rows, x, y, width, height, anchor)
     rows = rows or EMPTY
     list.binding, list.rows, list.anchor = true, rows, anchor
     list.width, list.height = math.max(1, width - 18), math.max(1, height)
+    local extra = math.max(0, math.ceil(14 * (addon.WindowLayout.scale - 1)))
     for i, model in ipairs(rows) do
         offsets[i] = at
-        local rowHeight = model.compact and 26 or ROW
+        local rowHeight = (model.compact and 26 or ROW) + (model.meta and 2 or 1) * extra
         if model.wrap then
             local text = model.meta or model.title or ""
             local measureWidth = math.max(50, list.width - (model.icon and 42 or 18)
                 - (model.button and 182 or model.checked ~= nil and 35 or model.right and 90 or 0))
             local measure = list.measure
             measure:SetWidth(measureWidth)
-            measure:SetFontObject(model.meta and "GameFontHighlightSmall" or "GameFontNormal")
+            local template = model.meta and "GameFontHighlightSmall" or "GameFontNormal"
+            if measure.measuredFont ~= template then
+                measure:SetFontObject(template)
+                addon.WindowLayout.Font(measure, template)
+                measure.measuredFont = template
+            end
             measure:SetText(text)
             local nativeHeight = measure.GetStringHeight and measure:GetStringHeight()
             local estimated = math.ceil(#text * 6 / measureWidth) * 13
-            rowHeight = math.max(ROW, math.min(104, math.max(nativeHeight or 0, estimated)) + (model.meta and 20 or 13))
+            local textHeight = math.min(104 * math.max(1, addon.WindowLayout.scale), math.max(nativeHeight or 0, estimated))
+            rowHeight = math.max(rowHeight, textHeight + (model.meta and 20 + extra or 13))
         end
         if anchor and anchor.key and model.key == anchor.key then
             -- Action labels can repeat. Prefer the occurrence closest to the reader.
@@ -727,7 +739,7 @@ local function DrawPopup(layout)
     if popup.group then
         width, h = math.min(904, layout.width - 16), math.min(552, layout.height - 16)
     end
-    modal:SetSize(math.max(1, width), math.max(1, h))
+    width, h = addon.WindowLayout.Fit(modal, width, h)
     modal.title:SetWidth(width - 52)
     modal.title:SetText(popup.title or "")
     modal.input:SetShown(popup.copy ~= nil or popup.choices ~= nil or popup.editable ~= nil)
@@ -786,25 +798,12 @@ end
 local function Build()
     window = CreateFrame("Frame", "QuestLoomGuildFinder", UIParent, "BackdropTemplate")
     window:SetPoint("CENTER")
-    window:SetMovable(true)
-    window:SetClampedToScreen(true)
     window:EnableMouse(true)
     window:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
     window:SetBackdropColor(.064, .084, .101, 1)
     window:SetBackdropBorderColor(.44, .37, .25, 1)
-    local header = CreateFrame("Frame", nil, window)
-    header:SetPoint("TOPLEFT", 0, 0)
-    header:SetPoint("TOPRIGHT", -30, 0)
-    header:SetHeight(38)
-    header:EnableMouse(true)
-    header:RegisterForDrag("LeftButton")
-    local moving
-    header:SetScript("OnDragStart", function() moving = true window:StartMoving() end)
-    local function Stop()
-        if moving then moving = nil window:StopMovingOrSizing() window:SetUserPlaced(false) end
-    end
-    header:SetScript("OnDragStop", Stop)
-    header:SetScript("OnMouseUp", function(_, mouse) if mouse == "LeftButton" then Stop() end end)
+    local header = addon.DragWindow(window, "Guild", 38, 36)
+    addon.WindowLayout.Resizable(window, 430, 350, UI.Draw)
     window.title = Text(header, "GameFontNormalLarge")
     window.portrait = header:CreateTexture(nil, "ARTWORK")
     window.portrait:SetSize(44, 44)
@@ -822,7 +821,7 @@ local function Build()
     close:SetPoint("TOPRIGHT", -2, -1)
     close:SetScript("OnClick", UI.Close)
     window.character = Text(window, "GameFontHighlightSmall")
-    window.character:SetPoint("TOPLEFT", PAD + 54, -39)
+    window.character:SetPoint("TOPLEFT", PAD + 54, -42)
     window.character:SetTextColor(.75, .83, .87)
     window.divider = window:CreateTexture(nil, "ARTWORK")
     window.divider:SetColorTexture(.44, .37, .25, 1)
@@ -847,6 +846,7 @@ local function Build()
         nav.background:SetAllPoints()
         nav.label = Text(nav)
         nav.label:SetPoint("LEFT", 33, 0)
+        nav.label:SetPoint("RIGHT", -2, 0)
         nav.label:SetText(id)
         nav.mark = Accent(nav, true)
         nav:SetScript("OnClick", function() UI.Open(id) end)
@@ -894,6 +894,8 @@ local function Build()
     window.modal = modal
     modal:SetPoint("CENTER")
     modal:SetFrameLevel(window:GetFrameLevel() + 25)
+    addon.DragWindow(modal, "GuildDialog", 36, 36)
+    addon.WindowLayout.Resizable(modal, 350, 260, UI.Draw)
     modal:EnableMouse(true)
     modal:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
     modal:SetBackdropColor(.075, .085, .087, 1)
@@ -941,7 +943,6 @@ local function Build()
             refreshTicker:Cancel()
             refreshTicker = nil
         end
-        Stop()
         Dismiss()
         window.query:ClearFocus()
         addon.GuildFinder.SetWatching(false)
@@ -1011,7 +1012,8 @@ function UI.Draw()
         for _, row in ipairs(model.rows or EMPTY) do if row.key == state.returned then row.selected = true end end
     end
     local size = UI.Layout(UIParent:GetWidth(), UIParent:GetHeight(), model.detail ~= nil)
-    window:SetSize(size.width, size.height)
+    local w, h = addon.WindowLayout.Fit(window, size.width, size.height)
+    if w ~= size.width or h ~= size.height then size = ContentLayout(w, h, model.detail ~= nil) end
     local finder = addon.GuildFinder
     local guild = finder.Status()
     local own = finder.Header and finder.Header() or nil

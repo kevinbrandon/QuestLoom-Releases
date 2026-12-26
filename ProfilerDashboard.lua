@@ -110,26 +110,74 @@ function P.CreateDashboard(parent)
     local start = Button(frame, "Start capture", 3, 105, function() P.Start(memoryView) Refresh() end)
     local stop = Button(frame, "Stop", 114, 58, function() P.Stop() Refresh() end)
     Button(frame, "Reset", 178, 65, function() P.Reset() Refresh() end)
-    local copy = Button(frame, "Copy report", 249, 96, P.ShowReport)
+    local copy = Button(frame, "Copy report", 249, 96, function() P.ShowReport(true) end)
     local status = Text(frame, "GameFontHighlightSmall", 365, -13)
     local mode = Button(frame, "Memory view", 493, 104, function()
         memoryView = not memoryView
         Refresh()
     end)
-    local graphTitle = Text(frame, "GameFontNormal", 3, -48)
-    local memoryTotal = Text(frame, "GameFontHighlightSmall", 3, -34)
-    local legend = Text(frame, "GameFontHighlightSmall", 3, -71)
-    local graph = MakeGraph(frame)
-    local help = Text(frame, "GameFontHighlightSmall", 3, -219)
+    local sharing = CreateFrame("Frame", nil, frame)
+    sharing:SetPoint("TOPLEFT", 0, -29)
+    sharing:SetSize(597, 30)
+    local share = addon.ProfilerShare
+    local send = Button(sharing, "Share with guild", 3, 132, function() share.Send() Refresh() end)
+    local received = Button(sharing, "", 141, 151, function(owner)
+        addon.CreateContextMenu(owner, share.Menu)
+    end)
+    local hint = Text(sharing, "GameFontHighlightSmall", 302, -13)
+    local requests = addon.ProfilerRequests
+    local private = CreateFrame("Frame", nil, frame)
+    private:SetPoint("TOPLEFT", 0, -58)
+    private:SetSize(597, 30)
+    local request = Button(private, "Request profile", 3, 132, function(owner)
+        requests.Menu(owner, memoryView)
+    end)
+    local auto = CreateFrame("CheckButton", nil, private, "UICheckButtonTemplate")
+    auto:SetPoint("TOPLEFT", 141, -5)
+    auto:SetSize(26, 26)
+    auto.Text:SetText("Auto-reply to guild requests")
+    auto:SetScript("OnClick", function(self) requests.SetAllowed(not not self:GetChecked()) end)
+    local progress = Text(private, "GameFontHighlightSmall", 365, -13)
+    progress:SetWidth(230)
+    progress:SetWordWrap(false)
+    progress:SetJustifyH("LEFT")
+    local canSend, elapsedShare = false, 0
+    local function RefreshSharing()
+        local count, ready, message = share.Status()
+        send:SetEnabled(ready and canSend)
+        received:SetText(("Guild reports (%d)"):format(count))
+        received:SetEnabled(count > 0)
+        hint:SetText(message)
+        local available, allowed, notice = requests.Status()
+        request:SetEnabled(available)
+        auto:SetEnabled(allowed ~= nil)
+        auto:SetChecked(allowed == true)
+        progress:SetText(notice)
+    end
+    sharing:SetScript("OnUpdate", function(_, elapsed)
+        elapsedShare = elapsedShare + elapsed
+        if elapsedShare >= 1 then
+            elapsedShare = 0
+            RefreshSharing()
+        end
+    end)
+    local chart = CreateFrame("Frame", nil, frame)
+    chart:SetPoint("TOPLEFT", 0, -61)
+    chart:SetPoint("BOTTOMRIGHT")
+    local graphTitle = Text(chart, "GameFontNormal", 3, -48)
+    local memoryTotal = Text(chart, "GameFontHighlightSmall", 3, -34)
+    local legend = Text(chart, "GameFontHighlightSmall", 3, -71)
+    local graph = MakeGraph(chart)
+    local help = Text(chart, "GameFontHighlightSmall", 3, -219)
     local headings, memoryHeadings, columns = { "Calls", "Self", "Avg", "~p90", "~p95", "p100" },
         { "Calls", "Growth", "Drops", "Net", "Peak", "Drop calls" }, {}
-    Text(frame, "GameFontNormalSmall", 8, -244, "Scope")
+    Text(chart, "GameFontNormalSmall", 8, -244, "Scope")
     for i, x in ipairs(WIDTHS) do
-        local label = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        label:SetPoint("TOPRIGHT", frame, "TOPLEFT", x + 3, -244)
+        local label = chart:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        label:SetPoint("TOPRIGHT", chart, "TOPLEFT", x + 3, -244)
         columns[i] = label
     end
-    local empty = Text(frame, "GameFontHighlightSmall", 8, -269, "No samples yet. Start a capture and play as usual.")
+    local empty = Text(chart, "GameFontHighlightSmall", 8, -269, "No samples yet. Start a capture and play as usual.")
     local function Tick(_, elapsed)
         sinceUpdate = sinceUpdate + elapsed
         if sinceUpdate < .5 then return end
@@ -171,8 +219,10 @@ function P.CreateDashboard(parent)
         start:SetEnabled(session.available and not session.running and (not memoryView or session.memoryAvailable))
         stop:SetEnabled(session.running)
         copy:SetEnabled(session.hasSession)
+        canSend = not session.running and #session.rows > 0
+        RefreshSharing()
         for i, entry in ipairs(stats) do
-            local row = rows[i] or MakeRow(frame, i, Select)
+            local row = rows[i] or MakeRow(chart, i, Select)
             rows[i] = row
             row.scope = entry.label
             row.name:SetText(entry.label)
@@ -204,11 +254,11 @@ function P.CreateDashboard(parent)
             empty:SetText("No samples yet. Start a capture and play as usual.")
         end
         empty:SetShown(#stats == 0)
-        frame:SetHeight(math.max(295, 271 + #stats * 24))
+        frame:SetHeight(math.max(356, 332 + #stats * 24))
         parent:SetHeight(frame:GetHeight())
         frame:SetScript("OnUpdate", session.running and Tick or nil)
     end
-    frame:SetHeight(295)
+    frame:SetHeight(356)
     frame:SetScript("OnShow", Refresh)
     frame:SetScript("OnHide", function() frame:SetScript("OnUpdate", nil) end)
     return frame

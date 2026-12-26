@@ -116,6 +116,7 @@ C_Timer.NewTicker=function(_,tick) TerrainTick=tick return {Cancel=none} end
 local routedDistanceSq, hearthHint
 QL.Tracker={
     AddStopEntries=QL.Tracker.AddStopEntries,
+    ExpandedQuests=function() return QL.Tracker.expanded end,
     PartySettingsChanged=none,
     RefreshGearWaypoints=none,
     RefreshBooks=none,
@@ -277,7 +278,10 @@ do
     flush(Timers)
     TerrainFrames[1]:OnUpdate(.2)
     TerrainTick()
+    local previousParent = UIParent
+    UIParent = widget({GetWidth=function() return 1600 end, GetHeight=function() return 900 end})
     SlashCmdList.QUESTLOOM("profile stop")
+    UIParent = previousParent
     print = originalPrint
     assert(chat[1]:find("profiler off", 1, true) and chat[2]:find("profiler recording", 1, true))
     local report = QL.Profiler.Report()
@@ -664,6 +668,74 @@ inspected = TerrainActions.inspectQuest(99156)
 assert(QuestLoomDB.options.preferGameWaypoints[99156] and inspected.source == "Game quest marker")
 assert(math.sqrt(routedDistanceSq[99156]) > 350, "The distance follows the game marker once it is the routed stop")
 assert(inspected.alternatives[1]:find("historical QuestieDB sighting",1,true))
+do
+    local settings, priorRoute = QuestLoomDB.options, TerrainRoute
+    local radius, read = C_Minimap.GetViewRadius, QL.QuestieLocations.GetObjectives
+    local calls = 0
+    QL.QuestieLocations.GetObjectives = function(...)
+        calls = calls + 1
+        return read(...)
+    end
+    local function Pins()
+        update(nil, .2)
+        local pins = {}
+        for _, f in ipairs(TerrainFrames) do
+            local point = rawget(f, "point")
+            if f.visible and point and point.questLocation then
+                assert(f.parent==Minimap)
+                pins[#pins+1] = f
+            end
+        end
+        return pins
+    end
+    C_Minimap.GetViewRadius = function() return 100 end
+    assert(not settings.minimapQuests and #Pins()==0)
+    QL.Tracker.expanded = {[99156]=true}
+    local site = assert(Pins()[1])
+    local previous = QL.Tracker.expanded
+    QL.Tracker.expanded = nil
+    assert(#Pins()==0, "Collapsing the tracker hides extra pins")
+    QL.Tracker.expanded = previous
+    assert(Pins()[1]==site)
+    assert(site.point.detail:find("Riptear") and site.point.label=="Rear Guard Patrol")
+    assert(site.width==14 and site.alpha==.85 and math.abs(site.x + 4.2)<.01)
+    settings.questIconSize, settings.questIconOpacity = 20, 35
+    assert(Pins()[1]==site and site.width==20 and site.serviceIcon.width==20 and site.alpha==.35)
+    settings.questIconOpacity = 0
+    assert(#Pins()==0 and not site.visible)
+    settings.questIconOpacity = 85
+    assert(#Pins()==1 and calls==1 and TerrainRoute==priorRoute, "Stationary style changes reuse world coordinates")
+    C_Minimap.GetViewRadius = radius
+    local beside = Pins()
+    assert(#beside==1 and beside[1].point.detail=="Game quest marker")
+    local markerX = (gameX-position.x) * 4200 * 100 / radius()
+    assert(math.abs(beside[1].x-markerX)>20, "A selected location at its own numbered stop fits beside the number")
+    C_Minimap.GetViewRadius = function() return 100 end
+    local native, complete = C_QuestLog.GetQuestsOnMap, C_QuestLog.IsComplete
+    C_QuestLog.GetQuestsOnMap = function()
+        return {{questID=99157, x=.766, y=.50}, {questID=99157, x=.7661, y=.50},
+            {questID=99157, x=.77, y=.52, isQuestStart=true}}
+    end
+    QL.Tracker.expanded = {[99156]=true,[99157]=true}
+    assert(#Pins()==2, "Selected quests can combine nearby game and historical sites without duplicate icons")
+    SlashCmdList.QUESTLOOM("stop")
+    assert(#TerrainRoute==0 and #Pins()==2, "Personal quest pins stay visible with routing paused")
+    C_QuestLog.IsComplete = function(id) return id==99156 end
+    events:OnEvent("QUEST_LOG_UPDATE")
+    local remaining = Pins()
+    assert(#remaining==1 and remaining[1].point.questID==99157, "Ready quests no longer draw objective sites")
+    events:OnEvent("QUEST_REMOVED", 99157)
+    QL.Tracker.expanded = {[99156]=true}
+    assert(#Pins()==0)
+    events:OnEvent("QUEST_TURNED_IN", 99156)
+    QL.Tracker.expanded = nil
+    assert(#Pins()==0)
+    C_QuestLog.GetQuestsOnMap, C_QuestLog.IsComplete = native, complete
+    QL.QuestieLocations.GetObjectives, C_Minimap.GetViewRadius = read, radius
+    settings.questIconSize = 14
+    SlashCmdList.QUESTLOOM("start")
+    flush(Timers)
+end
 TerrainActions.preferGameMarker(99156, false)
 assert(not QuestLoomDB.options.preferGameWaypoints[99156])
 assert(TerrainActions.inspectQuest(99156).source:find("QuestieDB"))

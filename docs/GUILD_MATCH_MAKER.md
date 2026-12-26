@@ -6,6 +6,8 @@ Click the **Guild Info** tabard between the bag and the QuestLoom title, or type
 
 To stop sharing character data, shift-click **All categories** under **Sharing → Character data**. You can also choose an unconfigured alt and shift-click **All categories** before its first login to keep it private. Use **Withdraw all shared characters** to stop across your account in this guild, including future defaults. Recipients may still have earlier copies. Live profile, BattleTag, linked alts and forwarding have separate controls.
 
+**Performance diagnostics** also have a separate control. With guild sync active, QuestLoom automatically answers a guildmate’s request for a 10-second sample of QuestLoom timings and optional memory statistics. Only the requester receives the report. It clears from QuestLoom after ten minutes, though the requester can copy it. Turn off **QuestLoom Config → Profiler → Auto-reply to guild requests** to opt out for this character in this guild.
+
 ## Start with an offline loot check
 
 1. On each character, open **Loot → Equipped**. Wait for item data. Use **Rescan** after changing gear. Switch builds manually and equip the intended outfit before scanning again. Each build has its own observation time. A single observed outfit supplies no evidence for the second one.

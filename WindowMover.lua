@@ -5,6 +5,10 @@ local BankWindow = addon.BankWindow
 
 local options, events, drag
 local windows, failures = {}, {}
+local addonWindows = {}
+local Layout = { scale = 1 }
+addon.WindowLayout = Layout
+local fonts, labels = {}, {}
 local rediscoverBags
 local queued, applying = false, false
 local Queue, Register, DiscoverBags
@@ -119,6 +123,143 @@ local function Bounds(frame)
     if not Number(rootTop) then rootTop = UIParent:GetHeight() end
     if not ratio or not Number(left) or not Number(top) or not Number(rootTop) then return end
     return left * ratio - rootLeft, top * ratio - rootTop, rootScale, ratio
+end
+
+-- Preserve each template's original size when pooled rows change roles.
+local function ApplyFont(label, font)
+    label:SetFont(font.path, font.size * Layout.scale, font.flags)
+end
+
+function Layout.Font(label, template)
+    local font = fonts[template]
+    if not font then
+        local source = _G[template] or label
+        if not source.GetFont or not label.SetFont then return end
+        local path, size, flags = source:GetFont()
+        if not path or not Number(size) then return end
+        font = { path = path, size = size, flags = flags }
+        fonts[template] = font
+    end
+    if Layout.scale ~= 1 or labels[label] then ApplyFont(label, font) end
+    labels[label] = font
+end
+
+function Layout.Refresh()
+    local drawn = {}
+    for frame, header in pairs(addonWindows) do
+        local redraw = header.redraw
+        if redraw and not drawn[redraw] and frame:IsShown() then
+            drawn[redraw] = true
+            redraw()
+        end
+    end
+end
+
+function Layout.SetTextSize(percent)
+    if Layout.scale == percent / 100 then return end
+    Layout.scale = percent / 100
+    for label, font in pairs(labels) do ApplyFont(label, font) end
+    Layout.Refresh()
+end
+
+-- Keep automatic sizing until the player actually resizes this window.
+function Layout.Fit(frame, width, height)
+    local header = addonWindows[frame]
+    if header.resizing then return frame:GetWidth(), frame:GetHeight() end
+    local maxW, maxH = math.max(1, UIParent:GetWidth() - 20), math.max(1, UIParent:GetHeight() - 20)
+    local minW, minH = math.min(header.minW, maxW), math.max(1, math.min(header.minH, height, maxH))
+    frame:SetResizeBounds(minW, minH, maxW, maxH)
+    width = math.min(maxW, math.max(minW, header.customWidth or width))
+    height = math.min(maxH, math.max(minH, header.customHeight or height))
+    if frame:GetWidth() ~= width or frame:GetHeight() ~= height then frame:SetSize(width, height) end
+    return width, height
+end
+
+-- QuestLoom owns these frames. A dedicated title strip leaves controls and
+-- scrollable content alone, independently of the opt-in Blizzard window mover.
+function addon.DragWindow(frame, key, height, rightInset, reset)
+    key = "QuestLoom:" .. key
+    frame:SetMovable(true)
+    frame:SetClampedToScreen(true)
+    if frame.SetDontSavePosition then frame:SetDontSavePosition(true) end
+    local header = CreateFrame("Frame", nil, frame)
+    addonWindows[frame] = header
+    header:SetPoint("TOPLEFT")
+    header:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -rightInset, 0)
+    header:SetHeight(height)
+    header:EnableMouse(true)
+    header:RegisterForDrag("LeftButton")
+    header.moving, header.detached, header.resizing = false, false, false
+
+    local function PlaceAt(x, y)
+        local ratio = Ratio(frame)
+        if not ratio then return end
+        frame:ClearAllPoints()
+        frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", x / ratio, y / ratio)
+        header.detached = true
+    end
+    header.customWidth, header.customHeight = false, false
+    local saved = options and options.windowPositions[key]
+    if type(saved) == "table" then
+        if Number(saved.x) and Number(saved.y) then PlaceAt(saved.x, saved.y) end
+        if Number(saved.width) and Number(saved.height) then header.customWidth, header.customHeight = saved.width, saved.height end
+    end
+    local function Stop()
+        if not header.moving then return end
+        local resized = header.resizing
+        header.moving, header.resizing = false, false
+        frame:StopMovingOrSizing()
+        frame:SetUserPlaced(false)
+        if resized then header.customWidth, header.customHeight = frame:GetWidth(), frame:GetHeight() end
+        if options then
+            local x, y = Bounds(frame)
+            if x then
+                PlaceAt(x, y)
+                options.windowPositions[key] = { x = x, y = y, width = header.customWidth or nil, height = header.customHeight or nil }
+            end
+        end
+        if resized then header.redraw() end
+    end
+    header:SetScript("OnDragStart", function()
+        if header.moving then return end
+        header.moving, header.detached = true, true
+        frame:StartMoving()
+    end)
+    header.stop = Stop
+    header:SetScript("OnDragStop", Stop)
+    header:SetScript("OnMouseUp", function(_, button) if button == "LeftButton" then Stop() end end)
+    header:SetScript("OnHide", Stop)
+    header.reset = function()
+        Stop()
+        header.customWidth, header.customHeight = false, false
+        header.detached = false
+        frame:ClearAllPoints()
+        if reset then reset(frame) else frame:SetPoint("CENTER") end
+        if header.redraw and frame:IsShown() then header.redraw() end
+    end
+    return header
+end
+
+function Layout.Resizable(frame, minWidth, minHeight, redraw)
+    local header = addonWindows[frame]
+    header.minW, header.minH, header.redraw = minWidth, minHeight, redraw
+    frame:SetResizable(true)
+    local grip = CreateFrame("Button", nil, frame)
+    header.grip = grip
+    grip:SetSize(16, 16)
+    grip:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, 1)
+    grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+    grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+    grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+    grip:RegisterForDrag("LeftButton")
+    grip:SetScript("OnDragStart", function()
+        if header.moving then return end
+        header.moving, header.detached, header.resizing = true, true, true
+        frame:StartSizing("BOTTOMRIGHT")
+    end)
+    grip:SetScript("OnDragStop", header.stop)
+    grip:SetScript("OnMouseUp", function(_, button) if button == "LeftButton" then header.stop() end end)
+    grip:SetScript("OnHide", header.stop)
 end
 
 local function PositionTitleGrip(state)
@@ -324,6 +465,7 @@ end
 
 local function RegisterFrame(frame, name, isBag)
     if type(name) ~= "string" then return end
+    if addonWindows[frame] or name == "QuestLoomTracker" then return end
     if name == "BankFrame" and BankWindow.GetFrame() ~= frame then return end
     if (type(frame) ~= "table" and type(frame) ~= "userdata") or windows[frame]
         or not frame.HookScript or not CanTouch(frame) or not frame.IsObjectType
@@ -464,6 +606,8 @@ end
 
 function Mover.ResetPositions()
     StopDrag()
+    for _, header in pairs(addonWindows) do header.reset() end
+    if addon.Tracker and addon.Tracker.ResetPosition then addon.Tracker.ResetPosition() end
     options.windowPositions = {}
     Queue()
 end

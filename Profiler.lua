@@ -107,7 +107,7 @@ function Profiler.Wrap(label, run)
     end
 end
 
-function Profiler.Start(memory)
+local function NewSession(memory)
     if not clock then return false end
     local addonBefore
     if memory then
@@ -116,10 +116,32 @@ function Profiler.Start(memory)
         if not memoryAvailable then return false end
         addonBefore = AddonMemory()
     end
-    latest = { started = clock(), rows = {}, depth = 0, children = {}, errors = 0, memory = memory == true,
+    return { started = clock(), rows = {}, depth = 0, children = {}, errors = 0, memory = memory == true,
         childHeap = memory and {} or nil, addonBefore = addonBefore }
-    active = latest
+end
+
+function Profiler.Start(memory)
+    local session = NewSession(memory)
+    if not session then return false end
+    active, latest = session, session
     return true
+end
+
+-- A private sample uses the same instrumentation but never becomes the local report.
+-- Starting a local session takes ownership back immediately.
+function Profiler.StartRequested(memory)
+    if active then return nil, "busy" end
+    local session = NewSession(memory)
+    if not session then return nil, "unavailable" end
+    active = session
+    return session
+end
+
+function Profiler.EndRequested(session, export)
+    if not session or active ~= session or session == latest then return end
+    if not export then active = nil return end
+    Profiler.Stop()
+    return Profiler.Report(session)
 end
 
 function Profiler.Stop()
@@ -132,11 +154,11 @@ function Profiler.Stop()
 end
 
 function Profiler.Reset()
-    if active then Profiler.Start(active.memory) else latest = nil end
+    if active and active == latest then Profiler.Start(active.memory) else active, latest = nil, nil end
 end
 
-function Profiler.Snapshot()
-    local s = latest
+function Profiler.Snapshot(session)
+    local s = session or latest
     local rows = {}
     if not s then
         return { running = false, elapsed = 0, rows = rows, available = clock ~= nil,
@@ -152,7 +174,7 @@ function Profiler.Snapshot()
         if a.own == b.own then return a.label < b.label end
         return a.own > b.own
     end)
-    return { running = active ~= nil, elapsed = (s.stopped or clock()) - s.started,
+    return { running = active == s, elapsed = (s.stopped or clock()) - s.started,
         rows = rows, available = true, errors = s.errors, hasSession = true, memory = s.memory,
         memoryAvailable = memoryAvailable, addonBefore = s.addonBefore, addonAfter = s.addonAfter }
 end
@@ -174,8 +196,8 @@ function Profiler.Series(label, elapsed, memory)
     return out
 end
 
-function Profiler.Report()
-    local snapshot = Profiler.Snapshot()
+function Profiler.Report(session)
+    local snapshot = Profiler.Snapshot(session)
     if not snapshot.hasSession then return "QuestLoom profiler is off. Use /ql profile start to capture." end
     local lines = {
         string.format("QuestLoom profiler · %s · %.1f s", snapshot.running and "recording" or "stopped", snapshot.elapsed),
@@ -217,20 +239,41 @@ function Profiler.MemoryOrder(a, b)
     return a.heapUp > b.heapUp
 end
 
-local panel, box, title, clear, scroll
-function addon.ShowCopyableReport(heading, text, onClear, fromConfig)
+local panel, box, title, clear, scroll, reportOwner
+local function LayoutReport()
+    local width = addon.WindowLayout.Fit(panel, 760, 460)
+    box:SetWidth(width - 48)
+end
+
+function addon.CloseCopyableReport(owner)
+    if owner and reportOwner == owner then
+        panel:Hide()
+        box:SetText("")
+        title:SetText("")
+        reportOwner = nil
+    end
+end
+
+function addon.ShowCopyableReport(heading, text, onClear, fromConfig, owner)
     if not panel then
         panel = CreateFrame("Frame", nil, UIParent)
-        panel:SetSize(760, 460)
         panel:SetPoint("CENTER")
+        addon.DragWindow(panel, "Report", 36, 120)
+        addon.WindowLayout.Resizable(panel, 410, 190, LayoutReport)
         panel:EnableMouse(true)
         local bg = panel:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints()
         bg:SetColorTexture(.035, .05, .09, .97)
         title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        title:SetPoint("TOPLEFT", 16, -16)
+        addon.WindowLayout.Font(title, "GameFontNormal")
+        title:SetPoint("TOPLEFT", 16, -10)
+        title:SetPoint("TOPRIGHT", -120, -10)
+        title:SetWordWrap(false)
+        title:SetJustifyH("LEFT")
         local hint = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        hint:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
+        addon.WindowLayout.Font(hint, "GameFontHighlightSmall")
+        hint:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -34)
+        hint:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -16, -34)
         hint:SetText("Ctrl+A, Ctrl+C to copy. Press Esc or click × to close.")
         local close = CreateFrame("Button", nil, panel, "UIPanelCloseButton")
         close:SetPoint("TOPRIGHT")
@@ -240,17 +283,19 @@ function addon.ShowCopyableReport(heading, text, onClear, fromConfig)
         clear:SetSize(76, 22)
         clear:SetText("Clear")
         scroll = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
-        scroll:SetPoint("TOPLEFT", 16, -55)
+        scroll:SetPoint("TOPLEFT", hint, "BOTTOMLEFT", 0, -8)
         scroll:SetPoint("BOTTOMRIGHT", -32, 16)
         box = CreateFrame("EditBox", nil, scroll)
-        box:SetWidth(712)
         box:SetMultiLine(true)
         box:SetAutoFocus(false)
         box:SetFontObject(GameFontHighlightSmall)
+        addon.WindowLayout.Font(box, "GameFontHighlightSmall")
         box:SetScript("OnEscapePressed", function() panel:Hide() end)
         panel:SetScript("OnHide", function() box:ClearFocus() end)
         scroll:SetScrollChild(box)
     end
+    reportOwner = owner
+    LayoutReport()
     panel:SetFrameStrata(fromConfig and "FULLSCREEN_DIALOG" or "DIALOG")
     title:SetText(heading)
     clear:SetScript("OnClick", onClear)
@@ -263,8 +308,8 @@ function addon.ShowCopyableReport(heading, text, onClear, fromConfig)
     box:HighlightText()
 end
 
-function Profiler.ShowReport()
-    addon.ShowCopyableReport("QuestLoom profiler report", Profiler.Report())
+function Profiler.ShowReport(fromConfig)
+    addon.ShowCopyableReport("QuestLoom profiler report", Profiler.Report(), nil, fromConfig == true)
 end
 
 function Profiler.Command(action)

@@ -132,6 +132,7 @@ end
 
 local function Label(parent, font)
     local label = parent:CreateFontString(nil, "OVERLAY", font)
+    addon.WindowLayout.Font(label, font)
     label:SetJustifyH("LEFT")
     return label
 end
@@ -343,10 +344,10 @@ local function LayoutLootRow(row, item)
         if not row.lootLayout then
             row.label:ClearAllPoints()
             row.label:SetPoint("LEFT", 3, 0)
-            row.label:SetPoint("RIGHT", -RATE_WIDTH, 0)
             row.rate:Show()
             row.lootLayout = true
         end
+        row.label:SetPoint("RIGHT", -math.ceil(RATE_WIDTH * addon.WindowLayout.scale), 0)
         row.rate:SetText(item.reward and "Reward" or item.chanceLabel or "—")
         if item.chanceLabel then row.rate:SetTextColor(.93, .95, .95)
         else row.rate:SetTextColor(.68, .77, .78) end
@@ -698,7 +699,7 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function Anchors(offset)
-        if not frame then return end
+        if not frame or frame.dragHeader.detached then return end
         local edge, attach = left and "TOPRIGHT" or "TOPLEFT", left and "TOPLEFT" or "TOPRIGHT"
         local sign = left and -1 or 1
         frame:ClearAllPoints()
@@ -709,13 +710,13 @@ function Drawer.Attach(owner, keepVisible, options)
         local x, right = owner:GetLeft(), owner:GetRight()
         local uiLeft, uiRight = UIParent:GetLeft(), UIParent:GetRight()
         if x and right and uiLeft and uiRight then
-            left = x - uiLeft >= WIDTH + 8 or x - uiLeft >= uiRight - right
+            left = x - uiLeft >= (frame and frame:GetWidth() or WIDTH) + 8 or x - uiLeft >= uiRight - right
         end
         Anchors()
     end
 
     function controller.IsMouseOver(_)
-        return frame and frame:IsShown() and frame:IsMouseOver()
+        return frame and frame:IsShown() and (frame.dragHeader.moving or frame:IsMouseOver())
     end
 
     local function SelectMode(selected)
@@ -931,7 +932,7 @@ function Drawer.Attach(owner, keepVisible, options)
         if not guideOpen then return end
         Line(("%s  ·  %.1f, %.1f"):format(guide.zone, guide.x, guide.y))
         if not guideMap then guideMap = addon.CreateDungeonMap(frame.content, WIDTH - 47) end
-        local height, nextMap = guideMap:Display(dungeon, guide, dungeonMap)
+        local height, nextMap = guideMap:Display(dungeon, guide, dungeonMap, frame:GetWidth() - 47)
         if nextMap then Line(nextMap, "heading", 0, NextMap) end
         if height then
             guideMap:ClearAllPoints()
@@ -1070,12 +1071,13 @@ function Drawer.Attach(owner, keepVisible, options)
             row:SetPoint("TOPLEFT", frame.content, "TOPLEFT", inset or 0, -height)
             row:SetPoint("TOPRIGHT", frame.content, "TOPRIGHT", 0, -height)
             LayoutLootRow(row, item)
-            row.label:SetWordWrap(wrap == true)
+            local multiline = wrap == true or addon.WindowLayout.scale > 1
+            row.label:SetWordWrap(multiline)
             row.label:SetText(item and ItemText(item, pick) or text)
             if style == "heading" then row.label:SetTextColor(.96, .80, .45)
             elseif style == "muted" then row.label:SetTextColor(.68, .77, .78)
             else row.label:SetTextColor(.93, .95, .95) end
-            local rowHeight = wrap and math.max(ROW, row.label:GetStringHeight() + 5) or ROW
+            local rowHeight = multiline and math.max(ROW, row.label:GetStringHeight() + 5) or ROW
             row:SetHeight(rowHeight)
             row:Show()
             height = height + rowHeight
@@ -1083,7 +1085,8 @@ function Drawer.Attach(owner, keepVisible, options)
         if guideMap then guideMap:Hide() end
         local guide = mode == "dungeon" and addon.DungeonGuides and addon.DungeonGuides[dungeon]
         local showGuide = guide and not upgrades and not questGear and query == ""
-        frame:SetHeight(math.min(showGuide and guideOpen and 650 or HEIGHT, UIParent:GetHeight() - 30))
+        local width = addon.WindowLayout.Fit(frame, WIDTH, showGuide and guideOpen and 650 or HEIGHT)
+        frame.content:SetWidth(width - 41)
         if showGuide then
             DrawGuide(guide, Line, function(space)
                 local top = height
@@ -1298,8 +1301,9 @@ function Drawer.Attach(owner, keepVisible, options)
     local function Build()
         frame = CreateFrame("Frame", "QuestLoomLootDrawer", owner, "BackdropTemplate")
         frame:Hide()
-        frame:SetSize(WIDTH, math.min(HEIGHT, UIParent:GetHeight() - 30))
-        frame:SetClampedToScreen(true)
+        frame.dragHeader = addon.DragWindow(frame, "LootDrawer", 36, 36, function() controller:Place() end)
+        addon.WindowLayout.Resizable(frame, WIDTH, 240, Render)
+        addon.WindowLayout.Fit(frame, WIDTH, HEIGHT)
         frame:EnableMouse(true)
         frame:SetBackdrop({bgFile="Interface\\Buttons\\WHITE8X8"})
         frame:SetBackdropColor(.037, .060, .073, .97)
@@ -1332,6 +1336,8 @@ function Drawer.Attach(owner, keepVisible, options)
         search:SetMaxLetters(80)
         frame.hint = Label(search, "GameFontDisableSmall")
         frame.hint:SetPoint("LEFT", 7, 0)
+        frame.hint:SetPoint("RIGHT", -5, 0)
+        frame.hint:SetWordWrap(false)
         frame.hint:SetText("Filter creatures, objects or drops")
         search:SetScript("OnTextChanged", function(_, user)
             if user then
@@ -1366,7 +1372,7 @@ function Drawer.Attach(owner, keepVisible, options)
         scroll:SetScrollChild(frame.content)
         frame.footer = Label(frame, "GameFontDisableSmall")
         frame.footer:SetPoint("BOTTOMLEFT", 12, 10)
-        frame.footer:SetPoint("BOTTOMRIGHT", -12, 10)
+        frame.footer:SetPoint("BOTTOMRIGHT", -20, 10)
         frame.footer:SetWordWrap(false)
         frame:SetScript("OnHide", function(self)
             self:SetScript("OnUpdate", nil)
@@ -1470,14 +1476,16 @@ function Drawer.Attach(owner, keepVisible, options)
         controller:Place()
         frame:Show()
         keepVisible()
-        local elapsed = 0
-        Anchors(19)
-        frame:SetScript("OnUpdate", function(drawerFrame, dt)
-            elapsed = elapsed + dt
-            local fraction = math.max(0, 1 - elapsed / .16)
-            Anchors(19 * fraction * fraction)
-            if fraction == 0 then drawerFrame:SetScript("OnUpdate", nil) end
-        end)
+        if not frame.dragHeader.detached then
+            local elapsed = 0
+            Anchors(19)
+            frame:SetScript("OnUpdate", function(drawerFrame, dt)
+                elapsed = elapsed + dt
+                local fraction = math.max(0, 1 - elapsed / .16)
+                Anchors(19 * fraction * fraction)
+                if fraction == 0 or frame.dragHeader.detached then drawerFrame:SetScript("OnUpdate", nil) end
+            end)
+        end
         for _, event in ipairs({"ADDON_LOADED", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "CALENDAR_UPDATE_EVENT_LIST",
             "QUEST_LOG_UPDATE", "QUEST_DATA_LOAD_RESULT", "QUEST_TURNED_IN", "QUEST_REMOVED",
             "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED", "PLAYER_MONEY",

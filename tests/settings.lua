@@ -18,6 +18,7 @@ function widget:GetHeight() return rawget(self, "height") or 200 end
 function widget:SetPoint(...) self.point = {...} end
 function widget:SetEnabled(value) self.enabled = value end
 function widget:SetChecked(value) self.checked = value end
+function widget:GetChecked() return self.checked end
 function widget:SetScrollChild(child) self.child = child end
 function widget:SetShown(shown)
     if self.visible == not not shown then return end
@@ -58,6 +59,10 @@ Settings = {
     OpenToCategory = function(id) assert(id == registered) canvas:Show() end,
 }
 assert(loadfile("Profiler.lua"))("QuestLoom", addon)
+assert(loadfile("WindowMover.lua"))("QuestLoom", addon)
+assert(loadfile("GuildWire.lua"))("QuestLoom", addon)
+assert(loadfile("ProfilerShare.lua"))("QuestLoom", addon)
+assert(loadfile("ProfilerRequests.lua"))("QuestLoom", addon)
 assert(loadfile("ProfilerDashboard.lua"))("QuestLoom", addon)
 assert(loadfile("SettingsPanel.lua"))("QuestLoom", addon)
 local saved = {}
@@ -66,6 +71,7 @@ addon.GuildFinder = { GuildSettings = function() return inGuild and guildSetting
 local engine = {settings=guildSettings,origin="Me",members={Me={current=true}},now=function() return 1 end,
     queue={sent=0,received=0,throttles=0,retries=0,invalid=0},peers={},Pending=function() return 0 end,
     cache={index={},bytes=0,invalid=0,store={settings=guildSettings},Maintain=Noop},Reset=Noop}
+engine.settings.ignore = {}
 local clears = 0
 engine.cache.Forget=function() clears=clears+1 end
 guildSettings.grants={}
@@ -77,7 +83,7 @@ assert(loadfile("GuildPermissions.lua"))("QuestLoom", addon)
 assert(loadfile("GuildServiceView.lua"))("QuestLoom", addon)
 addon.GuildServiceView.Show = function(mode) guildWindow = mode end
 addon.GuildLootView = { RosterChanged=Noop, UpdateRoster = function() lootRefreshes = lootRefreshes + 1 end }
-local nesting, insideClick, editor, editorBuilds
+local nesting, insideClick, editor, editorBuilds, inline
 MenuUtil = { CreateContextMenu = function(owner, build)
     assert(owner and canvas:IsShown())
     local menu = {
@@ -99,6 +105,12 @@ addon.SettingsPanel.Init(saved, function(root)
     minimap:CreateCheckbox("Flight masters", function() return saved.flight end, function() saved.flight = not saved.flight end)
     minimap:CreateCheckbox("Show launcher", function() return saved.showMinimapButton ~= false end,
         function() saved.showMinimapButton = saved.showMinimapButton == false end)
+    minimap:CreatePanel("Quest locations", function(parent)
+        assert(not inline)
+        inline = CreateFrame("Frame", nil, parent)
+        inline:SetHeight(145)
+        return inline
+    end)
     root:CreateButton("Tracker"):CreateButton("Range"):CreateRadio("All", function() return true end,
         function() insideClick = true end)
     root:CreateButton("Tools"):CreateButton("Appearance", Noop)
@@ -137,7 +149,9 @@ assert(social.point[3] == -77 and profiler.point[3] == social.point[3]
     and profiler.point[2] + profiler:GetWidth() <= canvas:GetWidth(), "Keep the added tabs inside Config")
 assert(Find("ScrollFrame").point[3] == -117, "Move the settings below both tab rows")
 local guild = Find("Button", "Guild")
+assert(inline:IsShown() and inline.point[3]==-62)
 guild:Click()
+assert(not inline:IsShown())
 assert(not guild.enabled and Find("FontString", "Guild Info"):IsShown())
 assert(guild.point[2] + guild:GetWidth() <= canvas:GetWidth())
 local login, loot = Find("CheckButton", "Show guild overview at login"),
@@ -187,6 +201,7 @@ Find("Button","Hide sync details"):Click()
 Find("Button","Copy sync report"):Click()
 assert(Find("EditBox").text:find("cached characters"))
 Find("Button","Minimap"):Click()
+assert(inline:IsShown())
 assert(addon.SettingsPanel.Open("Guild") and not guild.enabled)
 inGuild = false
 addon.SettingsPanel.RefreshTab("Guild")
@@ -221,8 +236,18 @@ Find("Button", "Profiler"):Click()
 assert(not editor:IsShown(), "Selecting the profiler hides the embedded editor")
 local start, stop = Find("Button", "Start capture"), Find("Button", "Stop")
 local dashboard = start.parent
-assert(not stop.enabled)
+local send = Find("Button", "Share with guild")
+local auto = Find("CheckButton", "Auto-reply to guild requests")
+assert(Find("Button", "Request profile").enabled and auto.checked)
+auto:SetChecked(false)
+auto:Click()
+assert(guildSettings.autoProfilerReplies == false)
+auto:SetChecked(true)
+auto:Click()
+assert(guildSettings.autoProfilerReplies)
+assert(not stop.enabled and not send.enabled and not Find("Button", "Guild reports (0)").enabled)
 start:Click()
+assert(not send.enabled)
 assert(addon.Profiler.Snapshot().running and dashboard.scripts.OnUpdate)
 local measured = addon.Profiler.Wrap("Redraw", function() now = now + .002 end)
 measured()
@@ -234,6 +259,34 @@ assert(Find("FontString", "p100") and Find("FontString", "~p95"))
 assert(Find("Line"):IsShown())
 stop:Click()
 assert(not addon.Profiler.Snapshot().running and not dashboard.scripts.OnUpdate)
+assert(send.enabled)
+local packets = {}
+engine.queue.Queue = function(_, _, body, valid, _, done)
+    assert(valid())
+    packets[#packets+1] = body
+    done()
+    return true
+end
+send:Click()
+assert(#packets > 1)
+local member = { name = "Guildie", identity = "Other" }
+engine.members.Other = member
+for _, packet in ipairs(packets) do addon.ProfilerShare.Receive(member, packet) end
+send.parent.scripts.OnUpdate(nil, 1)
+local originalMenu = MenuUtil.CreateContextMenu
+MenuUtil.CreateContextMenu = function(owner, build)
+    build(owner, { CreateTitle = Noop, CreateButton = function(_, label, open)
+        assert(label:find("Guildie", 1, true))
+        open()
+    end })
+end
+Find("Button", "Guild reports (1)"):Click()
+local shared = Find("EditBox")
+assert(shared.text == addon.Profiler.Report() and shared.parent.parent:IsShown())
+engine.now = function() return 601 end
+addon.ProfilerShare.Prune()
+assert(shared.text == "" and not shared.parent.parent:IsShown())
+MenuUtil.CreateContextMenu = originalMenu
 Find("Button", "Copy report"):Click()
 assert(Find("EditBox").text:find("Redraw", 1, true))
 start:Click()

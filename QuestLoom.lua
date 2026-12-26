@@ -40,6 +40,7 @@ local PlayerPosition, MapPosition, WorldPosition, QueueRebuild
 local minimapMarkers, worldMapMarkers = {}, {}
 local minimapDots, worldMapDots = {}, {}
 local minimapLayout
+local questLocations = {}
 local minimapOccupied = { count = 0 }
 local MINIMAP_RADII = { [0] = 233, 200, 167, 133, 100, 67 }
 local EMPTY = {}
@@ -408,7 +409,8 @@ local function UpdateMinimapRoute(pulse)
     local services = addon.MinimapServices
     local showServices = DB and services.Enabled(DB.options)
     local showTarget = DB and DB.options.minimapTarget
-    local player = (routeEnabled or showGathering or showServices or showTarget) and Minimap:IsShown() and PlayerPosition()
+    local selected = DB and DB.options.questIconOpacity > 0 and addon.Tracker.ExpandedQuests()
+    local player = (routeEnabled or showGathering or showServices or showTarget or selected) and Minimap:IsShown() and PlayerPosition()
     if not player or not player.worldX or not player.worldY then
         overlay.UpdateTarget(showTarget)
         if not minimapLayout then return end
@@ -438,6 +440,8 @@ local function UpdateMinimapRoute(pulse)
     local points = routeEnabled and DB.options.minimapInterests ~= false and minimapInterests or nil
     local gathering = showGathering and Gathering.GetAreas(player, radius, MapPosition) or nil
     local servicePoints = showServices and services.Get(player, DB.options, MapPosition)
+    local known = selected and questLocations.Get(player, selected)
+    local size, opacity = DB.options.questIconSize, DB.options.questIconOpacity
 
     local layout = minimapLayout or {}
     local prior = layout.player
@@ -447,7 +451,8 @@ local function UpdateMinimapRoute(pulse)
         and layout.radius == radius and layout.facing == facing and layout.hw == hw and layout.hh == hh
         and layout.route == route and layout.terrainLegs == terrainLegs and layout.trailLegs == trailLegs
         and layout.info == info and layout.lead == lead and layout.taxi == ridingTaxi and layout.bind == bind
-        and layout.points == points and layout.gathering == gathering and layout.services == servicePoints then
+        and layout.points == points and layout.gathering == gathering and layout.services == servicePoints
+        and layout.known == known and layout.size == size and layout.opacity == opacity then
         -- Keep animating the drawn trail and bind glow while their positions are stable.
         for index = 1, layout.dots do minimapDots[index]:SetAlpha(MinimapDotAlpha(pulse, index)) end
         if layout.bindVisible then PulseTravelPin(minimapBindPin[1], pulse) end
@@ -538,7 +543,7 @@ local function UpdateMinimapRoute(pulse)
             if numberOffset ~= 0 then overlay.Occupy(occupied, x, y + numberOffset) end
             overlay.PaintElevation(marker, stop, player, x, y, hw, hh, occupied)
             marker:Show()
-            overlay.Occupy(occupied, x, y, itemBadge and ITEM_BADGE_WIDTH / 2 + 5 or nil)
+            overlay.Occupy(occupied, x, y, itemBadge and ITEM_BADGE_WIDTH / 2 + 5 or nil, stop.questIDs)
         else
             marker:Hide()
             marker.stop = nil
@@ -557,12 +562,14 @@ local function UpdateMinimapRoute(pulse)
         SetTravelPin(minimapBindPin, 1)
     end
     for index = used + 1, #minimapDots do minimapDots[index]:Hide() end
-    overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, routedQuests, gathering, routedGathering, servicePoints)
+    overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, routedQuests, gathering, routedGathering,
+        servicePoints, known, size, opacity)
 
     layout.player, layout.radius, layout.facing, layout.hw, layout.hh = player, radius, facing, hw, hh
     layout.route, layout.terrainLegs, layout.trailLegs = route, terrainLegs, trailLegs
     layout.info, layout.lead, layout.taxi, layout.bind = info, lead, ridingTaxi, bind
     layout.points, layout.gathering, layout.services = points, gathering, servicePoints
+    layout.known, layout.size, layout.opacity = known, size, opacity
     layout.dots, layout.bindVisible = used, bx ~= nil
 end
 
@@ -916,6 +923,9 @@ local function EnsureDB()
     if DB.options.includeDungeonQuests == nil then DB.options.includeDungeonQuests = true end
     if not addon.QuestieLocations.DungeonLabel(DB.options.dungeonFocus) then DB.options.dungeonFocus = nil end
     if DB.options.minimapInterests == nil then DB.options.minimapInterests = true end
+    DB.options.minimapQuests = nil -- Replaced by live tracker expansion.
+    DB.options.questIconSize = math.max(8, math.min(32, tonumber(DB.options.questIconSize) or 14))
+    DB.options.questIconOpacity = math.max(0, math.min(100, tonumber(DB.options.questIconOpacity) or 85))
     if DB.options.keepQuestAreaHighlights == nil then DB.options.keepQuestAreaHighlights = true end
     if DB.options.gatheringPins == nil then DB.options.gatheringPins = true end
     DB.options.gatheringTypes = nil
@@ -992,12 +1002,12 @@ end
 NextQuestWaypoint = Profiler.Wrap("Read native quest waypoint", NextQuestWaypoint)
 
 local deferredPOIRefresh
-local function GetQuestPOIs(mapID)
+local function GetQuestPOIs(mapID, readOnly)
     if not mapID or not C_QuestLog.GetQuestsOnMap then return {} end
     -- Only prime the shared POI context with the map closed and outside combat.
     local worldMap = WorldMapFrame
     local mapOpen = worldMap and worldMap.IsShown and worldMap:IsShown()
-    if not mapOpen and C_QuestLog.SetMapForQuestPOIs then
+    if not readOnly and not mapOpen and C_QuestLog.SetMapForQuestPOIs then
         local current
         if C_QuestLog.GetMapForQuestPOIs then
             local ok, value = pcall(C_QuestLog.GetMapForQuestPOIs)
@@ -1067,6 +1077,54 @@ end
 local function IsWaypoint(mapID, x, y)
     return type(mapID) == "number" and mapID > 0 and type(x) == "number" and type(y) == "number"
         and x >= 0 and x <= 1 and y >= 0 and y <= 1 and (x ~= 0 or y ~= 0)
+end
+
+-- Cache world positions separately from route candidates. A quest can be filtered
+-- out of the route, or routed to just one of many recorded objective sites.
+function questLocations.Get(player, selected)
+    local mapID = player.mapID
+    if questLocations.mapID == mapID and questLocations.selected == selected and questLocations.points then
+        return questLocations.points
+    end
+    local active = addon.QuestItems.GetActiveQuests() or EMPTY
+    local locations, points = addon.QuestieLocations, {}
+    local pass = locations.NewObjectivePass(mapID, MapPosition)
+    local function Add(id, zone, x, y, detail)
+        if not Finite(zone) or zone ~= mapID or not Finite(x) or not Finite(y) or not IsWaypoint(zone, x, y) then return end
+        local point = MapPosition(zone, x, y)
+        point.questID, point.label, point.detail = id, active[id].title or ("Quest " .. id), detail
+        point.questLocation = true
+        points[#points + 1] = point
+    end
+    for id in pairs(selected) do
+        if active[id] then
+            local complete = C_QuestLog.IsComplete(id)
+            if not issecretvalue or not issecretvalue(complete) then
+                if complete then
+                    local giver = knownTurnIns[id] or locations.FindTurnIn(id, player, MapPosition)
+                    if giver then Add(id, giver.mapID, giver.x, giver.y, "Known turn-in") end
+                else
+                    for _, site in ipairs(locations.GetObjectives(id, mapID, false, pass)) do
+                        local mob = site.mob and site.mob.label
+                        local name = mob or site.name
+                        if mob and not mob:find(site.name, 1, true) then name = mob .. " · " .. site.name end
+                        Add(id, site.mapID, site.x, site.y, name .. "\nQuestieDB · recorded location")
+                    end
+                    local step = locations.RequiredItemStep(id, mapID)
+                    if step then Add(id, step.mapID, step.x, step.y, step.target) end
+                end
+                local zone, x, y = NextQuestWaypoint(id, mapID)
+                Add(id, zone, x, y, "Game quest marker")
+            end
+        end
+    end
+    for _, poi in ipairs(GetQuestPOIs(mapID, true)) do
+        local id = poi.questID
+        if IsQuestID(id) and selected[id] and active[id] and (not issecretvalue or not issecretvalue(poi.isQuestStart))
+            and not poi.isQuestStart then Add(id, mapID, poi.x, poi.y, "Game quest marker") end
+    end
+    questLocations.mapID, questLocations.selected, questLocations.points = mapID, selected, points
+    return points
 end
 
 local function ObserveQuestGiver(event)
@@ -2872,6 +2930,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             UpdateDisplay()
         else StartRoute() end
     elseif DB and event == "ADDON_LOADED" and arg1 == "QuestieDB" then
+        questLocations.points = nil
         addon.MinimapServices.Invalidate()
         if routeEnabled then QueueRebuild() end
     elseif DB and event == "ADDON_LOADED" and arg1 == "AuctionDB" then
@@ -2899,6 +2958,11 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         end
         if event == "CONFIRM_BINDER" or event == "HEARTHSTONE_BOUND" then return end
         if PartyShare then PartyShare.OnEvent(event, arg1, DB.options.autoQueuePartyShares) end
+        if event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED" or event == "QUEST_LOG_UPDATE"
+            or event == "QUEST_ACCEPTED" or event == "QUEST_DATA_LOAD_RESULT"
+            or event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+            questLocations.points = nil
+        end
         if addon.QuestieLocations.RequiredItemEvent(event, IsQuestID(arg1) and arg1, QueueRebuild)
             and routeEnabled then QueueRebuild() end
         if XPMonitor then XPMonitor.OnEvent(event, arg1, arg2) end

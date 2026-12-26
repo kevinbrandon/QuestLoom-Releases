@@ -38,6 +38,7 @@ function widget:GetVerticalScroll() return self.offset or 0 end
 function widget.GetFrameLevel() return 1 end
 function widget:SetMovable(value) self.movable = value end
 function widget:StartMoving() assert(self.movable) self.dragging = true end
+function widget:StartSizing(corner) assert(corner=="BOTTOMRIGHT") self.dragging = true end
 function widget:StopMovingOrSizing() self.dragging = nil end
 local function Noop() end
 function CreateFrame(kind, name, parent, template)
@@ -69,7 +70,7 @@ local function Load(files) for _, name in ipairs(files) do assert(loadfile(name 
 Load({ "GearPlanner", "GuildParties", "GuildFlags", "GuildManifest", "GuildGearCatalog", "GuildGearCardinality",
     "GuildGearModel", "GuildGear", "GuildQuestCatalog", "GuildQuestHistory", "GuildQuestCoverage",
     "GuildServices", "GuildTalentCatalog", "GuildBuildReader", "GuildOwners", "GuildGroups", "GuildSync", "GuildProfile", "GuildCrafting",
-    "GuildWorkspace", "GuildPresentation", "GuildWire" })
+    "WindowMover", "GuildWorkspace", "GuildPresentation", "GuildWire" })
 local time, bankOpen, sent, watching = 1767225600 + 103 * 86400, false, 0, nil
 local scope, player = "Fixture Guild", "Fixture-Self"
 GetServerTime = function() return time end
@@ -1164,8 +1165,18 @@ for _, frame in ipairs(frames) do
     if frame.parent == window and frame.scripts.OnDragStart then
         frame.scripts.OnDragStart()
         assert(window.dragging)
+        if frame.kind == "Button" then window:SetSize(490, 410) end
         frame.scripts.OnDragStop()
         assert(not window.dragging)
+        if frame.kind == "Button" then
+            ui.Open("Characters")
+            assert(window.w == 490 and window.h == 410 and window.section:IsShown())
+            addon.WindowLayout.SetTextSize(150)
+            assert(window.list.pool[1].h > 32, "Larger fonts grow guild rows")
+            addon.WindowLayout.SetTextSize(100)
+            window.title.parent.reset()
+            assert(window.w == 940 and not window.section:IsShown())
+        end
     end
 end
 for _ = 1, 3 do ui.Open("Characters") ui.Close() end

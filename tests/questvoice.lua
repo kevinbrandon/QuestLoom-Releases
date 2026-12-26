@@ -55,8 +55,9 @@ _G.C_AddOns = {
 local panel, playerLeft
 local rootWidth, rootHeight = 1000, 700
 local widget = {}
-for _, method in ipairs({ "EnableMouse", "SetBackdrop", "SetBackdropColor", "SetBackdropBorderColor",
+for _, method in ipairs({ "EnableMouse", "SetMovable", "RegisterForDrag", "SetBackdrop", "SetBackdropColor", "SetBackdropBorderColor",
     "SetClampedToScreen", "SetFrameStrata", "SetJustifyH", "SetSpacing", "SetShadowColor",
+    "SetResizable", "SetResizeBounds", "SetNormalTexture", "SetPushedTexture",
     "SetTextColor", "SetWordWrap", "RegisterForClicks", "SetScrollChild" }) do widget[method] = function() end end
 function widget:SetScript(key, callback) self[key] = callback end
 function widget:SetPoint(...)
@@ -86,12 +87,18 @@ function widget:IsShown() return self.visible == true end
 function widget:IsMouseOver() return self.mouseOver == true end
 function widget:SetAlpha(alpha) self.alpha = alpha end
 function widget:GetAlpha() return self.alpha or 1 end
+function widget:StartMoving() self.moving = true end
+function widget:StopMovingOrSizing() self.moving = false end
+function widget:SetUserPlaced(value) self.placed = value end
+function widget.GetEffectiveScale() return 1 end
+function widget.GetLeft() return 180 end
+function widget.GetTop() return 640 end
 function widget:SetVerticalScroll(offset) self.offset = offset end
 
 UIParent = {
     GetSize=function() return rootWidth,rootHeight end, GetWidth=function() return rootWidth end,
     GetHeight=function() return rootHeight end, GetEffectiveScale=function() return 1 end,
-    GetLeft=function() return 0 end, GetBottom=function() return 0 end,
+    GetLeft=function() return 0 end, GetBottom=function() return 0 end, GetTop=function() return rootHeight end,
 }
 _G.C_Texture = {GetAtlasInfo=function(atlas) if atlas == "QuestBG-Parchment" then return {} end end}
 playerLeft = 120
@@ -176,6 +183,8 @@ local voiceEnv = setmetatable({
     print = function(message) notices[#notices + 1] = message end,
     math = setmetatable({ random = function() error("Funny mode uses explicit choices") end }, { __index = math }),
 }, { __index = _G })
+assert(loadfile("WindowMover.lua"))("QuestLoom", addon)
+addon.WindowMover.Init({})
 assert(loadfile("QuestSayPicker.lua"))("QuestLoom", addon)
 local loadVoice = assert(loadfile("QuestCompletionVoice.lua"))
 setfenv(loadVoice, voiceEnv)
@@ -186,6 +195,36 @@ voice.SaySample()
 assert(voice.GetMode() == "off" and not handler and not panel and attempts == 0,
     "Off creates no watcher, chooser or Say message")
 
+local sounds = {}
+_G.PlaySound = function(kit, channel)
+    assert(channel == "SFX")
+    sounds[#sounds+1] = kit
+end
+assert(not voice.SoundEnabled())
+voice.ToggleSound()
+assert(saved.questCompletionSound and events.QUEST_LOG_UPDATE and #sounds==0)
+active[8], ready[8] = {title="Sound only"}, false
+Fire("QUEST_ACCEPTED", 8)
+ready[8] = true
+Fire("QUEST_LOG_UPDATE")
+Fire("QUEST_WATCH_UPDATE", 8)
+Flush()
+assert(#sounds==1 and sounds[1]==878 and voice.PendingCount()==0 and #notices==0 and attempts==0)
+Fire("QUEST_TURNED_IN", 8)
+active[8], ready[8] = nil, nil
+Flush()
+assert(#sounds==1, "Turn-in must not repeat a readiness alert")
+_G.SOUNDKIT = {IG_QUEST_LIST_COMPLETE=12345}
+active[9] = {title="Instant turn-in"}
+Fire("QUEST_ACCEPTED", 9)
+active[9] = nil
+Fire("QUEST_REMOVED", 9)
+Fire("QUEST_TURNED_IN", 9)
+Flush()
+assert(#sounds==2 and sounds[2]==12345 and voice.PendingCount()==0 and attempts==0)
+voice.ToggleSound()
+assert(not next(events) and not saved.questCompletionSound)
+
 voice.SetMode("standard")
 assert(saved.questCompletionVoice == "standard" and voice.PendingCount() == 0)
 ready[1], ready[3] = true, true
@@ -194,6 +233,9 @@ Fire("QUEST_LOG_UPDATE")
 assert(#timers == 1, "Coalesce the quest events")
 Flush()
 assert(voice.PendingCount() == 1 and attempts == 0 and #drafts == 0, "Outdoor completions queue without opening chat")
+assert(#sounds==2)
+voice.ToggleSound()
+assert(voice.PendingCount()==1, "Changing the sound preserves queued speech")
 ExpectPreview("Field Work is ready to turn in.")
 UserAction(voice.SayNext)
 Expect("Field Work is ready to turn in.")
@@ -214,6 +256,9 @@ ready[5441] = true
 Fire("QUEST_LOG_UPDATE")
 Flush()
 assert(panel.visible and panel.title.value=="Lazy Peons" and #panel.entry.choices==5)
+assert(#sounds==3, "Sound and Funny mode can run together")
+voice.ToggleSound()
+assert(panel.visible and voice.PendingCount()==1)
 assert(panel.texture.atlas=="QuestBG-Parchment" and panel.skip.point[1]=="BOTTOMRIGHT" and panel.skip.value=="Skip")
 assert(panel.rows[1].highlight[1]=="Interface\\QuestFrame\\UI-QuestTitleHighlight" and panel.rows[1].highlight[2]=="ADD")
 assert(voice.HasChoices() and #sent==0 and attempts==1 and #notices==0)
@@ -250,6 +295,16 @@ picker.SetFadeDelay(15)
 playerLeft = 805
 panel:OnUpdate(.2)
 assert(panel.point[4]==427, "Move to the left when the player frame is near the right edge")
+panel.dragHeader:OnDragStart()
+panel:OnUpdate(20)
+assert(panel.moving and panel.visible and panel:GetAlpha()==1, "Keep the chooser visible during a drag")
+panel.dragHeader:OnDragStop()
+playerLeft = 120
+panel:OnUpdate(.2)
+assert(panel.point[4]==180 and panel.point[5]==-60, "Portrait movement leaves the detached chooser alone")
+addon.WindowMover.ResetPositions()
+Flush()
+assert(panel.point[4]==305 and not panel.moving, "Reset restores the portrait anchor")
 local function Click(choice)
     UserAction(function() panel.rows[choice]:OnClick() end)
 end

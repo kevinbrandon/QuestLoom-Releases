@@ -16,8 +16,10 @@ addon.QuestItems.Get = function() return inventory end
 assert(loadfile("Router.lua"))("QuestLoom", addon)
 assert(loadfile("QuestGold.lua"))("QuestLoom", addon)
 assert(loadfile("Gathering.lua"))("QuestLoom", addon)
+assert(loadfile("MinimapOverlay.lua"))("QuestLoom", addon)
 assert(loadfile("DungeonGuides.lua"))("QuestLoom", addon)
 assert(loadfile("PartyProgress.lua"))("QuestLoom", addon)
+assert(loadfile("WindowMover.lua"))("QuestLoom", addon)
 assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
 
 local grouped, ctrlDown, inCombat = true, false, false
@@ -271,6 +273,7 @@ local context, dungeonChanged, sortChanged, gatheringChanged, mapChanged
 local describeConfig
 addon.SettingsPanel = {
     Init = function(_, build) describeConfig = build end,
+    RefreshTab = function(tab) assert(tab == "Minimap") end,
 }
 local function ConfigMenu()
     local config = menu()
@@ -556,23 +559,27 @@ do
     local shift, clicked, ticks = tracker.listShift, nil, 0
     local previousKey = _G.IsShiftKeyDown
     _G.IsShiftKeyDown = function() return false end
-    addon.Transit = {Mark = function(dock) clicked = dock end, Tick = function() ticks = ticks + 1 end}
+    addon.Transit = {Mark = function(dock) clicked = dock end, SettingsChanged = function() ticks = ticks + 1 end}
     saved.transitTimers = true
     ConfigMenu().Travel.children["Boat and zeppelin timers"].click()
     assert(ticks == 1 and not saved.transitTimers)
     saved.transitTimers = true
+    saved.transitSharing = true
+    ConfigMenu().Travel.children["Share timers with guild and group"].click()
+    assert(ticks == 2 and not saved.transitSharing and saved.transitTimers)
     local docks = {
-        {label="Boat to Southshore", name="Menethil", destination="Southshore", interval="8m 06s", status="ETA unknown"},
+        {label="Boat to Southshore", name="Menethil", destination="Southshore", interval="8m 06s", status="Watching for arrival"},
         {label="Boat to Theramore", name="Menethil", destination="Theramore", interval="5m 29s", status="Arrives in ~5s", source="Ride"},
     }
     addon.Tracker.SetTransitRows(docks)
     flush()
     local a, b = unpack(tracker.transitRows)
     assert(tracker.listShift == shift + 68 and a.label.text == docks[1].label and b.timer.text == "Arrives in ~5s")
-    assert(a.interval.text == "Every ~8m 06s" and a.timer.text == "ETA unknown" and a.prompt.visible)
-    assert(b.interval.text == "Every ~5m 29s" and not b.prompt.visible)
+    assert(a.interval.text == "Every ~8m 06s" and a.timer.text == "Watching for arrival")
+    assert(b.interval.text == "Every ~5m 29s")
     a.scripts.OnEnter(a)
     assert(GameTooltip.visible and GameTooltip.text == "Menethil to Southshore" and GameTooltip.lines[1]:find("8m 06s"))
+    assert(GameTooltip.lines[2]:find("dock calls") and GameTooltip.lines[3]:find("also click"))
     a:Click()
     assert(clicked == docks[1])
     b:Click()
@@ -584,10 +591,14 @@ do
     docks[2].status = "Arrives in ~4s"
     addon.Tracker.SetTransitRows(docks)
     assert(b.timer.text == "Arrives in ~4s" and #timers == 0)
-    assert(not a.prompt.visible and a.timer.text == "Leaves in ~1m 00s" and a.interval.text == "Every ~8m 06s")
-    docks[1].source, docks[1].status, docks[1].docked = nil, "ETA unknown", nil
+    assert(a.timer.text == "Leaves in ~1m 00s" and a.interval.text == "Every ~8m 06s")
+    docks[1].observed, docks[1].stale = "7h ago", true
+    a.scripts.OnEnter(a)
+    assert(GameTooltip.lines[2]:find("Manual · 7h ago") and GameTooltip.lines[3]:find("shifted"))
+    docks[1].observed, docks[1].stale = nil, nil
+    docks[1].source, docks[1].status, docks[1].docked = nil, "Watching for arrival", nil
     addon.Tracker.SetTransitRows(docks)
-    assert(a.prompt.visible and a.timer.text == "ETA unknown" and #timers == 0)
+    assert(a.timer.text == "Watching for arrival" and #timers == 0)
     addon.Tracker.SetTransitRows({})
     flush()
     assert(tracker.listShift == shift and not a.visible and not b.visible and not GameTooltip.visible)
@@ -650,10 +661,20 @@ local function Control(down, key)
     events.scripts.OnEvent(events, "MODIFIER_STATE_CHANGED", key or "LCTRL", down and 1 or 0)
 end
 assert(not saved.trackerLocked and tracker.movable and tracker.resizable)
-assert(not gripLeft.visible and not gripRight.visible)
-header.scripts.OnDragStart(header)
+assert(not gripLeft.visible and gripRight.visible)
 gripLeft.scripts.OnDragStart(gripLeft)
-assert(not tracker.gesture, "Normal dragging must not change the tracker layout")
+assert(not tracker.gesture, "The left grip requires Ctrl")
+gripRight.scripts.OnDragStart(gripRight)
+assert(tracker.gesture == "BOTTOMRIGHT")
+gripRight.scripts.OnMouseUp(gripRight, "LeftButton")
+assert(saved.trackerWidth and saved.trackerHeight)
+header.scripts.OnDragStart(header)
+assert(tracker.gesture == "move", "Left-drag the tracker title without Ctrl")
+header.scripts.OnMouseUp(header, "LeftButton")
+assert(not tracker.gesture and saved.trackerPosition)
+addon.Tracker.ResetPosition()
+assert(not saved.trackerWidth and not saved.trackerHeight)
+assert(not saved.trackerPosition and tracker.anchor[1] == "TOPRIGHT" and tracker.anchor[4] == -24)
 Control(true)
 assert(gripLeft.visible and gripRight.visible)
 header.scripts.OnDragStart(header)
@@ -689,8 +710,8 @@ gripRight.scripts.OnDragStop(gripRight)
 Control(false, "RCTRL")
 flush()
 assert(saved.trackerWidth == 330 and saved.trackerHeight == 260)
-assert(not gripLeft.visible and not gripRight.visible)
-print("Verified Ctrl-drag motion, both resize corners, saving on Ctrl release, row reflow and collapse without a padlock")
+assert(not gripLeft.visible and gripRight.visible)
+print("Verified title dragging, Ctrl-drag compatibility, both resize corners, row reflow and collapse")
 
 local hides={id=6443,name="Deviate Hide",icon=134366,pickup=4,bags=16,bank=4,
     bagsSlots={{bag="Backpack",slot=2,count=16}},bankSlots={{bag="Bank bag 1",slot=7,count=4}},quests={}}
@@ -997,27 +1018,20 @@ do
     details:Hide()
 end
 do
-    local enabled, selections = nil, {}
+    local enabled
     local previousLocations = addon.QuestieLocations
     assert(loadfile("QuestieLocations.lua"))("QuestLoom", addon)
-    addon.PartyShare = {
-        Count=function() return 0 end,
-        FilterLabel=function() return next(selections) and "Selected" or "All quests" end,
-        Regions=function() return {{id=20, name="Test vale"}} end,
-        OtherDungeons=function() return {} end,
-        FilterSelected=function(value)
-            if value == nil then return next(selections) == nil end
-            return selections[value] == true
-        end,
-        ToggleFilter=function(value)
-            if value == nil then selections = {} else selections[value] = not selections[value] or nil end
-        end,
-    }
+    local sharingAddon = {QuestieLocations=addon.QuestieLocations}
+    assert(loadfile("PartyShare.lua"))("QuestLoom", sharingAddon)
+    addon.PartyShare = sharingAddon.PartyShare
+    addon.PartyShare.Init({})
+    addon.PartyShare.Regions = function() return {{id=20, name="Test vale"}} end
+    addon.PartyShare.OtherDungeons = function() return {} end
     addon.PartyQuestChat = {SetEnabled=function(value) enabled=value end}
     OpenSettings()
     local optionsMenu = context
     local sharing = context.children["Quest tools"].children["Party sharing"]
-    local filter = assert(sharing.children["Share filter · All quests"])
+    local filter = assert(sharing.children["Share filter · Current region"])
     assert(not filter.action and filter.scrollMode > 0)
     local parent = {
         GetPoint=function() return "TOPRIGHT" end,
@@ -1032,18 +1046,21 @@ do
     local position = filter.children["#Share filter"].initializers[1]
     position(nil, nil, flyout)
     assert(anchor[1]=="TOPRIGHT" and anchor[2]==parent and anchor[3]=="TOPLEFT" and anchor[5]==-8)
-    assert(filter.children["All quests"].selected())
+    local current = filter.children["Current region"]
+    assert(current.selected() and not filter.children["All quests"].selected())
     local region = filter.children["Test vale"]
     local dungeon = filter.children["The Deadmines"]
     assert(not region.radio and not dungeon.radio and not filter.children["Classic dungeons"])
     region.click()
     dungeon.click()
-    assert(dungeon.selected() and region.selected() and not filter.children["All quests"].selected())
+    assert(dungeon.selected() and region.selected() and not current.selected() and not filter.children["All quests"].selected())
     assert(not saved.dungeonFocus and context == optionsMenu)
     filter.initializers[1](frame, filter, parent)
-    assert(label == "Share filter · Selected")
+    assert(label == "Share filter · 2 selected")
     filter.children["All quests"].click()
     assert(filter.children["All quests"].selected() and not dungeon.selected() and not region.selected())
+    current.click()
+    assert(current.selected() and not filter.children["All quests"].selected())
     parent.GetLeft = function() return 218 end
     position(nil, nil, flyout)
     assert(anchor[1]=="TOPRIGHT" and anchor[3]=="TOPLEFT" and filter.maximumWidth==194)
@@ -1779,6 +1796,14 @@ do
     assert(saved.danceOnLevelUp == false and not dance.selected())
     local modes = Modes("Off")
     assert(modes.Off.selected() and not modes["Say a sample"])
+    local sound = social["Play Quest Complete sound"]
+    assert(not sound.selected())
+    sound.click()
+    assert(saved.questCompletionSound and voice.GetMode()=="off")
+    local shortcut = context.children["Quest tools"].children["Play Quest Complete sound"]
+    assert(shortcut.selected())
+    shortcut.click()
+    assert(not sound.selected())
     social["Completion voice · Off"].children.Funny.click()
     modes = Modes("Funny")
     assert(modes.Funny.selected() and modes["Try the sayings picker"].action)
@@ -2163,6 +2188,7 @@ do
     local largeShift = tracker.listShift
     assert(saved.trackerTextSize == 150 and appearance.textSizeValue.text == "150%")
     assert(tracker.nextLabel.fontSize == 24 and tracker.routeDetail.fontSize == 15)
+    assert(tracker.books.rows[1].title.fontSize == 18 and tracker.books.rows[1].detail.fontSize == 15)
     assert(tracker.rows[1].header.label.fontSize == 18 and tracker.abandoned.empty.fontSize == 15)
     assert(not appearance.opacityValue.fontSize and tracker.background[4] == .47)
     slider:SetValue(80)
@@ -2446,7 +2472,8 @@ end
 print("Verified instant completion visibility, individual Ready pulses, overlapping completions, and fade preferences")
 
 local controlCalls, manual, prefer = 0, false, false
-InitManualDetails({}, {
+local locationSettings = {questIconSize=14,questIconOpacity=85}
+InitManualDetails(locationSettings, {
     inspectQuest = function(id)
         assert(id == 1)
         return { target = "Sample creature", location = "Tirisfal Glades · 84.1, 43.8",
@@ -2470,6 +2497,15 @@ assert(inspectFrame and controlCalls == 0, "Opening Inspect quest must not chang
 assert(inspectFrame.text.text:find("Game quest marker",1,true))
 assert(inspectFrame.text.text:find("Historical QuestieDB sighting",1,true))
 assert(inspectFrame.text.text:find("A prior quest",1,true))
+do
+    local editor = ConfigMenu().Minimap.children["Quest locations"].create(CreateFrame("Frame"))
+    editor:Show()
+    editor.size:SetValue(24)
+    editor.opacity:SetValue(40)
+    assert(locationSettings.questIconSize==24 and locationSettings.questIconOpacity==40)
+    assert(not editor.quests and not inspectFrame.locations)
+    editor:Hide()
+end
 inspectFrame.prefer.scripts.OnClick(inspectFrame.prefer)
 assert(prefer and inspectFrame.prefer.text == "Clear game marker preference")
 inspectFrame.next.scripts.OnClick(inspectFrame.next)
@@ -2830,6 +2866,7 @@ do
     updateDistances()
     assert(not find(602).collapsed and find(603).collapsed,
         "Coming into range opens unfinished quests and keeps ready quests folded")
+    assert(addon.Tracker.ExpandedQuests()[602])
     distances[602] = 200^2
     updateDistances()
     idle(2)
@@ -2851,6 +2888,7 @@ do
         flush()
     end
     hover(remote.header)
+    assert(not addon.Tracker.ExpandedQuests()[602])
     assert(not remote.collapsed and remote.objectives[1].visible and remote.disclosure.texture:find("Plus", 1, true),
         "Hover shows the quest details and keeps the expand toggle available")
     remote.header.scripts.OnLeave(remote.header)
@@ -2867,6 +2905,7 @@ do
     assert(remote.collapsed, "A scrolled-out part of the row does not keep the preview open")
     hover(remote.header)
     toggle(602)
+    assert(addon.Tracker.ExpandedQuests()[602])
     assert(remote.objectives[1].visible and remote.disclosure.texture:find("Minus", 1, true),
         "Clicking the plus during a preview keeps the details open")
     tracker.mouseOver, tracker.scroll.mouseOver, remote.mouseOver = false, false, false
@@ -2875,6 +2914,7 @@ do
         "An explicitly opened row stays open when the pointer leaves")
     hover(remote.disclosure)
     toggle(602)
+    assert(not addon.Tracker.ExpandedQuests()[602])
     assert(remote.collapsed, "Clicking the minus closes the details even with the pointer still on the row")
     hover(remote.header)
     assert(remote.collapsed, "Moving across a manually closed row does not immediately reopen it")
