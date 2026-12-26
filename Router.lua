@@ -605,11 +605,13 @@ function QuestLoomRouter.StopReason(stop, sort, completionist)
     if stop.approachHint then return stop.approachHint end
     if stop.manualNext then return "Chosen as next stop" end
     if stop.taxiContinuation then return "Continue toward the quest you flew here for" end
+    if stop.beforeHearth then return "Nearby quest before leaving" end
     if QuestLoomRouter.UrgentTurnIn(stop) then return "Turn in before this quest goes grey" end
     if stop.fieldStep then return stop.fieldStep.collect and "Required quest item" or "Use the quest item" end
     if stop.kind == "vendor" then
         return stop.vendorFree == 0 and "Bags full · sell items" or ("Bags may fill · " .. stop.vendorFree .. " free")
     end
+    if stop.kind == "book" then return stop.mapName .. " · " .. stop.detail end
     if stop.kind == "gear" then
         local count = #stop.gearItems
         return count == 1 and stop.gearItems[1].name or count .. " gear upgrades"
@@ -679,6 +681,27 @@ function QuestLoomRouter.FindNearbyTurnIn(stops, start)
         end
     end
     return nearest, nearestIndex
+end
+
+-- Insert personal detours without disturbing protected work or reordering quest stops.
+function QuestLoomRouter.PersonalStopStart(route, start)
+    local lead = route[1]
+    local protectFirst = lead and (lead.manualNext or lead.taxiContinuation or lead.chainTravelSaved
+        or lead.vendorHandIns or lead.vendorFree == 0 or QuestLoomRouter.UrgentTurnIn(lead)
+        or ((lead.turnInCount or 0) > 0 and QuestLoomRouter.FindNearbyTurnIn(route, start) == lead))
+    return protectFirst and 2 or 1
+end
+
+function QuestLoomRouter.InsertPersonalStop(route, start, stop, first, distance)
+    local index, best = #route + 1, math.huge
+    for i = first, #route + 1 do
+        local from = i == 1 and start or QuestLoomRouter.Exit(route[i-1])
+        local to = route[i]
+        local cost = distance(from, stop)
+        if to then cost = cost + distance(stop, to) - distance(from, to) end
+        if cost < best then index, best = i, cost end
+    end
+    table.insert(route, index, stop)
 end
 
 local function AccessibleJourney(from, to)

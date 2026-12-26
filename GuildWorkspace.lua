@@ -3,7 +3,7 @@ local UI = {}
 addon.GuildWorkspace = UI
 
 local sections = { "Overview", "Characters", "Find Group", "Quests", "Loot", "Crafting", "Materials",
-    "Reputation", "My Characters", "Sharing" }
+    "Reputation", "Sharing" }
 local views, states = {}, {}
 local window, options, active, scope, character, popup, queued, rendered
 local generation = 0
@@ -329,13 +329,13 @@ local function Paint(list, position)
         row.secondary:SetText(model.meta or "")
         local hasIcon = RowIcon(row.icon, model)
         row.icon:SetShown(hasIcon)
-        local left = hasIcon and 35 or 6
+        local left = (hasIcon and 35 or 6) + (model.indent or 0)
         local buttonWidth = model.button and math.min(math.max(80, list.width * .58),
             math.max(model.buttonWidth or 62, 18 + Style(row.action, model.button, model.buttonSelected,
                 model.disabled or not model.action))) or 0
         local duplicateAction = model.title == model.button
         row.primary:SetShown(not duplicateAction)
-        row.primary:SetPoint("TOPLEFT", left, model.meta and -2 or -8)
+        row.primary:SetPoint("TOPLEFT", left, model.meta and -2 or model.compact and -6 or -8)
         row.right:SetText(model.right or "")
         local rightWidth = model.right and math.min(list.width * .45, math.max(51, row.right:GetStringWidth() + GAP)) or 7
         local right = model.step and 103 or model.checked ~= nil and 35 or buttonWidth > 0 and buttonWidth + GAP or rightWidth
@@ -419,7 +419,7 @@ local function BindList(list, rows, x, y, width, height, anchor)
     list.width, list.height = math.max(1, width - 18), math.max(1, height)
     for i, model in ipairs(rows) do
         offsets[i] = at
-        local rowHeight = ROW
+        local rowHeight = model.compact and 26 or ROW
         if model.wrap then
             local text = model.meta or model.title or ""
             local measureWidth = math.max(50, list.width - (model.icon and 42 or 18)
@@ -831,7 +831,7 @@ local function Build()
     window.divider:SetHeight(1)
     local icons = { "INV_Misc_Book_09", "INV_Misc_Book_11", "INV_BannerPVP_02", "INV_Scroll_03",
         "INV_Chest_Chain_04", "Trade_BlackSmithing", "INV_Fabric_Linen_01", "INV_Misc_Ribbon_01",
-        "INV_Misc_Bag_08", "INV_Letter_15" }
+        "INV_Letter_15" }
     window.navigation = {}
     for index, id in ipairs(sections) do
         local nav = CreateFrame("Button", nil, window)
@@ -1103,6 +1103,10 @@ function UI.Open(id, fromConfig)
     local first = not UI.Visible()
     if not window then Build() end
     local savedView = options and options.guildView
+    if first and not id and savedView == "My Characters" then
+        savedView = "Characters"
+        UI.State(savedView).mine = true
+    end
     if first then window:SetFrameStrata(fromConfig == true and "FULLSCREEN_DIALOG" or "DIALOG") end
     if fromConfig == true then window:SetFrameStrata("FULLSCREEN_DIALOG") end
     local nextView = views[id] and id or (not first and active) or (views[savedView] and savedView) or "Overview"

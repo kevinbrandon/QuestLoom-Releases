@@ -104,6 +104,7 @@ local function ShowRouteTooltip(marker)
     if IsPickupStop(stop) then
         action = stop.possiblePickupCount == stop.pickupCount and "Possible pickup" or "Pick up quest"
     elseif stop.kind == "vendor" then action = "Vendor"
+    elseif stop.kind == "book" then action = "Library book"
     elseif stop.kind == "gear" then action = "Farm gear"
     elseif stop.kind == "recipe" then action = "Buy recipes"
     elseif stop.turnInCount > 0 then action = "Turn in quest" end
@@ -528,7 +529,7 @@ local function UpdateMinimapRoute(pulse)
             if itemBadge then
                 overlay.Occupy(occupied, x, y)
                 x, y = overlay.ItemBadgePosition(x, y, hw, hh, ITEM_BADGE_WIDTH, ITEM_BADGE_HEIGHT)
-            elseif (IsPickupStop(stop) or stop.kind == "gear" or stop.kind == "vendor" or stop.kind == "recipe") and x * x + y * y < 13 ^ 2 then
+            elseif (IsPickupStop(stop) or stop.kind == "book" or stop.kind == "gear" or stop.kind == "vendor" or stop.kind == "recipe") and x * x + y * y < 13 ^ 2 then
                 x = 16
             end
             marker:ClearAllPoints()
@@ -666,6 +667,7 @@ end
 
 local function StyleWorldMapQuest(marker, stop, nativePin)
     local style = nativePin and WORLD_NUMBER_ONLY or stop.kind == "vendor" and addon.VendorRoute.WorldMarker
+        or stop.kind == "book" and addon.LibraryBooks.WorldMarker
         or stop.kind == "gear" and addon.GearRoute.WorldMarker
         or stop.kind == "recipe" and addon.ProfessionRoutes.WorldMarker
         or stop.turnInCount > 0 and WORLD_TURN_IN or IsPickupStop(stop) and WORLD_PICKUP
@@ -1657,7 +1659,62 @@ local function ReadyHearth()
     end
 end
 
-local function UpdateTravelAdvice(player)
+-- A teleport ends the current visit. Keep nearby quest work together even
+-- when a near-grey hand-in elsewhere won the initial difficulty sort.
+local function BeforeHearth(player, previous)
+    local first = route[1]
+    if first.mapID == player.mapID or first.manualNext or first.taxiContinuation
+        or first.vendorFree == 0 or first.vendorHandIns then return end
+    local maxYards, maxWalkSeconds = 400, 75
+    local function Nearby(stop)
+        if stop.mapID ~= player.mapID or (WorldDistanceSq(player, stop) or math.huge) > maxYards^2
+            or addon.MinimapOverlay.DifferentFloors(player, stop) then return false end
+        local seconds, source = QuestLoomRouter.TravelSeconds(player, stop)
+        return seconds and seconds <= maxWalkSeconds and (source or not Terrain or not Terrain.Blocks(player, stop))
+    end
+    local front, rest = {}, {}
+    local slots = questSlots
+    for _, stop in ipairs(route) do
+        slots = slots - (stop.pickupCount or 0)
+        local quest = stop.kind == "turnIn" or stop.kind == "pickup" or stop.kind == "possiblePickup"
+            or stop.kind == "objective" and not stop.xpGroup and stop.difficultyTier <= QuestLoomRouter.DifficultyTiers.normal
+        if quest and Nearby(stop) then
+            stop.beforeHearth = true
+            front[#front + 1] = stop
+        else
+            rest[#rest + 1] = stop
+        end
+    end
+    -- A hand-in can remove the walking leg that qualified its next pickup.
+    -- Keep only previously scheduled offers still eligible in the new scan.
+    if previous and previous[1] and previous[1].beforeHearth and slots > 0 and #pickupCandidates > 0 then
+        local pending = {}
+        for _, stop in ipairs(previous) do
+            if not stop.beforeHearth then break end
+            for _, offer in ipairs(stop.pickups or EMPTY) do pending[offer.questID] = true end
+        end
+        if next(pending) then
+            local kept = {}
+            for _, offer in ipairs(pickupCandidates) do
+                if pending[offer.questID] and not routedQuests[offer.questID] and Nearby(offer) then
+                    routedQuests[offer.questID] = true
+                    kept[#kept + 1] = offer
+                    if #kept >= slots then break end
+                end
+            end
+            for _, stop in ipairs(MergeNearbyStops(kept)) do
+                stop.beforeHearth = true
+                front[#front + 1] = stop
+            end
+        end
+    end
+    if #front == 0 then return end
+    first.xpRoutePlan = nil
+    for _, stop in ipairs(rest) do front[#front + 1] = stop end
+    return front
+end
+
+local function UpdateTravelAdvice(player, previous)
     if not routeEnabled or not player or #route == 0 or DungeonFocus()
         or route[1].partyMembers or Unavailable(UnitOnTaxi) or Unavailable(UnitIsDeadOrGhost) then
         travelAdvice, travelRoute, travelHome, travelPins = nil, nil, nil, nil
@@ -1668,8 +1725,16 @@ local function UpdateTravelAdvice(player)
         and home.x == travelHome.x and home.y == travelHome.y and home.mapID == travelHome.mapID)
     if route == travelRoute and sameHome and travelOrigin and player.mapID == travelOrigin.mapID
         and QuestLoomRouter.Distance(player, travelOrigin) < 8 then return end
+    local context = travelContext or walkingTravel
+    travelAdvice = TravelPlanner.Plan(player, route, context, home)
+    if travelAdvice and travelAdvice.index == 1 and travelAdvice.kind == "hearth" and home.mapID ~= player.mapID then
+        local reordered = BeforeHearth(player, previous)
+        if reordered then
+            route = reordered
+            travelAdvice = TravelPlanner.Plan(player, route, context, home)
+        end
+    end
     travelRoute, travelOrigin, travelHome = route, player, home
-    travelAdvice = TravelPlanner.Plan(player, route, travelContext or walkingTravel, home)
     travelPins = travelAdvice and BuildTravelPins(travelAdvice, route[travelAdvice.index])
 end
 
@@ -1784,12 +1849,12 @@ end
 BuildRouteTrail = Profiler.Wrap("Build route trail", BuildRouteTrail)
 
 local activeSearchQuest
-local function UpdateDisplay(player)
+local function UpdateDisplay(player, previous)
     player = player or PlayerPosition()
+    UpdateTravelAdvice(player, previous)
     local stop = route[1]
     local distanceSq = stop and WorldDistanceSq(player, stop)
     local distance = distanceSq and math.sqrt(distanceSq)
-    UpdateTravelAdvice(player)
     UpdateBindAdvice(player)
     if stop then
         stop.approachHint = nil
@@ -1839,7 +1904,7 @@ local function UpdateDisplay(player)
             target = stop.partyForYou and stop or nil
         else
             for _, candidate in ipairs(route) do
-                if candidate.kind ~= "vendor" and candidate.kind ~= "recipe" and candidate.kind ~= "gear" then target = candidate break end
+                if candidate.kind ~= "vendor" and candidate.kind ~= "recipe" and candidate.kind ~= "gear" and candidate.kind ~= "book" then target = candidate break end
             end
         end
         XPMonitor.SetTarget(target, PartyPlan.RouteOptions(DB.options).partyQuestSort)
@@ -2012,6 +2077,7 @@ local function ApplyRouteOrder(start)
     PrepareTravel(start)
     lastSortRefresh = GetTime()
     lastOrderOrigin = start
+    local previous = route
     route, routePriorities = {}, {}
     returningFromGathering = nil
     local routing = PartyPlan.RouteOptions(DB.options)
@@ -2105,8 +2171,9 @@ local function ApplyRouteOrder(start)
     end
     route = PartyPlan.Apply(route, routePriorities, start) or route
     addon.GearRoute.Insert(route, start, currentDungeon, DungeonFocus())
+    if addon.LibraryBooks then addon.LibraryBooks.Insert(route, start, currentDungeon, DungeonFocus()) end
     RefreshRouteIndex()
-    UpdateDisplay(start)
+    UpdateDisplay(start, previous)
 end
 
 ApplyRouteOrder = Profiler.Wrap("Rank route stops", ApplyRouteOrder)
@@ -2320,6 +2387,10 @@ local function SkipCurrentStop()
         PartyPlan.Skip(route[1])
         return
     end
+    if route[1].kind == "book" then
+        addon.LibraryBooks.Remove(route[1].bookID)
+        return
+    end
     if route[1].kind == "gear" then
         addon.GearRoute.Remove(route[1].gearItems)
         return
@@ -2467,7 +2538,7 @@ local function InspectQuest(id)
 end
 
 local function PrintHelp()
-    print("QuestLoom: /ql options, /ql config, /ql windows [on|off|status], /ql show, /ql hide, /ql start, /ql stop, /ql rebuild, /ql next, /ql guild, /ql party, /ql share [all], /ql say, /ql items, /ql gear, /ql abandon, /ql review, /ql hearth, /ql flights, /ql tracker [on|off], /ql xp reset, /ql reset-skips, /ql profile, /ql debug, /ql errors")
+    print("QuestLoom: /ql options, /ql config, /ql windows [on|off|status], /ql show, /ql hide, /ql start, /ql stop, /ql rebuild, /ql next, /ql guild, /ql party, /ql share [all], /ql say, /ql items, /ql gear, /ql books, /ql abandon, /ql review, /ql hearth, /ql flights, /ql transit, /ql boats, /ql zeppelins, /ql tracker [on|off], /ql xp reset, /ql reset-skips, /ql profile, /ql debug, /ql errors")
 end
 
 local function DescribeTable(value)
@@ -2561,8 +2632,14 @@ SlashCmdList.QUESTLOOM = function(message)
     elseif command == "items" then addon.Tracker.ShowQuestItems()
     elseif command == "inventory" then addon.CharacterInventoryView.Show()
     elseif command == "gear" then addon.Tracker.ShowGear()
+    elseif command == "books" or command == "library" then
+        if addon.LibraryBooks then addon.Tracker.ShowBooks()
+        else print("Restart WoW to load the new QuestLoom library catalog.") end
     elseif command == "review" or command == "abandon" then addon.Tracker.ShowQuestReview()
     elseif command == "flights" then ShowFlights()
+    elseif command == "transit" then addon.Transit.Report()
+    elseif command == "boats" then addon.Transit.Report("Boat")
+    elseif command == "zeppelins" or command == "zepplins" or command == "zeps" then addon.Transit.Report("Zeppelin")
     elseif command == "options" then addon.Tracker.OpenOptions()
     elseif command == "config" then
         if not addon.SettingsPanel.Open() then print("QuestLoom Config is unavailable in this client.") end
@@ -2638,6 +2715,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         if addon.WindowMover then addon.WindowMover.Init(DB.options) end
         if addon.InventoryFavorites then addon.InventoryFavorites.Init(DB) end
         if addon.BagAuctionHighlights then addon.BagAuctionHighlights.Init(DB.options) end
+        if addon.LootSpace then addon.LootSpace.Init(DB.options) end
         if addon.VendorRoute then
             addon.VendorRoute.Init(DB, DB.options, MapPosition, function()
                 if routeEnabled and PartyPlan.RouteOptions(DB.options).vendorRouting then QueueRouteRefresh("rank") end
@@ -2652,6 +2730,13 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
                 QueueRouteRefresh("rank")
             end
         end)
+        if addon.LibraryBooks then
+            addon.LibraryBooks.Init(DB, MapPosition, function(added)
+                if routeEnabled then QueueRebuild()
+                elseif added then StartRoute() end
+                addon.Tracker.RefreshBooks()
+            end)
+        end
         addon.GearRoute.Init(MapPosition, PlayerPosition, function(added)
             if routeEnabled then QueueRouteRefresh("rank")
             elseif added then StartRoute() end
@@ -2757,6 +2842,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
                 end
             end,
         })
+        if addon.Transit then addon.Transit.Init(QuestLoomAccount, DB.options, addon.Tracker.SetTransitRows) end
         if addon.QuestItems then
             if type(DB.questInventory) ~= "table" then DB.questInventory = {} end
             addon.QuestItems.Init(DB.questInventory, addon.Tracker.InventoryChanged)
@@ -2824,6 +2910,16 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             or event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED"
             or event == "PLAYER_DEAD" or event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST"
             or event == "GROUP_ROSTER_UPDATE" then return end
+        if addon.LibraryBooks and (event == "BAG_UPDATE_DELAYED" or event == "PLAYER_ENTERING_WORLD"
+            or event == "QUEST_TURNED_IN" or event == "QUEST_LOG_UPDATE" or event == "ZONE_CHANGED_NEW_AREA") then
+            if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+                addon.LibraryBooks.SyncZone()
+                -- The map can still be nil or point at the previous zone during a loading screen.
+                if addon.LibraryBooks.AutoEnabled() then C_Timer.After(1, addon.LibraryBooks.SyncZone) end
+            end
+            local removed = addon.LibraryBooks.Update(event == "QUEST_TURNED_IN" and IsQuestID(arg1) and arg1)
+            if not removed and event ~= "QUEST_LOG_UPDATE" then addon.Tracker.RefreshBooks() end
+        end
         if event == "BAG_UPDATE_DELAYED" or event == "PLAYER_EQUIPMENT_CHANGED" or event == "QUEST_TURNED_IN" then
             addon.GearRoute.Update(event == "QUEST_TURNED_IN" and IsQuestID(arg1) and arg1,
                 event ~= "PLAYER_EQUIPMENT_CHANGED")

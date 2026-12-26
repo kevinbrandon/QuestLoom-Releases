@@ -145,6 +145,121 @@ function Crafting.Status(row, spell, skillID, requiredRank)
     return "Recipe unknown"
 end
 
+local function Public(value, kind)
+    return (not issecretvalue or not issecretvalue(value)) and type(value) == kind
+        and (kind ~= "table" or not _G.issecrettable or not _G.issecrettable(value))
+end
+
+-- Recipe tooltips can include the crafted item's level and stats. Only the
+-- named profession requirement tells us the rank needed to learn the pattern.
+local function RequiredRank(data, label, localized)
+    if not Public(data, "table") or not Public(data.lines, "table") then return end
+    for _, line in ipairs(data.lines) do
+        if Public(line, "table") then
+            local text = line.leftText
+            if not Public(text, "string") and Public(line.args, "table") then
+                for _, arg in ipairs(line.args) do
+                    if Public(arg, "table") and Public(arg.field, "string") and arg.field == "leftText" then
+                        text = arg.stringVal
+                        break
+                    end
+                end
+            end
+            if Public(text, "string") then
+                text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("（","("):gsub("）",")")
+                local prefix, number = text:match("^(.-)%s*%(%s*(%d+)%s*%)%s*$")
+                if prefix and (prefix:sub(-#label) == label or localized and prefix:sub(-#localized) == localized) then
+                    return tonumber(number)
+                end
+            end
+        end
+    end
+end
+
+local function TextCall(fn, id)
+    if not fn then return end
+    local ok, value = pcall(fn, id)
+    if ok and Public(value, "string") and value ~= "" then return value end
+end
+
+function Crafting.RecipeItem(item, data)
+    local knowledge, locations = addon.ProfessionKnowledge, addon.QuestieLocations
+    local skill = knowledge.RecipeSkills[item.subclassID]
+    if not skill or knowledge.TrainingCaps[item.id] then return end
+    local label = knowledge.SkillLabel(skill)
+    local trades = _G.C_TradeSkillUI
+    local localized = trades and TextCall(trades.GetTradeSkillDisplayName, skill)
+    local rank = RequiredRank(data, label, localized)
+    if not rank and C_TooltipInfo and C_TooltipInfo.GetItemByID then
+        local ok, info = pcall(C_TooltipInfo.GetItemByID, item.id)
+        if ok then rank = RequiredRank(info, label, localized) end
+    end
+    if not rank or rank < 1 then return end
+    local spell = locations and locations.RecipeSpell and locations.RecipeSpell(item.id)
+    if not Number(spell) or spell == 0 then spell = nil end
+    return { skill=skill, label=label, localized=localized, rank=rank, required=item.required, spell=spell,
+        short=knowledge.ShortRecipeName(item.name), full=knowledge.RecipeName(item.name) }
+end
+
+-- The Forever item index can omit the taught spell. Compare the names of
+-- learned spells within this profession, never the item's generic use effect.
+local spellNames = {}
+local function MatchesRecipe(recipe, id)
+    if recipe.spell then return recipe.spell == id end
+    local key = spellNames[id]
+    if not key then
+        local api = _G.C_Spell
+        local name = api and TextCall(api.GetSpellName, id)
+        if not name then return nil end
+        key = addon.ProfessionKnowledge.RecipeName(name)
+        spellNames[id] = key
+    end
+    return key == recipe.short or key == recipe.full
+end
+
+function Crafting.RecipeLearner(recipe, row)
+    local profile = row.snapshot
+    if row.ambiguous or row.current or (profile and profile.unverified) then return end
+    local level = row.facts and row.facts.level and row.facts.level.value or row.level
+    if Number(recipe.required) and recipe.required > 1 and (not level or level < recipe.required) then return end
+    local shared = row.skillRanks and row.skillRanks[recipe.skill]
+    local rank = row.live and shared
+    local manifest = profile and addon.GuildManifest.Get(profile.revision)
+    if not rank and manifest then
+        for _, skill in ipairs(profile.professions or EMPTY) do
+            if manifest.professions[skill.id] == recipe.skill then rank = skill.skill break end
+        end
+    end
+    if not rank and row.rosterRanks then rank = row.rosterRanks[recipe.label] or row.rosterRanks[recipe.localized] end
+    rank = rank or shared
+    if not Number(rank) or rank < recipe.rank or rank >= 511 then return end
+
+    local detail = row.detail and row.detail.recipes
+    local exact = detail and detail.value and detail.value[recipe.spell]
+    if exact then return end
+    local scanned, unresolved
+    for id, skill in pairs(profile and profile.recipes or EMPTY) do
+        if skill == recipe.skill then
+            local match = MatchesRecipe(recipe, id)
+            if match then return end
+            if match == nil then unresolved = true end
+            scanned = true
+        end
+    end
+    local missing = exact == false or (scanned and not unresolved and not profile.incomplete)
+    return { row=row, rank=rank, scanned=not not missing }
+end
+
+function Crafting.SortLearners(matches)
+    table.sort(matches, function(a, b)
+        if a.scanned ~= b.scanned then return a.scanned end
+        local onlineA, onlineB = a.row.availableNow == true, b.row.availableNow == true
+        if onlineA ~= onlineB then return onlineA end
+        if a.rank ~= b.rank then return a.rank > b.rank end
+        return a.row.name < b.row.name
+    end)
+end
+
 function Crafting.MaterialRequests(rows)
     local out = {}
     for _, row in ipairs(rows) do

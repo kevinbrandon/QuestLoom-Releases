@@ -118,6 +118,7 @@ QL.Tracker={
     AddStopEntries=QL.Tracker.AddStopEntries,
     PartySettingsChanged=none,
     RefreshGearWaypoints=none,
+    RefreshBooks=none,
     PartyAreas=none,
     Init=function(options, actions)
         options.partyQuestSort, options.minimapInterests="xp",false
@@ -152,6 +153,18 @@ assert(loadfile(manifest[#manifest]))("QuestLoom", QL)
 TerrainFrames[#TerrainFrames]:OnEvent("ADDON_LOADED","QuestLoom")
 flush(Timers)
 assert(QuestLoomDB.options.gatheringTypes == nil and QuestLoomDB.options.gatheringDetours)
+do
+    assert(QuestLoomDB.options.transitTimers)
+    local report, kind = QL.Transit.Report
+    QL.Transit.Report = function(filter) kind = filter or "both" end
+    SlashCmdList.QUESTLOOM("boats")
+    assert(kind == "Boat")
+    SlashCmdList.QUESTLOOM("zeppelins")
+    assert(kind == "Zeppelin")
+    SlashCmdList.QUESTLOOM("transit")
+    assert(kind == "both")
+    QL.Transit.Report = report
+end
 local bridgeStop=TerrainRoute[1]
 assert(bridgeStop.terrainHint=="Mapped Hillsbrad bridge")
 assert(TerrainDistance>1000 and bridgeStop.estimate.terrain=="Terrain-aware travel")
@@ -367,6 +380,63 @@ QuestLoomDB.options.minimapInterests=false
 QuestLoomDB.options.partyQuestSort="xp"
 WorldMapFrame.GetMapID=function() return 1420 end
 UnitPosition=nil
+do
+    local priorItem, priorLog, opened = C_Item, C_QuestLog.GetNumQuestLogEntries, false
+    QL.Tracker.ShowBooks = function() opened = true end
+    SlashCmdList.QUESTLOOM("books")
+    assert(opened)
+    C_QuestLog.GetNumQuestLogEntries = function() return 0,0 end
+    QL.LibraryBooks.AddZone()
+    flush(Timers)
+    assert(#TerrainRoute == 1 and TerrainRoute[1].bookID == 79095 and routedDistanceSq[TerrainRoute[1]])
+    update(nil,.2)
+    local mini, world
+    for _, frame in ipairs(TerrainFrames) do
+        if frame.visible and frame.stop == TerrainRoute[1] then
+            if frame.parent == Minimap then mini = frame end
+            if frame.parent == canvas then world = frame end
+        end
+    end
+    assert(mini and world and world.worldQuestStyle == QL.LibraryBooks.WorldMarker)
+    SlashCmdList.QUESTLOOM("next")
+    flush(Timers)
+    assert(#TerrainRoute == 0 and not next(QuestLoomDB.bookWaypoints))
+    QL.LibraryBooks.AddZone()
+    flush(Timers)
+    C_Item = {GetItemCount = function(id) return id == 208185 and 1 or 0 end}
+    events:OnEvent("BAG_UPDATE_DELAYED")
+    flush(Timers)
+    assert(#TerrainRoute == 0 and not next(QuestLoomDB.bookWaypoints))
+    C_Item = priorItem
+    local priorMap = C_Map.GetBestMapForUnit
+    local zone = 1424
+    C_Map.GetBestMapForUnit = function() return zone end
+    QL.LibraryBooks.SetAuto(true)
+    SlashCmdList.QUESTLOOM("stop")
+    zone = 1420
+    events:OnEvent("ZONE_CHANGED_NEW_AREA")
+    flush(Timers)
+    assert(QuestLoomDB.options.routePaused and QL.LibraryBooks.Selected(79095))
+    SlashCmdList.QUESTLOOM("start")
+    flush(Timers)
+    assert(#TerrainRoute == 1 and TerrainRoute[1].bookID == 79095)
+    SlashCmdList.QUESTLOOM("next")
+    events:OnEvent("ZONE_CHANGED_NEW_AREA")
+    flush(Timers)
+    assert(#TerrainRoute == 0)
+    zone = 1424
+    events:OnEvent("ZONE_CHANGED_NEW_AREA")
+    flush(Timers)
+    zone = nil
+    events:OnEvent("ZONE_CHANGED_NEW_AREA")
+    zone = 1420
+    flush(Timers)
+    assert(#TerrainRoute == 1 and TerrainRoute[1].bookID == 79095, "retry when the new map becomes available")
+    QL.LibraryBooks.SetAuto(false)
+    flush(Timers)
+    assert(#TerrainRoute == 0)
+    C_Map.GetBestMapForUnit, C_QuestLog.GetNumQuestLogEntries = priorMap, priorLog
+end
 rebuild()
 assert(TerrainRoute[1].floorNumber==2 and TerrainRoute[1].questID==5650)
 update(nil,.2)
@@ -1580,6 +1650,76 @@ assert(not hearthHint and TerrainRoute[1].questID == 92104, "Hearth advice doesn
 update(nil, .2)
 assert(not HearthPin(canvas) and not HearthPin(Minimap))
 print("Verified the live Hearthstone marker, the trail from the bind point and removal when advice clears")
+
+-- The near-grey Silverpine delivery used to send us out of Undercity and
+-- straight back for the ready hand-in (143 yd) and possible pickup (259 yd).
+do
+    local oldLevel, oldRange = UnitLevel, C_QuestLog.GetTrivialRange
+    local oldInfo, oldReady = C_QuestLog.GetInfo, C_QuestLog.IsComplete
+    local oldView, oldGroup = viewedMap, IsInGroup
+    local options = QuestLoomDB.options
+    C_Map.GetBestMapForUnit = function() return 1458 end
+    position.x, position.y, viewedMap = .80, .40, 1458
+    UnitLevel = function() return 14 end
+    IsInGroup = function() return false end
+    C_QuestLog.GetTrivialRange = function() return 5 end
+    completionLog = { 92701, 92702, 92704 }
+    local titles = { [92701]="Return to Podrig", [92702]="Leonid's Letter", [92704]="Next zone" }
+    C_QuestLog.GetInfo = function(index)
+        local id = completionLog[index]
+        return {questID=id, title=titles[id], level=id == 92701 and 10 or 12}
+    end
+    C_QuestLog.IsComplete = function() return true end
+    C_QuestLog.IsOnQuest = function(id) return id == 92701 or id == 92704 or id == 92702 and #completionLog == 3 end
+    C_QuestLog.IsQuestFlaggedCompleted = function() return false end
+    C_QuestLog.GetNextWaypoint = function(id)
+        if id == 92701 then return 1421, .06, .45 end
+        if id == 92704 then return 1420, .06, .153 end
+        return 1458, .4425, .40
+    end
+    QL.QuestieLocations.GetPickups = function(anchor, include)
+        if anchor.mapID == 1458 and include(92703) then
+            return {{id=92703, title="Prompt Potion Runner", point={mapID=1458, x=.1525, y=.40}}}
+        end
+        return {}
+    end
+    options.partyQuestSort = "distance"
+    TerrainActions.sortChanged()
+    assert(not hearthHint and TerrainRoute[1].questID == 92701, "Without a hearth, keep the deadline order")
+    options.hearthstoneRouting = true
+    local floors = QL.MinimapOverlay.DifferentFloors
+    QL.MinimapOverlay.DifferentFloors = function() return true end
+    TerrainActions.hearthstoneChanged()
+    assert(TerrainRoute[1].questID == 92701 and hearthHint.index == 1, "Do not promote quests on other floors")
+    QL.MinimapOverlay.DifferentFloors = floors
+    TerrainActions.sortChanged()
+    assert(#TerrainRoute == 4 and TerrainRoute[1].questID == 92702 and TerrainRoute[2].questID == 92703
+        and QL.Router.UrgentTurnIn(TerrainRoute[3]), "Visit both Undercity stops before the near-grey delivery")
+    assert(hearthHint and hearthHint.index == 3 and hearthHint.kind == "hearth")
+    assert(TerrainActions.inspectQuest(92702).reason == "Nearby quest before leaving")
+    assert(math.abs(TerrainDistance - 143) < 1)
+    update(nil, .2)
+    assert(not HearthPin(canvas) and not HearthPin(Minimap))
+    TerrainActions.makeNext(92701, true)
+    assert(TerrainRoute[1].manualNext and hearthHint.index == 1)
+    TerrainActions.makeNext(92701, false)
+    position.x, completionLog = .4425, {92701, 92704}
+    events:OnEvent("QUEST_TURNED_IN", 92702)
+    flush(Timers)
+    assert(#TerrainRoute == 3 and TerrainRoute[1].questID == 92703 and hearthHint.index == 2,
+        "Keep the scheduled pickup after handing in the local quest")
+    TerrainActions.sortChanged()
+    assert(#TerrainRoute == 3 and TerrainRoute[1].questID == 92703, "Keep the offer through repeated rebuilds")
+    TerrainActions.skip()
+    flush(Timers)
+    update(nil, .2)
+    assert(#TerrainRoute == 2 and TerrainRoute[1].questID == 92701 and hearthHint.index == 1
+        and HearthPin(Minimap) and HearthPin(canvas), "Resume hearth guidance once local work is done or skipped")
+    UnitLevel, C_QuestLog.GetTrivialRange = oldLevel, oldRange
+    C_QuestLog.GetInfo, C_QuestLog.IsComplete = oldInfo, oldReady
+    viewedMap, IsInGroup, options.hearthstoneRouting = oldView, oldGroup, false
+end
+print("Verified nearby quests before a cross-zone hearth, pickup continuity, overrides and both map pins")
 
 -- Before any turn-in, a nearby possible quest should enter the actual route
 -- even with extra minimap interests off. Use the walking geometry of a

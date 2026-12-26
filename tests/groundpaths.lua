@@ -36,6 +36,23 @@ assert(not terrain.Plan(player, stop, true))
 print("Verified first-visit Desolace ridge detour from atlas data, bounded search and cache reuse")
 
 do
+    -- Approach the Lost Deathstalkers turn-in from the west in Silverpine.
+    local function silverpine(map, x, y)
+        return {mapID=map, x=x, y=y, continentID=0, worldX=1666.6666-y*2800, worldY=3450-x*4200}
+    end
+    terrain.Init({}, {}, silverpine)
+    local goal = silverpine(1421, .5346, .1343)
+    local leg
+    for i = 0, 40 do
+        local here = silverpine(1421, .445 + .041*i/40, .205 - .02*i/40)
+        terrain.Plan(here, goal, true)
+        drain()
+        leg = terrain.Plan(here, goal, true)
+    end
+    assert(leg and leg.yards < 260, "Repeated joins must not send the player back to the Dead Fields")
+end
+
+do
     -- Two open endpoints on opposite bends of a road in Mulgore's shipped tile (32, 36).
     local function mulgore(map, x, y)
         return {mapID=map, x=x, y=y, continentID=1,

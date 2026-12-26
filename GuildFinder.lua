@@ -340,11 +340,11 @@ local function DecodeSkills(text)
     for id, rank, cap in text:gmatch("(%x%x%x%x)(%x%x%x)(%x%x%x)") do
         id, rank, cap = tonumber(id, 16), tonumber(rank, 16), tonumber(cap, 16)
         if id == 0 or seen[id] or rank == 0 or (cap ~= 0 and cap < rank) then return end
-        seen[id] = true
+        seen[id] = rank
         skills[#skills + 1] = SkillLabel(id) .. " " .. rank .. (cap > 0 and "/" .. cap or "")
     end
     table.sort(skills)
-    return skills
+    return skills, seen
 end
 
 local function DecodeGoals(text, allowed, limit)
@@ -375,10 +375,12 @@ local function Decode(body)
         xp, maximum = nil, nil
     end
     looking = looking == "1"
-    skills, goals = DecodeSkills(skills), DecodeGoals(goals, looking)
+    local ranks
+    skills, ranks = DecodeSkills(skills)
+    goals = DecodeGoals(goals, looking)
     if not skills or not goals then return end
     return { level = level, map = map, xp = xp, maximum = maximum, tag = tag ~= "" and tag or nil,
-        skills = skills, goals = goals, looking = looking }
+        skills = skills, skillRanks = ranks, goals = goals, looking = looking }
 end
 
 local function SnapshotTime()
@@ -937,6 +939,7 @@ function Finder.Profiles(search, altsOnly, lookingOnly)
             profile.rosterSkills = #profile.skills == 0 and member and (member.savedSkills or member.skills) or nil
             profile.savedSkills = profile.rosterSkills ~= nil and member.savedSkills ~= nil
         end
+        profile.rosterRanks = member and member.rosterRanks
         profiles.Merge(profile, member)
         local snapshot = profile.snapshot
         if snapshot then

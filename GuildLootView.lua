@@ -4,6 +4,7 @@ addon.GuildLootView = View
 local ui, gear, present = addon.GuildWorkspace, addon.GuildGear, addon.GuildPresentation
 local settings, tooltipRows, tooltipJob, registered
 local tooltipCache, tooltipKeys = {}, {}
+local MAX_RECIPE_NAMES = 5
 local labels = { clear = "Clear score upgrade", possible = "Possible upgrade", none = "No score gain", review = "Needs review" }
 local Plain = ui.Plain
 
@@ -66,6 +67,19 @@ local function SaleContext(item, results)
     return table.concat(values, " · ")
 end
 
+local function ContactActions(rows, row)
+    rows[#rows + 1] = present.Action("Copy name", function() ui.Copy("Copy recipient name", row.name) end)
+    if present.CanWhisper(row) then rows[#rows + 1] = present.Action("Whisper", function() present.Whisper(row) end) end
+    local mail, address = _G.MailFrame, _G.SendMailNameEditBox
+    if mail and mail:IsShown() and address then
+        local current = address:GetText()
+        rows[#rows + 1] = present.Action("Prepare mail", function()
+            local value = address:GetText()
+            if mail:IsShown() and Plain(value, "string") and value == "" then address:SetText(row.name) end
+        end, "Fills an empty address. You attach the item and send it yourself.", not Plain(current, "string") or current ~= "")
+    end
+end
+
 local function Detail(result,item)
     local row, interval, reason = result.row, result.interval, result.reason
     if result.state == "clear" then
@@ -105,16 +119,7 @@ local function Detail(result,item)
                 end)
             end,e.Reply(row.identity,item.link) or "Ask the owner’s addon to compare this item.")
         end
-        rows[#rows + 1] = present.Action("Copy name", function() ui.Copy("Copy recipient name", row.name) end)
-        if present.CanWhisper(row) then rows[#rows + 1] = present.Action("Whisper", function() present.Whisper(row) end) end
-        local mail, address = _G.MailFrame, _G.SendMailNameEditBox
-        if mail and mail:IsShown() and address then
-            local current = address:GetText()
-            rows[#rows + 1] = present.Action("Prepare mail", function()
-                local value = address:GetText()
-                if mail:IsShown() and Plain(value, "string") and value == "" then address:SetText(row.name) end
-            end, "Fills an empty address. You attach the item and send it yourself.", not Plain(current, "string") or current ~= "")
-        end
+        ContactActions(rows, row)
     end
     return { title = row.name, rows = rows }
 end
@@ -157,6 +162,47 @@ end
 
 local function DirectLinks()
     return _G.GetCurrentKeyBoardFocus and _G.IsModifiedClick
+end
+
+local function RecipeResults(state, item, controls)
+    local craft = addon.GuildCrafting
+    local transfer, reason = gear.Transfer(item)
+    local rows = {{ title=item.name, link=item.link, icon=item.icon, meta=reason, wrap=true }}
+    local page = { title="Recipe recipients", search="Shift-click a recipe or paste a link", controls=controls, rows=rows }
+    if transfer ~= "transferable" then return page end
+    local recipe = craft.RecipeItem(item)
+    if not recipe then
+        rows[2] = { title="Profession requirement unavailable", meta="Check the recipe tooltip for its required skill." }
+        return page
+    end
+    controls[#controls+1] = { label="Live only", selected=state.liveOnly, action=function() state.liveOnly = not state.liveOnly end }
+    local matches = {}
+    for _, person in ipairs(addon.GuildFinder.Profiles("")) do
+        if not state.liveOnly or person.availableNow then
+            matches[#matches+1] = craft.RecipeLearner(recipe, person)
+        end
+    end
+    craft.SortLearners(matches)
+    rows[1].meta = ("%s %d required · %d possible recipients"):format(recipe.label, recipe.rank, #matches)
+    state.summary = rows[1].meta
+    if #matches == 0 then
+        rows[2] = { title="No matching guildmates found", meta="Check shared profession ranks and learned recipes.", wrap=true }
+    end
+    for _, match in ipairs(matches) do
+        local person = match.row
+        local key = person.identity or person.key or person.name
+        local skill = ("%s %d · %s"):format(recipe.label, match.rank, present.Presence(person))
+        rows[#rows+1] = present.Result(key, person.name, skill, function()
+            state.selected, state.detailAnchor = key, {}
+        end, { selected=state.selected == key, right=match.scanned and "Not on scan" or "Ask first" })
+        if state.selected == key then
+            local details = { { title=skill, meta=match.scanned and "This recipe was absent from their shared scan."
+                or "Their rank qualifies. Check whether they already know the recipe.", wrap=true } }
+            ContactActions(details, person)
+            page.detail = { title=person.name, rows=details }
+        end
+    end
+    return page
 end
 
 local function Loot(state)
@@ -205,6 +251,12 @@ local function Loot(state)
             View.InsertLink(item.link, false, nil, item.bag, item.slot)
         end)
     end }
+    local ref = state.query or ""
+    if ref ~= state.source then state.fromDrop, state.dungeon, state.bag, state.slot = nil, nil, nil, nil end
+    local binding = gear.ItemID(ref) and Binding(state, ref)
+    local item, failure, itemState, partial = gear.Read(ref, binding, true)
+    state.item, state.summary = item, nil
+    if itemState == "Recipe" then return RecipeResults(state, partial, controls) end
     local mode = state.filter or "Now"
     controls[#controls + 1] = { label = mode, action = function()
         local choices = {}
@@ -216,13 +268,8 @@ local function Loot(state)
     controls[#controls + 1] = { label = "Clear filters", filter = true, action = function() state.filter, state.selected, state.anchor, state.liveOnly, state.fresh = nil, nil, {}, nil, nil end }
     controls[#controls+1] = { label = "Live only", filter = true, selected = state.liveOnly,action=function() state.liveOnly = not state.liveOnly end }
     controls[#controls+1] = { label = "Hide stale", filter = true, selected = state.fresh,action=function() state.fresh = not state.fresh end }
-    local ref = state.query or ""
-    if ref ~= state.source then state.fromDrop, state.dungeon, state.bag, state.slot = nil, nil, nil, nil end
-    local binding = gear.ItemID(ref) and Binding(state, ref)
-    local item, failure, itemState, partial = gear.Read(ref, binding, true)
-    state.item, state.summary = item, nil
     if not item then
-        rows[1] = { title = partial and partial.name or (ref ~= "" and itemState or "Find an upgrade for a guildmate"),
+        rows[1] = { title = partial and partial.name or (ref ~= "" and itemState or "Find a guildmate for gear or a recipe"),
             meta = ref ~= "" and failure or (DirectLinks() and "Shift-click an item in your bags, paste a link here, or choose from bags."
                 or "Click the search box first, then Shift-click an item in your bags or paste a link."),
             wrap = true, link = gear.ItemID(ref) and ref or nil, icon = partial and partial.icon }
@@ -301,7 +348,7 @@ function View.GearOpportunity(profile, dungeon)
 end
 
 function View.UpdateRoster()
-    -- Build the profile list lazily, only when hovering transferable gear.
+    -- Build the profile list lazily, only when hovering transferable gear or recipes.
     tooltipCache, tooltipKeys, tooltipJob, tooltipRows = {}, {}, nil, nil
 end
 
@@ -338,6 +385,16 @@ local function TooltipItem(tooltip, data)
 end
 
 local function AddSuggestion(tooltip, result)
+    if result.recipe then
+        local recipe, matches = result.recipe, result.matches
+        tooltip:AddLine(("Guild recipe matches · %s %d+"):format(recipe.label, recipe.rank), 1, .82, .35, true)
+        for _, match in ipairs(matches) do
+            local status = match.scanned and "Not on scan" or "Ask first"
+            tooltip:AddLine(("%s · %d · %s"):format(match.row.name, match.rank, status), .55, 1, .75, true)
+        end
+        if result.more > 0 then tooltip:AddLine(("+%d more in Guild Info > Loot"):format(result.more), .7, .8, .9, true) end
+        return
+    end
     local row, interval = result.row, result.interval
     local label = result.state == "clear" and "Best guild upgrade" or "Possible guild upgrade"
     local class = present.Class(row.classID)
@@ -353,8 +410,14 @@ end
 local function ScanTooltip(tooltip, data, ref, bound, key)
     if not (C_Timer and C_Timer.After) then return end
     if tooltipJob and tooltipJob.key == key then tooltipJob.data = data return end
-    local item = gear.Read(ref, bound)
-    if not item or not item.model or gear.Transfer(item) ~= "transferable" then return end
+    local item, _, state, partial = gear.Read(ref, bound)
+    local craft, recipe, matches = addon.GuildCrafting
+    if state == "Recipe" then
+        if gear.Transfer(partial) ~= "transferable" then return end
+        recipe = craft.RecipeItem(partial, data)
+        if not recipe then return end
+        matches = {}
+    elseif not item or not item.model or gear.Transfer(item) ~= "transferable" then return end
     local job, cursor, best = { key = key, data = data }, 1
     tooltipJob = job
     local function Continue()
@@ -363,18 +426,34 @@ local function ScanTooltip(tooltip, data, ref, bound, key)
         if not tooltipRows then
             local profiles = addon.GuildFinder.Profiles("")
             if tooltipJob ~= job then return end
-            tooltipRows = {}
+            local gearRows, crafters = {}, {}
             for _, row in ipairs(profiles) do
                 if row.snapshot or (row.detail and row.detail.gear and row.detail.gear.live) then
-                    tooltipRows[#tooltipRows + 1] = row
+                    gearRows[#gearRows+1] = row
+                end
+                if row.skillRanks or row.rosterRanks or (row.snapshot and row.snapshot.professions) then
+                    crafters[#crafters+1] = row
                 end
             end
+            tooltipRows = { gear=gearRows, crafters=crafters }
         end
-        for i = cursor, math.min(#tooltipRows, cursor + 7) do
-            best = gear.BestUpgrade(item, tooltipRows[i], best)
+        local candidates = recipe and tooltipRows.crafters or tooltipRows.gear
+        for i = cursor, math.min(#candidates, cursor + 7) do
+            local row = candidates[i]
+            if recipe then
+                matches[#matches+1] = craft.RecipeLearner(recipe, row)
+            else
+                best = gear.BestUpgrade(item, row, best)
+            end
         end
         cursor = cursor + 8
-        if cursor <= #tooltipRows then C_Timer.After(0, Continue) return end
+        if cursor <= #candidates then C_Timer.After(0, Continue) return end
+        if recipe and #matches > 0 then
+            craft.SortLearners(matches)
+            local count = math.min(MAX_RECIPE_NAMES, #matches)
+            best = { recipe=recipe, matches={}, more=#matches - count }
+            for i=1,count do best.matches[i] = matches[i] end
+        end
         tooltipCache[key], tooltipKeys[#tooltipKeys + 1], tooltipJob = best or false, key, nil
         if #tooltipKeys > 64 then tooltipCache[table.remove(tooltipKeys, 1)] = nil end
         if not best then return end

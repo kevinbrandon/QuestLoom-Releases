@@ -1411,7 +1411,8 @@ function Locations.VisitPickupPoints(mapID, canInclude, onReady, visit)
                     if handIn and point.npcID then
                         hasAccess = handIn.carried or not location.handInNPCs[point.npcID]
                     elseif handIn then
-                        hasAccess = not handIn.carried
+                        -- An explicitly selected book already has a personal waypoint at the chosen copy.
+                        hasAccess = not handIn.carried and not (addon.LibraryBooks and addon.LibraryBooks.Selected(id))
                     end
                     if hasAccess and (observedGivers[point.giver] or 0) <= now
                         and GiverMatchesFaction(point, faction) then
@@ -1679,6 +1680,11 @@ local honoredNightclawRecipes = {
     [276964] = true, [276968] = true, [276970] = true, [276974] = true,
 }
 for id = 276928, 276975 do extraRecipeSellers[id] = VAYN_MOONGAZE end
+
+function Locations.RecipeSpell(itemID)
+    local item = LoadProvider() and provider.Item
+    if item and item.teachesSpell then return item.teachesSpell(itemID) end
+end
 
 function Locations.RecipeVendorStanding(giver, itemID)
     if giver == "1:" .. VAYN_MOONGAZE and extraRecipeSellers[itemID] == VAYN_MOONGAZE then

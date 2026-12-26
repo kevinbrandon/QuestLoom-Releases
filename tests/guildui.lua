@@ -112,6 +112,11 @@ addon.QuestItems = { Get = function() return { bankLive = bankOpen } end, GetAct
 addon.QuestGold = { Coins = function(copper) return tostring(copper) end }
 addon.Tracker = { ShowGear = Noop, ShowQuestReview = Noop }
 local saved, prefs = {}, {}
+addon.CharacterMoney = { Rows = function(character, characters)
+    assert(character == record and characters[1].record == record)
+    return { { title = "On hand · 1|Tcoin|t" }, { title = "Account total · 1|Tcoin|t" },
+        { title = "Guild bank · Fixture Guild · 3|Tcoin|t" } }
+end }
 local offline = { observedAt = time, blocks = {}, source = "Direct",
     revision = 1, level = 33, combo = addon.GuildManifest.Combo("Scourge", 5, "Horde", 8),
     gear = { 63, 63, 63, 0, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63 },
@@ -161,7 +166,7 @@ end
 ui.Open()
 assert(ui.Current() == "Overview" and watching and prefs.guildView == "Overview")
 local today = ui.CurrentModel()
-assert(Find(today.rows, "No nearby group within three levels.") and Find(today.rows, "My characters"))
+assert(Find(today.rows, "No nearby group within three levels.") and Find(today.rows, "My alts"))
 assert(Find(today.rows, "Review gear").meta:find("0 of 15 equipped items scored", 1, true))
 Action(today.rows, "Review gear")
 local equipment = ui.CurrentModel()
@@ -217,8 +222,148 @@ ui.Escape()
 assert(ui.CurrentModel().detail)
 ui.Escape()
 assert(not ui.CurrentModel().detail)
+do
+    local oldItem, oldTip = C_Item.GetItemInfo, C_TooltipInfo
+    local oldKnowledge, oldSkills = addon.ProfessionKnowledge, offline.professions
+    assert(loadfile("ProfessionKnowledge.lua"))("QuestLoom", addon)
+    C_Item.GetItemInfo = function(ref)
+        if ref == "item:90001" then return "Pattern: Bolt of Linen Cloth",ref,2,10,0,nil,nil,1,"",123,0,9,2,0 end
+        return oldItem(ref)
+    end
+    C_TooltipInfo = {GetItemByID=function()
+        return {lines={{args={{field="leftText",stringVal="Requires Tailoring (75)"}}}}}
+    end}
+    offline.professions, offline.recipes = {{id=9,skill=100}}, {[2963]=197}
+    roster[2].rosterRanks, roster[3].skillRanks = {Tailoring=100}, {[197]=80}
+    assert(addon.GuildLootView.InsertLink("item:90001", false))
+    local list = ui.CurrentModel()
+    assert(list.title == "Recipe recipients" and #list.rows == 3 and not Find(list.rows,roster[1].name))
+    assert(Find(list.rows,roster[2].name).right == "Ask first")
+    Find(list.rows,roster[3].name).action()
+    ui.Draw()
+    assert(ui.CurrentModel().detail.title == roster[3].name)
+    assert(Find(ui.CurrentModel().detail.rows, "Copy name"))
+    ui.Escape()
+    addon.ProfessionKnowledge, offline.professions, offline.recipes = oldKnowledge, oldSkills, nil
+    roster[2].rosterRanks, roster[3].skillRanks = nil,nil
+    C_Item.GetItemInfo, C_TooltipInfo = oldItem, oldTip
+    addon.GuildLootView.InsertLink("item:6682:0:0:0:0:0:0", true)
+end
 ui.Open("Characters")
 assert(Find(ui.CurrentModel().rows, "Fixture roster only"))
+assert(not Window("QuestLoomGuildFinder").navigation["My Characters"])
+do
+    local storage, finder = addon.CharacterStorage, addon.GuildFinder
+    local characters, guildRoster, money = storage.Characters, finder.GuildRoster, addon.CharacterMoney.Rows
+    local alt = {name = roster[1].name, guildServiceHistory={version=1, guilds={
+        [scope]={at=time, xp=0, xpMax=900, free=4, rested=30, level=33, hearthName="Brill"} }}}
+    local other = {name = "Outside Guild"}
+    storage.Characters = function()
+        return {{key=player, current=true, record=record}, {key="Fixture-A", record=alt}, {key="Other", record=other}}
+    end
+    finder.GuildRoster = function() return scope, {offline=roster[1]} end
+    addon.CharacterMoney.Rows = function(character, all)
+        assert(#all == 3)
+        return {{title="Wallet of " .. character.name}}
+    end
+    roster[3].xp, roster[3].maximum = 25, 100
+    ui.Draw()
+    local rows = ui.CurrentModel().rows
+    assert(Find(rows, alt.name).meter == 0 and Find(rows, alt.name).right == "0% XP")
+    assert(Find(rows, roster[3].name).meter == .25 and Find(rows, roster[3].name).right == "25% XP")
+    assert(Find(rows, roster[2].name).meter == nil and not Find(rows, other.name))
+    Action(rows, alt.name)
+    local details = ui.CurrentModel().detail.rows
+    assert(Find(details,"150% rested · 4 free bag slots") and Find(details,"Hearthstone · Brill"))
+    assert(Find(details,"View bank and bags") and Find(details,"View recipes") and Find(details,"Copy name"))
+    assert(Find(details,"Wallet of " .. alt.name))
+    local oldName = roster[2].name
+    roster[2].name = alt.name
+    ui.State("Characters").selected = roster[2].identity
+    ui.Draw()
+    assert(not Find(ui.CurrentModel().detail.rows, "View bank and bags"), "A matching name cannot expose local tools")
+    roster[2].name = oldName
+    roster[3].xp, roster[3].maximum = 0, 0
+    ui.Draw()
+    assert(Find(ui.CurrentModel().rows, roster[3].name).right == "Max level")
+    Action(ui.CurrentModel().controls, "My alts")
+    rows = ui.CurrentModel().rows
+    assert(Find(rows, other.name) and Find(rows, alt.name) and not Find(rows, oldName))
+    Action(rows, other.name)
+    assert(Find(ui.CurrentModel().detail.rows, "Wallet of " .. other.name))
+    local inventory, opened = addon.CharacterInventoryView, {}
+    addon.CharacterInventoryView = {Show=function(key, recipes) opened[key] = recipes end}
+    Action(ui.CurrentModel().detail.rows, "View bank and bags")
+    assert(opened.Other == false)
+    ui.Open("Overview")
+    Action(ui.CurrentModel().rows, alt.name)
+    assert(ui.Current()=="Characters" and ui.CurrentModel().detail.title == alt.name)
+    Action(ui.CurrentModel().detail.rows, "View recipes")
+    assert(opened["Fixture-A"] == true)
+    addon.CharacterInventoryView = inventory
+    roster[3].xp, roster[3].maximum = nil, nil
+    storage.Characters, finder.GuildRoster, addon.CharacterMoney.Rows = characters, guildRoster, money
+    prefs.guildView = "My Characters"
+    ui.Clear(ui.State("Characters"))
+    ui.Open()
+    assert(ui.Current()=="Characters" and ui.State("Characters").mine and prefs.guildView=="Characters")
+    Action(ui.CurrentModel().controls,"My alts")
+end
+do
+    local first, other = roster[1], roster[3]
+    local label = addon.ProfessionKnowledge.SkillLabel
+    addon.ProfessionKnowledge.SkillLabel = function(id)
+        return ({[165]="Leatherworking", [185]="Cooking", [197]="Tailoring"})[id]
+    end
+    first.rosterSkills = {"Leatherworking 161", "Skinning 262", "Cooking 101/150"}
+    other.snapshot = { recipes={[2963]=197}, professions={}, observedAt=time }
+    Action(ui.CurrentModel().rows, first.name)
+    assert(Find(ui.CurrentModel().detail.rows, "No recipes shared"))
+    offline.recipes, offline.recipeTimes = {[3766]=165,[3753]=165,[2538]=185}, {[3753]=time-120}
+    ui.Draw()
+    local professions = ui.CurrentModel().detail.rows
+    assert(Find(professions,"3 shared recipes").button=="View recipes")
+    assert(Find(professions,"Leatherworking 161").button=="2 recipes")
+    assert(Find(professions,"Cooking 101/150").button=="1 recipe")
+    assert(not Find(professions,"Skinning 262").button)
+    Action(professions,"Leatherworking 161")
+    local book = ui.CurrentModel()
+    assert(book.title=="Recipes · "..first.name and #book.rows==2)
+    assert(book.rows[1].key==3753 and book.rows[1].link=="spell:3753" and book.rows[1].meta=="Leatherworking · 2 min ago")
+    Action(book.rows,book.rows[1].title)
+    assert(Find(ui.CurrentModel().detail.rows,first.name) and not Find(ui.CurrentModel().detail.rows,other.name))
+    offline.unverified = true
+    ui.Draw()
+    assert(Find(ui.CurrentModel().detail.rows,first.name).meta:find("unverified"))
+    offline.unverified = nil
+    ui.Escape()
+    addon.GuildServiceView.InsertLink("spell:2963")
+    assert(Find(ui.CurrentModel().rows,"No shared recipes match."), "No unrelated local, linked or guild recipes")
+    Action(ui.CurrentModel().controls,"Clear filters")
+    assert(#ui.CurrentModel().rows==3 and Find(ui.CurrentModel().controls,"All professions"))
+    ui.Escape()
+    assert(ui.Current()=="Characters" and ui.CurrentModel().detail.title==first.name)
+    Action(ui.CurrentModel().detail.rows,"3 shared recipes")
+    assert(#ui.CurrentModel().rows==3)
+    local spells, trades = C_Spell, _G.C_TradeSkillUI
+    C_Spell = nil
+    _G.C_TradeSkillUI = {GetRecipeInfo=function(id) if id==3753 then return {name="Handstitched Leather Belt"} end end}
+    ui.Draw()
+    assert(Find(ui.CurrentModel().rows,"Handstitched Leather Belt") and Find(ui.CurrentModel().rows,"Recipe #3766"))
+    C_Spell, _G.C_TradeSkillUI = spells, trades
+    addon.GuildServiceView.InsertLink("2538")
+    assert(#ui.CurrentModel().rows==1 and ui.CurrentModel().rows[1].key==2538)
+    offline.recipes[2538] = nil
+    ui.Draw()
+    assert(Find(ui.CurrentModel().rows,"No shared recipes match."))
+    offline.recipes, offline.recipeTimes = nil,nil
+    ui.Draw()
+    assert(Find(ui.CurrentModel().rows,"Recipes no longer available"))
+    Action(ui.CurrentModel().controls,"Back to character")
+    assert(Find(ui.CurrentModel().detail.rows,"No recipes shared"))
+    first.rosterSkills, other.snapshot, addon.ProfessionKnowledge.SkillLabel = nil,nil,label
+    ui.Escape()
+end
 do
     local window = Window("QuestLoomGuildFinder")
     local list, details = window.list.frame, window.details.frame
@@ -232,15 +377,17 @@ do
     ui.Draw()
     Action(ui.CurrentModel().rows, "You · " .. own.name)
     list:SetVerticalScroll(165)
-    details:SetVerticalScroll(211)
+    details:SetVerticalScroll(75)
     assert(not ui.State("Characters").detailAnchor.key, "Reading a line without a result key")
-    own.xpText = "Updated XP"
+    record.guildServiceHistory.guilds[scope].xp = 64
     ui.Refresh()
     details.scripts.OnMouseWheel(details, -1)
     local reading = details:GetVerticalScroll()
     Tick()
     assert(details:GetVerticalScroll() == reading, "A queued update must respect scrolling after the update was queued")
-    assert(list:GetVerticalScroll() == 165 and ui.CurrentModel().detail.rows[2].title == own.xpText)
+    assert(list:GetVerticalScroll() == 165 and ui.CurrentModel().detail.rows[2].title == "64% · 64 / 100 XP")
+    assert(ui.CurrentModel().rows[1].meter == .64)
+    record.guildServiceHistory.guilds[scope].xp = 50
     local member = table.remove(roster, 1)
     ui.Refresh()
     Tick()
@@ -430,14 +577,10 @@ do
     UIParent:SetSize(1280,720)
     C_Spell, own.snapshot = spells, nil
 end
-ui.Open("My Characters")
+addon.GuildFinderView.ShowAlts()
+assert(ui.Current() == "Characters" and ui.State("Characters").mine)
 local alt = assert(Find(ui.CurrentModel().rows, record.name))
 assert(alt.meta:find("0 free bag slots", 1, true) and alt.right == "50% XP")
-addon.CharacterMoney = { Rows = function(character, characters)
-    assert(character == record and characters[1].record == record)
-    return { { title = "On hand · 1|Tcoin|t" }, { title = "Account total · 1|Tcoin|t" },
-        { title = "Guild bank · Fixture Guild · 3|Tcoin|t" } }
-end }
 alt.action()
 ui.Draw()
 assert(Find(ui.CurrentModel().detail.rows, "On hand · 1|Tcoin|t"))
@@ -460,20 +603,57 @@ do
         UIParent:SetSize(width, 720)
         ui.Draw()
         CheckXP(window.list.pool[1])
-        CheckXP(window.details.pool[2])
+        CheckXP(window.details.pool[3])
     end
     UIParent:SetSize(560, 350)
     ui.Draw()
-    CheckXP(window.list.pool[1])
+    CheckXP(window.list.pool[2])
     UIParent:SetSize(1280, 720)
     ui.Draw()
 end
 ui.Open("Crafting")
+do
+    local knowledge = addon.ProfessionKnowledge
+    local list = knowledge.List
+    knowledge.List = function()
+        local skills = list()
+        skills[2] = { id = 129, name = "First Aid", skill = { recipes = {
+            [100] = { name = "Anti-Venom", learned = true },
+            [101] = { name = "Linen Bandage", learned = true, crafting = {
+                materials = { { items = { 2589 }, quantity = 1 } },
+            } },
+            [102] = { name = "Unlearned", learned = false },
+        } } }
+        return skills
+    end
+    ui.Draw()
+    local rows = ui.CurrentModel().rows
+    assert(#rows == 5 and rows[1].heading and rows[1].title:find("First Aid · 80/150"))
+    assert(rows[1].right == "1 of 2 craftable" and rows[4].title:find("Tailoring"))
+    assert(rows[2].title == "Linen Bandage" and rows[2].right:find("1 craftable"))
+    assert(rows[2].link and not rows[2].meta and not rows[2].icon)
+    assert(rows[3].hint == "Scan needed" and not rows[5].right and rows[5].hint == "Missing reagents")
+    local pool = Window("QuestLoomGuildFinder").list.pool
+    assert(pool[2].primary.anchor[2] > pool[1].primary.anchor[2] and pool[2].h < pool[1].h)
+    Action(rows, rows[2].title)
+    Action(ui.CurrentModel().rows, rows[1].title)
+    assert(#ui.CurrentModel().rows == 3 and not ui.CurrentModel().detail)
+    assert(pool[2].primary.anchor[2] == pool[1].primary.anchor[2], "Reused headings must lose recipe indentation")
+    addon.GuildServiceView.InsertLink("bandage")
+    assert(#ui.CurrentModel().rows == 2 and ui.CurrentModel().rows[2].key == 101)
+    addon.GuildServiceView.InsertLink("")
+    assert(#ui.CurrentModel().rows == 3)
+    Action(ui.CurrentModel().controls, "Craftable only")
+    assert(#ui.CurrentModel().rows == 2 and ui.CurrentModel().rows[2].key == 101)
+    knowledge.List = list
+    Action(ui.CurrentModel().controls, "Clear filters")
+end
 Action(ui.CurrentModel().rows, recipe.name)
 assert(Find(ui.CurrentModel().detail.rows, "Linen Cloth").right == "1 missing")
 bankOpen = true
 Action(ui.CurrentModel().detail.rows, "Use open bank")
 assert(Find(ui.CurrentModel().detail.rows, "Linen Cloth").right == "0 missing")
+assert(ui.CurrentModel().rows[1].right == "1 of 1 craftable" and ui.CurrentModel().rows[2].right:find("3 craftable"))
 local searchInput, quantityInput
 for _, frame in ipairs(frames) do
     if frame.kind == "EditBox" and frame:IsVisible() then
@@ -571,7 +751,7 @@ Action(ui.CurrentModel().rows, "Argent Dawn")
 Action(ui.CurrentModel().detail.rows, "Track this faction")
 assert(saved.reputationTargets[529])
 
-for _, page in ipairs({ "Overview", "Characters", "Find Group", "Quests", "Loot", "Crafting", "Materials", "Reputation", "My Characters",
+for _, page in ipairs({ "Overview", "Characters", "Find Group", "Quests", "Loot", "Crafting", "Materials", "Reputation",
     "Sharing" }) do ui.Open(page) assert(#ui.CurrentModel().rows > 0 and ui.Current() == page) end
 offline.times = {active=time-100,materials=time-200}
 offline.goals = {{id=451, stage="o"}}
@@ -1040,7 +1220,7 @@ do
     addon.GuildFinder.Request, C_Timer.NewTicker = originalRequest, newTicker
 end
 assert(sent == 0, "No UI navigation, preview, or editing writes to the guild")
-print("Verified all ten guild views, clean offline loot, 17-slot review, responsive layout, bank-sensitive crafting, and automatic sharing choices")
+print("Verified all nine guild views, clean offline loot, 17-slot review, responsive layout, bank-sensitive crafting, and automatic sharing choices")
 local capture = os.getenv("QUESTLOOM_GUILD_FIXTURE")
 if capture then
     local output = assert(io.open(capture, "w"))
@@ -1057,7 +1237,7 @@ if capture then
             output:write("CONTROL\t" .. Field(control.label) .. "\t" .. Field(control.selected) .. "\n")
         end
         for _, row in ipairs(model.rows) do
-            output:write(table.concat({ "ROW", Field(row.title), Field(row.meta), Field(row.right or row.checked ~= nil and (row.checked and "On" or "Off")), Field(row.button), Field(row.heading) }, "\t") .. "\n")
+            output:write(table.concat({ "ROW", Field(row.title), Field(row.meta), Field(row.right or row.checked ~= nil and (row.checked and "On" or "Off")), Field(row.button), Field(row.heading), Field(row.meter) }, "\t") .. "\n")
         end
     end
     scope = "Fixture Guild"
@@ -1065,6 +1245,8 @@ if capture then
     Export("Sharing",1920,1080)
     Action(ui.CurrentModel().controls,"Character data")
     Export("Sharing",1024/1.25,768/1.25,"Character data")
+    ui.Clear(ui.State("Characters"))
+    roster[3].xp, roster[3].maximum = 75, 100
     Export("Characters",1280/1.15,720/1.15)
     addon.GuildLootView.Equipped()
     Export("Loot", 640, 590)

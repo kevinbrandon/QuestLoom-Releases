@@ -110,6 +110,15 @@ function widget:HighlightText() self.highlighted = true end
 function widget:GetVerticalScroll() return self.scroll or 0 end
 function widget:SetNormalTexture(value) self.texture = value end
 function widget:SetFontObject(font) self.fontObject = font end
+function widget:GetFont()
+    local template = self.fontObject or self.fontTemplate
+    return "Tracker.ttf", self.fontSize or (template == "GameFontNormalLarge" and 16
+        or template == "GameFontHighlightSmall" and 10 or 12), "OUTLINE"
+end
+function widget:SetFont(path, size, flags)
+    assert(path == "Tracker.ttf" and flags == "OUTLINE")
+    self.fontSize = size
+end
 function widget:RegisterForClicks(...) self.clicks = { ... } end
 function widget:RegisterEvent(event)
     self.events = self.events or {}
@@ -164,7 +173,7 @@ function widget:SetUserPlaced(value) self.placed = value end
 function widget:StartMoving() assert(self.movable); self.gesture = "move" end
 function widget:StartSizing(corner) assert(self.resizable); self.gesture = corner end
 function widget:StopMovingOrSizing() self.gesture = nil end
-function widget.GetStringHeight() return 12 end
+function widget:GetStringHeight() return self.fontSize or 12 end
 function widget:GetStringWidth() return self.text and #self.text * 6 or 0 end
 function widget:SetTexture(texture) self.texture=texture end
 function widget:SetAtlas(atlas) self.atlas = atlas end
@@ -542,6 +551,98 @@ for _, f in ipairs(created) do
     assert(not (f.texture and f.texture:find("LockButton", 1, true) and f.scripts.OnClick), "No tracker padlock")
 end
 assert(tracker and events)
+do
+    flush()
+    local shift, clicked, ticks = tracker.listShift, nil, 0
+    local previousKey = _G.IsShiftKeyDown
+    _G.IsShiftKeyDown = function() return false end
+    addon.Transit = {Mark = function(dock) clicked = dock end, Tick = function() ticks = ticks + 1 end}
+    saved.transitTimers = true
+    ConfigMenu().Travel.children["Boat and zeppelin timers"].click()
+    assert(ticks == 1 and not saved.transitTimers)
+    saved.transitTimers = true
+    local docks = {
+        {label="Boat to Southshore", name="Menethil", destination="Southshore", interval="8m 06s", status="ETA unknown"},
+        {label="Boat to Theramore", name="Menethil", destination="Theramore", interval="5m 29s", status="Arrives in ~5s", source="Ride"},
+    }
+    addon.Tracker.SetTransitRows(docks)
+    flush()
+    local a, b = unpack(tracker.transitRows)
+    assert(tracker.listShift == shift + 68 and a.label.text == docks[1].label and b.timer.text == "Arrives in ~5s")
+    assert(a.interval.text == "Every ~8m 06s" and a.timer.text == "ETA unknown" and a.prompt.visible)
+    assert(b.interval.text == "Every ~5m 29s" and not b.prompt.visible)
+    a.scripts.OnEnter(a)
+    assert(GameTooltip.visible and GameTooltip.text == "Menethil to Southshore" and GameTooltip.lines[1]:find("8m 06s"))
+    a:Click()
+    assert(clicked == docks[1])
+    b:Click()
+    assert(clicked == docks[1], "changing a calibrated timer needs Shift")
+    _G.IsShiftKeyDown = function() return true end
+    b:Click()
+    assert(clicked == docks[2])
+    docks[1].source, docks[1].status, docks[1].docked = "Manual", "Leaves in ~1m 00s", true
+    docks[2].status = "Arrives in ~4s"
+    addon.Tracker.SetTransitRows(docks)
+    assert(b.timer.text == "Arrives in ~4s" and #timers == 0)
+    assert(not a.prompt.visible and a.timer.text == "Leaves in ~1m 00s" and a.interval.text == "Every ~8m 06s")
+    docks[1].source, docks[1].status, docks[1].docked = nil, "ETA unknown", nil
+    addon.Tracker.SetTransitRows(docks)
+    assert(a.prompt.visible and a.timer.text == "ETA unknown" and #timers == 0)
+    addon.Tracker.SetTransitRows({})
+    flush()
+    assert(tracker.listShift == shift and not a.visible and not b.visible and not GameTooltip.visible)
+    _G.IsShiftKeyDown, addon.Transit = previousKey, nil
+end
+do
+    local priorMap, priorParty = C_Map, addon.PartyPlan
+    addon.PartyPlan = nil
+    C_Map = {GetBestMapForUnit=function() return 1420 end, GetMapInfo=function(id) return {name="Zone "..id} end}
+    assert(loadfile("LibraryBooks.lua"))("QuestLoom", addon)
+    local function project(map,x,y) return {mapID=map,x=x,y=y} end
+    addon.LibraryBooks.Init({}, project, addon.Tracker.RefreshBooks)
+    OpenSettings()
+    context.children["Quest tools"].children["Library books"].action()
+    local books = tracker.books
+    assert(books.visible and #books.rows == 41 and books.rows[1].site.mapID == 1420)
+    assert(not books.auto:GetChecked())
+    books.auto:SetChecked(true)
+    books.auto:Click()
+    assert(books.rows[1].toggle.text == "Remove" and books.rows[1].detail.text:find("Auto"))
+    books:Hide()
+    addon.Tracker.ShowBooks()
+    assert(books.auto:GetChecked())
+    books.auto:SetChecked(false)
+    books.auto:Click()
+    assert(books.rows[1].toggle.text == "Add" and books.add.enabled)
+    books.search:SetText(" RUMI ")
+    assert(books.rows[1].site.id == 79093 and books.rows[2].site.id == 79093 and not books.rows[3].visible)
+    books.search:SetText("Brill")
+    assert(books.rows[1].site.mapID == 1420 and not books.rows[2].visible)
+    books.search.scripts.OnEscapePressed(books.search)
+    assert(books.rows[41].visible)
+    books.rows[1].toggle:Click()
+    assert(books.rows[1].toggle.text == "Remove" and not books.add.enabled)
+    books.filter:Click()
+    assert(books.rows[1].visible and not books.rows[2].visible)
+    local route = {}
+    addon.LibraryBooks.Insert(route, project(1420,.60,.53))
+    addon.Tracker.SetRouteState(true, route, 100, {}, {}, {[route[1]]=100^2})
+    flush()
+    assert(tracker.focusKind.text:find("Library book") and tracker.routeDetail.text:find("Brill"))
+    local row = tracker.taskRows[1]
+    assert(row.visible and row.label.text:find("Primer") and row.detail.text:find("59.4, 52.3"))
+    row.scripts.OnEnter(row)
+    assert(GameTooltip.lines[1]:find("Brill"))
+    row.scripts.OnLeave(row)
+    books.clear:Click()
+    assert(not books.rows[1].visible and not books.clear.enabled)
+    books.add:Click()
+    assert(books.rows[1].visible and books.clear.enabled)
+    books:Hide()
+    addon.Tracker.SetRouteState(false, {}, nil, {})
+    C_Map, addon.LibraryBooks, addon.PartyPlan = priorMap, nil, priorParty
+    flush()
+end
 local header = tracker.header
 local gripLeft, gripRight = unpack(tracker.resizeGrips)
 local function Control(down, key)
@@ -790,7 +891,7 @@ do
             [7420]={name="Enchant Chest - Minor Health",learned=true},
         }},
     }
-    addon.CharacterStorage = {Listen=function() end, Current=function() return player end,
+    addon.CharacterStorage = {Listen=function() end, Current=function() return player, "main" end,
         CharacterName=function(record) return record.name end, Characters=function()
         return {{key="main",record=player,current=true},{key="alt",record=alt,current=false}}
     end}
@@ -872,6 +973,17 @@ do
     _G.C_TradeSkillUI, C_Item = tradeSkill, itemAPI
     recipeView.scripts.OnClick(recipeView)
     assert(not search:IsShown() and not recipeRow:IsShown() and window.slots[1].item == items[1])
+    recipeView:Click()
+    window.scroll:SetVerticalScroll(120)
+    addon.CharacterInventoryView.ToggleInventory()
+    assert(window:IsShown() and window.character == player and not search:IsShown() and window.scroll:GetVerticalScroll() == 0,
+        "The bag shortcut returns from an alt's recipes to the current character's inventory")
+    addon.CharacterInventoryView.ToggleInventory()
+    assert(not window:IsShown())
+    addon.CharacterInventoryView.Show("alt", true)
+    window:Hide()
+    addon.CharacterInventoryView.ToggleInventory()
+    assert(window:IsShown() and window.character == player and not search:IsShown())
     window:Hide()
     GameTooltip.SetHyperlink = hyperlink
     addon.CharacterInventoryView, addon.CharacterStorage, addon.BagAuctionHighlights = nil, nil, nil
@@ -2043,6 +2155,22 @@ for _,f in ipairs(created) do
 end
 appearance.slider:SetValue(47)
 assert(saved.trackerBackground.opacity==47 and tracker.background[4]==.47 and appearance.opacityValue.text=="47%")
+do
+    local slider = appearance.textSizeSlider
+    assert(slider:GetValue() == 100 and appearance.textSizeValue.text == "100%")
+    slider:SetValue(150)
+    flush()
+    local largeShift = tracker.listShift
+    assert(saved.trackerTextSize == 150 and appearance.textSizeValue.text == "150%")
+    assert(tracker.nextLabel.fontSize == 24 and tracker.routeDetail.fontSize == 15)
+    assert(tracker.rows[1].header.label.fontSize == 18 and tracker.abandoned.empty.fontSize == 15)
+    assert(not appearance.opacityValue.fontSize and tracker.background[4] == .47)
+    slider:SetValue(80)
+    flush()
+    assert(tracker.nextLabel.fontSize == 12.8 and tracker.listShift < largeShift)
+    slider:SetValue(125)
+    assert(tracker.nextLabel.fontSize == 20 and tracker.routeDetail.fontSize == 12.5)
+end
 choose.scripts.OnClick(choose)
 assert(config.r==.06 and config.g==.10 and config.b==.10 and config.hasOpacity==false)
 rgb={.25,.50,.75}
@@ -2065,6 +2193,7 @@ appearance.fade:SetChecked(false)
 appearance.fade.scripts.OnClick(appearance.fade)
 assert(saved.trackerFadeOnIdle==false)
 reset.scripts.OnClick(reset)
+assert(saved.trackerTextSize == 100 and tracker.nextLabel.fontSize == 16 and appearance.textSizeSlider:GetValue() == 100)
 assert(tracker.background[4]==0 and tracker.background[1]==.06 and appearance.slider:GetValue()==0)
 assert(appearance.opacityValue.text=="0% · Transparent" and appearance.fade:GetChecked()
     and saved.trackerFadeOnIdle and tracker.scripts.OnUpdate)
@@ -2152,6 +2281,7 @@ assert(saved.trackerSavedThemes["my twilight"].palette.accent[1] == .70)
 assert(appearance.themeMessage.text:find("Saved for this character", 1, true))
 
 appearance.slider:SetValue(33)
+appearance.textSizeSlider:SetValue(130)
 appearance.colorRows.accent.scripts.OnClick(appearance.colorRows.accent)
 rgb={.11,.22,.33}
 config.swatchFunc()
@@ -2176,11 +2306,15 @@ assert(appearance.themeButton.text == "Moonlit")
 assert(themeMenu().children["My Twilight"] and context.children["Pale Dawn"])
 context.children["My Twilight"].click()
 assert(appearance.themeButton.text == "My Twilight" and restored.background[4] == .65)
+assert(appearance.textSizeSlider:GetValue() == 130, "Color themes preserve the preferred text size")
 
+before = #created
 assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
 InitManualDetails(saved, {})
+assert(created[before+1].nextLabel.fontSize == 20.8, "Size applies before opening the editor")
 appearance = currentAppearance()
 assert(appearance.themeButton.text == "My Twilight" and themeMenu().children["My Twilight"].selected())
+assert(appearance.textSizeValue.text == "130%" and saved.trackerTextSize == 130)
 context.children["Remove saved theme"].children["My Twilight"].action()
 assert(not saved.trackerSavedThemes["my twilight"] and saved.trackerBackground.opacity == 65)
 assert(appearance.themeButton.text == "Custom" and themeMenu().children["Pale Dawn"])
@@ -2189,6 +2323,8 @@ assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
 local newCharacter = {}
 InitManualDetails(newCharacter, {})
 appearance = currentAppearance()
+assert(appearance.textSizeSlider:GetValue() == 100 and newCharacter.trackerTextSize == 100)
+print("Verified live tracker text sizing, layout, reset, theme independence and character persistence")
 assert(not next(newCharacter.trackerSavedThemes) and not themeMenu().children["Pale Dawn"])
 print("Verified named theme save, load, edits, duplicate and reserved names, removal, reload, and character separation")
 
@@ -2824,6 +2960,8 @@ print("Verified hover previews, manual toggles, folding ready turn-ins, the save
 
 do
     local received, toggles, closes = nil, 0, 0
+    local inventories = 0
+    addon.CharacterInventoryView = {ToggleInventory=function() inventories = inventories + 1 end}
     addon.GuildFinderView = {}
     addon.QuestLootDrawer = {Attach=function(owner)
         assert(owner.name == "QuestLoomTracker")
@@ -2838,7 +2976,11 @@ do
     InitManualDetails({}, {})
     flush()
     local lootTracker = currentTracker()
-    local bag = assert(lootTracker.lootButton)
+    local gear = assert(lootTracker.lootButton)
+    assert(gear.parent == lootTracker.header and gear.texture == "Interface\\Icons\\INV_Chest_Chain_04")
+    assert(gear:IsShown() and gear.anchors.LEFT[2] == lootTracker.header)
+    local bag = assert(lootTracker.inventoryButton)
+    assert(bag.anchors.LEFT[2] == gear and bag.anchors.LEFT[3] == "RIGHT")
     assert(bag.parent == lootTracker.header and bag.texture == "Interface\\Icons\\INV_Misc_Bag_10")
     local guild = assert(lootTracker.guildButton)
     assert(bag:IsShown() and guild.anchors.LEFT[2]==bag and guild.anchors.LEFT[3]=="RIGHT")
@@ -2848,9 +2990,13 @@ do
     guild.scripts.OnEnter(guild)
     assert(GameTooltip.text=="Guild Info")
     bag.scripts.OnEnter(bag)
-    assert(GameTooltip.text == "Toggle quest and dungeon loot")
+    assert(GameTooltip.text == "Characters bank and inventories")
     bag:Click()
-    assert(toggles == 1 and not GameTooltip:IsShown())
+    assert(inventories == 1 and toggles == 0 and not GameTooltip:IsShown())
+    gear.scripts.OnEnter(gear)
+    assert(GameTooltip.text == "Area, quest and dungeon loot")
+    gear:Click()
+    assert(toggles == 1 and inventories == 1 and not GameTooltip:IsShown())
     local first, second = stop("Sample first", {601,603}), stop("Sample second", {604})
     addon.Tracker.SetRouteState(true, {first, second}, 80, {})
     assert(received[1] == 601 and received[3] == "objective")
@@ -2863,14 +3009,22 @@ do
     addon.Tracker.SetRouteState(false, {}, nil, {})
     assert(not received[1], "Pausing clears the drawer's current quest")
     addon.Tracker.SetCollapsed(true)
-    assert(closes == 1 and not bag:IsShown() and not guild:IsShown() and lootTracker.title.anchors.LEFT[2] == lootTracker.header)
+    assert(closes == 1 and not gear:IsShown() and not bag:IsShown() and not guild:IsShown() and lootTracker.title.anchors.LEFT[2] == lootTracker.header)
     addon.Tracker.SetCollapsed(false)
-    assert(bag:IsShown() and guild:IsShown() and lootTracker.title.anchors.LEFT[2] == guild)
+    assert(gear:IsShown() and bag:IsShown() and guild:IsShown() and lootTracker.title.anchors.LEFT[2] == guild)
+    lootTracker.title.IsTruncated = function() return lootTracker.bankAlert:IsShown() end
+    lootTracker.bankAlert:Show()
+    addon.Tracker.LayoutHeader()
+    assert(lootTracker.title.text == "QL" and lootTracker.title.anchors.RIGHT[2] == lootTracker.bankAlert)
+    lootTracker.bankAlert:Hide()
+    addon.Tracker.LayoutHeader()
+    assert(lootTracker.title.text == "QuestLoom")
     addon.Tracker.SetEnabled(false)
     assert(closes == 2)
+    addon.CharacterInventoryView = nil
     flush()
 end
-print("Verified the header bag launches the drawer, follows tracker visibility, and receives only stop #1's selected quest")
+print("Verified gear, inventory and guild shortcuts, tracker visibility, and the loot drawer's selected quest")
 
 do
     local previousXP = addon.XPMonitor
@@ -2888,6 +3042,19 @@ do
     local dropTop = xpTracker.listControls.anchors.TOPLEFT[5] + sort.anchors.LEFT[5] + sort:GetHeight() / 2
     assert(levelBottom - dropTop >= 8, "Leave clear vertical space above the controls")
 
+    local size = openAppearance().textSizeSlider
+    local oldShift = xpTracker.listShift
+    size:SetValue(150)
+    flush()
+    assert(xpDisplay.label.fontSize == 15 and xpTracker.listShift > oldShift)
+    assert(-xpDisplay.levelLabel.anchors.TOPLEFT[5] >= xpDisplay.label:GetStringHeight() + 3)
+    xpDisplay.label.GetStringHeight = function() return 30 end
+    addon.Tracker.SetXPState({seconds=6}, "tracking", nil, nil, {level=6, remaining=617})
+    flush()
+    assert(xpDisplay.levelLabel.anchors.TOPLEFT[5] == -33, "Wrapped XP text moves the forecast down")
+    xpDisplay.label.GetStringHeight = nil
+    size:SetValue(100)
+    flush()
     local xpControlsY, xpListY = xpTracker.listControls.anchors.TOPLEFT[5], xpTracker.scroll.anchors.TOPLEFT[5]
     local sortMenu = menu()
     sort.menu(sort, sortMenu)
@@ -3171,7 +3338,10 @@ do
     ui.Open("Characters")
     local characters = ui.CurrentModel()
     assert(characters.rows[1].title == "You · Test Player" and characters.rows[1].meta:find("Live profile off", 1, true))
-    assert(characters.rows[1].right == "20% · 200 / 1000 XP")
+    assert(characters.rows[1].right == "20% XP" and characters.rows[1].meter == .2)
+    assert(characters.rows[1].hint:find("200 / 1000 XP", 1, true))
+    assert(characters.rows[3].right == "75% XP" and characters.rows[3].meter == .75)
+    assert(characters.rows[4].right == "50% XP" and characters.rows[4].meter == .50)
     assert(characters.rows[2].title == "Example#12001")
 
     local state = ui.State("Characters")

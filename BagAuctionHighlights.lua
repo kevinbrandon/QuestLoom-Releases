@@ -16,7 +16,7 @@ local HISTORY_DAYS, MIN_PRICED_DAYS = 30, 3
 local THIN_SCAN_UNITS, SPIKE_MULTIPLE = 20, 10
 local COPPER_PER_SILVER, COPPER_PER_GOLD = 100, 10000
 
-local options, auction, events, queued, Queue
+local options, auction, events, queued, Queue, lootSuggestion
 local effects, active, waiting, requested = {}, {}, {}, {}
 local questBorders = {}
 
@@ -336,7 +336,7 @@ local function CollectBags(container, seen, cache, house, lastBag)
     if not items then return end
     for index = 1, count do
         local button = items[index]
-        if button and button:IsVisible() then
+        if button and button ~= lootSuggestion and button:IsVisible() then
             local bag, slot = button:GetBagID(), button:GetID()
             if Number(bag, 0) and bag <= lastBag and Number(slot, 1)
                 and not (addon.InventoryFavorites and addon.InventoryFavorites.IsFavorite(bag, slot)) then
@@ -438,6 +438,12 @@ Queue = function()
 end
 
 Highlights.FavoritesChanged = Queue
+
+function Highlights.SetLootSuggestion(button)
+    if lootSuggestion == button then return end
+    lootSuggestion = button
+    Queue()
+end
 
 function Highlights.SetMinimumPercent(value)
     local percent = MinimumPercent(value)

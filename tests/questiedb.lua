@@ -61,6 +61,9 @@ LibQuestieDB.Quest.startedBy = function(id)
     return {[3]={55}}
 end
 LibQuestieDB.Object = {spawns=function() return {[7]={{52,50}}} end}
+assert(not lib.RecipeSpell(2409))
+LibQuestieDB.Item.teachesSpell = function(id) if id == 2409 then return 123 end end
+assert(lib.RecipeSpell(2409) == 123)
 local starter = assert(lib.FindQuestStart(1, start, point))
 assert(starter.giver == "2:23" and starter.x == .52, "Choose the closest friendly NPC or object")
 assert(not lib.FindQuestStart(2, start, point), "An item alone is not a known start location")

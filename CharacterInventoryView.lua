@@ -493,4 +493,14 @@ function View.Show(character, recipes)
     if addon.QuestItems and addon.QuestItems.RefreshInventory then addon.QuestItems.RefreshInventory() end
 end
 
+function View.ToggleInventory()
+    local current, key = storage.Current()
+    if frame and frame:IsShown() and frame.character == current and not frame.showRecipes then
+        frame:Hide()
+        return
+    end
+    View.Show(key, false)
+    frame.scroll:SetVerticalScroll(0)
+end
+
 storage.Listen(Render)

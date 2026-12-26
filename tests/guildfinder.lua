@@ -160,7 +160,7 @@ own = beta.finder.OwnProfile()
 assert(own.shareStatus == "Sent to guild" and own.tag == nil and #own.displayGoals == 1)
 local rows = alpha.finder.Profiles("alchemy silverpine 75%")
 assert(#rows == 1 and rows[1].name == beta.name and rows[1].xp == 750 and rows[1].maximum == 1000)
-assert(rows[1].skills[1] == "Alchemy 145/225" and rows[1].tag == nil)
+assert(rows[1].skills[1] == "Alchemy 145/225" and rows[1].skillRanks[171] == 145 and rows[1].tag == nil)
 assert(rows[1].displayGoals[1].id == 424, "A new guild profile shares quests without an availability flag")
 assert(#outsider.finder.Profiles("") == 0 and #beta.finder.Profiles("") == 0)
 assert(#alpha.finder.Profiles("Crafting#12002") == 0)
@@ -288,7 +288,7 @@ assert(Packet(links, "A+;").body == "A+;avery elm;", "Share only account charact
 rows = viewer.finder.Profiles("roster#12011")
 assert(#rows == 2 and rows[1].name == "Avery Ash" and rows[2].name == "Avery-Elm"
     and rows[1].accountKey == rows[2].accountKey and rows[2].xpText == "XP unavailable")
-assert(rows[2].skills[1] == "Alchemy 145" and not rows[2].savedSkills,
+assert(rows[2].skills[1] == "Alchemy 145" and rows[2].rosterRanks.Alchemy == 145 and not rows[2].savedSkills,
     "Linking alts does not broadcast their locally scanned professions")
 assert(#otherGuild.finder.Profiles("roster#12011") == 0)
 owner.finder.SetAltSharing(false)

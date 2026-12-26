@@ -12,7 +12,7 @@ MUTED = "#a5afb6"
 BACKGROUND = "#10151a"
 SECTIONS = (
     "Overview", "Characters", "Find Group", "Quests", "Loot", "Crafting",
-    "Materials", "Reputation", "My Characters", "Sharing",
+    "Materials", "Reputation", "Sharing",
 )
 
 
@@ -34,7 +34,7 @@ def read_models(path):
         elif kind == "SEARCH":
             model["search"] = fields[0]
         elif kind == "ROW":
-            model["rows"].append((*fields, "", "", "", "", "")[:5])
+            model["rows"].append((*fields, "", "", "", "", "", "")[:6])
     return models
 
 
@@ -95,12 +95,19 @@ def after(draw, origin, model, active):
         start += button(draw, start, y, control, selected=selected) + 8
     if model["controls"]:
         y += 28
-    for index, (title, meta, value, action, heading) in enumerate(model["rows"]):
+    for index, (title, meta, value, action, heading, meter) in enumerate(model["rows"]):
         if y + 32 >= y0 + height - 16:
             draw.line((right + 6, y0 + 180, right + 6, y0 + height - 28), fill="#705636", width=5)
             break
         draw.rectangle((x, y, right, y + 31), fill="#302b1f" if heading else "#19222a" if index % 2 else "#13191e")
         reserved = 200 if action else int(draw.textlength(value, font=font(12))) + 20 if value else 12
+        if meter:
+            bar = min(82, int((right - x) * .18))
+            reserved = max(reserved, bar + 14)
+            start = right - 6 - bar
+            draw.rectangle((start, y + 23, right - 6, y + 26), fill="#303b45")
+            if float(meter) > 0:
+                draw.rectangle((start, y + 23, start + int(bar * float(meter)), y + 26), fill="#9166de")
         face = font(13)
         if action:
             button(draw, x + 6 if title == action and not meta else right - max(65, int(draw.textlength(action, font=font(12))) + 20), y + 3, action)

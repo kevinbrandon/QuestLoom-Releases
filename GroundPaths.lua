@@ -208,7 +208,10 @@ local function Rejoin(tiles, start, goalKey, roads)
     local old = cache[latestByGoal[goalKey]]
     if not old then return end
     local x, y = Center(start)
-    local ox, oy = Center(old[1])
+    -- Keep the reuse radius anchored to the original solve. Each rejoin
+    -- replaces old[1], so following it can drag a stale bend across the zone.
+    local origin = old.origin or old[1]
+    local ox, oy = Center(origin)
     if math.max(math.abs(x - ox), math.abs(y - oy)) > 8 then return end
     local limit = math.min(4, #old)
     local roadOnly = roads and old.usesRoad and Open(roads, math.floor(x), math.floor(y)) and roads
@@ -220,7 +223,7 @@ local function Rejoin(tiles, start, goalKey, roads)
     for i = limit, 1, -1 do
         local px, py = Center(old[i])
         if ClearLine(tiles, x, y, px, py, roadOnly) then
-            local cells = {start, usesRoad = old.usesRoad}
+            local cells = {start, usesRoad = old.usesRoad, origin = origin}
             for j = i, #old do cells[#cells + 1] = old[j] end
             return cells
         end

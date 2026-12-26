@@ -148,24 +148,9 @@ function GearRoute.BagsChanged(before, after)
     if added then GearRoute.Update() end
 end
 
-local function InsertDrop(route, start, stop, first)
-    local index, best = #route + 1, math.huge
-    for i = first, #route + 1 do
-        local from = i == 1 and start or router.Exit(route[i-1])
-        local to = route[i]
-        local cost = router.JourneyDistance(from, stop)
-        if to then cost = cost + router.JourneyDistance(stop, to) - router.JourneyDistance(from, to) end
-        if cost < best then index, best = i, cost end
-    end
-    table.insert(route, index, stop)
-end
-
 function GearRoute.Insert(route, start, dungeon, focus)
     if not next(targets) or not start or PartyRoute() then return end
-    local lead = route[1]
-    local protectFirst = lead and (lead.manualNext or lead.taxiContinuation or lead.chainTravelSaved
-        or lead.vendorHandIns or lead.vendorFree == 0 or router.UrgentTurnIn(lead)
-        or ((lead.turnInCount or 0) > 0 and router.FindNearbyTurnIn(route, start) == lead))
+    local minimum = router.PersonalStopStart(route, start)
     local byQuest, drops, groups = {}, {}, {}
     for _, target in ipairs(GearRoute.List()) do
         if target.questID then
@@ -189,7 +174,7 @@ function GearRoute.Insert(route, start, dungeon, focus)
     end
     -- Keep the original quest step, including pickups and turn-ins. Promote
     -- selected quests in their existing relative order behind protected work.
-    local first = protectFirst and 2 or 1
+    local first = minimum
     for i, stop in ipairs(route) do
         local function Attach(id)
             if not byQuest[id] then return end
@@ -207,5 +192,5 @@ function GearRoute.Insert(route, start, dungeon, focus)
             first = first + 1
         end
     end
-    for _, stop in ipairs(drops) do InsertDrop(route, start, stop, protectFirst and 2 or 1) end
+    for _, stop in ipairs(drops) do router.InsertPersonalStop(route, start, stop, minimum, router.JourneyDistance) end
 end

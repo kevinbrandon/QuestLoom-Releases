@@ -48,7 +48,14 @@ function View.Spell(id, missing)
 end
 
 function View.Recipe(id)
-    return View.Spell(id, "Recipe name unavailable")
+    local name, icon = View.Spell(id)
+    if name then return name, icon end
+    local trades = _G.C_TradeSkillUI
+    if trades and trades.GetRecipeInfo then
+        local ok, info = pcall(trades.GetRecipeInfo, id)
+        if ok and PublicTable(info) and Plain(info.name, "string") and info.name ~= "" then return info.name, icon end
+    end
+    return "Recipe #"..id, icon
 end
 
 local requestSecond, requests

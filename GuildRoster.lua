@@ -41,12 +41,15 @@ function Roster.Request()
     return ok and (not Readable(result, "boolean") or result)
 end
 
-local function AddSkill(skills, name, rank)
+local function AddSkill(skills, ranks, name, rank)
     name = Text(name)
-    if name then skills[#skills + 1] = name .. (Number(rank) and " " .. rank or "") end
+    if name then
+        ranks[name] = Number(rank)
+        skills[#skills + 1] = name .. (ranks[name] and " " .. rank or "")
+    end
 end
 
-local function Add(members, name, level, zone, online, guid, skills, current, classID, legacy)
+local function Add(members, name, level, zone, online, guid, skills, current, classID, legacy, ranks)
     local key = Roster.Key(name)
     if not key or not Number(level) then return false end
     guid = Text(guid)
@@ -79,7 +82,7 @@ local function Add(members, name, level, zone, online, guid, skills, current, cl
         prior.classID = prior.classID or Number(classID)
         if prior.online == nil and Readable(online, "boolean") then prior.online = online end
     else
-        prior = { name = name, level = level, zone = Text(zone), guid = guid, skills = skills,
+        prior = { name = name, level = level, zone = Text(zone), guid = guid, skills = skills, rosterRanks = ranks and next(ranks) and ranks,
             classID = Number(classID), current = Readable(current, "boolean") and current,
             ambiguous = key:find("\031", 1, true) ~= nil }
         members[key] = prior
@@ -109,16 +112,16 @@ local function ReadClub(members, player)
                     online = true
                 elseif status == presence.Offline then online = false end
             end
-            local skills = {}
-            AddSkill(skills, info.profession1Name, info.profession1Rank)
-            AddSkill(skills, info.profession2Name, info.profession2Rank)
+            local skills, ranks = {}, {}
+            AddSkill(skills, ranks, info.profession1Name, info.profession1Rank)
+            AddSkill(skills, ranks, info.profession2Name, info.profession2Rank)
             if (Readable(info.isRemoteChat, "boolean") and info.isRemoteChat)
                 or (Readable(status, "number") and presence.OnlineMobile == status) then online = false end
             -- Bind the club's explicit self row before merging legacy names.
             -- Forever can use a space in one source and a hyphen in the other.
             local current = Readable(info.isSelf, "boolean") and info.isSelf
             local guid = Text(info.guid) or (current and player)
-            Add(members, info.name, info.level, info.zone, online, guid, skills, current, info.classID)
+            Add(members, info.name, info.level, info.zone, online, guid, skills, current, info.classID, nil, ranks)
         end
     end
 end

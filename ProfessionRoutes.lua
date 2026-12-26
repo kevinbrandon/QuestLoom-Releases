@@ -24,14 +24,6 @@ local function SameSpace(a, b)
     return b and a.continentID and a.continentID == b.continentID and a.worldX and a.worldY and b.worldX and b.worldY
 end
 
-local function RecipeName(name)
-    return (name:gsub("’", "'"):lower():gsub("[%s%p]", ""))
-end
-
-local function ShortRecipeName(name)
-    return RecipeName(name:gsub("：", ":"):match("^[^:]+:%s*(.+)$") or name)
-end
-
 local function CurrentMoney()
     local money = GetMoney and GetMoney()
     if Valid(money, "number") then return money end
@@ -103,7 +95,7 @@ local function SelectedTargets()
                     local names, spells = {}, {}
                     for spell, recipe in pairs(skill.recipes or EMPTY) do
                         if recipe.learned then
-                            names[RecipeName(recipe.name)], spells[spell] = true, true
+                            names[knowledge.RecipeName(recipe.name)], spells[spell] = true, true
                         end
                     end
                     target.skills[id] = { names = names, spells = spells, scanned = skill.scannedAt ~= nil, cap = skill.cap }
@@ -137,8 +129,8 @@ end
 local function MissingCopies(item, targets, carried)
     local localized = C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(item.id)
     local name = Valid(localized, "string") and localized ~= "" and localized or item.name
-    local short = ShortRecipeName(name)
-    local full = RecipeName(name)
+    local short = knowledge.ShortRecipeName(name)
+    local full = knowledge.RecipeName(name)
     local trainingCap = knowledge.TrainingCaps[item.id]
     local offeredTo, spare, reserve = {}, nil, 0
     for _, target in ipairs(targets) do
@@ -448,11 +440,11 @@ function Recipes.KnownOffers(name)
     if not Valid(name, "string") or name == "" then return found end
     local player = storage.Current()
     if not player then return found end
-    local query = ShortRecipeName(name)
+    local query = knowledge.ShortRecipeName(name)
     for _, vendor in pairs(merchants or EMPTY) do
         if vendor.realm == player.realm and (not vendor.faction or vendor.faction == player.faction) then
             for _, item in ipairs(vendor.recipes or EMPTY) do
-                if ShortRecipeName(item.name) == query then
+                if knowledge.ShortRecipeName(item.name) == query then
                     found[#found + 1] = { name = vendor.name, item = item.id, at = item.seenAt or vendor.at, price = item.price,
                         mapID = vendor.mapID, x = vendor.x, y = vendor.y }
                 end

@@ -660,6 +660,12 @@ do
     assert(highlights.GetProfitSparkles("gold") == 0 and #timers == 0)
     highlights.ShowSnapshot(snapshot)
     assert(not Lit(snapshot), "Hiding a snapshot also stops its glow")
+    highlights.SetLootSuggestion(strongButton)
+    Flush()
+    assert(not Lit(strongButton), "A red loot suggestion takes precedence over gold sparkles")
+    highlights.SetLootSuggestion(nil)
+    Flush()
+    assert(Lit(strongButton), "Restore auction highlights when the loot suggestion ends")
 end
 
 print("Verified auction costs, silver and gold profit sparkles in all inventory views, saved appearance, and thin-scan outliers")

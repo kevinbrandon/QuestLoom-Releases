@@ -145,3 +145,77 @@ lines = {}
 post(GameTooltip, data)
 assert(#lines == 0 and #timers == 0)
 print("Verified guild tooltip scoring, active outfits, eligibility, exact bag copies and delayed hover cancellation")
+
+addon.CharacterStorage = { Current = function() return {} end }
+for _, name in ipairs({"ProfessionKnowledge", "GuildCrafting"}) do
+    assert(loadfile(name .. ".lua"))("QuestLoom", addon)
+end
+options.guildLootTooltips = true
+local pattern = "item:2409"
+local taught, bind = nil, 0
+addon.QuestieLocations = { RecipeSpell = function(id) assert(id == 2409) return taught end }
+C_Item.GetItemInfo = function(ref)
+    assert(ref == pattern)
+    return "Pattern: Dark Leather Tunic", ref, 2, 20, 0, nil,nil,1,"",nil,0,9,1,bind
+end
+C_Item.GetItemStats = function() error("A pattern is not wearable gear") end
+C_Spell = { GetSpellName = function(id)
+    if id == 100 then return "Dark Leather Tunic" end
+    if id == 101 then return "Fine Leather Gloves" end
+end }
+local function Crafter(name, rank, learned)
+    return {name=name, level=12, snapshot={revision=1, professions={{id=6, skill=rank}}, recipes=learned}}
+end
+local eligible = Crafter("Fern", 75, {[101]=165})
+roster = { Crafter("Known", 120, {[100]=165}), Crafter("Apprentice",74), Crafter("No rank",511),
+    {name="Chef",skillRanks={[185]=200}}, {name="Taylor",rosterRanks={Leatherworking=81}},
+    {name="Live",skillRanks={[165]=90},availableNow=true}, eligible, Crafter("Hint",120), Crafter("Partial",80,{[101]=165}) }
+roster[8].snapshot.unverified = true
+roster[9].snapshot.incomplete = true
+copy.hyperlink = pattern
+local function PatternHover(requirement)
+    lines = {}
+    local info = {id=2409,hyperlink=pattern,lines={{leftText="Requires Level 15"},{leftText=requirement}}}
+    primary = { getterName="GetBagItem", getterArgs={0,4}, tooltipData=info }
+    post(GameTooltip, info)
+end
+local requirement = "|cffff0000Requires Leatherworking (75)|r"
+view.RosterChanged()
+PatternHover("Requires Tailoring (75)")
+assert(#timers == 0 and #lines == 0, "Do not guess a profession rank from a different requirement")
+PatternHover(requirement)
+Tick()
+assert(#lines == 0 and #timers == 1)
+Tick()
+assert(lines[1] == "Guild recipe matches · Leatherworking 75+" and #lines == 5)
+assert(lines[2] == "Fern · 75 · Not on scan" and lines[3] == "Live · 90 · Ask first")
+assert(lines[4] == "Taylor · 81 · Ask first" and lines[5] == "Partial · 80 · Ask first")
+PatternHover(requirement)
+assert(#lines == 5 and #timers == 0)
+copy.isBound = true
+PatternHover(requirement)
+assert(#lines == 0 and #timers == 0)
+copy.isBound, bind = false, 1
+view.RosterChanged()
+PatternHover(requirement)
+assert(#lines == 0 and #timers == 0)
+bind, taught = 0, 999
+eligible.snapshot.recipes[999] = 165
+roster = {eligible}
+PatternHover(requirement)
+Tick()
+assert(#lines == 0, "Honor exact spell knowledge even when its name is unavailable")
+roster = {}
+for i=1,7 do roster[i]=Crafter("Crafter "..i, 100+i) end
+view.RosterChanged()
+PatternHover(requirement)
+copy.hyperlink = falcon
+Tick()
+assert(#lines == 0, "Discard recipe matches when the bag slot changes")
+copy.hyperlink = pattern
+PatternHover(requirement)
+assert(#lines == 7 and lines[7]:find("+2 more",1,true))
+options.guildLootTooltips = false
+PatternHover(requirement)
+assert(#lines == 0 and #timers == 0)
+print("Verified guild recipe matches, skill gating, knowledge, incomplete scans, binding, caching and hover changes")

@@ -16,7 +16,7 @@ function View.DescribeConfig(menu, options)
     guild:CreateTitle("Guild Info")
     guild:CreateButton("Guild overview", function() View.Show("overview", true) end)
     guild:CreateButton("Sharing permissions", function() View.Show("configuration", true) end)
-    guild:CreateButton("My inventories and recipes", function() ui.Open("My Characters", true) end)
+    guild:CreateButton("My inventories and recipes", function() addon.GuildFinderView.ShowAlts(nil, true) end)
     guild:CreateDivider()
     local login = guild:CreateCheckbox("Show guild overview at login", function()
         local settings = finder.GuildSettings()
@@ -123,6 +123,7 @@ local function RecipeDetail(state, entry, record, stock, bank, exact)
         for _, entryRow in ipairs(exact) do
             local row = entryRow.row
             local title, at = craft.Status(row, spell, entry.profession)
+            if row.snapshot and row.snapshot.unverified then title = "Via guildmate · unverified" end
             rows[#rows + 1] = { title = row.name, right = present.Presence(row),
                 meta = title .. " · " .. present.Age(at), wrap = true }
             if present.CanWhisper(row) then rows[#rows + 1] = present.Action("Whisper " .. row.name, function() present.Whisper(row) end) end
@@ -149,11 +150,13 @@ local function ResolveEntry(entries, spell, profession, recipe, skill)
     return entry
 end
 
-local function RecordRecipes(record, entries)
+local function RecordRecipes(record, entries, shared)
     local professions = {}
     for _, skill in ipairs(record and knowledge.List(record) or EMPTY) do
-        professions[#professions + 1] = { label = skill.name, value = skill.id }
-        for spell, recipe in pairs(skill.skill.recipes or EMPTY) do ResolveEntry(entries, spell, skill.id, recipe, skill) end
+        if not shared then professions[#professions + 1] = { label = skill.name, value = skill.id } end
+        for spell, recipe in pairs(skill.skill.recipes or EMPTY) do
+            if not shared or shared[spell] == skill.id then ResolveEntry(entries, spell, skill.id, recipe, skill) end
+        end
     end
     return professions
 end
@@ -174,14 +177,122 @@ local function RecipeMatches(entry, query, wantedSpell, wantedItem)
     return present.NameMatches(query, entry.name) or output and present.NameMatches(query, present.Item(output))
 end
 
+function View.ShowRecipes(identity, profession)
+    ui.Clear(ui.State("Crafting"), { remote=true, crafter=identity, profession=profession })
+    ui.Open("Crafting")
+end
+
+local function BackToCharacter()
+    ui.Clear(ui.State("Crafting"))
+    ui.Open("Characters")
+end
+
+local function RecipeRow(state, entry, meta, options)
+    options.link = entry.recipe and knowledge.RecipeLink(entry.spell, entry.recipe) or "spell:" .. entry.spell
+    options.selected = state.selected == entry.spell
+    return present.Result(entry.spell, entry.name, meta, function()
+        state.selected, state.detailAnchor = entry.spell, {}
+    end, options)
+end
+
+local function PersonalRecipes(state, results, choices, selected)
+    local groups, rows = {}, {}
+    for _, entry in ipairs(results) do
+        local id = entry.profession
+        local group = groups[id]
+        if not group then
+            group = { ready = 0, rank = knowledge.RankLabel(entry.skill.skill) }
+            groups[id] = group
+        end
+        if (entry.maximum or 0) > 0 then group.ready = group.ready + 1 end
+        group[#group + 1] = entry
+    end
+
+    -- Reveal matches without changing which professions the player collapsed.
+    local filtered = (state.query or "") ~= "" or state.profession or state.craftable
+    state.collapsed = state.collapsed or {}
+    for _, choice in ipairs(choices) do
+        local id = choice.value
+        local group = groups[id]
+        if group then
+            local folded = not filtered and state.collapsed[id]
+            local prefix = filtered and "" or folded and "+  " or "–  "
+            local header = { key = "profession:" .. id, heading = true,
+                title = prefix .. choice.label .. " · " .. group.rank,
+                right = ("%d of %d craftable"):format(group.ready, #group) }
+            rows[#rows + 1] = header
+            if not filtered then
+                header.action = function()
+                    state.collapsed[id] = not folded or nil
+                    if selected and selected.profession == id then state.selected, state.detailAnchor = nil, {} end
+                end
+            end
+            if not folded then
+                for _, entry in ipairs(group) do
+                    local count = entry.maximum
+                    local options = { indent = 24, compact = true }
+                    if count and count > 0 then options.right = "|cff8fe3a1" .. count .. " craftable|r"
+                    else options.hint = count and "Missing reagents" or "Scan needed" end
+                    rows[#rows + 1] = RecipeRow(state, entry, nil, options)
+                end
+            end
+        end
+    end
+    return rows
+end
+
+local function SharedRecipes(state, results, member)
+    local rows = {}
+    for _, entry in ipairs(results) do
+        local label = entry.skill and entry.skill.name or entry.profession and knowledge.SkillLabel(entry.profession) or "Profession unknown"
+        local count, who = entry.maximum
+        if member then
+            local note = member.snapshot
+            who = note.unverified and "Via guildmate · unverified" or present.Age(note.recipeTimes and note.recipeTimes[entry.spell] or note.observedAt)
+        else
+            local confirmed, description = 0, nil
+            for _, person in ipairs(entry.people) do
+                if craft.Status(person.row, entry.spell, entry.profession) == "Confirmed recipe" then
+                    confirmed, description = confirmed + 1, person.row.name
+                    for _,prof in ipairs(person.row.snapshot.professions or EMPTY) do
+                        if addon.GuildManifest.latest.professions[prof.id]==entry.profession then
+                            description=description.." · skill "..prof.skill
+                        end
+                    end
+                end
+            end
+            who = confirmed == 1 and description or confirmed > 1 and (confirmed .. " confirmed crafters") or "Recipe unknown"
+        end
+        rows[#rows + 1] = RecipeRow(state, entry, label .. " · " .. who, {
+            icon = entry.icon, right = count and (count .. " with your stock") or "Materials unknown" })
+    end
+    return rows
+end
+
 local function Crafting(state)
     local remote = state.remote == true
+    local roster = remote and finder.Profiles("")
+    local member, shared
+    if state.crafter then
+        -- Re-read the same character on each refresh so a withdrawal or a
+        -- roster change never leaves a cached book or another crafter's rows.
+        for _, row in ipairs(roster) do
+            if row.identity == state.crafter then member = row break end
+        end
+        shared = member and member.snapshot and member.snapshot.recipes
+        if not shared or not next(shared) then
+            return { title="Shared recipes", rows={{title="Recipes no longer available",
+                meta="This character has no shared recipe list in the current roster.", wrap=true}},
+                controls={{label="Back to character", action=BackToCharacter}}, back=BackToCharacter }
+        end
+        roster = { member }
+    end
     local record, bank = addon.CharacterStorage.Current(), BankAccessible()
     local stock = craft.Stock(craft.Sources(record, bank and state.useBank))
     local entries, results = {}, {}
-    local choices = RecordRecipes(record, entries)
+    local choices = RecordRecipes(record, entries, shared)
     if remote then
-        GuildRecipes(entries, finder.Profiles(""))
+        GuildRecipes(entries, roster)
         local seen = {}
         for _, choice in ipairs(choices) do seen[choice.value] = true end
         for _, entry in pairs(entries) do
@@ -191,11 +302,12 @@ local function Crafting(state)
             end
         end
     end
+    table.sort(choices, function(a,b) return a.label < b.label end)
     table.insert(choices, 1, { label = "All professions", value = false })
     local query = state.query or ""
     local spell = tonumber(query:match("spell:(%d+)") or query:match("enchant:(%d+)"))
     local item = addon.GuildGear.ItemID(query)
-    if spell and remote and not entries[spell] then ResolveEntry(entries, spell) end
+    if spell and remote and not member and not entries[spell] then ResolveEntry(entries, spell) end
     local selected
     for _, entry in pairs(entries) do
         if (not state.profession or state.profession == entry.profession) and RecipeMatches(entry, query, spell, item) then
@@ -210,51 +322,37 @@ local function Crafting(state)
         end
     end
     table.sort(results, function(a, b)
+        if not remote then
+            local readyA, readyB = (a.maximum or 0) > 0, (b.maximum or 0) > 0
+            if readyA ~= readyB then return readyA end
+        end
         if a.name ~= b.name then return a.name < b.name end
         return a.spell < b.spell
     end)
-    local rows = {}
-    for _, entry in ipairs(results) do
-        local label = entry.skill and entry.skill.name or entry.profession and knowledge.SkillLabel(entry.profession) or "Profession unknown"
-        local count, who = entry.maximum, addon.CharacterStorage.CharacterName(record or { name = "You" })
-        if remote then
-            local confirmed, description = 0, nil
-            for _, person in ipairs(entry.people) do
-                if craft.Status(person.row, entry.spell, entry.profession) == "Confirmed recipe" then
-                    confirmed, description = confirmed + 1, person.row.name
-                    for _,prof in ipairs(person.row.snapshot.professions or EMPTY) do
-                        if addon.GuildManifest.latest.professions[prof.id]==entry.profession then
-                            description=description.." · skill "..prof.skill
-                        end
-                    end
-                end
-            end
-            who = confirmed == 1 and description or confirmed > 1 and (confirmed .. " confirmed crafters") or "Recipe unknown"
-        elseif entry.skill then label = label .. " " .. knowledge.RankLabel(entry.skill.skill) end
-        local right
-        if remote then right=count and (count.." with your stock") or "Materials unknown"
-        else right = count and (count > 0 and count .. " craftable" or "Missing reagents") or "Scan needed" end
-        rows[#rows + 1] = present.Result(entry.spell, entry.name, label .. " · " .. who, function()
-            state.selected, state.detailAnchor = entry.spell, {}
-        end, { icon = entry.icon, link = entry.recipe and knowledge.RecipeLink(entry.spell, entry.recipe) or "spell:" .. entry.spell,
-            selected = state.selected == entry.spell,
-            right = right })
-    end
-    if #rows == 0 then
+    local rows = remote and SharedRecipes(state, results, member) or PersonalRecipes(state, results, choices, selected)
+    if #rows == 0 and member then
+        rows[1] = { title="No shared recipes match.", meta="Try another search or clear the filters." }
+    elseif #rows == 0 then
         rows[1] = { title = remote and "Recipe unknown" or "No scanned recipes match.",
             meta = remote and "Try a recipe link or ask a guildmate to share a scanned page." or "Open your profession window to scan recipes.", wrap = true }
     end
     local controls = {
-        { label = "What I can make", selected = not remote, action = function() state.remote, state.selected, state.anchor = nil, nil, {} end },
-        { label = "Find a crafter", selected = remote, action = function() state.remote, state.selected, state.anchor = true, nil, {} end },
-        { label = state.profession and knowledge.SkillLabel(state.profession) or "Profession", filter = true, selected = state.profession, action = function()
-            ui.Picker("Choose a profession", choices, function(value) state.profession, state.anchor = value or nil, {} end)
+        member and { label="Back to character", action=BackToCharacter } or
+            { label = "What I can make", selected = not remote, action = function() state.remote, state.selected, state.anchor = nil, nil, {} end },
+        { label = "Find a crafter", selected = remote and not member, action = function()
+            if member then ui.Clear(state, { remote=true })
+            else state.remote, state.selected, state.anchor = true, nil, {} end
+        end },
+        { label = state.profession and knowledge.SkillLabel(state.profession) or (member and "All professions" or "Profession"),
+            filter = not member, selected = state.profession, action = function()
+            ui.Picker("Choose a profession", choices, function(value) state.profession, state.anchor, state.selected = value or nil, {}, nil end)
         end },
         { label = "Craftable only", filter = true, selected = state.craftable, hint = "Uses your current stock and known ingredients.",
             action = function() state.craftable = not state.craftable or nil end },
-        { label = "Clear filters", filter = true, action = function() ui.Clear(state, { remote = remote }) end },
+        { label = "Clear filters", filter = true, action = function() ui.Clear(state, { remote = remote, crafter = state.crafter }) end },
     }
-    return { title = remote and "Find a crafter" or "What I can make", search = "Search recipe, result item or recipe link",
+    return { title = member and ("Recipes · "..member.name) or remote and "Find a crafter" or "What I can make",
+        back = member and not selected and BackToCharacter or nil, search = "Search recipe, result item or recipe link",
         rows = rows, controls = controls, detail = selected and RecipeDetail(state, selected, record, stock, bank, remote and selected.people or nil) }
 end
 

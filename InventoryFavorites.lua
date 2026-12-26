@@ -244,6 +244,7 @@ local function Toggle(marker, button)
     Refresh()
     if addon.BagAuctionHighlights then addon.BagAuctionHighlights.FavoritesChanged() end
     if addon.QuestItems then addon.QuestItems.BagMarksChanged() end
+    if addon.LootSpace then addon.LootSpace.Queue() end
     if addon.VendorRoute then addon.VendorRoute.InventoryChanged() end
 end
 
@@ -417,6 +418,7 @@ local function FinishCleanup()
     KeepMergedFavorites(stacks)
     Refresh()
     if not stopping and addon.BagAuctionHighlights then addon.BagAuctionHighlights.FavoritesChanged() end
+    if not stopping and addon.LootSpace then addon.LootSpace.Queue() end
 end
 
 local function FinishCleanupAfter(delay)

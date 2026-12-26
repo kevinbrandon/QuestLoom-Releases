@@ -56,13 +56,18 @@ end
 local function ReadItem(ref, copyBound, request)
     local id = Gear.ItemID(ref)
     if not id then return nil, "Link or select an item.", "Unavailable" end
-    if not (C_Item and C_Item.GetItemInfo and C_Item.GetItemStats) then
+    if not (C_Item and C_Item.GetItemInfo) then
         return nil, "Item stats are unavailable on this client.", "Unavailable"
     end
     local payload = ref:match("item:([%d:%-]+)")
     local fields = {}
     for field in ((payload or "") .. ":"):gmatch("([^:]*):") do fields[#fields + 1] = tonumber(field) or 0 end
     local item = planner.ReadItem(id, ref, "Item level")
+    if item and item.classID == 9 then
+        item.copyBound = copyBound
+        return nil, "This item teaches a profession skill.", "Recipe", item
+    end
+    if not C_Item.GetItemStats then return nil, "Item stats are unavailable on this client.", "Unavailable" end
     local raw = item and C_Item.GetItemStats(ref)
     if (issecretvalue and issecretvalue(raw)) or (_G.issecrettable and type(raw) == "table" and _G.issecrettable(raw)) then
         return nil, "The client is hiding item stats.", "Unavailable"

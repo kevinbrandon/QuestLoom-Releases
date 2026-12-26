@@ -17,6 +17,14 @@ Knowledge.RecipeSkills = { [1] = 165, [2] = 197, [3] = 202, [4] = 164, [5] = 185
 -- Expert training books increase the skill cap and do not add a recipe to the book.
 Knowledge.TrainingCaps = { [16072] = 225, [16083] = 225, [16084] = 225 }
 
+function Knowledge.RecipeName(name)
+    return (name:gsub("’", "'"):lower():gsub("[%s%p]", ""))
+end
+
+function Knowledge.ShortRecipeName(name)
+    return Knowledge.RecipeName(name:gsub("：", ":"):match("^[^:]+:%s*(.+)$") or name)
+end
+
 local open, queued, bookScanned
 
 local function Readable(value)

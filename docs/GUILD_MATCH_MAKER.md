@@ -1,6 +1,6 @@
 # Guild Info
 
-Click the **Guild Info** tabard between the loot bag and the QuestLoom title, or type `/ql guild`. The ordinary roster works with sharing off. WoW delivers addon messages in game. There is no Discord service, chat transcript, central database or requirement to change guild text. Party itinerary and progress still use their own party exchange.
+Click the **Guild Info** tabard between the bag and the QuestLoom title, or type `/ql guild`. The ordinary roster works with sharing off. WoW delivers addon messages in game. There is no Discord service, chat transcript, central database or requirement to change guild text. Party itinerary and progress still use their own party exchange.
 
 **Character data is shared by default** once WoW verifies your character in the guild roster. If you have no saved choices for that character in this guild, **All categories** starts at **Retained**. Online guildmates running QuestLoom can keep scans including exact gear, talents, quest history, recipes and reputation for up to 90 days. Active goals and material requests expire within one day. Live item checks are **Session only**. Privately saved Dressing Room sets stay private until you choose to share them.
 
@@ -81,7 +81,7 @@ The left sidebar groups questing, loot and professions, and account controls. Us
 
 ## Other views
 
-- **Overview** highlights unresolved gear, party ideas, loot and personal characters. Drag the title bar. On narrow screens use **Section** and **Back to results**. **Characters** searches roster facts and shared information. Offline, owner online and ready are different states. **My Characters** opens your inventories and recipes.
+- **Overview** highlights unresolved gear, party ideas, loot and personal characters. Drag the title bar. On narrow screens use **Section** and **Back to results**. **Characters** searches roster facts and shared information. Offline, owner online and ready are different states. XP bars use local scans or shared XP. Choose **My alts** to see all your saved characters and open their inventories and recipes.
 - **Find Group** selects 2–5 members for leveling or a dungeon. Check availability, role willingness, missing seats, level range and whether an alt must switch. A fixed player or linked owner can occupy only one seat. After forming the party, use the tracker party icon to coordinate.
 - **Quests** separates shared goals, catch-up, recovery and pinned interests. Include grey quests and widen filters when needed. Pin a recovery target and review the route. History records observed events, including abandonment even without leftover items. A missing log entry proves neither abandonment nor eligibility. Pre-install abandonment is unknown. Optional QuestieDB can improve quest explanations.
 - **Crafting** searches your recipes or finds a crafter. Open each profession to scan it. Skill alone cannot establish a recipe. Ingredient details depend on available recipe data. Choose a quantity, check accessible stock and review the shopping delta. **Materials** uses explicit requests. **Reputation** tracks chosen factions. Remote location is approximate.

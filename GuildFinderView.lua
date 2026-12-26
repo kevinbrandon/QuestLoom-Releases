@@ -66,18 +66,145 @@ local function Builds(rows,profile,class)
     return talents
 end
 
-local function CharacterDetail(row)
+local function Alts()
+    local scope, members = finder.GuildRoster()
+    local byGUID = {}
+    for _, member in pairs(members or EMPTY) do
+        if member.identity and not member.ambiguous then byGUID[member.identity] = member end
+    end
+    local result, byKey, current = {}, {}, nil
+    for _, entry in ipairs(addon.CharacterStorage.Characters()) do
+        local record = entry.record
+        local history = record.guildServiceHistory
+        local observation = history and history.version == 1 and history.guilds and history.guilds[scope] or EMPTY
+        local xp, maximum = observation.xp, observation.xpMax
+        if not maximum and finder.LocalXP then xp, maximum = finder.LocalXP(record) end
+        local age = observation.at or record.bags and record.bags.at
+        local alt = { key = entry.key, name = addon.CharacterStorage.CharacterName(record), observation = observation,
+            member = byGUID[entry.key], record = record, current = entry.current, at = age, xp = xp, maximum = maximum }
+        result[#result + 1], byKey[alt.key] = alt, alt
+        if alt.current then current = alt end
+    end
+    return result, byKey, current
+end
+
+local function Progress(row, alt)
+    -- A local observation also covers characters with live sharing off.
+    local xp, maximum
+    if alt then xp, maximum = alt.xp, alt.maximum end
+    if row and (not maximum or maximum > 0 and not xp) then xp, maximum = row.xp, row.maximum end
+    if maximum == 0 then return nil, "Max level", "Max level" end
+    if xp and maximum and maximum > 0 then
+        local percent = math.floor(100 * xp / maximum)
+        return xp / maximum, percent .. "% XP", ("%d%% · %d / %d XP"):format(percent, xp, maximum)
+    end
+    if row and row.percent then return row.percent / 100, row.percent .. "% XP", row.xpText or row.percent .. "% XP" end
+    return nil, nil, row and row.xpText or "XP unavailable"
+end
+
+local function AltRow(alt, action, selected)
+    local o = alt.observation
+    local rested = o.rested and o.rested < 31 and o.rested * 5
+    local xp, xpText = Progress(nil, alt)
+    local level = o.level or alt.member and alt.member.level
+    local facts = {}
+    if level then facts[#facts + 1] = "Level " .. level end
+    if rested then facts[#facts + 1] = rested .. "% rested" end
+    if o.free then facts[#facts + 1] = o.free .. " free bag slots" end
+    if not o.level then facts[#facts + 1] = "Log in to update" end
+    if alt.at then facts[#facts + 1] = present.Age(alt.at) end
+    local meta = table.concat(facts, " · ")
+    return present.Result(alt.key, alt.name, meta, action, { right = xpText or "XP unavailable",
+        meter = xp, selected = selected, selfPortrait = alt.current, classID = alt.member and alt.member.classID })
+end
+
+local function Inventory(alt, recipes)
+    if addon.CharacterInventoryView then ui.Suspend() addon.CharacterInventoryView.Show(alt.key, recipes) end
+end
+
+local function Recommendations(profiles)
+    local scope = finder.GuildRoster()
+    local entries = {}
+    if scope then
+        for index, suggestion in ipairs(addon.GuildCrafting.Dashboard(scope, profiles)) do
+            entries[suggestion.key] = { rank = index, reason = table.concat(suggestion.reasons, " · ") }
+        end
+    end
+    return entries
+end
+
+local function PersonalDetails(rows, alt, alts, profiles)
+    local facts = alt.observation
+    local info = {}
+    if facts.rested and facts.rested < 31 then info[#info + 1] = facts.rested * 5 .. "% rested" end
+    if facts.free then info[#info + 1] = facts.free .. " free bag slots" end
+    rows[#rows + 1] = { title = #info > 0 and table.concat(info, " · ") or "Log in to update",
+        meta = "Last observation · " .. present.Age(alt.at) }
+    rows[#rows + 1] = { title = "Hearthstone · " .. (facts.hearthName or "Destination unknown"),
+        meta = not facts.hearthName and present.Zone(facts.hearth) or nil }
+    rows[#rows + 1] = present.Action("View bank and bags", function() Inventory(alt, false) end)
+    rows[#rows + 1] = present.Action("View recipes", function() Inventory(alt, true) end)
+    for _, balance in ipairs(addon.CharacterMoney.Rows(alt.record, alts)) do
+        balance.wrap = true
+        rows[#rows + 1] = balance
+    end
+    local reason = Recommendations(profiles or finder.Profiles(""))[alt.key]
+    if reason and reason.reason ~= "" then
+        rows[#rows + 1] = { title = "Guild opportunities", meta = reason.reason, wrap = true }
+    end
+end
+
+local function Professions(rows, row, alt)
+    local note = row.snapshot
+    local counts, total = {}, 0
+    for _, id in pairs(note and note.recipes or EMPTY) do
+        counts[id], total = (counts[id] or 0) + 1, total + 1
+    end
+    local function Browse(id)
+        return function() addon.GuildServiceView.ShowRecipes(row.identity, id) end
+    end
+    local labels = {}
+    if not alt and not row.localView and row.identity and total > 0 then
+        local age = present.Age(note.times and note.times.recipes)
+        rows[#rows+1] = { key="shared-recipes", title=total == 1 and "1 shared recipe" or total.." shared recipes",
+            meta=note.unverified and "Via guildmate · unverified" or note.incomplete and "Partial profile" or age,
+            button="View recipes", action=Browse(), heading=true }
+        for id in pairs(counts) do
+            local name = addon.ProfessionKnowledge.SkillLabel(id)
+            if name then labels[name] = id end
+        end
+    elseif not alt and not row.localView and row.identity and (note or next(row.rosterSkills or row.skills or EMPTY)) then
+        rows[#rows+1] = { title="No recipes shared", wrap=true,
+            meta="They can open their profession window and share Learned recipes in Guild Info." }
+    end
+    for _, profession in ipairs(row.rosterSkills or row.skills or EMPTY) do
+        -- Roster and live labels can include a rank or a rank/cap suffix.
+        local id = labels[profession] or labels[profession:match("^(.-) %d+/?%d*$")]
+        local count = counts[id]
+        rows[#rows+1] = { title=profession, action=id and Browse(id),
+            button=count and (count == 1 and "1 recipe" or count.." recipes") }
+    end
+end
+
+local function CharacterDetail(row, alt, alts, profiles)
+    if not row then
+        local rows = { AltRow(alt) }
+        PersonalDetails(rows, alt, alts, profiles)
+        return { title = alt.name, rows = rows }
+    end
+    local meter, _, xpText = Progress(row, alt)
     local note, talents = row.snapshot
     local class = present.Class(row.classID)
     local rows = {
         { title = ("Level %s %s · %s"):format(Label(row.level), class, present.Presence(row)), meta = row.zone, wrap = true },
-        { title = row.xpText or "XP unavailable",
-            meta = row.live and "Live guild profile" or row.fromRoster and "Guild roster" or "Last shared profile",
-            right = present.Age(Seen(row)), meter = row.percent and row.percent / 100 },
+        { title = xpText,
+            meta = alt and "Your character" or row.live and "Live guild profile" or row.fromRoster and "Guild roster" or "Last shared profile",
+            right = present.Age(alt and alt.at or Seen(row)), meter = meter },
     }
+    if alt then PersonalDetails(rows, alt, alts, profiles) end
     if addon.GuildOutfit then addon.GuildOutfit.Character(rows,row) end
     if row.ownerAlias or row.tag then rows[#rows + 1] = { title = "Linked owner · " .. (row.ownerAlias or row.tag) } end
-    for _, profession in ipairs(row.rosterSkills or row.skills or EMPTY) do rows[#rows + 1] = { title = profession } end
+    Professions(rows, row, alt)
     if note and note.builds then
         rows[#rows+1] = {title=note.source,meta=note.unverified and "Confirm with the owner before making plans." or
             note.origin ~= row.identity and note.ownerName and "Alt claimed by "..note.ownerName or nil}
@@ -144,10 +271,11 @@ local function CharacterFilters(state)
             end)
         end }
     end
-    controls[#controls + 1] = { label = "My guild alts", selected = state.mine, action = function() state.mine = not state.mine or nil end,
-        hint = state.mine and "Showing your own known guild alts." or "Show your own known guild alts." }
+    controls[#controls + 1] = { label = "My alts", selected = state.mine, action = function()
+        state.mine, state.anchor = not state.mine or nil, {}
+        Select(state, nil)
+    end, hint = "Show your saved characters, including those outside this guild." }
     controls[#controls + 1] = { label = "Clear filters", filter = true, action = function() ui.Clear(state) end }
-    if state.mine then activeFilters[#activeFilters + 1] = "My guild alts" end
     return controls, activeFilters
 end
 
@@ -157,126 +285,78 @@ local function Characters(state)
     for _, key in ipairs({ "class", "role", "level" }) do
         if state[key] then terms = terms .. " " .. key .. ":" .. (key == "class" and addon.GuildParties.Class(state[key]).name or state[key]) end
     end
-    local rows, chosen = {}, nil
+    local rows, detail = {}, nil
+    local alts, byKey, current = Alts()
     if #filters > 0 then rows[#rows + 1] = { title = table.concat(filters, " · "), wrap = true } end
     local own = finder.OwnProfile()
-    if own then
-        own.localView = true
-        rows[#rows + 1] = present.Result("my-profile", "You · " .. own.name,
-            (own.shareStatus or "Live profile off") .. " · " .. (own.zone or "Location unknown"),
-            function() Select(state, "my-profile") end, { selfPortrait = true, right = own.xpText, selected = state.selected == "my-profile" })
-        if state.selected == "my-profile" then chosen = own end
-    end
+    if own then own.localView = true end
     controls[#controls+1] = {filter=true,selected=state.fresh,label="Hide stale",action=function() state.fresh = not state.fresh end}
-    local found = false
-    local displayedOwner
-    for _, row in ipairs(finder.Profiles(terms, state.mine)) do
-        local mode = state.status
-        local owner = row.ownerAlias or row.tag
-        local ownerOnline = row.availableNow or row.availableThrough
-        local key = row.identity or row.key or row.name
-        if (not state.fresh or not row.snapshot or (addon.GuildProfile.ServerTime() or math.huge)-row.snapshot.observedAt < 604800) and (not mode or mode == "online" and row.availableNow or mode == "offline" and not row.availableNow
-            or mode == "owner" and ownerOnline or mode == "alts" and not row.availableNow and (row.alt or row.ownerID or row.availableThrough)) then
+    local profiles = finder.Profiles(terms)
+    local displayedOwner, found
+    local function Add(row, alt)
+        local key = alt and alt.key or row.identity or row.key or row.name
+        local selected = key == state.selected
+        local function Choose() Select(state, key) end
+        local result
+        if alt then alt.listed = true end
+        if alt and (state.mine or not row) then
+            result = AltRow(alt, Choose, selected)
+        elseif row.localView then
+            result = present.Result(key, "You · " .. row.name,
+                (row.shareStatus or "Live profile off") .. " · " .. (row.zone or "Location unknown"),
+                Choose, { selfPortrait = true, selected = selected })
+        else
+            local owner = row.ownerAlias or row.tag
             if owner and owner ~= displayedOwner then
                 rows[#rows + 1] = { key = "owner:" .. key, title = owner, color = { .72, .84, 1 } }
             end
             displayedOwner = owner
-            found = true
             local class, color = present.Class(row.classID)
             local description = ("Level %s %s · %s · %s"):format(Label(row.level), class, row.zone or "Location unknown", present.Presence(row))
-            rows[#rows + 1] = present.Result(key, row.name, description, function() Select(state, key) end,
-                { portraitGUID = row.identity, classID = row.classID, color = color, right = present.Age(Seen(row)), selected = key == state.selected,
-                    hint = row.live and "Shared live profile" or row.snapshot and (row.snapshot.source or "Shared profile").." · "..present.Age(Seen(row)) or "Roster only" })
-            if key == state.selected then chosen = row end
+            result = present.Result(key, row.name, description, Choose, {
+                portraitGUID = row.identity, classID = row.classID, color = color, selected = selected })
+        end
+        local meter, label, xpText = Progress(row, alt)
+        local age = present.Age(alt and alt.at or row and Seen(row))
+        result.meter, result.right = meter, label or result.right or age
+        result.hint = alt and "Your character" or row.live and "Shared live profile" or row.snapshot and row.snapshot.source or "Roster only"
+        if label then result.hint = result.hint .. " · " .. xpText .. " · " .. age end
+        rows[#rows + 1] = result
+        found = true
+        if selected then detail = CharacterDetail(row, alt, alts, terms == "" and profiles or nil) end
+    end
+    if (own or current) and (not state.mine or not state.status or state.status == "online" or state.status == "owner") then
+        Add(own, current)
+    end
+    for _, row in ipairs(profiles) do
+        -- Only an exact, unambiguous character ID can unlock personal data.
+        local alt = not row.ambiguous and byKey[row.identity] or nil
+        local mode = state.status
+        local ownerOnline = row.availableNow or row.availableThrough
+        local fresh = not state.fresh or not row.snapshot or (addon.GuildProfile.ServerTime() or math.huge)-row.snapshot.observedAt < 604800
+        if (not alt or not alt.listed and not alt.current) and (not state.mine or alt) and fresh and (not mode or mode == "online" and row.availableNow
+            or mode == "offline" and not row.availableNow or mode == "owner" and ownerOnline
+            or mode == "alts" and not row.availableNow and (row.alt or row.ownerID or row.availableThrough)) then
+            Add(row, alt)
         end
     end
-    if not found then rows[#rows + 1] = { title = "No characters match these filters.", meta = "Clear filters or wait for the next automatic roster update." } end
-    return { search = "Search character, class, zone, profession or BattleTag", controls = controls, rows = rows,
-        detail = chosen and CharacterDetail(chosen) }
-end
-
-local function Alts()
-    local scope, members = finder.GuildRoster()
-    local byGUID = {}
-    for _, member in pairs(members or EMPTY) do
-        if member.identity and not member.ambiguous then byGUID[member.identity] = member end
-    end
-    local result = {}
-    for _, entry in ipairs(addon.CharacterStorage.Characters()) do
-        local record = entry.record
-        local history = record.guildServiceHistory
-        local observation = history and history.version == 1 and history.guilds and history.guilds[scope] or EMPTY
-        local xp, maximum = observation.xp, observation.xpMax
-        if not maximum and finder.LocalXP then xp, maximum = finder.LocalXP(record) end
-        local age = observation.at or record.bags and record.bags.at
-        result[#result + 1] = { key = entry.key, name = addon.CharacterStorage.CharacterName(record), observation = observation,
-            member = byGUID[entry.key], record = record, current = entry.current, at = age, xp = xp, maximum = maximum }
-    end
-    return result
-end
-
-local function AltRow(alt, action, selected)
-    local o = alt.observation
-    local rested = o.rested and o.rested < 31 and o.rested * 5
-    local xp = alt.xp and alt.maximum and alt.maximum > 0 and alt.xp / alt.maximum
-    local level = o.level or alt.member and alt.member.level
-    local facts = {}
-    if level then facts[#facts + 1] = "Level " .. level end
-    if rested then facts[#facts + 1] = rested .. "% rested" end
-    if o.free then facts[#facts + 1] = o.free .. " free bag slots" end
-    if not o.level then facts[#facts + 1] = "Log in to update" end
-    if alt.at then facts[#facts + 1] = present.Age(alt.at) end
-    local meta = table.concat(facts, " · ")
-    local xpText = xp and ("%d%% XP"):format(math.floor(xp * 100)) or alt.maximum == 0 and "Max level" or "XP unavailable"
-    return present.Result(alt.key, alt.name, meta, action, { right = xpText,
-        meter = xp, selected = selected, selfPortrait = alt.current, classID = alt.member and alt.member.classID })
-end
-
-local function Inventory(alt, recipes)
-    if addon.CharacterInventoryView then ui.Suspend() addon.CharacterInventoryView.Show(alt.key, recipes) end
-end
-
-local function Recommendations(profiles)
-    local scope = finder.GuildRoster()
-    local entries = {}
-    if scope then
-        for index, suggestion in ipairs(addon.GuildCrafting.Dashboard(scope, profiles)) do
-            entries[suggestion.key] = { rank = index, reason = table.concat(suggestion.reasons, " · ") }
-        end
-    end
-    return entries
-end
-
-local function MyCharacters(state)
-    local rows, detail = {}, nil
-    local alts = Alts()
-    for _, alt in ipairs(alts) do
-        if present.NameMatches(state.query, alt.name) then
-            rows[#rows + 1] = AltRow(alt, function() Select(state, alt.key) end, state.selected == alt.key)
-            if state.selected == alt.key then
-                local facts = alt.observation
-                local destination = facts.hearthName or "Destination unknown"
-                local reason = Recommendations(finder.Profiles(""))[alt.key]
-                detail = { title = alt.name, rows = {
-                    AltRow(alt), { title = "Hearthstone · " .. destination,
-                        meta = not facts.hearthName and present.Zone(facts.hearth) or nil },
-                    { title = "Last observation · " .. present.Age(alt.at), meta = "Saved observations from your own character." },
-                    present.Action("View bank and bags", function() Inventory(alt, false) end),
-                    present.Action("View recipes", function() Inventory(alt, true) end),
-                } }
-                for _, balance in ipairs(addon.CharacterMoney.Rows(alt.record, alts)) do
-                    balance.wrap = true
-                    detail.rows[#detail.rows + 1] = balance
-                end
-                if reason and reason.reason ~= "" then
-                    table.insert(detail.rows, 4, { title = "Guild opportunities", meta = reason.reason, wrap = true })
-                end
+    if state.mine and (not state.status or state.status == "offline" or state.status == "alts") then
+        local heading
+        for _, alt in ipairs(alts) do
+            if not alt.current and not alt.member and not alt.listed and present.NameMatches(terms, alt.name) then
+                if not heading then Header(rows, "Other saved characters") heading = true end
+                Add(nil, alt)
             end
         end
     end
-    if #rows == 0 then rows[1] = { title = "No local character scans match.", meta = "Play a character and open its inventory to record a scan." } end
-    return { search = "Search my characters", rows = rows, detail = detail,
-        controls = { { label = "Clear filters", action = function() ui.Clear(state) end } } }
+    if not found then rows[#rows + 1] = { title = "No characters match these filters.", meta = "Clear filters or wait for the next automatic roster update." } end
+    return { search = "Search character, class, zone, profession or BattleTag", controls = controls, rows = rows, detail = detail }
+end
+
+function View.ShowAlts(key, fromConfig)
+    ui.SyncContext()
+    ui.Clear(ui.State("Characters"), { mine = true, selected = key })
+    ui.Open("Characters", fromConfig)
 end
 
 local function Overview()
@@ -311,7 +391,8 @@ local function Overview()
     for _,reminder in pairs(sharing and sharing.reminders or EMPTY) do
         rows[#rows+1] = present.Action("Review drop",function() addon.GuildLootView.Show(reminder.link) end,reminder.name.." · "..reminder.link)
     end
-    Header(rows, "My characters", "View all characters", "My Characters")
+    rows[#rows + 1] = { key = "section:alts", title = "My alts", heading = true,
+        button = "View all characters", action = function() View.ShowAlts() end }
     local alts = Alts()
     local suggestions = Recommendations(profiles or EMPTY)
     table.sort(alts, function(a, b)
@@ -323,7 +404,7 @@ local function Overview()
     end)
     for i = 1, math.min(3, #alts) do
         local alt = alts[i]
-        local row = AltRow(alt, function() ui.State("My Characters").selected = alt.key ui.Open("My Characters") end)
+        local row = AltRow(alt, function() View.ShowAlts(alt.key) end)
         local suggestion = suggestions[alt.key]
         if suggestion and suggestion.reason ~= "" then row.hint = suggestion.reason end
         rows[#rows + 1] = row
@@ -338,7 +419,6 @@ end
 
 ui.Register("Overview", Overview)
 ui.Register("Characters", Characters)
-ui.Register("My Characters", MyCharacters)
 
 function View.Show(fromConfig) ui.Open(nil, fromConfig == true) end
 function View.Refresh() ui.Refresh() end
