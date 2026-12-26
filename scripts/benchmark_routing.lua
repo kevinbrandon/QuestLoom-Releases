@@ -16,7 +16,7 @@ local function Measure(label, count, run)
     collectgarbage("collect")
     collectgarbage("stop")
     local heap, started = collectgarbage("count"), os.clock()
-    for _ = 1, count do run() end
+    for _ = 1, count do assert(run()) end
     local ms = (os.clock() - started) * 1000 / count
     local growth = (collectgarbage("count") - heap) / count
     collectgarbage("restart")
@@ -49,3 +49,102 @@ for _, count in ipairs({3, 4, 5}) do
         return router.PlanXPRoute(stops, start)
     end)
 end
+
+-- Recreate merged stops every pass, like the tracker. Keep learned walks
+-- and personal gathering sites from one pass to the next.
+assert(loadfile("TravelPlanner.lua"))("QuestLoom", addon)
+assert(loadfile("Gathering.lua"))("QuestLoom", addon)
+router.SetTerrain(terrain)
+local function Walks(connected)
+    local zone = {continent = 1, order = {}, records = {}}
+    local function Segment(a, b)
+        local i = #zone.order + 1
+        zone.order[i] = i
+        zone.records[i] = {a.x,a.y,a.worldX,a.worldY,b.x,b.y,b.worldX,b.worldY,20}
+    end
+    for row = 0, 14 do
+        local width = connected and 54 or 60
+        local reverse = connected and row % 2 == 1
+        for col = 0, width - 1 do
+            local a, b = Position(col*20, row*120), Position(col*20+20, row*120)
+            if reverse then Segment(b, a) else Segment(a, b) end
+        end
+        if connected then
+            local x = reverse and 0 or width*20
+            for j = 0, 5 do
+                local y = row*120 + j*20
+                Segment(Position(x, y), Position(x, y+20))
+            end
+        end
+    end
+    return zone
+end
+local network, nodes = {nodes={}, edges={}}, {}
+for i = 1, 12 do
+    local station = Position(120*i, 120*i)
+    station.known, station.mapID = true, i == 1 and 1420 or 1421
+    network.nodes[i], network.edges[i] = station, {[i%12+1]={fare=10, seconds=25}}
+end
+for i = 1, 60 do
+    nodes[i] = Position(i*179%1200, i*97%1700)
+    nodes[i].nodeKey = i
+end
+local function Rank()
+    terrain.BeginPass()
+    local stops, pickups = {}, {}
+    for i = 1, 20 do
+        local q = Position(i*127%1200, i*213%1700)
+        q.turnInCount, q.label = 0, "Quest " .. i
+        stops[i] = q
+        local p = Position(i*173%1200, i*319%1700)
+        p.pickupCount, p.possiblePickupCount, p.turnInCount = 1, 0, 0
+        pickups[i] = p
+    end
+    local route = router.Optimize(stops, start)
+    router.AddPickups(route, pickups, start)
+    return addon.Gathering.AddDetours(route, nodes, start, {}, 1)
+end
+local function MeasureRank(label, zone)
+    terrain.Init({zones={[1420]=zone}}, { terrainRouting = true })
+    router.SetTravelContext(addon.TravelPlanner.BuildContext(network, 1000))
+    Measure(label, 5, Rank)
+end
+MeasureRank("Rank without recorded paths")
+MeasureRank("Rank with 15 separate paths", Walks(false))
+MeasureRank("Rank with one winding path", Walks(true))
+
+-- Measure a full asynchronous search, including all of its slices, across
+-- a synthetic ridge. Clear the solved path between runs.
+assert(loadfile("GroundPaths.lua"))("QuestLoom", addon)
+local task
+C_Timer = {After=function(_, run) task = run end}
+C_Map = {GetMapInfo=function() return {mapType=3} end}
+Enum = {UIMapType={Zone=3}}
+local function Project(map, x, y)
+    return {mapID=map, x=x, y=y, continentID=1, worldX=-y*128*25/6, worldY=-x*128*25/6}
+end
+local ridge = {}
+for y = 0, 127 do
+    local row = ("ff"):rep(8) .. (y < 95 and "fe" or "ff") .. ("ff"):rep(7)
+    ridge[#ridge+1] = (y%8 == 0 and "7f" or "") .. row
+end
+addon.GroundTiles = {[1]={[2080]=table.concat(ridge)}}
+local a, b = Project(1420,.2,.2), Project(1420,.8,.2)
+local function Ridge(moving)
+    terrain.Init({}, {terrainRouting=true}, Project)
+    terrain.Plan(a, b, true)
+    if moving then
+        for i = 1, 3 do terrain.Plan(Project(1420,.2+i/128,.2), b, true) end
+    end
+    while task do
+        local run = task
+        task = nil
+        run()
+    end
+    if moving then
+        assert(terrain.Plan(Project(1420,.2+3/128,.2), b, true) and not task)
+    end
+    return terrain.Plan(a, b)
+end
+Measure("Full ridge search", 5, Ridge)
+Measure("Ridge with 3 nearby updates", 3, function() return Ridge(true) end)

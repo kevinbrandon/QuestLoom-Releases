@@ -16,7 +16,7 @@ Run the four commands in [Contributing](../CONTRIBUTING.md) from the project roo
 | `tests/sharing.lua` | Missing-only queue, region and dungeon matching with and without QuestieDB, saved filters, late pickup headers, filter changes between offers, native-click advancement, gamepad handoff and interruption recovery. |
 | `tests/hearthstone.lua` | Observed binding and arrival, cooldown and possession, one use per route, inn detour cost, and a return flight that removes a rebind's benefit. |
 | `tests/partychat.lua` | Completion transitions, matching linked and typed quests, party channels, unfinished counts, duplicate suppression and chat length. |
-| `tests/partyplan.lua` | Simulated clients exchanging bounded party snapshots, leader changes, route settings, stop ownership, progress stages, and prerequisite ordering through the Arugal’s Folly chain. Covers native send lockdown, throttling, retry, and expiry. `tests/client.lua` verifies the route reaches both map trails. |
+| `tests/partyplan.lua` | Simulated clients exchanging bounded party snapshots, leader changes, route settings, stop ownership, progress stages, and prerequisite ordering through the Arugal’s Folly chain. Covers disconnects, late packets, offline leader fallback, reconnects, native send lockdown, throttling, retry, and expiry. `tests/client.lua` verifies the route reaches both map trails. |
 | `tests/guildfinder.lua`, `tests/guildparties.lua` | Simulated guild roster and profiles, character switches, full quest lists and atomic packet assembly, withdrawal, alt availability, suggested sizes, account exclusivity, matching objectives, level and class fit, and incremental ranking. The tracker suite covers party selection, class and quest display, directory search, and whisper drafts. |
 | `tests/guildretry.lua` | Immediate retry during cooldown, late local roster reads, missing IDs, surname variants, missing realm names with a verified club, conflicting identities, guild changes and failed roster requests. |
 | `tests/guild*.lua` | Roster identity, profile sharing, character data, gear scoring, quest history and all guild views. |
@@ -45,7 +45,11 @@ Run the four commands in [Contributing](../CONTRIBUTING.md) from the project roo
 
 ## Routing benchmark
 
-Run `lua5.1 scripts/benchmark_routing.lua` from the project root to compare dense objective sweeps and XP lookahead on the same machine. It measures CPU time and Lua heap growth per call with garbage collection paused for each synthetic batch. Use the in-game profiler to check the full rebuild time, including quest data, travel and display updates.
+Run `lua5.1 scripts/benchmark_routing.lua` from the project root to compare dense objective sweeps, XP lookahead, route ranking and ground searches on the same machine. It measures CPU time and Lua heap growth per call with garbage collection paused for each synthetic batch.
+
+The ranking benchmark combines 20 objectives, 20 pickup offers, 60 gathering sites and a 12-station flight network. It measures repeat sorts with and without 900 recorded walking segments after warming the graph. The ridge benchmark totals all search slices for a single crossing and for three additional nearby start positions requested while the first search is pending.
+
+In game, compare 10-second captures on the same character and route while moving. Check total time for **Rank route stops**, then inspect **Optimize quest tour**, **Rank smart pickups**, **Check route pickups**, **Rank gathering detours** and **Rank recipe vendors**. Check **Ground search slice** count and total time separately. A higher heap reading before garbage collection does not measure retained memory.
 
 ## Live WoW Forever smoke check
 

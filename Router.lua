@@ -1227,6 +1227,15 @@ function QuestLoomRouter.OrderForCompletion(stops, start, sort)
 end
 
 function QuestLoomRouter.AddPickups(route, pickups, start)
+    -- Only the split leg changes after each insertion. Keep directed quotes
+    -- local to this pass so a later sort sees new terrain, fares and money.
+    local costs = {}
+    local function Cost(from, to)
+        local row = costs[from]
+        if not row then row = {} costs[from] = row end
+        if not row[to] then row[to] = QuestLoomRouter.JourneyDistance(from, to) end
+        return row[to]
+    end
     local pickupsOnly = #route == 0
     local first = route[1]
     local keepTurnInFirst = first and first.turnInCount > 0 and Distance(start, first) <= NEARBY_TURN_IN_YARDS
@@ -1242,24 +1251,22 @@ function QuestLoomRouter.AddPickups(route, pickups, start)
             local benefit = math.min(3, confirmed > 0 and confirmed or stop.pickupCount)
             local previous = start
             for nextIndex, nextStop in ipairs(route) do
-                local toPickup = QuestLoomRouter.JourneyDistance(previous, stop)
-                local fromPickup = QuestLoomRouter.JourneyDistance(stop, nextStop)
-                local direct = QuestLoomRouter.JourneyDistance(previous, nextStop)
                 local keepConfirmedFirst = pickupsOnly and nextIndex == 1 and confirmed == 0
                     and nextStop.pickupCount > nextStop.possiblePickupCount
                 local preserveFirst = nextIndex == 1 and (keepTurnInFirst or keepConfirmedFirst)
                 -- Large placeholder distances mean there is no shared coordinate space.
-                if not preserveFirst and not QuestLoomRouter.UrgentTurnIn(nextStop)
-                    and math.max(toPickup, fromPickup, direct) < 100000 then
+                local direct = not preserveFirst and not QuestLoomRouter.UrgentTurnIn(nextStop) and Cost(previous, nextStop)
+                if direct and direct < 100000 then
+                    local toPickup, fromPickup = Cost(previous, stop), Cost(stop, nextStop)
                     local detour = math.max(0, toPickup + fromPickup - direct)
                     local score = (detour + 30) / benefit + penalty
-                    if detour <= limit and (not bestScore or score < bestScore) then
+                    if toPickup < 100000 and fromPickup < 100000 and detour <= limit and (not bestScore or score < bestScore) then
                         pickupIndex, routeIndex, bestDetour, bestScore = index, nextIndex, detour, score
                     end
                 end
                 previous = QuestLoomRouter.Exit(nextStop)
             end
-            local distance = QuestLoomRouter.JourneyDistance(previous, stop)
+            local distance = Cost(previous, stop)
             local score = (distance + 30) / benefit + penalty
             if distance <= limit and (not bestScore or score < bestScore) then
                 pickupIndex, routeIndex, bestDetour, bestScore = index, #route + 1, distance, score
@@ -1465,6 +1472,9 @@ function QuestLoomRouter.AddXPPickup(route, pickups, start, slots, sharesTargets
 end
 
 if addon.Profiler then
+    QuestLoomRouter.Optimize = addon.Profiler.Wrap("Optimize quest tour", QuestLoomRouter.Optimize)
+    QuestLoomRouter.AddPickups = addon.Profiler.Wrap("Rank smart pickups", QuestLoomRouter.AddPickups)
+    QuestLoomRouter.AddRoutePickups = addon.Profiler.Wrap("Check route pickups", QuestLoomRouter.AddRoutePickups)
     QuestLoomRouter.PlanSpawnSweep = addon.Profiler.Wrap("Model objective sweep", QuestLoomRouter.PlanSpawnSweep)
     QuestLoomRouter.OrderForXP = addon.Profiler.Wrap("XP route ordering", QuestLoomRouter.OrderForXP)
     QuestLoomRouter.PlanXPRoute = addon.Profiler.Wrap("XP route lookahead", QuestLoomRouter.PlanXPRoute)

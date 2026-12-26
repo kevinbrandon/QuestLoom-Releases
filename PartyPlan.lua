@@ -201,7 +201,7 @@ end
 
 function PartyPlan.ControlsLocked()
     if not Enabled() then return false end
-    if roster then return roster.player ~= roster.leader end
+    if roster then return roster.player ~= roster.leader and not roster.leader.offline end
     local channel = addon.PartyQuestChat.PartyChannel()
     if not channel then return false end
     local category = channel == "INSTANCE_CHAT" and LE_PARTY_CATEGORY_INSTANCE or _G.LE_PARTY_CATEGORY_HOME
@@ -314,6 +314,10 @@ local function ReadRoster()
             local name = first
             if last and first:sub(-#last - 1) ~= " " .. last then name = first .. " " .. last end
             local member = { guid = guid, name = name }
+            if index > 0 and UnitIsConnected then
+                local connected = UnitIsConnected(unit)
+                if Readable(connected, "boolean") then member.offline = not connected end
+            end
             members[#members + 1] = member
             local leading = _G.UnitIsGroupLeader(unit, category)
             if Readable(leading, "boolean") and leading then leader = member end
@@ -349,10 +353,50 @@ local function Reset()
     SetSharedSettings(nil)
 end
 
+-- Keep disconnected players in the wire roster so owner bits and colors
+-- stay stable. Trim old leader plans locally while awaiting a new order.
+local function RemoveOfflineOwners(plan)
+    local changed
+    for index = #plan.rows, 1, -1 do
+        local row = plan.rows[index]
+        for _, member in ipairs(roster.members) do
+            if member.offline and Includes(row.owners, member.bit) then
+                row.owners = row.owners - member.bit
+                changed = true
+            end
+        end
+        if row.owners == 0 then table.remove(plan.rows, index) end
+    end
+    if changed then plan.body = Encode(plan.rows) end
+end
+
 local function UpdateRoster()
     local nextRoster = Enabled() and ReadRoster()
     lastRosterCheck = GetTime()
-    if (roster and roster.key) == (nextRoster and nextRoster.key or nil) then return end
+    if not roster and not nextRoster then return end
+    if roster and nextRoster and roster.key == nextRoster.key then
+        local changed
+        for index, member in ipairs(roster.members) do
+            local offline = nextRoster.members[index].offline
+            -- A restricted or missing connection flag is not a reconnect.
+            if offline ~= nil and offline ~= (member.offline == true) then
+                member.offline, changed = offline, true
+                if offline then offers[member.guid] = nil end
+            end
+        end
+        if not changed then return end
+        ordered, orderKey, published, current = nil, nil, nil, nil
+        lastSent, settingsSent = nil, nil
+        if roster.leader.offline then
+            localOffer, localStages = nil, nil
+            received, incomingSettings = nil, nil
+            SetSharedSettings(nil)
+        elseif received then
+            RemoveOfflineOwners(received)
+        end
+        refresh()
+        return
+    end
     roster = nextRoster or nil
     Reset()
     refresh()
@@ -617,7 +661,7 @@ end
 
 function PartyPlan.Apply(route, priorities, start)
     current = nil
-    if not (Enabled() and roster and RegisteredSender()) then return end
+    if not (Enabled() and roster and not roster.leader.offline and RegisteredSender()) then return end
     if not start then localOffer, localStages, published, orderKey = "", nil, nil, nil return end
     local own = LocalGoals(route, priorities, start)
     localOffer = Encode(own)
@@ -694,6 +738,7 @@ function PartyPlan.Status()
     if not roster then
         return addon.PartyQuestChat.PartyChannel() and "Waiting for the party roster" or "Join a party to coordinate"
     end
+    if roster.leader.offline then return "Leader offline · using your personal route" end
     if not RegisteredSender() then return "Party addon message prefix unavailable" end
     if sendFailure then
         if sendFailure == SendResult.AddOnMessageLockdown then return "WoW paused party addon messages" end
@@ -850,7 +895,7 @@ function PartyPlan.Tick()
         if Register() then refresh() end
         UpdateRoster()
     end
-    if not (roster and RegisteredSender()) then return end
+    if not (roster and not roster.leader.offline and RegisteredSender()) then return end
     local expired
     for guid, offer in pairs(offers) do
         if now - offer.at >= EXPIRE_AFTER then offers[guid], expired = nil, true end
@@ -899,7 +944,7 @@ local function Receive(prefix, message, channel, sender)
         local short = _G.Ambiguate(sender, "short")
         if Readable(short, "string") then author = roster.aliases[short:lower()] end
     end
-    if not author or author == roster.player then return end
+    if not author or author == roster.player or author.offline then return end
     local kind, signature, body = message:match("^([QNPLSF])(%x+):(.*)$")
     if signature ~= roster.signature then return end
 
@@ -926,7 +971,12 @@ local function Receive(prefix, message, channel, sender)
         local rows = Decode(body, leading and 0 or 2 ^ #roster.members - 1, kind == "N")
         if rows then
             local snapshot = { kind = kind, body = body, rows = rows, at = GetTime() }
-            if leading then offers[author.guid] = snapshot else received = snapshot end
+            if leading then
+                offers[author.guid] = snapshot
+            else
+                RemoveOfflineOwners(snapshot)
+                received = snapshot
+            end
             refresh()
         end
     end
@@ -954,7 +1004,7 @@ function PartyPlan.Init(saved, mapPosition, changed, settingsChanged, selections
     end
     Reset()
     local events = CreateFrame("Frame")
-    for _, event in ipairs({ "CHAT_MSG_ADDON", "GROUP_ROSTER_UPDATE", "PARTY_LEADER_CHANGED", "PLAYER_ENTERING_WORLD",
+    for _, event in ipairs({ "CHAT_MSG_ADDON", "GROUP_ROSTER_UPDATE", "UNIT_CONNECTION", "PARTY_LEADER_CHANGED", "PLAYER_ENTERING_WORLD",
         "PLAYER_LEAVING_WORLD", "PLAYER_LOGOUT", "QUEST_DATA_LOAD_RESULT" }) do
         pcall(events.RegisterEvent, events, event)
     end

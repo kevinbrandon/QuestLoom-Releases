@@ -39,6 +39,10 @@ local function Client(index, prerequisites)
     env.GetNumSubgroupMembers = function() return #people - 1 end
     env.UnitLevel = function() return client.level end
     env.UnitGUID = function(unit) return units[unit] and people[units[unit]].guid end
+    env.UnitIsConnected = function(unit)
+        local person = people[units[unit]]
+        if not person.unknown then return not person.offline end
+    end
     env.UnitFullName = function(unit)
         local person = people[units[unit]]
         return person.first, person.last
@@ -423,3 +427,65 @@ do
     assert(guest.plan.RouteOptions(guest.options).questDifficulty == "orange")
 end
 print("Verified the shared ceiling, older-style proposals, delayed difficulty and personal settings after pairing")
+
+do
+    local host = Client(1, { [402] = { preQuestSingle = { 401 } } })
+    local helper, peer = Client(2), Client(3)
+    clients = {host, helper, peer}
+    host.route = { Stop(402, "turnIn", .11), Stop(403, "objective", .2) }
+    helper.route = { Stop(401, "objective", .6), Stop(403, "objective", .2) }
+    peer.route = { Stop(404, "objective", .3) }
+    for _, client in ipairs(clients) do SetEnabled(client, true) end
+    local proposalsBefore = Step(2)
+    local plansBefore = Step(2)
+    CheckOrder(host, peer)
+    assert(host.plan.Current()[1].questID == 401 and #Find(peer, 403).partyMemberDetails == 2)
+    local color = table.concat(Find(peer, 404).partyColor, ",")
+
+    clients = {host, peer}
+    people[2].offline = true
+    for _, client in ipairs(clients) do
+        client.event(nil, "UNIT_CONNECTION")
+        assert(client.dirty, "Replan immediately with unchanged roster membership")
+        Render(client)
+        assert(not Find(client, 401) and Find(client, 403).partyMembers == "Adel River")
+        assert(table.concat(Find(client, 404).partyColor, ",") == color)
+    end
+    assert(host.plan.Current()[1].questID == 402, "Offline prerequisites no longer delay a hand-in")
+    people[2].unknown = true
+    host.event(nil, "GROUP_ROSTER_UPDATE")
+    for _, packet in ipairs(proposalsBefore) do host.event(nil, "CHAT_MSG_ADDON", unpack(packet)) end
+    for _, packet in ipairs(plansBefore) do peer.event(nil, "CHAT_MSG_ADDON", unpack(packet)) end
+    Render(host)
+    Render(peer)
+    assert(not Find(host, 401) and not Find(peer, 401), "Late proposals and plans cannot restore offline owners")
+    Step(2)
+    CheckOrder(host, peer)
+
+    people[2].offline, people[2].unknown = nil, nil
+    for _, client in ipairs(clients) do client.event(nil, "GROUP_ROSTER_UPDATE") end
+    Render(host)
+    assert(not Find(host, 401), "Reconnect waits for a fresh proposal")
+    clients = {host, helper, peer}
+    Step(8)
+    Step(2)
+    CheckOrder(host, peer)
+    assert(peer.plan.Current()[1].questID == 401 and #Find(peer, 403).partyMemberDetails == 2)
+
+    clients = {peer}
+    people[1].offline = true
+    assert(peer.plan.LeaderOptions() and peer.plan.ControlsLocked())
+    assert(#Step(8) == 0, "Heartbeat catches missed disconnects and stops sending to an offline leader")
+    assert(not peer.plan.Current() and not peer.plan.LeaderOptions() and peer.plan.CanEdit())
+    assert(peer.options.partyRoute and peer.plan.Status():find("Leader offline"))
+    people[1].offline = nil
+    peer.event(nil, "UNIT_CONNECTION")
+    assert(#Step(1) == 0, "Do not send a stale proposal before the fresh route is ready")
+    Render(peer)
+    clients = {host, helper, peer}
+    Step(8)
+    Step(2)
+    CheckOrder(host, peer)
+    assert(peer.plan.LeaderOptions() and peer.plan.ControlsLocked())
+end
+print("Verified party disconnects, shared ownership, catch-up removal, offline leader fallback and reconnection")

@@ -6,6 +6,7 @@ addon.GroundPaths = Ground
 local STRIDE, CELL = 8192, 25 / 6
 local ROAD_CONNECTOR_COST, ROAD_HEURISTIC = 3, 1.4
 local SEARCH_LIMIT, ROAD_SEARCH_LIMIT = 8000, 16000
+local REJOIN_RADIUS = 8
 local deltas = {{1,0}, {-1,0}, {0,1}, {0,-1}, {1,1}, {1,-1}, {-1,1}, {-1,-1}}
 local cache, order, jobs, bounds = {}, {}, {}, {}
 local push, pop, project, changed, workerQueued
@@ -123,24 +124,47 @@ local function Distance(x, y, tx, ty)
     return math.max(dx, dy) + .41421356237 * math.min(dx, dy)
 end
 
+-- A priced cell is known to be open. Use a negative sentinel for obstacles
+-- so the other seven approaches can also skip the atlas lookup.
+local function Walkable(job, key, x, y)
+    if x < 0 or x >= STRIDE or y < 0 or y >= STRIDE then return false end
+    local known = job.cost[key]
+    if known then return known >= 0 end
+    if Open(job.tiles, x, y) then return true end
+    job.cost[key] = -1
+    return false
+end
+
 local function Advance(job)
+    local spare = job.spare
     for _ = 1, 96 do
         if #job.heap == 0 or job.visits >= job.limit then return false end
         local entry = pop(job.heap)
-        if entry.key == job.goal then return Corridor(job, entry.key) end
-        if entry.cost == job.cost[entry.key] then
+        local at, current = entry.key, entry.cost
+        if at == job.goal then return Corridor(job, at) end
+        -- The heap owns each entry only until it is popped. Reuse these
+        -- records across slices of this job, including stale queue entries.
+        spare[#spare + 1] = entry
+        if current == job.cost[at] then
             job.visits = job.visits + 1
-            local x, y = entry.key % STRIDE, math.floor(entry.key / STRIDE)
+            local x, y = at % STRIDE, math.floor(at / STRIDE)
             for _, dir in ipairs(deltas) do
                 local nx, ny = x + dir[1], y + dir[2]
                 local diagonal = dir[1] ~= 0 and dir[2] ~= 0
-                local offRoad = job.roads and not Open(job.roads, nx, ny)
-                local cost = entry.cost + (diagonal and 1.41421356237 or 1) * (offRoad and ROAD_CONNECTOR_COST or 1)
+                local step = diagonal and 1.41421356237 or 1
                 local key = ny * STRIDE + nx
-                if cost < (job.cost[key] or math.huge) and Open(job.tiles, nx, ny)
-                    and (not diagonal or Open(job.tiles, nx, y) and Open(job.tiles, x, ny)) then
-                    job.cost[key], job.via[key] = cost, entry.key
-                    push(job.heap, { key=key, cost=cost, score=cost + job.heuristic * Distance(nx, ny, job.tx, job.ty) })
+                local best = job.cost[key] or math.huge
+                if current + step < best and Walkable(job, key, nx, ny)
+                    and (not diagonal or Walkable(job, at + dir[1], nx, y) and Walkable(job, key - dir[1], x, ny)) then
+                    local offRoad = job.roads and not Open(job.roads, nx, ny)
+                    local cost = current + step * (offRoad and ROAD_CONNECTOR_COST or 1)
+                    if cost < best then
+                        job.cost[key], job.via[key] = cost, at
+                        local nextEntry = table.remove(spare) or {}
+                        nextEntry.key, nextEntry.cost = key, cost
+                        nextEntry.score = cost + job.heuristic * Distance(nx, ny, job.tx, job.ty)
+                        push(job.heap, nextEntry)
+                    end
                 end
             end
         end
@@ -212,7 +236,7 @@ local function Rejoin(tiles, start, goalKey, roads)
     -- replaces old[1], so following it can drag a stale bend across the zone.
     local origin = old.origin or old[1]
     local ox, oy = Center(origin)
-    if math.max(math.abs(x - ox), math.abs(y - oy)) > 8 then return end
+    if math.max(math.abs(x - ox), math.abs(y - oy)) > REJOIN_RADIUS then return end
     local limit = math.min(4, #old)
     local roadOnly = roads and old.usesRoad and Open(roads, math.floor(x), math.floor(y)) and roads
     if roads and old.usesRoad and not roadOnly then
@@ -227,6 +251,16 @@ local function Rejoin(tiles, start, goalKey, roads)
             for j = i, #old do cells[#cells + 1] = old[j] end
             return cells
         end
+    end
+end
+
+-- Movement can change the start cell several times before the next solve
+-- completes. Wait for that corridor and let Rejoin validate the connection
+-- on the next display tick. Never mark an unsearched start as solved.
+local function NearbyPending(goalKey, x, y)
+    for _, job in ipairs(jobs) do
+        if job.goalKey == goalKey and math.abs(job.x - x) <= REJOIN_RADIUS
+            and math.abs(job.y - y) <= REJOIN_RADIUS then return true end
     end
 end
 
@@ -263,8 +297,8 @@ function Ground.Plan(a, b, request, preferRoads)
         else cells = Rejoin(tiles, start, goalKey, roads) end
         if cells then
             Remember(key, goalKey, cells)
-        elseif #jobs < 12 then
-            jobs[#jobs + 1] = {key=key, goalKey=goalKey, tiles=tiles, roads=roads, tx=tx, ty=ty, goal=goal, visits=0,
+        elseif #jobs < 12 and not NearbyPending(goalKey, x, y) then
+            jobs[#jobs + 1] = {key=key, goalKey=goalKey, tiles=tiles, roads=roads, x=x, y=y, tx=tx, ty=ty, goal=goal, visits=0, spare={},
                 limit=roads and ROAD_SEARCH_LIMIT or SEARCH_LIMIT, heuristic=roads and ROAD_HEURISTIC or 1,
                 heap={{key=start, cost=0, score=0}}, cost={[start]=0}, via={}}
             cache[key] = PENDING

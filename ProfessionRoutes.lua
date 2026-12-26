@@ -362,6 +362,8 @@ function Recipes.Insert(route, player, protectFirst)
     InsertStop(route, at, best, added)
 end
 
+if addon.Profiler then Recipes.Insert = addon.Profiler.Wrap("Rank recipe vendors", Recipes.Insert) end
+
 local function ObserveMerchant()
     local point = playerPosition()
     local current, buyer = storage.Current()

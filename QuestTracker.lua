@@ -4681,7 +4681,7 @@ function Tracker.Init(savedOptions, actions)
         "QUEST_LOG_UPDATE", "QUEST_POI_UPDATE", "QUEST_WATCH_LIST_CHANGED", "QUEST_WATCH_UPDATE",
         "QUEST_DATA_LOAD_RESULT", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED",
         "DISPLAY_SIZE_CHANGED", "UI_SCALE_CHANGED", "MODIFIER_STATE_CHANGED", "PLAYER_LEVEL_UP",
-        "GROUP_ROSTER_UPDATE", "PARTY_LEADER_CHANGED", "UNIT_PORTRAIT_UPDATE", "UNIT_MODEL_CHANGED", "ZONE_CHANGED_NEW_AREA",
+        "GROUP_ROSTER_UPDATE", "UNIT_CONNECTION", "PARTY_LEADER_CHANGED", "UNIT_PORTRAIT_UPDATE", "UNIT_MODEL_CHANGED", "ZONE_CHANGED_NEW_AREA",
         "ZONE_CHANGED_INDOORS" }) do
         pcall(events.RegisterEvent, events, event)
     end
@@ -4702,7 +4702,7 @@ function Tracker.Init(savedOptions, actions)
                 if not IsControlKeyDown() and panel.ctrlMove then FinishLayoutGesture() end
                 UpdateResizeGrips()
             end
-        elseif event == "GROUP_ROSTER_UPDATE" or event == "PARTY_LEADER_CHANGED" then
+        elseif event == "GROUP_ROSTER_UPDATE" or event == "UNIT_CONNECTION" or event == "PARTY_LEADER_CHANGED" then
             UpdatePartyRoster()
             QueueRefresh()
         elseif event == "UNIT_PORTRAIT_UPDATE" or event == "UNIT_MODEL_CHANGED" then

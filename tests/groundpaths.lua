@@ -99,9 +99,15 @@ local function solve(a, b)
     return terrain.Plan(a, b)
 end
 settings.terrainRouting = true
-terrain.Init({}, settings, project)
 player, stop = at(11, 65, 26), at(12, 85, 26)
-plan = assert(solve(player, stop))
+local completed = 0
+terrain.Init({}, settings, project, function() completed = completed + 1 end)
+local nearby = at(11, 67, 26)
+assert(not terrain.Plan(player, stop, true) and not terrain.Plan(nearby, stop, true))
+drain()
+assert(completed == 1, "Nearby starts should wait for the same pending ridge crossing")
+assert(terrain.Plan(nearby, stop, true) and #tasks == 0, "Rejoin only after the first search finishes")
+plan = assert(terrain.Plan(player, stop))
 local previous, crossed = player, false
 local vertices = {unpack(plan.path)}
 vertices[#vertices + 1] = stop
@@ -117,6 +123,15 @@ for _, vertex in ipairs(vertices) do
     previous = vertex
 end
 assert(crossed and #plan.path > 0)
+-- A player across a second wall cannot join the first path. Once that
+-- search finishes, the deferred start must still be eligible for its own.
+addon.GroundTiles[1] = {[2080]=tile(function(x, y) return open(x, y) and (x ~= 66 or y == 10) end)}
+terrain.Init({}, settings, project)
+assert(not terrain.Plan(nearby, stop, true) and not terrain.Plan(player, stop, true))
+drain()
+assert(not terrain.Plan(player, stop, true) and #tasks == 1)
+drain()
+assert(terrain.Plan(player, stop), "A blocked join must not cache a false result")
 local straight = assert(solve(at(11, 55, 12), at(11, 62, 12)))
 assert(#straight.path == 0 and math.abs(straight.yards - 7 * 25/6) < .001)
 assert(not solve(at(11, 80, 12), stop) and not solve(at(99, 55, 12), stop))

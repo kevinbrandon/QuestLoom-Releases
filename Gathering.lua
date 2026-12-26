@@ -596,3 +596,5 @@ function Gathering.AddDetours(questRoute, nodes, start, visited, now, keepFirst)
     end
     return route
 end
+
+if addon.Profiler then Gathering.AddDetours = addon.Profiler.Wrap("Rank gathering detours", Gathering.AddDetours) end

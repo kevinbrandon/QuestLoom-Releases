@@ -148,6 +148,30 @@ do
     print("Verified dense vs sparse pockets, duplicate sites, shared kill/drop credit, XP math, and final-turn-in timing")
 end
 
+do
+    local router, calls = QuestLoomRouter, {}
+    local function point(x)
+        return { mapID=1, continentID=1, worldX=x, worldY=0, turnInCount=0, pickupCount=1, possiblePickupCount=0 }
+    end
+    local start, urgent, last = point(0), point(10), point(200)
+    urgent.difficultyTier = 0
+    local a, b, c = point(50), point(80), point(120)
+    router.SetTravelContext({ TravelSeconds = function(_, from, to)
+        calls[from] = calls[from] or {}
+        assert(not calls[from][to], "Reuse each directed quote across pickup insertions")
+        calls[from][to] = true
+        return router.Distance(from, to) * 1.25 / 7
+    end })
+    for _ = 1, 2 do
+        calls = {}
+        local route = {urgent, last}
+        router.AddPickups(route, {c, b, a}, start)
+        assert(not calls[start] and calls[urgent][last], "Skip protected gaps and refresh prices for a new sort")
+        assert(#route == 5 and route[1] == urgent and route[2] == a and route[3] == b and route[4] == c and route[5] == last)
+    end
+    router.SetTravelContext(nil)
+end
+
 -- Terrain bridges, learned paths and direct fallbacks
 do
     local T, R = QL.Terrain, QuestLoomRouter
@@ -215,6 +239,26 @@ do
     tick(116,200,true)
     assert(#zone.order==n and T.Plan(here,there))
     options.terrainLearn=true
+    -- Two disconnected walks on opposite sides of the zero column become
+    -- connected as soon as the missing directed segment is recorded.
+    local function signed(x)
+        local point = p(x + 1000, 300)
+        point.worldX = x
+        return point
+    end
+    local function walk(first, last)
+        T.ResetSample()
+        for x=first,last,10 do
+            clock = clock + 1
+            T.Sample(signed(x), clock, true)
+        end
+    end
+    walk(-200,-20)
+    walk(20,200)
+    local west, east = signed(-230), signed(230)
+    assert(not T.Plan(west,east))
+    walk(-20,20)
+    assert(T.Plan(west,east) and not T.Plan(east,west), "New samples must update reachability without inventing reverse walks")
     print("Verified directional ground recording, restart persistence, teleport and non-ground rejection, and independent recording toggle")
 
     function IsFlying() return true end

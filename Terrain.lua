@@ -188,15 +188,63 @@ function Terrain.Sample(pos, now, grounded)
     if length >= 4 and length <= 45 then return SaveEdge(a, pos, length) end
 end
 
+-- Distances from one landmark per connected component give a lower bound
+-- for every pair, even on a long winding path. Allow both directions here
+-- at the cheaper cost. The actual route still requires directed evidence.
+local function IndexWalks(graph)
+    local neighbors, heap = {}, {}
+    for key in pairs(graph.nodes) do neighbors[key] = {} end
+    for from, edges in pairs(graph.edges) do
+        for to, length in pairs(edges) do
+            local weight = math.min(length, neighbors[from][to] or math.huge)
+            neighbors[from][to], neighbors[to][from] = weight, weight
+        end
+    end
+    local components, distances = {}, {}
+    for _, root in ipairs(graph.roots) do
+        if not distances[root] then
+            distances[root] = 0
+            heap[1] = {key = root, score = 0}
+            while #heap > 0 do
+                local entry = Pop(heap)
+                local at = entry.key
+                if not components[at] then
+                    components[at] = root
+                    for to, weight in pairs(neighbors[at]) do
+                        local cost = entry.score + weight
+                        if cost < (distances[to] or math.huge) then
+                            distances[to] = cost
+                            Push(heap, {key = to, score = cost})
+                        end
+                    end
+                end
+            end
+        end
+    end
+    graph.roots = nil
+    -- Preserve traversal order for equidistant connectors.
+    local order = 0
+    for key, point in pairs(graph.nodes) do
+        local x = math.floor(point.worldX / SNAP)
+        local column = graph.columns[x] or {}
+        graph.columns[x] = column
+        order = order + 1
+        column[#column + 1] = {key = key, order = order, component = components[key], offset = distances[key]}
+    end
+end
+
 local function Graph(mapID)
     if graphs[mapID] then return graphs[mapID] end
     local zone = saved.zones[mapID]
     if not zone or not next(zone.records) then return end
-    local graph = { nodes = {}, edges = {}, continent = zone.continent }
+    local graph = { nodes = {}, edges = {}, continent = zone.continent, columns = {}, roots = {} }
     local function Node(x, y, wx, wy)
         local p = { mapID = mapID, continentID = zone.continent, x = x, y = y, worldX = wx, worldY = wy }
         local key = Cell(p)
-        graph.nodes[key] = graph.nodes[key] or p
+        if not graph.nodes[key] then
+            graph.nodes[key] = p
+            graph.roots[#graph.roots + 1] = key
+        end
         return key
     end
     -- Keep one representative per cell. Each directed edge still came from a
@@ -211,6 +259,7 @@ local function Graph(mapID)
             graph.edges[from] = edges
         end
     end
+    IndexWalks(graph)
     graphs[mapID] = graph
     return graph
 end
@@ -218,14 +267,24 @@ end
 local function Attach(graph, pos)
     if snaps[pos] then return snaps[pos] end
     local nearest = {}
-    for key, point in pairs(graph.nodes) do
-        local distance = Yards(pos, point)
-        if distance <= SNAP and not CrossesRiver(pos, point) then
-            local index = #nearest + 1
-            while index > 1 and distance < nearest[index - 1].distance do index = index - 1 end
-            if index <= 3 then
-                table.insert(nearest, index, { key = key, distance = distance })
-                nearest[4] = nil
+    local x = math.floor(pos.worldX / SNAP)
+    for i = x - 1, x + 1 do
+        local column = graph.columns[i]
+        for j = 1, column and #column or 0 do
+            local node = column[j]
+            local point = graph.nodes[node.key]
+            local distance = Yards(pos, point)
+            if distance <= SNAP and not CrossesRiver(pos, point) then
+                local index = #nearest + 1
+                while index > 1 do
+                    local other = nearest[index - 1]
+                    if other.distance < distance or (other.distance == distance and other.node.order < node.order) then break end
+                    index = index - 1
+                end
+                if index <= 3 then
+                    table.insert(nearest, index, { key = node.key, distance = distance, node = node })
+                    nearest[4] = nil
+                end
             end
         end
     end
@@ -279,12 +338,24 @@ local function Simplify(path)
     return output
 end
 
+local function WithinReach(starts, goals, limit)
+    for _, start in ipairs(starts) do
+        for _, goal in ipairs(goals) do
+            if start.node.component == goal.node.component
+                and math.abs(start.node.offset - goal.node.offset) <= limit + .000001 then return true end
+        end
+    end
+end
+
 local function Learned(a, b, direct, crossing, preferRoads)
     if direct < 42 then return end
     local graph = Graph(a.mapID)
     if not graph or graph.continent ~= a.continentID then return end
     local starts, goals = Attach(graph, a), Attach(graph, b)
-    if #starts == 0 or #goals == 0 then return end
+    -- Reject only if even the shortest possible walk exceeds the acceptance threshold.
+    local ceiling = direct * (preferRoads and 3 or 2.1) + 45
+    local limit = crossing and ceiling or direct * (preferRoads and 2.5 or 1.55) + 24
+    if #starts == 0 or #goals == 0 or not WithinReach(starts, goals, limit) then return end
     local finish, heap, best, via, head = {}, {}, {}, {}, {}
     local connectorCost = preferRoads and 2.5 or 1.25
     for _, point in ipairs(goals) do finish[point.key] = point.distance end
@@ -294,35 +365,39 @@ local function Learned(a, b, direct, crossing, preferRoads)
         Push(heap, { key = point.key, cost = cost, score = cost + Yards(graph.nodes[point.key], b) })
     end
     local key, cost, connectors, observed
-    local ceiling = direct * (preferRoads and 3 or 2.1) + 45
     for _ = 1, 440 do
         if #heap == 0 then break end
         local current = Pop(heap)
         if current.score > (cost or ceiling) then break end
-        local at = current.key
-        if current.cost == best[at] then
+        local at, elapsed = current.key, current.cost
+        if elapsed == best[at] then
             local tail = finish[at]
             if tail then
                 local ends = head[at] + tail
-                local middle = current.cost - head[at] * connectorCost
-                local total = current.cost + tail * connectorCost
+                local middle = elapsed - head[at] * connectorCost
+                local total = elapsed + tail * connectorCost
                 if middle >= math.max(24, direct * .40) and ends <= middle * .55 and (not cost or total < cost) then
                     key, cost, connectors, observed = at, total, ends, middle
                 end
             end
             for to, distance in pairs(graph.edges[at] or {}) do
-                local step = current.cost + distance
+                local step = elapsed + distance
                 if step < (best[to] or math.huge) then
                     local score = step + Yards(graph.nodes[to], b)
                     if score <= (cost or ceiling) then
                         best[to], via[to], head[to] = step, at, head[at]
-                        Push(heap, { key = to, cost = step, score = score })
+                        -- A recorded walk often has just one outgoing edge.
+                        -- Reuse the popped record for its first successor.
+                        local entry = current or {}
+                        current = nil
+                        entry.key, entry.cost, entry.score = to, step, score
+                        Push(heap, entry)
                     end
                 end
             end
         end
     end
-    if not key or (not crossing and cost > direct * (preferRoads and 2.5 or 1.55) + 24) then return end
+    if not key or (not crossing and cost > limit) then return end
     local path = {}
     while key do
         table.insert(path, 1, graph.nodes[key])

@@ -1601,9 +1601,9 @@ local function MarkCompletionHubs(handIns)
     end
 end
 
-local function AddSmartRoutePickups(active, start)
+local function AddSmartRoutePickups(active, start, groups)
     local detours = {}
-    for _, pickup in ipairs(MergeNearbyStops(pickupCandidates)) do
+    for _, pickup in ipairs(groups) do
         local nearest, bestDistance = nil, INTERACTION_RADIUS
         for _, stop in ipairs(active) do
             local distance = QuestLoomRouter.Distance(stop, pickup)
@@ -1698,6 +1698,8 @@ local function PrepareTravel(start)
     end
     QuestLoomRouter.SetTravelContext(travelContext)
 end
+
+PrepareTravel = Profiler.Wrap("Prepare route travel", PrepareTravel)
 
 local function ShowFlights()
     local player = PlayerPosition()
@@ -2129,6 +2131,8 @@ local function OrderTier(stops, origin, sort, completing, estimateOrigin)
     return merged
 end
 
+OrderTier = Profiler.Wrap("Order quest tier", OrderTier)
+
 local function ApplyRouteOrder(start)
     if taxiIntent and not taxiIntent.landed then return end
     if Terrain then Terrain.BeginPass() end
@@ -2142,6 +2146,7 @@ local function ApplyRouteOrder(start)
     local sort = routing.partyQuestSort
     local completing = routing.completionist == true and #routeCandidates > 0
     local continuation = TaxiContinuation(start, sort)
+    local pickupGroups
     if start then
         local counts = sort == "teammates" and addon.PartyProgress.SharedCounts(routeCandidates)
         local buckets = {}
@@ -2187,7 +2192,10 @@ local function ApplyRouteOrder(start)
                 QuestLoomRouter.PromoteNearbyObjective(route, start, addon.MinimapOverlay.DifferentFloors, sort == "xp")
             end
         end
-        if sort == "route" and not completing and hasQuestRoom and #pickupCandidates > 0 then AddSmartRoutePickups(route, start) end
+        if sort == "route" and not completing and hasQuestRoom and #pickupCandidates > 0 then
+            pickupGroups = MergeNearbyStops(pickupCandidates)
+            AddSmartRoutePickups(route, start, pickupGroups)
+        end
     end
     if start and not continuation and not completing and sort == "xp" and #pickupCandidates > 0
         and not QuestLoomRouter.UrgentTurnIn(route[1]) then
@@ -2198,7 +2206,7 @@ local function ApplyRouteOrder(start)
         and not QuestLoomRouter.UrgentTurnIn(route[1]) then AddNearbyFollowUp(start) end
     if not manualNext or manualNext.action ~= "pickup" then PrioritizeManualStop(start) end
     if start and hasQuestRoom and #pickupCandidates > 0 then
-        QuestLoomRouter.AddRoutePickups(route, MergeNearbyStops(pickupCandidates), start, questSlots,
+        QuestLoomRouter.AddRoutePickups(route, pickupGroups or MergeNearbyStops(pickupCandidates), start, questSlots,
             addon.MinimapOverlay.DifferentFloors)
     end
     if manualNext and manualNext.action == "pickup" then PrioritizeManualStop(start) end
