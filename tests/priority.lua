@@ -73,6 +73,23 @@ local function withRoadsidePickup(copper)
 end
 assert(#withRoadsidePickup(5) == 1, "An NPC under an affordable express flight is a costly ground detour")
 assert(withRoadsidePickup(4)[1].questID == midway.questID, "The same roadside offer is on the way when walking")
+midway.worldX = 5995
+assert(withRoadsidePickup(5)[1].questID == midway.questID, "Keep a pickup a short walk from the landing")
+midway.worldX = 10
+assert(withRoadsidePickup(5)[1].questID == midway.questID, "Keep a pickup beside the boarding master")
+midway.worldX = 3000
+router.SetTravelContext(nil)
+local checks, shortRoute, distant = 0, {}, {}
+for i = 1, 24 do
+    shortRoute[i] = point(i, i * 50)
+    local giver = point(i + 24, 5000 + i * 100)
+    giver.questIDs, giver.questNames, giver.pickupCount, giver.possiblePickupCount = {giver.id}, {"Distant"}, 1, 1
+    distant[i] = giver
+end
+router.SetTerrain({ Plan = function() checks = checks + 1 end, Blocks = function() return false end })
+router.AddRoutePickups(shortRoute, distant, start, 6, function() return false end)
+router.SetTerrain(nil)
+assert(#shortRoute == 24 and checks <= 24, "Reject impossible detours before pricing paths to each giver")
 print("Verified exact small-route priorities, quadratic quote budget and express-flight pickup detours")
 
 local player = { level = 15, greenRange = 5 }

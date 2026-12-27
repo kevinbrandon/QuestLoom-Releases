@@ -137,6 +137,7 @@ CreateFrame=function(kind,_,parent)
         CreateTexture=function()
             return widget({SetShown=function(self, shown) self.visible=shown end,
                 Show=function(self) self.visible=true end, Hide=function(self) self.visible=false end,
+                SetVertexColor=function(self, r, g, b) self.tint={r,g,b} end,
                 SetAtlas=function(self, name, nativeSize) self.atlas, self.nativeSize=name,nativeSize end,
                 SetTexture=function(self, path) self.path=path end,
                 SetAlpha=function(self, alpha) self.alpha=alpha end,
@@ -1103,11 +1104,11 @@ local candlePin
 for _, frame in ipairs(TerrainFrames) do
     if frame.visible and frame.parent == Minimap and frame.stop == TerrainRoute[1] then candlePin = frame end
 end
-assert(candlePin and candlePin.number.text == "1+" and candlePin.x >= 25, "Keep the label clear of a native marker at the crate")
-assert(candlePin.itemFill.visible and candlePin.itemBorder.visible and not candlePin.texture.visible)
+assert(candlePin and candlePin.number.text == "1+" and math.abs(candlePin.x) < .001)
+assert(candlePin.texture.path:find("TempPortraitAlphaMask") and candlePin.number.color[1] == 0)
 position.y = .470
 update(nil, .2)
-assert(candlePin.x >= 25 and candlePin.y > 0, "Offset the badge even when the objective isn't under the player")
+assert(math.abs(candlePin.x) < .001 and candlePin.y > 0, "Item waypoint stays on the trail endpoint")
 local trailDots = 0
 for _, frame in ipairs(TerrainFrames) do
     if frame.visible and frame.parent == Minimap and type(frame.stop) ~= "table" and type(frame.y) == "number" then
@@ -1124,7 +1125,7 @@ position.y = .420
 TerrainActions.preferGameMarker(409, true)
 assert(TerrainRoute[1].x == .667 and not TerrainRoute[1].fieldStep)
 update(nil, .2)
-assert(not candlePin.itemFill.visible and not candlePin.itemBorder.visible and candlePin.texture.visible)
+assert(candlePin.texture.path:find("TempPortraitAlphaMask") and candlePin.number.point[5] == 0)
 TerrainActions.preferGameMarker(409, false)
 assert(TerrainRoute[1].fieldStep.collect)
 candles = 1
@@ -1139,7 +1140,7 @@ defeated = true
 events:OnEvent("QUEST_LOG_UPDATE")
 flush(Timers)
 assert(TerrainRoute[1].kind == "turnIn" and not TerrainRoute[1].fieldStep)
-print("Verified the off-center item badge, true trail target, small-rim placement, bag update, and summoning grace")
+print("Verified the centered item badge, true trail target, small-rim placement, bag update, and summoning grace")
 
 -- Simulate the Tirisfal → Undercity → Silverpine route. The client's inverse
 -- can omit off-canvas points, even when their connecting leg crosses the map.
@@ -1506,9 +1507,9 @@ local cityMinimapPin
 for _, frame in ipairs(TerrainFrames) do
     if frame.visible and frame.parent == Minimap and frame.stop == TerrainRoute[2] then cityMinimapPin = frame end
 end
-assert(cityMinimapPin and not cityMinimapPin.worldQuestIcon and cityMinimapPin.number.color[2] == .82)
-assert(cityMinimapPin.number.text == "2" and math.abs(cityMinimapPin.number.point[5]) == 15,
-    "On the minimap only the number moves clear of the game's icon")
+assert(cityMinimapPin and not cityMinimapPin.worldQuestIcon and cityMinimapPin.number.color[2] == 0)
+assert(cityMinimapPin.texture.tint[1] == 1 and cityMinimapPin.texture.tint[2] == .84)
+assert(cityMinimapPin.number.text == "2" and cityMinimapPin.number.point[5] == 0, "Centered turn-in number")
 local miniCityX, miniCityY = cityMinimapPin.x, cityMinimapPin.y
 for _, dot in ipairs(cityDots) do
     assert(dot.level == 2008 and cityPin.level == 2766 and not rawget(dot, "strata") and not rawget(cityPin, "strata"),
@@ -1531,8 +1532,8 @@ end
 position.x, position.y = .88, .20
 C_Minimap.GetViewRadius = function() return 350 end
 update(nil, .2)
-assert(cityMinimapPin.y > 80 and cityMinimapPin.number.point[5] == -15,
-    "Keep the number on the inside of the minimap near its rim")
+assert(cityMinimapPin.y > 80 and cityMinimapPin.number.point[5] == 0,
+    "Keep the number centered near the minimap rim")
 position.x, position.y = .30, .50
 C_Minimap.GetViewRadius = function() return 850 end
 local forestDots, forestPins = WorldTrailOn(1421)
@@ -1688,8 +1689,8 @@ do
     assert(cityPin.motion == true, "Opting out restores QuestLoom hover")
     QuestLoomDB.options.keepQuestAreaHighlights = true
 end
-assert(cityMinimapPin.x == miniCityX and cityMinimapPin.y == miniCityY and cityMinimapPin.number.point[5] == -1
-    and cityMinimapPin.number.color[2] == 1, "Offset the label without shifting the waypoint")
+assert(cityMinimapPin.x == miniCityX and cityMinimapPin.y == miniCityY and cityMinimapPin.number.point[5] == 0
+    and cityMinimapPin.number.color[2] == 0, "Reused pins keep the black number centered")
 print("Verified world trails entering city and zone maps, crossing with neither endpoint visible, and honoring the leg limit")
 
 do
@@ -1855,7 +1856,7 @@ rebuild()
 WorldTrailOn(1420)
 assert(offeredPin.worldQuestIcon.path == "Interface\\GossipFrame\\AvailableQuestIcon"
     and offeredPin.worldQuestIcon.height == 16 and offeredPin.number.height == 14)
-print("Verified compact world-map symbols at different zoom levels, stock texture fallback and minimap label offset")
+print("Verified compact world-map symbols at different zoom levels, stock texture fallback and centered minimap numbers")
 
 -- Completionist orders accepted quests without replacing Sort. Isolate the
 -- ordering check from the nearby offer used to test the stock pin above.
@@ -3346,7 +3347,9 @@ do
     local vendorLookup, freeSlots = QL.QuestieLocations.GetRecipeVendors, C_Container.GetContainerNumFreeSlots
     QL.QuestieLocations.GetRecipeVendors = function()
         return {{mapID=map,x=.495,y=.50,name="Roadside merchant",giver="1:1000",
-            recipes={{id=6325,name="Recipe: Brilliant Smallfish",skill=185}}}}
+            recipes={{id=6325,name="Recipe: Brilliant Smallfish",skill=185},
+                {id=6325,name="Recipe: Brilliant Smallfish",skill=185},
+                {id=6326,name="Recipe: Test Soup",skill=185}}}}
     end
     C_Container.GetContainerNumFreeSlots = function() return 6,0 end
     events:OnEvent("PLAYER_ENTERING_WORLD")
@@ -3356,8 +3359,10 @@ do
     assert(TerrainRoute[1].kind == "recipe" and TerrainRoute[2].questID == 93300)
     assert(routedDistanceSq[TerrainRoute[1]] == TerrainDistance^2, "Pass the merchant distance to the tracker")
     TerrainFrames[1]:OnUpdate(.2)
-    local worldPin, miniPin
+    local worldPin, miniPin, recipePin
     for _, frame in ipairs(TerrainFrames) do
+        if frame.visible and frame.parent == Minimap and type(frame.point) == "table"
+            and frame.point.recipeItems then recipePin = frame end
         if frame.visible and frame.stop == TerrainRoute[1] then
             if frame.parent == canvas then worldPin = frame end
             if frame.parent == Minimap then miniPin = frame end
@@ -3365,6 +3370,9 @@ do
     end
     assert(worldPin and worldPin.worldQuestIcon.path == "Interface\\Icons\\INV_Scroll_03")
     assert(miniPin and miniPin.number.text == "1")
+    assert(recipePin and recipePin.text.text == "2", "Count distinct recipes per merchant")
+    assert(recipePin.serviceIcon.path == QL.ProfessionRoutes.ItemIcon(TerrainRoute[1]))
+    assert((recipePin.x - miniPin.x)^2 + (recipePin.y - miniPin.y)^2 >= 20^2)
     assert(TerrainRoute[1].elevation == 100, "A recipe stop reuses the merchant's measured height")
     local oldPosition = UnitPosition
     UnitPosition = function() return 30, 40, 125, 1 end
@@ -3374,7 +3382,18 @@ do
     TerrainActions.skip()
     flush(Timers)
     assert(TerrainRoute[1].questID == 93300 and not QuestLoomDB.skipped[93300])
+    TerrainFrames[1]:OnUpdate(.2)
+    assert(recipePin.visible and recipePin.text.text == "2", "A skipped vendor still sells recipes")
+    QL.ProfessionRoutes.ToggleWaypoints()
+    SlashCmdList.QUESTLOOM("rebuild")
+    flush(Timers)
+    TerrainFrames[1]:OnUpdate(.2)
+    assert(not options.recipeWaypoints and TerrainRoute[1].questID == 93300 and recipePin.visible)
     options.recipeProfessions[185] = false
+    QL.ProfessionRoutes.ToggleWaypoints()
+    flush(Timers)
+    TerrainFrames[1]:OnUpdate(.2)
+    assert(not recipePin.visible)
     QL.QuestieLocations.GetRecipeVendors, C_Container.GetContainerNumFreeSlots = vendorLookup, freeSlots
     UnitGUID, UnitName, GetServerTime = oldGUID, oldName, oldServerTime
 end

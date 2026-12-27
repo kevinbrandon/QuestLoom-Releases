@@ -303,6 +303,29 @@ function addon.NearbyTrackerSite(map, stop, x, y)
     end
 end
 
+-- WoW measures facing counterclockwise from north. Keep the chevron in
+-- portrait pixels so zooming the terrain never changes its clearance.
+local function UpdateFacing(pin)
+    local angle = GetPlayerFacing and GetPlayerFacing()
+    if not Number(angle) then
+        if pin.heading ~= nil then
+            for _, line in ipairs(pin.arrow) do line:Hide() end
+            pin.heading = nil
+        end
+        return
+    end
+    if angle == pin.heading then return end
+    pin.heading = angle
+    local x, y = -math.sin(angle), math.cos(angle)
+    local radius = pin:GetWidth() / 2 + 4
+    for i, line in ipairs(pin.arrow) do
+        local wing = i % 2 == 1 and -6 or 6
+        line:SetStartPoint("CENTER", pin, radius * x + wing * y, radius * y - wing * x)
+        line:SetEndPoint("CENTER", pin, (radius + 7) * x, (radius + 7) * y)
+        line:Show()
+    end
+end
+
 local function UnitPin(map, unit, size)
     local pin = CreateFrame("Frame", nil, map)
     local player = unit == "player"
@@ -317,6 +340,18 @@ local function UnitPin(map, unit, size)
     pin.icon = pin:CreateTexture(nil, "ARTWORK")
     pin.icon:SetAllPoints()
     addon.PartyProgress.DrawPortrait(pin.icon, unit)
+    if player and pin.CreateLine then
+        pin.arrow = {}
+        for i = 1, 4 do
+            local line = pin:CreateLine(nil, "OVERLAY", nil, i <= 2 and 0 or 1)
+            line:SetThickness(i <= 2 and 5 or 3)
+            if i <= 2 then line:SetColorTexture(.09, .05, 0, 1)
+            else line:SetColorTexture(1, .82, .2, 1) end
+            line:Hide()
+            pin.arrow[i] = line
+        end
+        pin:SetScript("OnUpdate", UpdateFacing)
+    end
     pin:Hide()
     return pin
 end

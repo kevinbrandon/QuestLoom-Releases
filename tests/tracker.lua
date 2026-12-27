@@ -89,6 +89,11 @@ function widget:CreateTexture(_, layer, _, sublevel)
     texture.layer, texture.sublevel = layer, sublevel
     return texture
 end
+function widget:CreateLine(_, layer, _, sublevel)
+    return self:CreateTexture(nil, layer, nil, sublevel)
+end
+function widget:SetStartPoint(...) self.startPoint = {...} end
+function widget:SetEndPoint(...) self.endPoint = {...} end
 
 function widget:SetBackdrop(backdrop) self.backdrop=backdrop end
 function widget:SetBackdropColor(...) self.background={...} end
@@ -819,6 +824,24 @@ do
         assert(map:IsVisible() and map.parent == view and view.parent == tracker.summary and map.art.id == zone and #map.tiles == 6)
         assert(map.player.parent == map and map.tiles[1].parent == map)
         assert(map.player.icon.portraitUnit == "player" and map.player:GetWidth() == 28)
+        local function CheckHeading()
+            local previous, angle = GetPlayerFacing, 0
+            GetPlayerFacing = function() return angle end
+            local pin = map.player
+            local line = pin.arrow[3]
+            for i, tip in ipairs({{0,25}, {-25,0}, {0,-25}, {25,0}}) do
+                angle = (i-1) * math.pi / 2
+                pin.scripts.OnUpdate(pin)
+                assert(line:IsShown() and line.endPoint[2] == pin)
+                assert(math.abs(line.endPoint[3]-tip[1]) < .001 and math.abs(line.endPoint[4]-tip[2]) < .001)
+                assert(line.startPoint[3]^2 + line.startPoint[4]^2 > 16^2)
+            end
+            angle = nil
+            pin.scripts.OnUpdate(pin)
+            assert(not line:IsShown())
+            GetPlayerFacing = previous
+        end
+        CheckHeading()
         local edge = map.overlays[4]
         assert(#map.overlays == 4 and edge.texture == 44 and edge.parent == map and edge.layer == "ARTWORK")
         assert(edge.uv[2] == 44/64 and edge.uv[4] == 9/16)
@@ -883,6 +906,7 @@ do
             end
             map:TrackUnits(.5, .5)
             local teammate = map.party.party1
+            assert(not teammate.arrow)
             assert(teammate:IsShown() and teammate.icon.portraitUnit == "party1" and teammate:GetWidth() == 20)
             assert(math.abs(teammate.anchor[4] - map:GetWidth() * .35) < .001)
             assert(map.party.party3.icon.portraitUnit == "party3"
@@ -908,6 +932,7 @@ do
             assert(not map.scripts.OnUpdate and map.panX == .125 and map.panY == .125,
                 "After release the visible player eases to the viewport center")
             map:TrackUnits(.95, .5)
+            CheckHeading()
             assert(not map.scripts.OnUpdate and not teammate:IsShown(), "Stay put when the player is outside the view")
             assert(view.events.PLAYER_DEAD and view.events.PLAYER_ALIVE)
             view.scripts.OnEvent(view, "PLAYER_DEAD")
@@ -2139,14 +2164,24 @@ do
     area.inSearchArea = false
     addon.Tracker.SetRouteState(true, active, 125, {}, {}, {[1]=125^2})
     flush()
-    assert(tracker.routeDetail.text:find("125 yd", 1, true) and tracker.rows[1].header.label.text:find("125 yd", 1, true))
+    assert(tracker.routeDetail.text:find("125 yd", 1, true) and not tracker.rows[1].header.label.text:find("125 yd", 1, true))
 end
 local groupedStop = stop("Grouped",{1,2})
 groupedStop.turnInCount = 2
 addon.Tracker.SetRouteState(true,{groupedStop},310,{}, {[1]=301^2,[2]=310^2}, {[1]=310^2,[2]=310^2})
 flush()
-assert(tracker.rows[1].header.label.text:find("310 yd",1,true))
-assert(tracker.rows[2].header.label.text:find("310 yd",1,true))
+for i = 1, 2 do
+    local groupedRow = tracker.rows[i]
+    assert(not groupedRow.header.label.text:find("310 yd",1,true))
+    local folded = groupedRow.collapsed
+    if folded then groupedRow.disclosure:Click() flush() end
+    assert(groupedRow.distance:IsVisible() and groupedRow.distance.text == "310 yd")
+    if folded then
+        groupedRow.disclosure:Click()
+        flush()
+        assert(not groupedRow.distance:IsShown())
+    end
+end
 assert(tracker.routeDetail.text == "Turn in 2 quests here  ·  310 yd")
 GameTooltip.lines = {}
 tracker.rows[1].header.scripts.OnEnter(tracker.rows[1].header)
@@ -2786,6 +2821,7 @@ do
     WorldMapFrame, C_QuestLog.GetQuestsOnMap, C_QuestLog.GetMapForQuestPOIs = priorWorldMap, priorPOIs, priorPOIMap
     do
         local priorRange = saved.partyNearbyRange
+        assert(loadfile("ProfessionRoutes.lua"))("QuestLoom", addon)
         local seller, node = stop("Ronald Burch", {}), stop("Peacebloom", {})
         seller.kind, seller.mapID, seller.recipeSeenAt = "recipe", 21, 123456
         seller.recipeItems = {
@@ -2802,7 +2838,7 @@ do
         local first, later = tracker.taskRows[1], tracker.taskRows[2]
         assert(first.visible and first.focusWash.visible and first.label.text:find("NOW", 1, true))
         assert(first.label.text:find("1.|r  Ronald Burch · |TInterface\\Icons\\INV_Scroll_03:0|t ×3", 1, true)
-            and first.label.text:find("0 yd", 1, true))
+            and not first.label.text:find("0 yd", 1, true) and first.distance.text == "0 yd")
         local itemAPI = C_Item
         C_Item = {GetItemInfoInstant=function(id) assert(id==6330) return id,nil,nil,nil,134939 end}
         seller.recipeItems[1].id = 6330
@@ -2810,7 +2846,7 @@ do
         seller.recipeItems = {offers[1]}
         addon.Tracker.SetRouteState(true, {seller, route[1], node}, 0, {}, {}, distances)
         flush()
-        assert(first.label.text:find("Ronald Burch · |T134939:0|t  ", 1, true) and not first.label.text:find("Buy"))
+        assert(first.label.text:find("Ronald Burch · |T134939:0|t", 1, true) and not first.label.text:find("Buy"))
         seller.recipeItems, C_Item = offers, itemAPI
         addon.Tracker.SetRouteState(true, {seller, route[1], node}, 0, {}, {}, distances)
         flush()
@@ -2836,6 +2872,7 @@ do
         later:Click()
         flush()
         assert(not first.detail.visible and later.detail.visible and later.detail.text == node.detail)
+        assert(not first.distance:IsShown() and later.distance:IsShown() and later.distance.text == "2000 yd")
         context = Routing("Area")
         context.children["East Vale"].click()
         assert(first.stop == node and not later.visible and not shown(501) and not tracker.empty.visible,
@@ -2862,6 +2899,7 @@ do
         flush()
         local boots, cap = first.gearLines[1], first.gearLines[2]
         assert(first.label.text:find("River beast · Farm gear", 1, true) and not first.detail.visible)
+        assert(first.distance:IsVisible() and first.distance.text == "30 yd")
         assert(boots.label.text == "River boots · 4%" and cap.label.text == "Hunter cap")
         assert(tracker.focusKind == "Current stop · Farm gear" and tracker.routeDetail.text:find("2 gear upgrades"))
         first.scripts.OnEnter(first)
@@ -2894,6 +2932,7 @@ do
         flush()
         assert(not first.visible and tracker.empty.visible)
         saved.partyNearbyRange = priorRange
+        addon.ProfessionRoutes = nil
     end
     print("Verified numbered recipe, sell and gathering rows, task disclosure, area and Nearby filters, and pause")
     quests, C_Map, Enum.UIMapType = priorQuests, priorMap, priorTypes
@@ -3060,6 +3099,13 @@ do
     flush()
     assert(first:GetHeight()==first.header.label:GetStringHeight() and first.disclosure:GetHeight()<=first:GetHeight())
     assert(first.rule.anchors.BOTTOMLEFT and second.anchor[5]==first.anchor[5]-first:GetHeight())
+    local singleLineSize = first.disclosure:GetHeight()
+    first.header.label.GetStringHeight = function() return singleLineSize * 2 end
+    events.scripts.OnEvent(events, "QUEST_LOG_UPDATE")
+    flush()
+    assert(first.header:GetHeight() == singleLineSize * 2 and first.disclosure:GetWidth() == singleLineSize
+        and first.disclosure:GetHeight() == singleLineSize, "Wrapping changes row height without enlarging the toggle")
+    first.header.label.GetStringHeight = nil
     first.disclosure:Click()
     appearance.elementSizeSlider:SetValue(100)
     flush()
@@ -4264,17 +4310,18 @@ do
         "A tracker row for the teammate's quest uses the incoming leg's color")
     local firstRow, ownRow, laterRow = unpack(partyTracker.rows)
     assert(firstRow.header.label.text:find("NOW|r") and firstRow.header.label.text:find("1.|r", 1, true))
-    assert(firstRow.header.label.text:find("50 yd"))
+    assert(not firstRow.header.label.text:find("50 yd"))
     assert(firstRow.header.partyOnly and not firstRow.disclosure:IsShown())
     assert(not ownRow.header.partyOnly and ownRow.disclosure:IsShown() and ownRow.header.label.text:find("2.|r", 1, true))
     assert(laterRow.header.partyOnly and laterRow.header.questID == ownRow.header.questID
-        and laterRow.header.label.text:find("3.|r", 1, true) and laterRow.header.label.text:find("900 yd", 1, true))
-    for _, legHeader in ipairs({ firstRow.header, laterRow.header }) do
+        and laterRow.header.label.text:find("3.|r", 1, true) and not laterRow.header.label.text:find("900 yd", 1, true))
+    for index, legHeader in ipairs({ firstRow.header, laterRow.header }) do
         assert(not legHeader.party:IsShown() and legHeader:GetHeight() == legHeader.label:GetStringHeight(),
             "Teammate stops reserve no extra line for the recipient")
         legHeader.scripts.OnEnter(legHeader)
         assert(GameTooltip:IsOwned(legHeader) and GameTooltip:IsShown() and GameTooltip.text == legHeader.questTitle)
-        assert(#GameTooltip.lines == 1 and GameTooltip.lines[1] == "For " .. leader.name)
+        assert(#GameTooltip.lines == 2 and GameTooltip.lines[1] == "For " .. leader.name)
+        assert(GameTooltip.lines[2] == (index == 1 and "50 yd" or "900 yd"))
         legHeader.scripts.OnLeave(legHeader)
         assert(not GameTooltip:IsShown())
     end

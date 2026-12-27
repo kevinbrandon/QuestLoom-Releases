@@ -356,6 +356,14 @@ local function CreatePin(parent)
     pin:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(self.point.label)
+        if self.point.recipeItems then
+            local unconfirmed = false
+            for _, item in ipairs(self.point.recipeItems) do
+                GameTooltip:AddLine(item.name, 1, .89, .70, true)
+                if item.stock == nil then unconfirmed = true end
+            end
+            if unconfirmed then GameTooltip:AddLine("Stock unconfirmed", .72, .80, .80) end
+        end
         if self.point.detail then GameTooltip:AddLine(self.point.detail, 0.84, 0.88, 0.94, true) end
         if type(self.spawnCount) == "number" and self.spawnCount > 1 then
             GameTooltip:AddLine(self.spawnCount .. " recorded spawn points nearby", .6, .94, 1)
@@ -378,6 +386,62 @@ local function CreatePin(parent)
     pin.serviceIcon:SetPoint("CENTER")
     pin.serviceIcon:Hide()
     return pin
+end
+
+local recipePins = {}
+
+-- Move only the shopping icon when the player or a numbered waypoint is
+-- already at the merchant. Keep both numbers readable at the minimap edge.
+local function RecipePosition(x, y, hw, hh, occupied)
+    local function Fits(a, b)
+        return a*a + b*b >= 18^2 and (a/hw)^2 + (b/hh)^2 <= .90^2
+            and Overlay.HasSpace(a, b, occupied, 10)
+    end
+    if Fits(x, y) then return x, y end
+    for i = 0, 7 do
+        local angle = i * math.pi / 4
+        local a, b = x + 23 * math.cos(angle), y + 23 * math.sin(angle)
+        if Fits(a, b) then return a, b end
+    end
+end
+
+function Overlay.UpdateRecipes(sites, player, radius, cosine, sine, hw, hh, occupied)
+    local used = 0
+    for _, site in ipairs(sites or EMPTY) do
+        local x, y = Overlay.Project(site, player, radius, cosine, sine)
+        if x and x*x + y*y <= .90^2 then
+            x, y = RecipePosition(x * hw, y * hh, hw, hh, occupied)
+            if x then
+                used = used + 1
+                local pin = recipePins[used]
+                if not pin then
+                    pin = CreatePin()
+                    recipePins[used] = pin
+                    pin:SetFrameStrata("HIGH")
+                    pin:SetSize(20, 20)
+                    pin.serviceIcon:SetSize(18, 18)
+                    pin.serviceIcon:Show()
+                    pin.text:ClearAllPoints()
+                    pin.text:SetPoint("BOTTOMRIGHT", pin, "BOTTOMRIGHT", 1, -1)
+                    pin.text:SetFontObject("NumberFontNormalSmall")
+                end
+                if pin.point ~= site then
+                    if GameTooltip:IsOwned(pin) then GameTooltip:Hide() end
+                    pin.point = site
+                    pin.serviceIcon:SetTexture(addon.ProfessionRoutes.ItemIcon(site))
+                    pin.text:SetText(tostring(#site.recipeItems))
+                end
+                pin:ClearAllPoints()
+                pin:SetPoint("CENTER", Minimap, "CENTER", x, y)
+                pin:Show()
+                Overlay.Occupy(occupied, x, y, 11)
+            end
+        end
+    end
+    for i = used + 1, #recipePins do
+        recipePins[i]:Hide()
+        recipePins[i].point = nil
+    end
 end
 
 -- Limit links in both map space and yards. Zooming out should not turn

@@ -1291,10 +1291,10 @@ function RouteRows.LayoutPortrait(row, expanded, questID, top)
 end
 
 function RouteRows.TitleHeight(row, label)
-    local height = math.max(1, label:GetStringHeight())
-    local size = math.min(16, height)
+    local _, fontSize = label:GetFont()
+    local size = math.min(16, fontSize or 12)
     row.disclosure:SetSize(size, size)
-    return height
+    return math.max(size, label:GetStringHeight())
 end
 
 function RouteRows.Accent(row, current, color)
@@ -1315,13 +1315,25 @@ function RouteRows.NumberedTitle(title, index, current)
     return prefix .. string.format("%s%d.|r  %s", ColorCode("accent"), index, title)
 end
 
-function RouteRows.WithDistance(title, displayDistance, showUnknown)
-    if displayDistance then
-        title = title .. string.format("  %s%.0f yd|r", ColorCode("detail"), math.sqrt(displayDistance))
-    elseif showUnknown then
-        title = title .. "  " .. ColorCode("detail") .. "Distance unknown|r"
+function RouteRows.DistanceText(distanceSq)
+    return distanceSq and string.format("%.0f yd", math.sqrt(distanceSq)) or "Distance unknown"
+end
+
+function RouteRows.LayoutDistance(row, height, indent, distanceSq, showUnknown)
+    if not distanceSq and not showUnknown then
+        if row.distance then row.distance:Hide() end
+        return height
     end
-    return title
+    if not row.distance then
+        row.distance = TrackerText.New(row, "GameFontHighlightSmall", "objective")
+        ThemeText(row.distance, "detail")
+    end
+    local label = row.distance
+    label:SetPoint("TOPLEFT", indent, -height - 2)
+    label:SetPoint("TOPRIGHT", -(row.detailRightInset or QUEST_RIGHT_INSET), -height - 2)
+    label:SetText(RouteRows.DistanceText(distanceSq))
+    label:Show()
+    return height + 2 + label:GetStringHeight()
 end
 
 local function CreateQuestRow()
@@ -1385,6 +1397,7 @@ local function CreateQuestRow()
             GameTooltip:SetOwner(self, "ANCHOR_LEFT")
             GameTooltip:SetText(self.questTitle)
             AddPartyStop(self)
+            GameTooltip:AddLine(RouteRows.DistanceText(self.routedDistanceSq), .72, .80, .80)
             GameTooltip:Show()
             return
         end
@@ -1565,10 +1578,9 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     elseif collapsed and pickup then
         title = title .. "  " .. ColorCode(pickup.kind == "possiblePickup" and "possible" or "pickup") .. PickupAction(pickup) .. "|r"
     end
-    if currentObjective and panel.inSearchArea then
+    local inSearchArea = currentObjective and panel.inSearchArea
+    if inSearchArea then
         title = title .. "  " .. ColorCode("detail") .. "In search area|r"
-    else
-        title = RouteRows.WithDistance(title, displayDistance, quest.dungeonContext or stopNumber)
     end
     if row.readyPrefix then
         row.readySuffix = title
@@ -1595,6 +1607,7 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     end
     local portraitWidth, portraitBottom = RouteRows.LayoutPortrait(row, expanded, quest.id, height + 3)
     if collapsed then
+        if row.distance then row.distance:Hide() end
         ItemRows.HideUnusedObjectives(row, 0)
         HideUnusedLines(row.itemLines, 0)
         height = math.max(height, iconHeight)
@@ -1671,6 +1684,9 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     end
     ItemRows.HideUnusedObjectives(row, used)
 
+    local indent = portraitWidth > 0 and QUEST_TITLE_INSET + portraitWidth or QUEST_DETAIL_INSET
+    height = RouteRows.LayoutDistance(row, height, indent, not inSearchArea and displayDistance,
+        not inSearchArea and (quest.dungeonContext or stopNumber))
     local usedItems = 0
     local entries = group and group.items
     if entries then
@@ -1788,13 +1804,7 @@ end
 
 function RouteRows.RecipeIcon(stop)
     local recipes = stop.recipeItems
-    local icon
-    if recipes[1].id and C_Item and C_Item.GetItemInfoInstant then
-        icon = select(5, C_Item.GetItemInfoInstant(recipes[1].id))
-    end
-    if not Readable(icon) or type(icon) ~= "number" or icon <= 0 then
-        icon = addon.ProfessionRoutes and addon.ProfessionRoutes.WorldMarker.fallback or "Interface\\Icons\\INV_Scroll_03"
-    end
+    local icon = addon.ProfessionRoutes.ItemIcon(stop)
     -- A zero texture height follows the title font, including at compact sizes.
     return "|T" .. icon .. ":0|t" .. (#recipes > 1 and (" ×" .. #recipes) or "") .. (stop.recipeSeenAt and "" or "?")
 end
@@ -1877,7 +1887,7 @@ function RouteRows.LayoutTask(row, entry)
         action = action == "" and buy or action .. " · " .. buy
     end
     local title = RouteRows.NumberedTitle(stop.label .. " · " .. action, entry.stopIndex, current)
-    row.label:SetText(RouteRows.WithDistance(title, entry.distanceSq, true))
+    row.label:SetText(title)
     local height = RouteRows.TitleHeight(row, row.label)
     row.disclosure:SetNormalTexture(expanded and "Interface\\Buttons\\UI-MinusButton-UP" or "Interface\\Buttons\\UI-PlusButton-UP")
     row.disclosure.tooltip = expanded and "Hide task details" or "Show task details"
@@ -1913,6 +1923,7 @@ function RouteRows.LayoutTask(row, entry)
         height = height + 4 + row.detail:GetStringHeight()
     end
     HideUnusedLines(row.gearLines, used)
+    height = RouteRows.LayoutDistance(row, height, QUEST_TITLE_INSET + portraitWidth, expanded and entry.distanceSq, expanded)
     height = math.max(height, portraitBottom)
     row:SetHeight(height)
     return height

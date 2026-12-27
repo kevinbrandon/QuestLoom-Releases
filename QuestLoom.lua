@@ -45,7 +45,6 @@ local MINIMAP_RADII = { [0] = 233, 200, 167, 133, 100, 67 }
 local EMPTY = {}
 local hoveredRouteMarker
 local markerElapsed = 0
-local ITEM_BADGE_WIDTH, ITEM_BADGE_HEIGHT = 28, 18
 local WORLD_QUEST_ICON_HEIGHT, WORLD_QUEST_NUMBER_SIZE = 16, 14
 local WORLD_OBJECTIVE_PIN_DISTANCE = 40
 local WORLD_TURN_IN = { atlas = "QuestTurnin", fallback = "Interface\\GossipFrame\\ActiveQuestIcon" }
@@ -151,20 +150,27 @@ local function CreateRouteMarker(parent, size)
     local marker = CreateFrame("Frame", nil, parent)
     marker.previewQuests = false
     marker.elevationLabel, marker.elevationHint = false, false
-    marker.itemBadgeEnabled, marker.itemBorder = false, false
-    marker.worldQuestIcon, marker.worldQuestStyle, marker.turnInNumberOffset = false, false, 0
+    marker.worldQuestIcon, marker.worldQuestStyle = false, false
     marker.worldQuestBackground, marker.worldNumberStyled = false, false
     marker:SetSize(size, size)
     if parent == Minimap then marker:SetFrameStrata("HIGH")
     else SetWorldLayer(marker, parent, false) end
     marker.texture = marker:CreateTexture(nil, "ARTWORK")
     marker.texture:SetAllPoints(marker)
-    marker.texture:SetTexture("Interface\\Minimap\\Minimap-blip")
-    marker.texture:SetVertexColor(1, 0.82, 0.12, 1)
     marker.number = marker:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    marker.number:SetPoint("CENTER", marker, "CENTER", 0, -1)
-    marker.number:SetTextColor(1, 1, 1, 1)
-    marker.number:SetShadowOffset(1, -1)
+    if parent == Minimap then
+        marker.texture:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask")
+        marker.texture:SetVertexColor(1, .84, .08, 1)
+        marker.number:SetPoint("CENTER", marker, "CENTER", 0, 0)
+        marker.number:SetTextColor(0, 0, 0, 1)
+        marker.number:SetShadowOffset(0, 0)
+    else
+        marker.texture:SetTexture("Interface\\Minimap\\Minimap-blip")
+        marker.texture:SetVertexColor(1, .82, .12, 1)
+        marker.number:SetPoint("CENTER", marker, "CENTER", 0, -1)
+        marker.number:SetTextColor(1, 1, 1, 1)
+        marker.number:SetShadowOffset(1, -1)
+    end
     SetMarkerHover(marker, true)
     marker:SetScript("OnEnter", ShowRouteTooltip)
     marker:SetScript("OnLeave", ClearRouteTooltip)
@@ -176,7 +182,13 @@ local function SetRouteMarker(marker, stop, index)
     if marker.stop ~= stop then ClearRouteTooltip(marker) end
     marker.stop, marker.index = stop, index
     local pickup = IsPickupStop(stop) or (stop.fieldStep and stop.fieldStep.collect)
-    marker.number:SetText(tostring(index) .. (pickup and "+" or ""))
+    local text = tostring(index) .. (pickup and "+" or "")
+    marker.number:SetText(text)
+    if marker:GetParent() == Minimap then
+        local diameter = #text > 2 and 24 or 18
+        marker:SetSize(diameter, diameter)
+        return
+    end
     local color = stop.partyColor or Gathering.Styles[stop.profession]
     if color then
         marker.texture:SetVertexColor(color[1], color[2], color[3], 1)
@@ -185,46 +197,6 @@ local function SetRouteMarker(marker, stop, index)
     else
         marker.texture:SetVertexColor(1, 0.82, 0.12, 1)
     end
-end
-
-local function StyleMinimapItemBadge(marker, enabled)
-    if marker.itemBadgeEnabled == enabled then return end
-    if enabled and not marker.itemBorder then
-        local border = marker:CreateTexture(nil, "BACKGROUND", nil, 0)
-        border:SetAllPoints(marker)
-        border:SetColorTexture(0.86, 0.68, 0.34, 1)
-        local fill = marker:CreateTexture(nil, "BACKGROUND", nil, 1)
-        fill:SetPoint("TOPLEFT", marker, "TOPLEFT", 1, -1)
-        fill:SetPoint("BOTTOMRIGHT", marker, "BOTTOMRIGHT", -1, 1)
-        fill:SetColorTexture(0.025, 0.035, 0.05, 0.97)
-        marker.itemBorder, marker.itemFill = border, fill
-    end
-    marker.itemBadgeEnabled = enabled
-    if marker.itemBorder then
-        marker.itemBorder:SetShown(enabled)
-        marker.itemFill:SetShown(enabled)
-    end
-    marker.texture:SetShown(not enabled)
-    marker:SetSize(enabled and ITEM_BADGE_WIDTH or 18, enabled and ITEM_BADGE_HEIGHT or 18)
-    marker.number:SetFontObject(enabled and GameFontNormal or GameFontNormalSmall)
-    marker.number:ClearAllPoints()
-    marker.number:SetPoint("CENTER", marker, "CENTER", 0, enabled and 0 or -1)
-end
-
-local function OffsetMinimapTurnInNumber(marker, enabled, x, y, hw, hh)
-    local offset = 0
-    if enabled then
-        offset = y < 0 and -15 or 15
-        if (x / hw) ^ 2 + ((math.abs(y) + 21) / hh) ^ 2 > 0.96 ^ 2 then offset = -offset end
-    end
-    if marker.turnInNumberOffset ~= offset then
-        marker.turnInNumberOffset = offset
-        marker.number:ClearAllPoints()
-        marker.number:SetPoint("CENTER", marker, "CENTER", 0, enabled and offset or marker.itemBadgeEnabled and 0 or -1)
-        if enabled then marker.number:SetTextColor(1, 0.82, 0.12, 1)
-        else marker.number:SetTextColor(1, 1, 1, 1) end
-    end
-    return offset
 end
 
 local function EnsureMarkers(markers, count, parent, size)
@@ -451,7 +423,9 @@ local function UpdateMinimapRoute(pulse)
     local showServices = DB and services.Enabled(DB.options)
     local showTarget = DB and DB.options.minimapTarget
     local selected = DB and DB.options.questIconOpacity > 0 and addon.Tracker.ExpandedQuests()
-    local player = (routeEnabled or showGathering or showServices or showTarget or selected) and Minimap:IsShown() and PlayerPosition()
+    local recipes = DB and addon.ProfessionRoutes
+    local player = (routeEnabled or showGathering or showServices or showTarget or selected or recipes and recipes.Enabled())
+        and Minimap:IsShown() and PlayerPosition()
     if not player or not player.worldX or not player.worldY then
         overlay.UpdateTarget(showTarget)
         if not minimapLayout then return end
@@ -460,6 +434,7 @@ local function UpdateMinimapRoute(pulse)
         SetTravelPin(minimapBindPin, 1)
         for _, marker in ipairs(minimapMarkers) do marker:Hide() end
         for _, dot in ipairs(minimapDots) do dot:Hide() end
+        overlay.UpdateRecipes()
         overlay.Update()
         return
     end
@@ -481,6 +456,7 @@ local function UpdateMinimapRoute(pulse)
     local points = routeEnabled and DB.options.minimapInterests ~= false and minimapInterests or nil
     local gathering = showGathering and Gathering.GetAreas(player, radius, MapPosition) or nil
     local servicePoints = showServices and services.Get(player, DB.options, MapPosition)
+    local recipeSites = recipes and recipes.MinimapSites(player, routeEnabled)
     local known = selected and questLocations.Get(player, selected)
     local size, opacity = DB.options.questIconSize, DB.options.questIconOpacity
 
@@ -492,7 +468,7 @@ local function UpdateMinimapRoute(pulse)
         and layout.radius == radius and layout.facing == facing and layout.hw == hw and layout.hh == hh
         and layout.route == route and layout.terrainLegs == terrainLegs and layout.trailLegs == trailLegs
         and layout.info == info and layout.lead == lead and layout.taxi == ridingTaxi and layout.bind == bind
-        and layout.points == points and layout.gathering == gathering and layout.services == servicePoints
+        and layout.points == points and layout.gathering == gathering and layout.services == servicePoints and layout.recipes == recipeSites
         and layout.known == known and layout.size == size and layout.opacity == opacity then
         -- Keep animating the drawn trail and bind glow while their positions are stable.
         for index = 1, layout.dots do minimapDots[index]:SetAlpha(MinimapDotAlpha(pulse, index)) end
@@ -569,24 +545,11 @@ local function UpdateMinimapRoute(pulse)
             if marker.stop ~= stop then SetRouteMarker(marker, stop, index) end
             local scale = distance > 0.89 and 0.89 / distance or 1
             x, y = x * scale * hw, y * scale * hh
-            local itemBadge = stop.fieldStep ~= nil
-            StyleMinimapItemBadge(marker, itemBadge)
-            -- An available quest can be at the NPC you're already talking to.
-            -- Keep the number clear of the player arrow, leaving the trail at the true position.
-            if itemBadge then
-                overlay.Occupy(occupied, x, y)
-                x, y = overlay.ItemBadgePosition(x, y, hw, hh, ITEM_BADGE_WIDTH, ITEM_BADGE_HEIGHT)
-            elseif (IsPickupStop(stop) or stop.kind == "book" or stop.kind == "gear" or stop.kind == "vendor"
-                or stop.kind == "recipe" or stop.kind == "trainer" or stop.kind == "bank") and x * x + y * y < 13 ^ 2 then
-                x = 16
-            end
             marker:ClearAllPoints()
             marker:SetPoint("CENTER", Minimap, "CENTER", x, y)
-            local numberOffset = OffsetMinimapTurnInNumber(marker, not itemBadge and stop.turnInCount > 0, x, y, hw, hh)
-            if numberOffset ~= 0 then overlay.Occupy(occupied, x, y + numberOffset) end
             overlay.PaintElevation(marker, stop, player, x, y, hw, hh, occupied)
             marker:Show()
-            overlay.Occupy(occupied, x, y, itemBadge and ITEM_BADGE_WIDTH / 2 + 5 or nil, stop.questIDs)
+            overlay.Occupy(occupied, x, y, index >= 10 and 12 or 10, stop.questIDs)
         else
             marker:Hide()
             marker.stop = nil
@@ -608,6 +571,8 @@ local function UpdateMinimapRoute(pulse)
         SetTravelPin(minimapBindPin, 1)
     end
     for index = used + 1, #minimapDots do minimapDots[index]:Hide() end
+    overlay.UpdateRecipes(recipeSites, player, radius, cosine, sine, hw, hh, occupied)
+    layout.recipes = recipeSites
     overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, routedQuests, gathering, routedGathering,
         servicePoints, known, size, opacity)
     questLocations.Pulse(pulse, known)

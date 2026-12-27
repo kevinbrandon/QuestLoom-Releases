@@ -1458,6 +1458,14 @@ local function CopyXPPickup(source, slots, shared)
     return stop
 end
 
+-- Ground paths cannot beat a straight walk at seven yards per second.
+-- Allow faster flights and fall back to exact quotes for unknown positions.
+local function PickupBound(a, b, flight)
+    if flight == 0 or not (a.worldX and a.worldY and b.worldX and b.worldY) then return 0 end
+    local dx, dy = a.worldX - b.worldX, a.worldY - b.worldY
+    return math.min(flight, math.sqrt(dx * dx + dy * dy) / 7)
+end
+
 -- Insert spare-capacity offers into cheap walking legs without reordering
 -- accepted work. Use a bounded greedy insertion, not a permutation search.
 function QuestLoomRouter.AddRoutePickups(route, pickups, start, slots, differentFloors)
@@ -1465,13 +1473,23 @@ function QuestLoomRouter.AddRoutePickups(route, pickups, start, slots, different
     local used = {}
     for _, stop in ipairs(route) do
         slots = slots - (stop.pickupCount or 0)
-        for _, pickup in ipairs(stop.pickups or {}) do used[pickup.questID] = true end
+        if slots <= 0 then return end
+        if stop.pickups then
+            for _, pickup in ipairs(stop.pickups) do used[pickup.questID] = true end
+        end
     end
-    local groups = {}
+    local groups, inbound, outbound = {}, {}, {}
     for _, stop in ipairs(pickups) do
         local duplicate
         for _, id in ipairs(stop.questIDs) do duplicate = duplicate or used[id] end
-        if not duplicate then groups[#groups + 1] = stop end
+        if not duplicate then
+            groups[#groups + 1] = stop
+            if travelContext and travelContext.PickupFlightBounds then
+                inbound[stop], outbound[stop] = travelContext:PickupFlightBounds(stop)
+            elseif travelContext then
+                inbound[stop], outbound[stop] = 0, 0
+            end
+        end
     end
     local budget, seen = 70, {}
     local function Time(from, to)
@@ -1482,6 +1500,23 @@ function QuestLoomRouter.AddRoutePickups(route, pickups, start, slots, different
             row[to] = AccessibleJourney(from, to) or false
         end
         return row[to] or nil
+    end
+    local function Detour(from, stop, destination, localFrom, limit)
+        local direct = destination and Time(from, destination)
+        local approachMin = PickupBound(from, stop, inbound[stop] or math.huge)
+        if direct then
+            local onwardMin = PickupBound(stop, destination, outbound[stop] or math.huge)
+            if approachMin + onwardMin > direct + limit + .001 then return end
+            local approach = Time(from, stop)
+            if not approach or approach + onwardMin > direct + limit + .001 then return end
+            local onward = Time(stop, destination)
+            if onward then return math.max(0, approach + onward - direct), approach end
+        elseif localFrom and approachMin <= limit + .001 then
+            local approach = Time(from, stop)
+            if approach and (not destination or approach <= 14) then
+                return destination and approach * 2 or approach, approach
+            end
+        end
     end
     local first = route[1]
     local protectFirst = first and (first.manualNext or first.taxiContinuation or first.recentFollowUp or first.fieldStep
@@ -1512,10 +1547,16 @@ function QuestLoomRouter.AddRoutePickups(route, pickups, start, slots, different
             local count = math.min(slots, stop.pickupCount)
             local confirmed = math.min(count, stop.pickupCount - stop.possiblePickupCount)
             local value = math.min(3, confirmed + (count - confirmed) * .75)
+            local penalty = confirmed > 0 and 0 or 5
+            local minimumScore = 5 / value + penalty
             local limit = math.min(budget, (confirmed > 0 and 28 or 20) + 6 * (math.min(count, 3) - 1))
             local from = start
             for index = 1, #route + 1 do
-                local destination, added = route[index], nil
+                -- Even a zero-cost detour only gets worse farther down the route.
+                -- Only the first leg can win the at-hand priority.
+                local delay = (index - 1) * 1.5
+                if index > 1 and bestScore and (bestAtHand or minimumScore + delay >= bestScore) then break end
+                local destination = route[index]
                 local coLocatedHandIn = destination and destination.turnInCount > 0
                     and Distance(stop, destination) <= NEARBY_TURN_IN_YARDS
                 if not coLocatedHandIn and not (afterHandIn[stop] and index <= handInIndex)
@@ -1524,20 +1565,12 @@ function QuestLoomRouter.AddRoutePickups(route, pickups, start, slots, different
                     local localTo = destination and destination.mapID == stop.mapID
                     if (localFrom or localTo) and not differentFloors(from, stop)
                         and (not destination or not differentFloors(destination, stop)) then
-                        local approach = Time(from, stop)
-                        local direct = destination and Time(from, destination)
-                        local onward = direct and Time(stop, destination)
-                        if approach and onward then
-                            added = math.max(0, approach + onward - direct)
-                        elseif approach and localFrom and (not destination or (not direct and approach <= 14)) then
-                            -- If a journey has no comparable walking leg, only make an at-hand stop.
-                            added = destination and approach * 2 or approach
-                        end
+                        local added, approach = Detour(from, stop, destination, localFrom, limit)
                         if added and added <= limit then
                             -- Spend a stop on cheap work at hand before filling the
                             -- preview with zero-cost offers around a distant hub.
                             local atHand = index == 1 and localFrom and approach <= atHandSeconds
-                            local score = (added + 5) / value + (confirmed > 0 and 0 or 5) + (index - 1) * 1.5
+                            local score = (added + 5) / value + penalty + delay
                             if not bestScore or (atHand and not bestAtHand) or (atHand == bestAtHand and score < bestScore) then
                                 best, at, bestScore, extra, bestIndex, bestAtHand = stop, index, score, added, i, atHand
                             end

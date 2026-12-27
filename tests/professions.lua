@@ -159,6 +159,9 @@ do
     recipes.ToggleWaypoints()
     assert(updates > before and plan()[1] == objective and recipes.Nearby(player) == 2)
     assert(options.recipeProfessions[185] and not options.recipeWaypoints)
+    assert(#recipes.MinimapSites(player, true)[1].recipeItems == 2)
+    local paused = recipes.MinimapSites(player, false)
+    assert(#paused[1].recipeItems == 2 and recipes.MinimapSites(player, false) == paused)
     recipes.ToggleWaypoints()
     assert(plan()[1].kind == "recipe")
     local loaded, requests = false, 0
@@ -248,6 +251,7 @@ wallet = 500
 assert(plan()[1].recipeItems[1].price == 120)
 options.recipeSkillRange = 11
 assert(plan()[1] == objective and recipes.Nearby(player) == 0)
+assert(#recipes.MinimapSites(player, true) == 0)
 options.recipeSkillRange = 12
 assert(plan()[1].recipeItems[1].price == 120, "A visited vendor uses the same inclusive cutoff")
 options.recipeSkillRange = nil

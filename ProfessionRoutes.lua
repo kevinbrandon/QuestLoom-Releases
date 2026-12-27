@@ -12,6 +12,7 @@ local settings, merchants, project, playerPosition, rerank
 local skipped, itemBindings, waiting
 local requiredRanks, retryRankAt = {}, {}
 local alertSites = EMPTY
+local pausedMap, pausedSites, pausedGold
 local ALERT_DISTANCES = { 50, 100, 150, 250, 500, 1000, 1500, 2000, 3000, 5000 }
 local merchantOpen, merchantScan, pendingMerchantItems
 
@@ -21,6 +22,15 @@ end
 
 local function Valid(value, kind)
     return (not issecretvalue or not issecretvalue(value)) and type(value) == kind
+end
+
+function Recipes.ItemIcon(site)
+    local item = site.recipeItems[1]
+    if item.id and C_Item and C_Item.GetItemInfoInstant then
+        local icon = select(5, C_Item.GetItemInfoInstant(item.id))
+        if Valid(icon, "number") and icon > 0 then return icon end
+    end
+    return Recipes.WorldMarker.fallback
 end
 
 local function SameSpace(a, b)
@@ -240,7 +250,6 @@ local function CandidateSites(player, route, targets, carried)
         local point = project(site.mapID, site.x, site.y)
         if not point or not SameSpace(player, point) then return end
         point.label, point.vendorGiver = site.name, site.giver
-        if skipped[site.giver] then return end
         for _, visit in ipairs(observed[site.giver] or EMPTY) do
             if SameMerchant(point, visit) then
                 if not site.at and visit.observedIDs then
@@ -275,11 +284,34 @@ local function CandidateSites(player, route, targets, carried)
     local available = {}
     for _, point in ipairs(points) do
         if #point.recipeItems > 0 then
+            -- Multiple stock entries or recipients still represent one recipe.
+            local seen = {}
+            for i = #point.recipeItems, 1, -1 do
+                local id = point.recipeItems[i].id
+                if seen[id] then table.remove(point.recipeItems, i) else seen[id] = true end
+            end
             table.sort(point.recipeItems, function(a, b) return a.name < b.name end)
             available[#available + 1] = point
         end
     end
     return available
+end
+
+-- A pin represents a shopping opportunity, independent of the chosen detour.
+-- During a route, reuse the complete vendor scan from Insert. When paused,
+-- cache the local zone until inventory, vendor data or preferences change.
+function Recipes.MinimapSites(player, active)
+    if not settings or not player or not player.mapID then return end
+    if active then return alertSites end
+    if not Recipes.Enabled() or (IsInInstance and IsInInstance()) then return end
+    local gold = CurrentMoney()
+    if pausedMap ~= player.mapID or pausedGold ~= gold then
+        local current = storage.Current()
+        if not current then return end
+        pausedMap, pausedGold = player.mapID, gold
+        pausedSites = CandidateSites(player, EMPTY, SelectedTargets(), Owned(current))
+    end
+    return pausedSites
 end
 
 local function BestGap(sites, from, to, limit)
@@ -361,6 +393,7 @@ function Recipes.ToggleWaypoints()
 end
 
 function Recipes.Insert(route, player, protectFirst)
+    pausedMap, pausedSites = nil, nil
     alertSites = EMPTY
     if not (Recipes.Enabled() and player and player.continentID) then return end
     local current = storage.Current()
@@ -376,6 +409,12 @@ function Recipes.Insert(route, player, protectFirst)
     local sites = CandidateSites(player, route, targets, Owned(current))
     alertSites = sites
     if #sites == 0 or settings.recipeWaypoints == false or (free == 0 and not cleanup) then return end
+    if next(skipped) then
+        sites = {}
+        for _, site in ipairs(alertSites) do
+            if not skipped[site.vendorGiver] then sites[#sites + 1] = site end
+        end
+    end
     local buyBeforeLeaving = CanBuyBeforeLeaving(player, route[1])
     if cleanup then
         for _, site in ipairs(sites) do
@@ -654,7 +693,12 @@ function Recipes.Init(saved, options, mapPosition, position, changed)
     if not (Valid(range, "number") and range >= 0 and range <= 999 and range == math.floor(range)) then
         options.recipeSkillRange = nil
     end
-    settings, merchants, project, playerPosition, rerank = options, saved.recipeMerchants, mapPosition, position, changed
+    settings, merchants, project, playerPosition = options, saved.recipeMerchants, mapPosition, position
+    pausedMap, pausedSites = nil, nil
+    rerank = function()
+        pausedMap, pausedSites = nil, nil
+        changed()
+    end
     skipped, itemBindings, waiting = {}, {}, {}
     requiredRanks, retryRankAt = {}, {}
     merchantOpen, merchantScan, pendingMerchantItems = nil, nil, {}

@@ -200,6 +200,25 @@ local function hasFlights(self, from, to)
     return from and to and from.continentID == to.continentID and self.origins[from.continentID]
 end
 
+-- Even a free, instantaneous flight needs boarding time and a walk between
+-- the pickup and a station. Ignore ticket direction beyond the first/last
+-- station so this always underestimates the cost of using a taxi.
+local function StationBound(stop, stations)
+    if not stations then return math.huge end
+    local nearest = math.huge
+    for _, station in ipairs(stations) do
+        if not station.worldX or not station.worldY then return 0 end
+        local dx, dy = stop.worldX - station.worldX, stop.worldY - station.worldY
+        nearest = math.min(nearest, dx * dx + dy * dy)
+    end
+    return BOARD_SECONDS + math.sqrt(nearest) / 7
+end
+
+function Context:PickupFlightBounds(stop)
+    if self.walk ~= addon.Router.TravelSeconds or not stop.worldX or not stop.worldY then return 0, 0 end
+    return StationBound(stop, self.landings[stop.continentID]), StationBound(stop, self.origins[stop.continentID])
+end
+
 function Context:TravelSeconds(from, to)
     local baseline, source = self.walk(from, to)
     if not baseline or baseline < MIN_SAVINGS + BOARD_SECONDS or not hasFlights(self, from, to) then
