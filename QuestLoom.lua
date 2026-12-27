@@ -738,7 +738,6 @@ end
 local function StyleWorldMapQuest(marker, stop, nativePin, sites, sharedIcon)
     local kind = sites and sites.kinds[stop.questID] or stop.locationKind
     local enemy = kind == "fight" and (stop.npcID or stop.questPortrait or (sites and sites.creatures[stop.questID])) or nil
-    if kind == "fight" and not enemy then kind = nil end
     local style = (nativePin or sharedIcon) and WORLD_NUMBER_ONLY or stop.kind == "vendor" and addon.VendorRoute.WorldMarker
         or stop.kind == "trainer" and addon.TrainerRoute.WorldMarker
         or stop.kind == "bank" and addon.BankRoute.WorldMarker
@@ -801,7 +800,7 @@ local function StyleWorldMapQuest(marker, stop, nativePin, sites, sharedIcon)
         if marker.worldQuestIcon then
             marker.worldQuestIcon:SetShown(not not showIcon)
             marker.worldQuestIcon:SetAlpha(opacity / 100)
-            addon.MapPortrait(marker, enemy, marker.worldQuestIcon, size, opacity / 100)
+            addon.MonsterIcons.Bind(marker.worldQuestIcon, enemy)
         end
     end
     if style == WORLD_TURN_IN or style == WORLD_PICKUP then
@@ -2172,6 +2171,18 @@ end
 
 BuildRouteTrail = Profiler.Wrap("Build route trail", BuildRouteTrail)
 
+local function NearestSpawnSq(player, plan)
+    local nearest = math.huge
+    for _, point in ipairs(plan.searchArea or plan.path) do
+        local d = WorldDistanceSq(player, point)
+        if d and d < nearest and not addon.MinimapOverlay.DifferentFloors(player, point)
+            and (not plan.searchArea or (player.mapID == point.mapID and not (Terrain and Terrain.Blocks(player, point)))) then
+            nearest = d
+        end
+    end
+    return nearest
+end
+
 local activeSearchQuest
 local function UpdateDisplay(player, previous)
     player = player or PlayerPosition()
@@ -2188,20 +2199,13 @@ local function UpdateDisplay(player, previous)
                 or "Travel required · waypoint on another map"
         end
     end
-    local waypointDistances, routedDistances, proximity = {}, {}
+    local waypointDistances, routedDistances, proximity = {}, {}, {}
     -- Measure against real sightings, including the ones omitted from the
     -- simplified sweep. Leave some room to move while looking for targets.
     local plan = stop and stop.spawnPlan
     if player and plan and stop.questID then
-        local nearest = math.huge
-        for _, point in ipairs(plan.searchArea or plan.path) do
-            local d = WorldDistanceSq(player, point)
-            if d and d < nearest and not addon.MinimapOverlay.DifferentFloors(player, point)
-                and (not plan.searchArea or (player.mapID == point.mapID and not (Terrain and Terrain.Blocks(player, point)))) then
-                nearest = d
-            end
-        end
-        if nearest < math.huge then proximity = { [stop.questID] = nearest } end
+        local nearest = NearestSpawnSq(player, plan)
+        if nearest < math.huge then proximity[stop.questID] = nearest end
         local range = activeSearchQuest == stop.questID and 55 or 40
         stop.inSearchArea = plan.searchArea and nearest <= range ^ 2
     elseif stop then
@@ -2210,8 +2214,29 @@ local function UpdateDisplay(player, previous)
     activeSearchQuest = stop and stop.inSearchArea and stop.questID or nil
     distance = BuildRouteTrail(player, distance)
     if player then
+        local checkAreas = routeEnabled and DB.options.trackerDetailRangeMeters ~= 0
+            and not DB.options.trackerCollapsed and DB.options.trackerEnabled ~= false
+            and (not issecretvalue or not (issecretvalue(player.x) or issecretvalue(player.y)))
+            and IsWaypoint(player.mapID, player.x, player.y)
         for _, waypoint in ipairs(routeCandidates) do
-            waypointDistances[waypoint.questID] = WorldDistanceSq(player, waypoint)
+            local id = waypoint.questID
+            waypointDistances[id] = WorldDistanceSq(player, waypoint)
+            -- Test each accepted objective independently, even at a merged stop.
+            -- This affects disclosure only. A broad area never ends the route trail.
+            if checkAreas and waypoint.kind == "objective" and waypoint.mapID == player.mapID
+                and not addon.MinimapOverlay.DifferentFloors(player, waypoint) then
+                -- Candidates are replaced on quest updates. Reuse hits and misses while stationary.
+                if waypoint.areaX ~= player.x or waypoint.areaY ~= player.y then
+                    waypoint.areaX, waypoint.areaY = player.x, player.y
+                    waypoint.insideArea = addon.QuestieLocations.InQuestArea(id, player)
+                end
+                if waypoint.insideArea then
+                    proximity[id] = 0
+                elseif waypoint.spawnPlan and waypoint.spawnPlan ~= plan then
+                    local nearest = NearestSpawnSq(player, waypoint.spawnPlan)
+                    if nearest < math.huge then proximity[id] = nearest end
+                end
+            end
         end
         for _, waypoint in ipairs(route) do
             local routedDistance = WorldDistanceSq(player, waypoint)
@@ -3151,10 +3176,12 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         end, { selected = TaxiSelected, finished = TaxiFinished })
         if type(DB.hearthstone) ~= "table" then DB.hearthstone = {} end
         if DB.options.hearthstoneRouting == nil then DB.options.hearthstoneRouting = true end
-        Hearthstone.Init(DB.hearthstone, PlayerPosition, MapPosition, function()
+        Hearthstone.Init(DB.hearthstone, PlayerPosition, MapPosition, function(landing)
             bindAdvice = nil
             addon.MinimapServices.Invalidate()
             if routeEnabled then QueueRebuild() end
+            local map = addon.Tracker.routeMap
+            if landing and map then map:RecenterAfterHearth(landing) end
         end)
         if XPMonitor then
             if type(DB.xpRun) ~= "table" then DB.xpRun = {} end

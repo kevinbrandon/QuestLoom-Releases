@@ -85,6 +85,7 @@ local Timers = {}
 C_Timer.After=function(_, callback) Timers[#Timers+1]=callback end
 local none=function() end
 local function widget(properties) return setmetatable(properties,{__index=function() return none end}) end
+function _G.SetPortraitTextureFromCreatureDisplayID(texture, id) texture:SetTexture("display-" .. id) end
 TerrainFrames={}
 local canvasScale = 1
 local canvas={GetWidth=function() return 800 end,GetHeight=function() return 540 end,
@@ -152,6 +153,7 @@ CreateFrame=function(kind,_,parent)
     if kind == "PlayerModel" then
         function f:SetCreature(id) self.creature = id end
         function f:GetModelFileID() return self.creature + 100 end
+        function f:GetDisplayInfo() return self.creature + 200 end
         function f:SetPortraitZoom(zoom) self.zoom = zoom end
     elseif kind == "QuestPOIFrame" then
         function f:SetMapID(id) self.areaMap = id end
@@ -165,7 +167,7 @@ CreateFrame=function(kind,_,parent)
     return f
 end
 C_Timer.NewTicker=function(_,tick) TerrainTick=tick return {Cancel=none} end
-local routedDistanceSq, hearthHint
+local routedDistanceSq, hearthHint, objectiveProximity
 QL.Tracker={
     AddStopEntries=QL.Tracker.AddStopEntries,
     ExpandedQuests=function() return QL.Tracker.expanded end,
@@ -177,8 +179,9 @@ QL.Tracker={
         options.partyQuestSort, options.minimapInterests="xp",false
         TerrainActions=actions
     end,
-    SetRouteState=function(_,route,dist,_,_,routed,travel)
+    SetRouteState=function(_,route,dist,_,_,routed,travel,proximity)
         TerrainRoute,TerrainDistance,routedDistanceSq=route,dist,routed
+        objectiveProximity = proximity
         hearthHint = travel
     end
 }
@@ -855,10 +858,10 @@ do
     assert(Pins()[1]==site)
     assert(site.point.detail:find("Riptear") and site.point.label=="Rear Guard Patrol")
     assert(site.width==14 and site.alpha==.85 and math.abs(site.x + 4.2)<.01)
-    assert(site.point.single and site.mapPortrait.stopPortrait.creature == 1 and site.mapPortrait.portraitReady)
-    local alpha = site.mapPortrait.alpha
+    assert(site.point.single and site.serviceIcon.path == "display-201")
+    local alpha = site.serviceIcon.alpha
     time = time + .2
-    assert(Pins()[1] == site and alpha ~= site.mapPortrait.alpha, "Single site pulses on a cached minimap")
+    assert(Pins()[1] == site and alpha ~= site.serviceIcon.alpha, "Single site pulses on a cached minimap")
     do
         local preview = {art={id=1420}, stopLimit=1, GetWidth=function() return 600 end,
             GetHeight=function() return 400 end, GetFrameLevel=function() return 15 end}
@@ -867,7 +870,12 @@ do
         QL.Tracker.routeMap = preview
         QL.Tracker.RedrawRouteMap(preview)
         local headerSite = preview.sitePins[1]
-        assert(headerSite.visible and headerSite.point == site.point and headerSite.mapPortrait.stopPortrait.creature == 1)
+        assert(headerSite.visible and headerSite.point == site.point and headerSite.serviceIcon.path == "display-201")
+        QL.MonsterIcons.SetStyle("sword")
+        assert(headerSite.serviceIcon.path == QL.MonsterIcons.sword and site.serviceIcon.path == QL.MonsterIcons.sword,
+            "Switching style repaints the stationary tracker map and minimap immediately")
+        QL.MonsterIcons.SetStyle("portrait")
+        assert(headerSite.serviceIcon.path == "display-201" and site.serviceIcon.path == "display-201")
         assert(math.abs(headerSite.x - oldX * 600) < .01)
         settings.questIconSize, settings.questIconOpacity = 19, 32
         QL.Tracker.RedrawRouteMap(preview)
@@ -885,7 +893,7 @@ do
                 questID=99156, questLocation=true, npcID=23, locationKind="fight"}
         end
         QL.DrawTrackerSites(preview, sites, Project, 14, 85)
-        assert(headerSite.point == sites[2] and headerSite.mapPortrait.stopPortrait.creature == 23)
+        assert(headerSite.point == sites[2] and headerSite.serviceIcon.path == "display-223")
         assert(headerSite.spawnCount == 3 and headerSite.badge.label.text == "×3")
         assert(preview.sitePins[2].spawnCount == 2 and headerSite.halo.width > preview.sitePins[2].halo.width)
         assert(not preview.sitePins[3] or not preview.sitePins[3].visible)
@@ -943,7 +951,7 @@ do
         assert(#group == 2 and group[1].serviceIcon.alpha == 1 and group[2].serviceIcon.alpha == 1,
             "Multiple sites stay steady when a pulsing pin is reused")
         assert(group[2].serviceIcon.path:find("INV_Misc_Bag"))
-        assert(group[1].spawnCount == 2 and group[1].mapPortrait.stopPortrait.creature == 34)
+        assert(group[1].spawnCount == 2 and group[1].serviceIcon.path == "display-234")
         QL.QuestieLocations.GetObjectives = original
     end
     local native, complete = C_QuestLog.GetQuestsOnMap, C_QuestLog.IsComplete
@@ -1399,6 +1407,33 @@ local function HearthPin(parent)
         end
     end
 end
+do
+    local locations, oldPoints = QL.QuestieLocations, waypoints
+    local probe, checks = locations.InQuestArea, 0
+    waypoints = {{1420,.45,.5}, {1420,.6,.5}, {1421,.42,.5}, {1420,.597,.5}, {1420,.8,.5}}
+    locations.InQuestArea = function(id, at)
+        assert(id ~= 92002 and id ~= 92003, "Do not probe ready quests")
+        checks = checks + 1
+        return (id == 92004 or id == 92005) and at.x == .30
+    end
+    rebuild()
+    assert(objectiveProximity[92004] == 0 and objectiveProximity[92005] == 0 and not objectiveProximity[92001],
+        "Overlapping quest areas open independently of the first stop and the distance to each marker")
+    assert(routedDistanceSq[92004] > 290^2 and TerrainRoute[1].questID == 92001 and not TerrainRoute[1].inSearchArea,
+        "Keep the real distance and trail to the first waypoint")
+    local before = checks
+    TerrainTick()
+    assert(checks == before and objectiveProximity[92004] == 0, "Reuse area checks while stationary")
+    position.x = .31
+    TerrainTick()
+    assert(not objectiveProximity[92004] and not objectiveProximity[92005], "Clear area hits on departure")
+    local range = QuestLoomDB.options.trackerDetailRangeMeters
+    QuestLoomDB.options.trackerDetailRangeMeters, position.x, before = 0, .30, checks
+    TerrainTick()
+    assert(checks == before and not objectiveProximity[92004], "Manual only skips area checks")
+    QuestLoomDB.options.trackerDetailRangeMeters = range
+    locations.InQuestArea, waypoints = probe, oldPoints
+end
 -- An item can drop all around the player. Keep the estimated sweep for
 -- ranking without drawing its zigzags or a premature leg to the next stop.
 do
@@ -1446,6 +1481,10 @@ do
     CheckTrail(false)
     position.x, position.y = .66, .60
     CheckTrail(true)
+    TerrainActions.makeNext(92002, true)
+    assert(TerrainRoute[2].spawnPlan and objectiveProximity[92001] == 0 and not TerrainRoute[1].inSearchArea,
+        "Later farming stops also check sightings without changing the first leg")
+    TerrainActions.makeNext(92002, false)
     position.x, position.y = .30, .50
     waypoints, C_QuestLog.IsComplete = points, complete
     locations.GetObjectives, locations.SpawnPlan = objectives, spawn
@@ -1600,16 +1639,20 @@ do
     C_QuestLog.GetQuestObjectives = function() return rows end
     rebuild()
     WorldTrailOn(1458)
-    assert(cityPin.worldQuestIcon.atlas == "Quest-In-Progress-Icon-yellow", "No guess for an unknown enemy")
+    assert(cityPin.worldQuestIcon.path == QL.MonsterIcons.sword, "Use a sword for an unknown enemy")
     local lookup = QL.QuestieLocations.QuestNPC
     QL.QuestieLocations.QuestNPC = function() return 33 end
     rebuild()
     WorldTrailOn(1458)
-    assert(cityPin.mapPortrait.stopPortrait.creature == 33 and cityPin.mapPortrait.portraitReady)
+    assert(cityPin.worldQuestIcon.path == "display-233")
+    QL.MonsterIcons.SetStyle("sword")
+    assert(cityPin.worldQuestIcon.path == QL.MonsterIcons.sword)
+    QL.MonsterIcons.SetStyle("portrait")
+    assert(cityPin.worldQuestIcon.path == "display-233")
     QL.QuestieLocations.QuestNPC = lookup
     QuestLoomDB.options.questIconSize, QuestLoomDB.options.questIconOpacity = 28, 22
     WorldTrailOn(1458)
-    assert(cityPin.mapPortrait.width == 28 and cityPin.mapPortrait.alpha == .22)
+    assert(cityPin.worldQuestIcon.width == 28 and cityPin.worldQuestIcon.alpha == .22)
     QuestLoomDB.options.questIconOpacity = 0
     WorldTrailOn(1458)
     assert(not cityPin.worldQuestIcon.visible and cityPin.visible and cityPin.number.text == "2")
@@ -1617,7 +1660,9 @@ do
     rows[1].finished, rows[2].finished = true, false
     rebuild()
     WorldTrailOn(1458)
-    assert(cityPin.worldQuestIcon.path:find("INV_Misc_Bag") and not cityPin.mapPortrait.visible)
+    QL.MonsterIcons.SetStyle("sword")
+    assert(cityPin.worldQuestIcon.path:find("INV_Misc_Bag"), "A reused loot pin is detached from portrait updates")
+    QL.MonsterIcons.SetStyle("portrait")
     rows[1].finished = false
     rebuild()
     C_QuestLog.GetQuestObjectives = original
@@ -2142,6 +2187,23 @@ assert(not hearthHint and TerrainRoute[1].questID == 92104, "Hearth advice doesn
 update(nil, .2)
 assert(not HearthPin(canvas) and not HearthPin(Minimap))
 print("Verified the live Hearthstone marker, the trail from the bind point and removal when advice clears")
+
+do
+    local previous, departureX, departureY = QL.Tracker.routeMap, position.x, position.y
+    local landing
+    QL.Tracker.routeMap = { RecenterAfterHearth = function(_, point) landing = point end }
+    events:OnEvent("UNIT_SPELLCAST_START", "player", "test-hearth", 8690)
+    events:OnEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "test-hearth", 8690)
+    assert(not landing, "Wait for the arrival even with a known bind")
+    C_Map.GetBestMapForUnit = function() return 1421 end
+    position.x, position.y = .06, .44
+    events:OnEvent("ZONE_CHANGED_NEW_AREA")
+    assert(landing and landing.mapID == 1421 and landing.x == .06 and landing.y == .44,
+        "The live player landing reaches the map with Hearthstone route advice disabled")
+    QL.Tracker.routeMap, position.x, position.y = previous, departureX, departureY
+    C_Map.GetBestMapForUnit = playerMapForHearth
+    flush(Timers)
+end
 
 -- The near-grey Silverpine delivery used to send us out of Undercity and
 -- straight back for the ready hand-in (143 yd) and possible pickup (259 yd).

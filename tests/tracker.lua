@@ -16,6 +16,7 @@ addon.QuestItems.Get = function() return inventory end
 assert(loadfile("Router.lua"))("QuestLoom", addon)
 assert(loadfile("QuestGold.lua"))("QuestLoom", addon)
 assert(loadfile("Gathering.lua"))("QuestLoom", addon)
+assert(loadfile("MonsterIcons.lua"))("QuestLoom", addon)
 assert(loadfile("MinimapOverlay.lua"))("QuestLoom", addon)
 assert(loadfile("DungeonGuides.lua"))("QuestLoom", addon)
 assert(loadfile("TrackerMap.lua"))("QuestLoom", addon)
@@ -190,6 +191,9 @@ function widget:SetTexture(texture) self.texture=texture end
 function widget:SetTexCoord(...) self.uv = {...} end
 function widget:SetDrawLayer(layer, order) self.layer, self.sublevel = layer, order end
 function widget:SetAtlas(atlas) self.atlas = atlas end
+function _G.SetPortraitTextureFromCreatureDisplayID(texture, id)
+    texture:SetTexture("display-" .. id)
+end
 local portraitCalls={}
 function SetPortraitTexture(texture,unit)
     portraitCalls[unit]=(portraitCalls[unit] or 0)+1
@@ -225,6 +229,7 @@ function CreateFrame(kind, name, parent)
             self.scripts.OnModelLoaded(self)
         end
         function frame:GetModelFileID() return self.file end
+        function frame:GetDisplayInfo() return self.file and self.creature + 200 end
         function frame:SetPortraitZoom(zoom) self.zoom = zoom end
         function frame:SetCreature(id)
             self.creature, self.calls = id, (self.calls or 0) + 1
@@ -904,12 +909,87 @@ do
                 "After release the visible player eases to the viewport center")
             map:TrackUnits(.95, .5)
             assert(not map.scripts.OnUpdate and not teammate:IsShown(), "Stay put when the player is outside the view")
+            assert(view.events.PLAYER_DEAD and view.events.PLAYER_ALIVE)
+            view.scripts.OnEvent(view, "PLAYER_DEAD")
+            map.scripts.OnUpdate(map, .04)
+            assert(map.panX > .125 and map.panX < .25 and map.zoom == 1.25,
+                "Death starts a smooth return to an offscreen player without the drag delay")
+            local function finishPan()
+                for _ = 1, 20 do if map.scripts.OnUpdate then map.scripts.OnUpdate(map, .05) end end
+                assert(not map.scripts.OnUpdate)
+            end
+            finishPan()
+            assert(map.panX == .25 and map.panY == .125, "Respect the map edge on death")
+            map:TrackUnits(.05, .5)
+            assert(not map.scripts.OnUpdate, "The forced return only lasts for one pan")
+            local oldGhost = UnitIsGhost
+            UnitIsGhost = function() return true end
+            view.scripts.OnEvent(view, "PLAYER_ALIVE")
+            map:TrackUnits(nil, nil)
+            map:TrackUnits(.05, .5)
+            finishPan()
+            assert(map.panX == 0, "Follow the released spirit when its position becomes available")
+            UnitIsGhost = function() return false end
+            view.scripts.OnEvent(view, "PLAYER_ALIVE")
+            UnitIsGhost = oldGhost
+            map:TrackUnits(.95, .5)
+            assert(not map.scripts.OnUpdate, "An ordinary login or resurrection leaves browsing alone")
+            view.scripts.OnEvent(view, "PLAYER_DEAD")
+            view.scripts.OnMouseDown(view, "LeftButton")
+            view.scripts.OnDragStart(view)
+            view.scripts.OnDragStop(view)
+            map:TrackUnits(.95, .5)
+            assert(not map.scripts.OnUpdate, "Dragging interrupts the death pan")
             map:TrackUnits(nil, nil)
         end
         x, y = .5, .5
-        Wheel(40)
+        do
+            assert(loadfile("MinimapTiles.lua"))("QuestLoom", addon)
+            assert(loadfile("GroundPaths.lua"))("QuestLoom", addon)
+            Enum.UIMapType = {Zone=3}
+            C_Map.GetMapInfo = function() return {mapType=3} end
+            -- Center this six by four tile zone on the corner of map32_27.
+            addon.GroundPaths.Init(function(_, u, v)
+                return {continentID=0, worldX=(7-4*v)*1600/3, worldY=(3-6*u)*1600/3}
+            end)
+            view.scripts.OnClick(view, "RightButton")
+            local pool = map.terrain
+            assert(#pool == 0)
+            Wheel(6)
+            assert(pool.used == 4 and pool[1].alpha > 0 and pool[1].alpha < 1)
+            Wheel(40)
+            assert(pool.used == 4 and pool[1].alpha == 1 and pool[1].sublevel == 2)
+            assert(pool[1].texture == 204431 and pool[2].texture == 204471
+                and pool[3].texture == 204432 and pool[4].texture == 204472, "North-up client minimap tiles")
+            local function aligned()
+                return math.abs(pool[4].anchor[4] - map:GetWidth()/2) < .001
+                    and math.abs(pool[4].anchor[5] + map:GetHeight()/2) < .001
+                    and math.abs(pool[4]:GetWidth() - map:GetWidth()/6) < .001
+            end
+            assert(aligned())
+            local scale = map.tileScale
+            map:Fit(map.art, scale * .8)
+            assert(aligned())
+            map:Fit(map.art, scale)
+            view.scripts.OnMouseDown(view, "LeftButton")
+            view.scripts.OnDragStart(view)
+            x = -1.1
+            view.scripts.OnDragStop(view)
+            assert(#pool == 4 and pool.used == 2 and pool[1].texture == 204471 and pool[2].texture == 204472)
+            assert(not pool[3]:IsShown() and not pool[4]:IsShown(), "Pan retires offscreen tiles")
+            pool[1].SetTexture = function() return false end
+            view.scripts.OnMouseDown(view, "LeftButton")
+            view.scripts.OnDragStart(view)
+            x = .5
+            view.scripts.OnDragStop(view)
+            assert(not pool[1]:IsShown() and pool[2]:IsShown() and edge:IsShown(),
+                "An unavailable client texture leaves parchment in place, never the previous tile")
+            pool[1].SetTexture = nil
+            Enum.UIMapType, C_Map.GetMapInfo = nil, nil
+        end
         assert(map.zoom == 16 and #map.tiles == 6 and reads == 1)
         view.scripts.OnClick(view, "RightButton")
+        assert(map.terrain.used == 0 and not map.terrain[1]:IsShown() and edge:IsShown())
         assert(map.zoom == 1 and map.panX == 0 and map.panY == 0 and not opened)
         Wheel(-1)
         assert(map:GetWidth() == w and map:GetHeight() == h)
@@ -1092,6 +1172,34 @@ do
                 -map.anchor[5]/view:GetHeight() + .4*map:GetHeight()/view:GetHeight()
             Wheel(9)
             assert(map.art.id == durotar, "Zoom into another zone from the continent")
+            map:TrackUnits(nil, nil)
+            view.scripts.OnEvent(view, "PLAYER_DEAD")
+            assert(map.art.id == barrens, "Return from another zone when it cannot show the player")
+            map:TrackUnits(.1, .7)
+            assert(map.scripts.OnUpdate, "Resume the pan on the home map")
+            tracker.collapse:Click()
+            view.scripts.OnEvent(view, "PLAYER_DEAD")
+            assert(not view:IsVisible() and not tracker.summary:IsVisible(), "Death leaves a folded header closed")
+            map:RecenterAfterHearth({mapID=durotar, x=.4, y=.6})
+            assert(not view:IsVisible() and map.art.id == barrens, "Hearthing leaves a folded header closed")
+            tracker.collapse:Click()
+            view.scripts.OnClick(view, "RightButton")
+            x, y = .2, .8
+            Wheel(8)
+            local hearthZoom = map.zoom
+            map:RecenterAfterHearth({mapID=barrens, x=.7, y=.25})
+            assert(map.scripts.OnUpdate and map.panX < .7 * hearthZoom - .5)
+            for _ = 1, 24 do if map.scripts.OnUpdate then map.scripts.OnUpdate(map, .05) end end
+            assert(not map.scripts.OnUpdate and map.panX == .7 * hearthZoom - .5
+                and map.panY == .25 * hearthZoom - .5, "Hearth pans to an offscreen inn")
+            map:TrackUnits(.1, .8)
+            assert(not map.scripts.OnUpdate, "Hearth does not lock the camera")
+            map:RecenterAfterHearth({mapID=durotar, x=.4, y=.6})
+            assert(map.art.id == durotar and map.zoom == hearthZoom and map.panX == .4 * hearthZoom - .5)
+            zone = durotar
+            Redraw()
+            assert(map.homeArt.id == zone and map.zoom == hearthZoom and map.panY == .6 * hearthZoom - .5,
+                "The zone refresh preserves the landing view")
         end
         GetCursorPosition = oldCursor
         zone = 999
@@ -1940,29 +2048,35 @@ do
     assert(model:GetWidth() == 36 and model:GetHeight() == 36 and tokenRow.header.anchors.TOPLEFT[2] == 24)
     assert(-model.anchors.TOPLEFT[5] > tokenRow.header:GetHeight() and tokenRow:GetHeight() >= 36 - model.anchors.TOPLEFT[5])
     assert(tokenRow.objectives[1].anchors.TOPLEFT[2] > model.anchors.TOPLEFT[4] + model:GetWidth())
-    local oldLoad = model.scripts.OnModelLoaded
-    assert(tracker.focusID == 556 and model.creature == 322 and not model.unit,
+    assert(tracker.focusID == 556 and model.kind == "Frame" and model.icon.texture == "display-522",
         "Use the first waypoint's specific farming enemy, even when a merchant is still targeted")
+    addon.MonsterIcons.SetStyle("sword")
+    assert(model.icon.texture == addon.MonsterIcons.sword and task.stopPortrait.unit == "target")
+    addon.MonsterIcons.SetStyle("portrait")
     model.scripts.OnEnter(model)
     assert(GameTooltip.lines[1]:find("322"))
     model.scripts.OnLeave(model)
+    units.target = "Creature-0-1-0-1-322-ABC"
+    events.scripts.OnEvent(events, "PLAYER_TARGET_CHANGED")
+    assert(model.icon.portraitUnit == "target", "The matching live enemy supplies the target portrait")
+    units.target = "Creature-0-1-0-1-2397-ABCDE"
+    events.scripts.OnEvent(events, "PLAYER_TARGET_CHANGED")
+    assert(model.icon.texture == "display-522")
     tokens.spawnPlan = {npcID=999}
     addon.Tracker.SetRouteState(true, {tokens, vendor}, 750, {})
     flush()
-    model.file = 2497
-    oldLoad(model)
-    assert(not tokenRow.portraitReady and model:GetAlpha()==0, "Ignore the previous vendor's delayed model callback")
+    assert(model.icon.texture == addon.MonsterIcons.sword, "An unknown display falls back to a sword")
     tokens.spawnPlan = nil
     addon.Tracker.SetRouteState(true, {tokens, vendor}, 740, {})
     flush()
-    assert(model.creature == 321 and tokenRow.portraitReady, "Refresh the enemy even when the quest ID stays the same")
+    assert(model.icon.texture == "display-521" and tokenRow.portraitReady, "Refresh the enemy even when the quest ID stays the same")
     tokens.manualQuestID, tokens.questIDs = 2, {556,2}
     tokens.pickups = {{kind="pickup", questID=2, title="Another quest", pickupGiver="1:456"}}
     addon.Tracker.SetRouteState(true, {tokens}, 730, {})
     flush()
     if not questRow(2).detailsExpanded then questRow(2).disclosure:Click() flush() end
     local other = questRow(2).stopPortrait
-    assert(tracker.focusID == 2 and other.creature == 456 and model.creature == 321, "Each grouped action owns its portrait")
+    assert(tracker.focusID == 2 and other.creature == 456 and model.icon.texture == "display-521", "Each grouped action owns its portrait")
     tokens.pickups[1].pickupGiver = "2:456"
     addon.Tracker.SetRouteState(true, {tokens}, 730, {})
     flush()
@@ -2806,6 +2920,11 @@ local function openAppearance()
     return editor
 end
 local appearance=openAppearance()
+assert(saved.monsterIcon == "portrait")
+appearance.questIcons.monster:Click()
+assert(context.children["Creature portrait"].selected())
+context.children.Sword.click()
+assert(saved.monsterIcon == "sword" and appearance.questIcons.monster.text == "Sword")
 appearance.questIcons.size:SetValue(18)
 appearance.questIcons.opacity:SetValue(50)
 assert(saved.questIconSize == 18 and saved.questIconOpacity == 50)
@@ -2866,6 +2985,7 @@ appearance.fade:SetChecked(false)
 appearance.fade.scripts.OnClick(appearance.fade)
 assert(saved.trackerFadeOnIdle==false)
 reset.scripts.OnClick(reset)
+assert(saved.monsterIcon == "portrait")
 assert(saved.trackerTextSize == 100 and tracker.routeLabel.fontSize == 16 and appearance.textSizeSlider:GetValue() == 100)
 assert(tracker.background[4]==0 and tracker.background[1]==.06 and appearance.slider:GetValue()==0)
 assert(appearance.opacityValue.text=="0% · Transparent" and appearance.fade:GetChecked()
@@ -3232,6 +3352,10 @@ assert(not pickedZone)
 do
     local editor = ConfigMenu().Minimap.children["Quest locations"].create(CreateFrame("Frame"))
     editor:Show()
+    editor.monster:Click()
+    context.children.Sword.click()
+    assert(locationSettings.monsterIcon == "sword" and context.children.Sword.selected())
+    context.children["Creature portrait"].click()
     editor.size:SetValue(24)
     editor.opacity:SetValue(40)
     assert(locationSettings.questIconSize==24 and locationSettings.questIconOpacity==40)
@@ -3594,6 +3718,22 @@ do
     assert(not find(601).collapsed and find(602).collapsed and find(603).collapsed and find(605).collapsed,
         "Use the exact 100 m boundary, not the whole region, and don't open unknown distances")
     assert(find(603).header.label.text:find("Ready", 1, true))
+    distances[602], proximity[602] = 297^2, 0
+    updateDistances()
+    assert(not find(602).collapsed and addon.Tracker.ExpandedQuests()[602] and find(604).collapsed,
+        "Entering a later objective area opens its details and map spawns despite a distant waypoint")
+    toggle(602)
+    updateDistances()
+    assert(find(602).collapsed, "Respect a manual fold inside the area")
+    proximity[602] = nil
+    updateDistances()
+    proximity[602] = 0
+    updateDistances()
+    assert(not find(602).collapsed, "Re-entering the objective area opens the row again")
+    proximity[602] = nil
+    updateDistances()
+    idle(3.1)
+    assert(find(602).collapsed, "The usual grace period applies after leaving the area")
     distances[602], distances[603] = 105^2, 95^2
     updateDistances()
     assert(not find(602).collapsed and find(603).collapsed,

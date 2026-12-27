@@ -62,17 +62,25 @@ local function RememberInn(name, point)
     return site
 end
 
-local function LearnArrival()
+local function LearnArrival(allowShortTrip)
     local cast = pendingCast
     if not cast or not cast.untilTime then return end
-    if GetTime() > cast.untilTime or BindName() ~= cast.name then pendingCast = nil return end
+    if GetTime() > cast.untilTime then pendingCast = nil return end
+    if cast.loading then return end
+    if allowShortTrip then cast.allowShortTrip = true end
     local point = playerPosition()
-    if not UsablePoint(point) or not point.continentID or not cast.from.continentID
-        or not Number(point.worldX) or not Number(point.worldY)
-        or not Number(cast.from.worldX) or not Number(cast.from.worldY) or Near(cast.from, point, 40) then return end
+    if not UsablePoint(point) then return end
+    local from = cast.from
+    local moved = from and point.continentID and from.continentID
+        and Number(point.worldX) and Number(point.worldY)
+        and Number(from.worldX) and Number(from.worldY) and not Near(from, point, 40)
+    -- A short trip or an instance with no origin can still recenter the
+    -- camera. Keep the stricter world-distance check for learning an inn.
+    if from and point.mapID == from.mapID and point.x == from.x and point.y == from.y then return end
+    if not moved and not cast.allowShortTrip and not (from and point.mapID ~= from.mapID) then return end
     pendingCast = nil
-    data.bind = RememberInn(cast.name, point)
-    if onArrival then onArrival() end
+    if moved and cast.name and BindName() == cast.name then data.bind = RememberInn(cast.name, point) end
+    if onArrival then onArrival(point) end
 end
 
 function Hearthstone.OnEvent(event, arg1, arg2, arg3)
@@ -89,18 +97,24 @@ function Hearthstone.OnEvent(event, arg1, arg2, arg3)
         data.bind = bind and bind.name == name and Near(bind, point, 40) and pendingBind.site or nil
         pendingBind, pendingCast = nil, nil
         if onArrival then onArrival() end
+    elseif event == "PLAYER_LEAVING_WORLD" then
+        if pendingCast then pendingCast.loading = true end
     elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
-        LearnArrival()
+        if pendingCast and event == "PLAYER_ENTERING_WORLD" then pendingCast.loading = nil end
+        LearnArrival(event == "PLAYER_ENTERING_WORLD")
     elseif Readable(arg1) and arg1 == "player" and Readable(arg2) and arg2
         and Number(arg3) and arg3 == HEARTHSTONE_SPELL then
         if event == "UNIT_SPELLCAST_START" then
-            local point, name = playerPosition(), BindName()
-            pendingCast = UsablePoint(point) and name and { from = point, name = name, guid = arg2 }
+            local point = playerPosition()
+            pendingCast = { from = UsablePoint(point) and point or nil, name = BindName(), guid = arg2 }
         elseif event == "UNIT_SPELLCAST_SUCCEEDED" and pendingCast and pendingCast.guid == arg2 then
             pendingCast.untilTime = GetTime() + 20
             LearnArrival()
             if pendingCast then
-                for _, delay in ipairs({ .2, 1, 3 }) do C_Timer.After(delay, LearnArrival) end
+                local cast = pendingCast
+                C_Timer.After(.2, LearnArrival)
+                C_Timer.After(1, LearnArrival)
+                C_Timer.After(3, function() if pendingCast == cast then LearnArrival(true) end end)
             end
         end
     end

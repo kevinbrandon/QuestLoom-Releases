@@ -206,17 +206,20 @@ function Ground.CancelPending()
     jobs = {}
 end
 
-local function Zone(mapID, continent)
+-- Both ground paths and the header map use the outdoor world's north/west axes.
+function Ground.ZoneBounds(mapID)
+    if not project then return end
     if bounds[mapID] == nil then
         local map = C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(mapID)
         if map and Enum and Enum.UIMapType and (not issecretvalue or not issecretvalue(map.mapType))
             and map.mapType == Enum.UIMapType.Zone then
             local nw, se = project(mapID, .25, .25), project(mapID, .75, .75)
-            if nw and se and nw.continentID == continent and se.continentID == continent
+            if nw and se and nw.continentID and nw.continentID == se.continentID
                 and nw.worldX and se.worldX and nw.worldY and se.worldY
                 and nw.worldX > se.worldX and nw.worldY > se.worldY then
                 local height, width = 2 * (nw.worldX - se.worldX), 2 * (nw.worldY - se.worldY)
-                bounds[mapID] = {north=nw.worldX + .25 * height, west=nw.worldY + .25 * width, height=height, width=width}
+                bounds[mapID] = {continentID=nw.continentID, north=nw.worldX + .25 * height,
+                    west=nw.worldY + .25 * width, height=height, width=width}
             end
         end
     end
@@ -302,8 +305,8 @@ function Ground.Plan(a, b, request, preferRoads)
     local tiles = addon.GroundTiles and addon.GroundTiles[a.continentID]
     if not tiles or not project or a.continentID ~= b.continentID then return end
     if a.floorNumber or b.floorNumber or a.indoors or b.indoors then return end
-    local zone = Zone(a.mapID, a.continentID)
-    if not zone or not Zone(b.mapID, b.continentID) then return end
+    local zone, destination = Ground.ZoneBounds(a.mapID), Ground.ZoneBounds(b.mapID)
+    if not zone or zone.continentID ~= a.continentID or not destination or destination.continentID ~= b.continentID then return end
     local ax, ay = Grid(a)
     local bx, by = Grid(b)
     local x, y, tx, ty = math.floor(ax), math.floor(ay), math.floor(bx), math.floor(by)

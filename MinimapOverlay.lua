@@ -665,7 +665,7 @@ local function NearerInterest(a, b)
 end
 
 Overlay.ObjectiveIcons = {
-    fight = { fallback = "Interface\\Minimap\\Minimap-blip" },
+    fight = { fallback = addon.MonsterIcons.sword },
     loot = { fallback = "Interface\\Icons\\INV_Misc_Bag_10" },
 }
 
@@ -767,12 +767,12 @@ function Overlay.QuestPin(pool, index, point, parent, size, count)
     if pin.point ~= point or pin.spawnCount ~= count then
         if GameTooltip:IsOwned(pin) then GameTooltip:Hide() end
         Overlay.StyleQuestIcon(pin.serviceIcon, point.locationKind)
+        addon.MonsterIcons.Bind(pin.serviceIcon, point.locationKind == "fight" and point.npcID or nil)
         pin.serviceIcon:Show()
         pin.point, pin.spawnCount = point, count
     end
     pin:SetSize(size, size)
     pin.serviceIcon:SetSize(size, size)
-    addon.MapPortrait(pin, point.npcID, pin.serviceIcon, size)
     if count and count > 1 then
         if type(pin.badge) ~= "table" then
             local badge = CreateFrame("Frame", nil, pin)
@@ -808,7 +808,6 @@ function Overlay.PulseQuestPins(alpha)
         if type(pin.point) ~= "table" then break end
         local pulse = pin.point.single and alpha or 1
         pin.serviceIcon:SetAlpha(pulse)
-        if type(pin.mapPortrait) == "table" then pin.mapPortrait:SetAlpha(pulse) end
     end
 end
 
@@ -927,6 +926,7 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
     end
     for index = used + 1, #pins do pins[index]:Hide() end
     for index = knownUsed + 1, #questPins do
+        addon.MonsterIcons.Bind(questPins[index].serviceIcon, nil)
         questPins[index]:Hide()
         questPins[index].point = nil
     end

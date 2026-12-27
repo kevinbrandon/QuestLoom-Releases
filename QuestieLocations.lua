@@ -447,7 +447,7 @@ end
 -- Ask a private copy of Blizzard's quest layer about normalized map coordinates.
 -- Never change the live map's highlighted quest, mouse state or POI context.
 local areaFrame
-local function ProbeQuestArea(id, mapID, sites, anchor)
+local function DrawQuestArea(id, mapID)
     if not areaFrame then
         local frame = CreateFrame("QuestPOIFrame", nil, UIParent)
         frame:Hide()
@@ -459,22 +459,38 @@ local function ProbeQuestArea(id, mapID, sites, anchor)
     areaFrame:SetMapID(mapID)
     areaFrame:DrawNone()
     areaFrame:DrawBlob(id, true)
-    local function Inside(point)
-        local hit = areaFrame:UpdateMouseOverTooltip(point.x, point.y)
-        return Readable(hit) and hit == id
-    end
+end
+
+local function Inside(id, point)
+    local hit = areaFrame:UpdateMouseOverTooltip(point.x, point.y)
+    return Readable(hit) and hit == id
+end
+
+local function ProbePlayer(id, player)
+    DrawQuestArea(id, player.mapID)
+    return Inside(id, player)
+end
+
+function Locations.InQuestArea(id, player)
+    if not CreateFrame then return false end
+    local ok, inside = pcall(ProbePlayer, id, player)
+    return ok and inside
+end
+
+local function ProbeQuestArea(id, mapID, sites, anchor)
+    DrawQuestArea(id, mapID)
     local kept, matched = {}, false
     for _, site in ipairs(sites) do
         if site.mapID ~= mapID then
             kept[#kept + 1] = site
-        elseif Inside(site) then
+        elseif Inside(id, site) then
             matched = true
             kept[#kept + 1] = site
         end
     end
     -- A positive hit at the game pin can rule out every recorded site.
     -- Other quests have only a point, with no area to test against.
-    if matched or (anchor and Inside(anchor)) then return kept end
+    if matched or (anchor and Inside(id, anchor)) then return kept end
 end
 
 local function AreaSites(id, sites, pass)

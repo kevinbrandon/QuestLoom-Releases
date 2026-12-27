@@ -56,7 +56,7 @@ local function LoadParents(map)
         child = { art = art, x = child.x - rect.x * w, y = child.y - rect.y * h, w = w, h = h }
         levels[#levels + 1] = child
     end
-    map.minimum = math.max(1 / child.w, 1 / child.h)
+    levels.minimum = math.max(1 / child.w, 1 / child.h)
 end
 
 -- A neighboring zone need not be a child of the visible map. Walk up to
@@ -65,7 +65,7 @@ local function Branch(map, id, cx, cy, depth)
     for i, level in ipairs(map.levels) do
         if level.art.id == id then
             if depth == 0 then return end
-            local levels = {}
+            local levels = {minimum = map.levels.minimum}
             for j = i, #map.levels do levels[#levels + 1] = map.levels[j] end
             return levels, i
         end
@@ -88,7 +88,7 @@ end
 local function CursorBranch(map, cx, cy)
     local locate = C_Map.GetMapInfoAtPosition
     if not locate then return end
-    if not map.minimum then LoadParents(map) end
+    if not map.levels.minimum then LoadParents(map) end
     -- Some clients expose the neighboring zone only on the continent.
     for i = map.layerIndex, math.min(map.layerIndex + 1, #map.levels) do
         local level = map.levels[i]
@@ -174,6 +174,70 @@ local function ViewportBounds(map)
         (map.panY - map.layer.y * map.zoom) * height, width, height
 end
 
+-- Outdoor minimap textures use the same 64 by 64 world grid as GroundPaths.
+-- Keep them on the moving canvas, above discoveries and below the pin frames.
+local TILE_YARDS = 1600 / 3
+local function TerrainTile(map, index, file, x, y)
+    local pool = map.terrain
+    local tile = pool[index]
+    if not tile then
+        tile = map:CreateTexture(nil, "ARTWORK", nil, 2)
+        if tile.SetSnapToPixelGrid then tile:SetSnapToPixelGrid(false) end
+        if tile.SetTexelSnappingBias then tile:SetTexelSnappingBias(0) end
+        pool[index] = tile
+    end
+    if tile.file ~= file then
+        local ok, loaded = pcall(tile.SetTexture, tile, file, nil, nil, "TRILINEAR")
+        tile.file = ok and loaded ~= false and file or nil
+    end
+    if not tile.file then tile:Hide() return end
+    tile:SetPoint("TOPLEFT", map, "TOPLEFT", x * pool.tw, -y * pool.th)
+    tile:SetSize(pool.tw, pool.th)
+    tile:SetAlpha(pool.alpha)
+    tile:Show()
+end
+
+local function TrimTerrain(pool, used)
+    for i = used + 1, pool.used do pool[i]:Hide() end
+    pool.used = used
+    if used == 0 then pool.zone = nil end
+end
+
+local function DrawTerrain(map)
+    local pool = map.terrain
+    local zoom = math.min(map.layer.w, map.layer.h) * map.zoom
+    local zone = zoom > 3 and addon.MinimapTiles and addon.GroundPaths.ZoneBounds(map.art.id)
+    local files = zone and addon.MinimapTiles[zone.continentID]
+    if not files then return TrimTerrain(pool, 0) end
+
+    local left, top, w, h = ViewportBounds(map)
+    local tw, th = TILE_YARDS * map:GetWidth() / zone.width, TILE_YARDS * map:GetHeight() / zone.height
+    if tw <= 0 or th <= 0 then return TrimTerrain(pool, 0) end
+    -- Fade a little later in very large zones to bound the visible grid to 7 by 7.
+    local alpha = math.min(1, (zoom - 3) / 2, 6 - math.max(w / tw, h / th))
+    if alpha <= 0 then return TrimTerrain(pool, 0) end
+    local west, north = 32 - zone.west / TILE_YARDS, 32 - zone.north / TILE_YARDS
+    local x0, y0 = math.max(0, math.floor(west + left / tw)), math.max(0, math.floor(north + top / th))
+    local x1 = math.min(63, math.ceil(west + (left + w) / tw) - 1)
+    local y1 = math.min(63, math.ceil(north + (top + h) / th) - 1)
+    -- During a drag or player follow the canvas already moves every tile.
+    if pool.zone == zone and pool.tw == tw and pool.th == th and pool.alpha == alpha
+        and pool.x0 == x0 and pool.y0 == y0 and pool.x1 == x1 and pool.y1 == y1 then return end
+    pool.zone, pool.tw, pool.th, pool.alpha = zone, tw, th, alpha
+    pool.x0, pool.y0, pool.x1, pool.y1 = x0, y0, x1, y1
+    local used = 0
+    for row = y0, y1 do
+        for col = x0, x1 do
+            local file = files[row * 64 + col]
+            if file then
+                used = used + 1
+                TerrainTile(map, used, file, col - west, row - north)
+            end
+        end
+    end
+    TrimTerrain(pool, used)
+end
+
 -- Keep spawn icons at their true map positions. Cull offscreen sites and
 -- separate dense groups as the view zooms in, without scaling up the icons.
 function addon.DrawTrackerSites(map, points, project, size, opacity)
@@ -222,6 +286,7 @@ function addon.DrawTrackerSites(map, points, project, size, opacity)
         end
     end
     for i = used + 1, #pins do
+        addon.MonsterIcons.Bind(pins[i].serviceIcon, nil)
         pins[i]:Hide()
         pins[i].point = nil
     end
@@ -339,16 +404,17 @@ function addon.CreateRouteMap(summary)
     view:RegisterForDrag("LeftButton")
     local map = CreateFrame("Frame", nil, view)
     map.viewport, map.tiles, map.Project = view, {}, Project
+    map.terrain = {used = 0}
     local detail = CreateFrame("Frame", nil, map)
     detail:SetFrameLevel(map:GetFrameLevel() + 1)
     detail.tiles = {}
     map.player, map.party = UnitPin(map, "player", 28), {}
 
-    local lastX, lastY, dragged, panning, target, delay
+    local lastX, lastY, dragged, panning, target, delay, returning
     local function Stop()
         view:SetScript("OnUpdate", nil)
         map:SetScript("OnUpdate", nil)
-        delay = nil
+        delay, returning = nil, nil
         panning, lastX, lastY, target = nil, nil, nil, nil
     end
     local function Position(frame, layer)
@@ -358,6 +424,7 @@ function addon.CreateRouteMap(summary)
     local function Pan(x, y)
         map.panX, map.panY = Clamp(map.layer, map.zoom, x, y)
         Position(map, map.layer)
+        DrawTerrain(map)
         if detail:IsShown() then Position(detail, map.levels[map.layerIndex - 1]) end
     end
     local function CenterTarget()
@@ -367,7 +434,7 @@ function addon.CreateRouteMap(summary)
         local y = (layer.y + map.playerY * layer.h) * map.zoom
         -- Pan and zoom use viewport units. Visibility in the full texture
         -- alone is insufficient when the player has been dragged offscreen.
-        if x < map.panX or x > map.panX + 1 or y < map.panY or y > map.panY + 1 then return end
+        if not returning and (x < map.panX or x > map.panX + 1 or y < map.panY or y > map.panY + 1) then return end
         return Clamp(layer, map.zoom, x - .5, y - .5)
     end
     local function Follow(_, elapsed)
@@ -380,6 +447,7 @@ function addon.CreateRouteMap(summary)
         local dx, dy = x - map.panX, y - map.panY
         if math.abs(dx) * view:GetWidth() < .5 and math.abs(dy) * view:GetHeight() < .5 then
             Pan(x, y)
+            returning = nil
             map:SetScript("OnUpdate", nil)
             return
         end
@@ -388,7 +456,7 @@ function addon.CreateRouteMap(summary)
     end
     local function ResumeFollow(wait)
         local x, y = CenterTarget()
-        if x and (x ~= map.panX or y ~= map.panY) then
+        if x and (returning or x ~= map.panX or y ~= map.panY) then
             if wait then delay = wait end
             map:SetScript("OnUpdate", Follow)
         end
@@ -420,6 +488,7 @@ function addon.CreateRouteMap(summary)
             end
         end
         Draw(map, map.layer)
+        DrawTerrain(map)
         local alpha = child and (math.min(child.w, child.h) * zoom - .6) / .4
         if alpha and alpha > 0 then
             Draw(detail, child)
@@ -435,6 +504,26 @@ function addon.CreateRouteMap(summary)
     end
     view:SetScript("OnShow", RefreshExploration)
     view:SetScript("OnEvent", function(_, event, unit)
+        if event == "PLAYER_DEAD" or event == "PLAYER_ALIVE" then
+            if not view:IsVisible() or not map.layer then return end
+            if event == "PLAYER_ALIVE" then
+                local ghost = UnitIsGhost and UnitIsGhost("player")
+                if (issecretvalue and issecretvalue(ghost)) or not ghost then return end
+            end
+            -- Death and releasing spirit can put the player outside the viewport.
+            -- Allow one return, even if the next valid position arrives later.
+            Stop()
+            returning = true
+            if not map.playerX and map.levels ~= map.homeLevels then
+                map.levels = map.homeLevels
+                local zoom = math.max(1, math.min(16, map.zoom))
+                local x, y = Clamp(map.levels[1], zoom, map.panX, map.panY)
+                Render(zoom, x, y)
+            elseif event == "PLAYER_DEAD" then
+                ResumeFollow()
+            end
+            return
+        end
         if event ~= "MAP_EXPLORATION_UPDATED" then
             if event == "GROUP_ROSTER_UPDATE" then unit = nil end
             if issecretvalue and issecretvalue(unit) then return end
@@ -451,14 +540,42 @@ function addon.CreateRouteMap(summary)
     pcall(view.RegisterEvent, view, "MAP_EXPLORATION_UPDATED")
     pcall(view.RegisterEvent, view, "UNIT_PORTRAIT_UPDATE")
     pcall(view.RegisterEvent, view, "GROUP_ROSTER_UPDATE")
+    pcall(view.RegisterEvent, view, "PLAYER_DEAD")
+    pcall(view.RegisterEvent, view, "PLAYER_ALIVE")
+    function map:RecenterAfterHearth(point)
+        if not view:IsVisible() or not self.layer then return end
+        local zoom = math.max(1, math.min(16, self.zoom * math.min(self.layer.w, self.layer.h)))
+        local levels = self.homeLevels
+        if point.mapID ~= self.homeArt.id then
+            -- The landing can arrive before the tracker changes zones, or
+            -- while another area is selected. Only move the map camera.
+            local ok, art = pcall(addon.MapArt, point.mapID)
+            if not ok or not art then return end
+            levels = {{art = art, x = 0, y = 0, w = 1, h = 1, hearth = true}}
+        end
+        Stop()
+        if self.layer ~= levels[1] then
+            self.levels = levels
+            local x, y = Clamp(levels[1], zoom, point.x * zoom - .5, point.y * zoom - .5)
+            Render(zoom, x, y)
+        end
+        returning = true
+        self:TrackUnits(point.x, point.y)
+    end
     function map:Fit(art, scale)
         Stop()
         if self.homeArt ~= art then
-            self.playerX, self.playerY = nil, nil
-            self.homeArt, self.minimum, self.rects = art, nil, {}
-            self.levels = {{art = art, x = 0, y = 0, w = 1, h = 1}}
+            local current = self.levels and self.levels[1]
+            self.homeArt = art
+            if current and current.hearth and current.art.id == art.id then
+                current.art, current.hearth = art, nil
+            else
+                self.playerX, self.playerY = nil, nil
+                self.rects = {}
+                self.levels = {{art = art, x = 0, y = 0, w = 1, h = 1}}
+                self.zoom, self.panX, self.panY = 1, 0, 0
+            end
             self.homeLevels = self.levels
-            self.zoom, self.panX, self.panY = 1, 0, 0
         end
         self.tileScale = scale
         view:SetSize(art.w * scale, art.h * scale)
@@ -486,10 +603,10 @@ function addon.CreateRouteMap(summary)
         if panning or delta == 0 then return end
         local previous = target and target.zoom or map.zoom
         local zoom = previous * 1.25 ^ delta
-        if zoom < 1 and not map.minimum then LoadParents(map) end
+        if zoom < 1 and not map.levels.minimum then LoadParents(map) end
         local x, y = Cursor()
         local cx, cy = (map.panX + x) / map.zoom, (map.panY + y) / map.zoom
-        zoom = math.max(map.minimum or 1, zoom)
+        zoom = math.max(map.levels.minimum or 1, zoom)
         local branch, adjacent
         if delta > 0 then branch, adjacent = CursorBranch(map, cx, cy) end
         local levels = branch or map.levels
@@ -515,7 +632,7 @@ function addon.CreateRouteMap(summary)
         end
         if zoom == previous and not branch then return end
         map:SetScript("OnUpdate", nil)
-        delay = 1
+        delay, returning = 1, nil
         map.levels = levels
         local px, py = Clamp(level, zoom, cx * zoom - x, cy * zoom - y)
         target = {zoom = zoom, x = px, y = py, remaining = .16}

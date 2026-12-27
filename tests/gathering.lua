@@ -2,6 +2,7 @@ local addon = {}
 assert(loadfile("Router.lua"))("QuestLoom", addon)
 assert(loadfile("Gathering.lua"))("QuestLoom", addon)
 assert(loadfile("QuestieLocations.lua"))("QuestLoom", addon)
+assert(loadfile("MonsterIcons.lua"))("QuestLoom", addon)
 assert(loadfile("MinimapOverlay.lua"))("QuestLoom", addon)
 local gathering, overlay = addon.Gathering, addon.MinimapOverlay
 _G.C_Map = { GetMapInfo = function() return { name = "Test zone" } end }

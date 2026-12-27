@@ -34,6 +34,7 @@ addon.QuestieLocations = {
     end,
 }
 assert(loadfile("MinimapServices.lua"))("QuestLoom", addon)
+assert(loadfile("MonsterIcons.lua"))("QuestLoom", addon)
 assert(loadfile("MinimapOverlay.lua"))("QuestLoom", addon)
 local S = addon.MinimapServices
 local options = { minimapServices = {} }

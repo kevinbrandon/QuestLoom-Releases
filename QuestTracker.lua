@@ -1262,7 +1262,7 @@ end
 function RouteRows.RefreshPortraits(unit)
     for _, rows in ipairs({panel.rows, panel.taskRows}) do
         for _, row in ipairs(rows) do
-            if row.portraitID and (not unit or row.portraitUnit == unit) then
+            if row.portraitID and not row.isMonster and (not unit or row.portraitUnit == unit) then
                 RouteRows.UpdatePortrait(row, row.portraitID, unit ~= nil)
             end
         end
@@ -1279,10 +1279,11 @@ function RouteRows.Decorate(row)
     row.rule:SetWidth(2)
 end
 
--- Model space belongs to the open details, never to the title or a hover preview.
+-- Reserve portrait space only in open details.
 function RouteRows.LayoutPortrait(row, expanded, questID, top)
-    local id = expanded and RouteRows.StopCreature(row.waypoint, questID) or nil
-    RouteRows.UpdatePortrait(row, id)
+    local id, monster
+    if expanded then id, monster = RouteRows.StopCreature(row.waypoint, questID) end
+    RouteRows.UpdatePortrait(row, id, false, monster)
     if not row.portraitReady then return 0, 0 end
     local model = row.stopPortrait
     model:SetPoint("TOPLEFT", row, "TOPLEFT", QUEST_TITLE_INSET, -top)
@@ -3754,7 +3755,7 @@ function RouteRows.StopCreature(stop, id)
         -- The sweep entry identifies the actual farming target, even when
         -- several different enemies can drop the requested item.
         local enemy = point.spawnPlan and point.spawnPlan.npcID or point.npcID
-        if enemy then return enemy end
+        if enemy then return enemy, true end
     else
         return
     end
@@ -3762,7 +3763,7 @@ function RouteRows.StopCreature(stop, id)
     local locations = addon.QuestieLocations
     if not id or not locations or not locations.QuestNPC then return end
     if point.questPortrait == nil then point.questPortrait = locations.QuestNPC(id, kind) or false end
-    return point.questPortrait or nil
+    if point.questPortrait then return point.questPortrait, kind == "objective" or nil end
 end
 
 -- The generic creature model can use a different skin or outfit. Prefer the
@@ -3779,51 +3780,65 @@ function Tracker.PortraitUnit(id)
     end
 end
 
--- Map markers share the row loader, but have a fixed footprint and leave
--- mouse input to the parent pin. Keep a fallback until the model loads.
-function addon.MapPortrait(pin, id, icon, size, opacity)
-    local holder = pin.mapPortrait
-    if type(holder) ~= "table" then
-        if not id then return end
-        holder = CreateFrame("Frame", nil, pin)
-        holder:SetPoint("CENTER")
-        holder.mapFallback, holder.stopPortrait = icon, false
-        holder.portraitVersion, holder.portraitReady = 0, false
-        pin.mapPortrait = holder
-    end
-    if not id then
-        RouteRows.UpdatePortrait(holder, nil)
-        holder:Hide()
-        return
-    end
-    holder:SetSize(size, size)
-    holder:SetAlpha(opacity or 1)
-    holder:Show()
-    if holder.portraitID ~= id then RouteRows.UpdatePortrait(holder, id) end
-    icon:SetShown(not holder.portraitReady)
+function RouteRows.PreparePortrait(frame, owner)
+    frame:SetSize(36, 36)
+    frame:SetScript("OnEnter", function(self)
+        if not owner.portraitReady then return end
+        local locations = addon.QuestieLocations
+        local name = locations and locations.CreatureName and locations.CreatureName(owner.portraitID)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:SetText(name or "Waypoint NPC")
+        GameTooltip:AddLine("NPC ID · " .. owner.portraitID, .72, .80, .80)
+        GameTooltip:Show()
+    end)
+    frame:SetScript("OnLeave", HideTooltip)
+    frame:SetScript("OnHide", HideTooltip)
 end
 
--- Each reusable row owns its model. Ignore late loads after a rerank.
-function RouteRows.UpdatePortrait(owner, id, force)
+-- Monster rows use the same static icon as their map pins. Keep the animated
+-- model for interactions with merchants, quest givers and other service NPCs.
+function RouteRows.UpdatePortrait(owner, id, force, monster)
     local tracker = panel
     local unit, guid
-    if not owner.mapFallback then unit, guid = Tracker.PortraitUnit(id) end
-    if id == owner.portraitID and unit == owner.portraitUnit and guid == owner.portraitGUID and not force then return end
+    if not monster then unit, guid = Tracker.PortraitUnit(id) end
+    if id == owner.portraitID and monster == owner.isMonster
+        and unit == owner.portraitUnit and guid == owner.portraitGUID and not force then return end
     owner.portraitID, owner.portraitUnit, owner.portraitGUID = id, unit, guid
     local version = (owner.portraitVersion or 0) + 1
     owner.portraitVersion = version
-    local model = owner.stopPortrait
     if owner.portraitReady then
         owner.portraitReady = false
-        if not owner.mapFallback then QueueRefresh() end
+        QueueRefresh()
     end
-    if model then
-        model:SetScript("OnModelLoaded", nil)
-        model:Hide()
-        model:ClearModel()
-        model:EnableMouse(false)
+    if owner.stopPortrait then
+        local previous = owner.stopPortrait
+        previous:Hide()
+        if previous == owner.monsterPortrait then
+            addon.MonsterIcons.Bind(previous.icon, nil)
+        else
+            previous:SetScript("OnModelLoaded", nil)
+            previous:ClearModel()
+            previous:EnableMouse(false)
+        end
     end
+    owner.isMonster = monster
     if not id then return end
+    if monster then
+        local frame = owner.monsterPortrait
+        if not frame then
+            frame = CreateFrame("Frame", nil, owner)
+            RouteRows.PreparePortrait(frame, owner)
+            frame:EnableMouse(true)
+            frame.icon = frame:CreateTexture(nil, "ARTWORK")
+            frame.icon:SetAllPoints()
+            owner.monsterPortrait = frame
+        end
+        owner.stopPortrait, owner.portraitReady = frame, true
+        addon.MonsterIcons.Bind(frame.icon, id)
+        frame:Show()
+        return
+    end
+    local model = owner.npcModel
     if not model then
         local ok, frame = pcall(CreateFrame, "PlayerModel", nil, owner)
         if not ok or not frame or not frame.SetCreature or not frame.SetPortraitZoom
@@ -3832,21 +3847,11 @@ function RouteRows.UpdatePortrait(owner, id, force)
             return
         end
         model = frame
-        owner.stopPortrait = model
-        if owner.mapFallback then model:SetAllPoints(owner) else model:SetSize(36, 36) end
+        owner.npcModel = model
+        RouteRows.PreparePortrait(model, owner)
         model:EnableMouse(false)
-        model:SetScript("OnEnter", function(self)
-            if not owner.portraitReady then return end
-            local locations = addon.QuestieLocations
-            local name = locations and locations.CreatureName and locations.CreatureName(owner.portraitID)
-            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-            GameTooltip:SetText(name or "Waypoint NPC")
-            GameTooltip:AddLine("NPC ID · " .. owner.portraitID, .72, .80, .80)
-            GameTooltip:Show()
-        end)
-        model:SetScript("OnLeave", HideTooltip)
-        model:SetScript("OnHide", HideTooltip)
     end
+    owner.stopPortrait = model
     model:SetAlpha(0)
     model:Show()
     local function ModelLoaded(self)
@@ -3854,11 +3859,11 @@ function RouteRows.UpdatePortrait(owner, id, force)
         local file = self:GetModelFileID()
         if not Readable(file) or not file or file == 0 then return end
         self:SetPortraitZoom(1)
-        self:EnableMouse(not owner.mapFallback)
+        self:EnableMouse(true)
         self:SetAlpha(1)
         if not owner.portraitReady then
             owner.portraitReady = true
-            if owner.mapFallback then owner.mapFallback:Hide() else QueueRefresh() end
+            QueueRefresh()
         end
     end
     model:SetScript("OnModelLoaded", ModelLoaded)
@@ -4434,6 +4439,27 @@ function Tracker.CreateQuestLocationEditor(parent)
         return label
     end
     Label("Quest map icons", 14, 8, "GameFontNormal")
+    local function UpdateStyle()
+        frame.monster:SetText(options.monsterIcon == "sword" and "Sword" or "Creature portrait")
+    end
+    local function SelectStyle(style)
+        options.monsterIcon = style
+        addon.MonsterIcons.SetStyle(style)
+        UpdateStyle()
+    end
+    Label("Monsters", 151, 9)
+    frame.monster = Button(frame, "", 146, function(owner)
+        addon.CreateContextMenu(owner, function(_, menu)
+            local function Selected(style) return options.monsterIcon == style end
+            menu:CreateRadio("Creature portrait", Selected, SelectStyle, "portrait")
+            menu:CreateRadio("Sword", Selected, SelectStyle, "sword")
+        end)
+    end)
+    frame.monster:SetPoint("TOPLEFT", 214, -4)
+    AddMenuArrow(frame.monster)
+    SetControlHint(frame.monster, "Choose the monster icon for maps and expanded waypoint rows.")
+    frame.ResetMonster = function() SelectStyle("portrait") end
+    UpdateStyle()
     local preview = frame:CreateTexture(nil, "ARTWORK")
     preview:SetPoint("TOPRIGHT", -14, -1)
     addon.MinimapOverlay.StyleQuestIcon(preview, "loot")
@@ -4456,6 +4482,7 @@ function Tracker.CreateQuestLocationEditor(parent)
     frame.opacity = Slider("Icon opacity", "questIconOpacity", "%", 81, 0, 100)
     Label("Tracker map, world map, minimap and Hearthstone bind advice.", 14, 122)
     frame:SetScript("OnShow", function()
+        UpdateStyle()
         frame.size:SetValue(options.questIconSize)
         frame.opacity:SetValue(options.questIconOpacity)
     end)
@@ -4902,6 +4929,7 @@ function Tracker.CreateAppearanceEditor(parent)
         Tracker.PlaceBar(false)
         options.trackerQuestPadding = 8
         options.trackerLevelLine = true
+        frame.questIcons.ResetMonster()
         frame.questIcons.size:SetValue(14)
         frame.questIcons.opacity:SetValue(85)
         TrackerText.Load()
@@ -5576,6 +5604,8 @@ function Tracker.Init(savedOptions, actions)
     options.trackerBackground = NormalizeBackground(options.trackerBackground)
     options.questIconSize = options.questIconSize or 14
     options.questIconOpacity = options.questIconOpacity or 85
+    options.monsterIcon = options.monsterIcon == "sword" and "sword" or "portrait"
+    addon.MonsterIcons.SetStyle(options.monsterIcon)
     options.trackerTextSize = TrackerText.Normalize(options.trackerTextSize)
     options.trackerQuestPadding = math.floor(BackgroundValue(options.trackerQuestPadding, 24, 8) + .5)
     options.trackerFooter = options.trackerFooter == true
@@ -5659,6 +5689,8 @@ function Tracker.Init(savedOptions, actions)
     end
     events:SetScript("OnEvent", function(_, event, name)
         if event == "BAG_UPDATE_DELAYED" then Tracker.UpdateBagControl() return end
+        if event == "PLAYER_TARGET_CHANGED" or ((event == "UNIT_PORTRAIT_UPDATE" or event == "UNIT_MODEL_CHANGED")
+            and Readable(name) and name == "target") then addon.MonsterIcons.TargetChanged() end
         if event == "PLAYER_TARGET_CHANGED" or event == "MERCHANT_SHOW" or event == "MERCHANT_CLOSED"
             or event == "TRAINER_SHOW" or event == "TRAINER_CLOSED"
             or event == "GOSSIP_SHOW" or event == "GOSSIP_CLOSED" or event == "QUEST_GREETING"

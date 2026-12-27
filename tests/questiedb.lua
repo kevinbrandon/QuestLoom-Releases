@@ -117,6 +117,9 @@ do
     LibQuestieDB.Npc.spawns = function() return {[7]={{51,50},{60,50},{60,54},{90,50}}} end
     LibQuestieDB.Npc.rank = function() return 0 end
     local db = locations()
+    assert(db.InQuestArea(1, point(101, .6, .5)) and db.InQuestArea(1, point(101, .9, .5)))
+    assert(not db.InQuestArea(1, point(101, .51, .5)), "A different quest's area is not a hit")
+    assert(not db.InQuestArea(1, point(102, .6, .5)), "Probe the player's map")
     local pass = db.NewObjectivePass(101, point)
     local sites, bounded = db.GetObjectives(1, 101, true, pass)
     assert(bounded and #sites == 2 and sites[1].x == .6 and sites[2].x == .9,
@@ -124,6 +127,7 @@ do
     assert(db.FindObjectiveWaypoint(1, start, point, pass).x == .6, "Do not route to the nearer excluded spawn")
     assert(#db.GetObjectives(2, 101, false, pass) == 4, "A quest without an area retains its own sightings")
     probe.UpdateMouseOverTooltip = function() error("Unavailable") end
+    assert(not db.InQuestArea(1, point(101, .6, .5)))
     assert(#db.GetObjectives(1, 101, false, pass) == 4, "A restricted area API must not break the map")
     CreateFrame, LibQuestieDB.Npc.spawns, LibQuestieDB.Npc.rank = priorFrame, priorSpawns, priorRank
 end
