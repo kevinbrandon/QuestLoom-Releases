@@ -22,6 +22,10 @@ function View.DescribeConfig(menu, options)
             options.guildLootTooltips = options.guildLootTooltips == false
             addon.GuildLootView.UpdateRoster()
         end)
+        local mail = guild:CreateCheckbox("Fill mail recipient from guild loot suggestions", function()
+            return options.guildLootTooltips ~= false and options.guildMailAutofill ~= false
+        end, function() options.guildMailAutofill = options.guildMailAutofill == false end)
+        mail:SetEnabled(function() return options.guildLootTooltips ~= false end)
     end
     guild:CreateCheckbox("Show vendor and auction values in Loot", function() return options.guildLootSaleValues == true end,
         function() options.guildLootSaleValues = not options.guildLootSaleValues or nil end)

@@ -330,7 +330,7 @@ function Crafting.Enchanters(rows)
             if #names == 3 then break end
         end
     end
-    return names
+    return names, matches[1] and matches[1].row
 end
 
 function Crafting.MaterialRequests(rows)

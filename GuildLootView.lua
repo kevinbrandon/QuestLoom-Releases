@@ -471,16 +471,28 @@ function View.WaypointLearners(id, refresh)
     C_Timer.After(0, Continue)
 end
 
-local function AddLootAdvice(tooltip, data, result)
-    if result.best then AddSuggestion(tooltip, result.best) end
-    if not result.item then return end
+local function DisenchantAdvice(data, item)
+    if not item then return end
     if _G.ITEM_DISENCHANT_NOT_DISENCHANTABLE and Public(data.lines) then
         for _, line in ipairs(data.lines) do
             if Public(line) and Plain(line.leftText, "string") and line.leftText == _G.ITEM_DISENCHANT_NOT_DISENCHANTABLE then return end
         end
     end
     -- Guild gear matches are cached, market prices can change between hovers.
-    local value = addon.GuildCrafting.DisenchantValue(result.item)
+    return addon.GuildCrafting.DisenchantValue(item)
+end
+
+local function Enchanters()
+    local rows = SuggestionRows()
+    if not rows.enchanters then
+        rows.enchanters, rows.firstEnchanter = addon.GuildCrafting.Enchanters(rows.crafters)
+    end
+    return rows.enchanters, rows.firstEnchanter
+end
+
+local function AddLootAdvice(tooltip, data, result)
+    if result.best then AddSuggestion(tooltip, result.best) end
+    local value = DisenchantAdvice(data, result.item)
     if not value then return end
     if value.disenchant == nil then
         local missing = not value.auction and "item" or "material"
@@ -498,16 +510,16 @@ local function AddLootAdvice(tooltip, data, result)
     local basis = value.generic and "Any suffix · " or ""
     tooltip:AddLine(basis .. "After AH fees · Oldest scan " .. present.Age(value.oldest), .7, .8, .9, true)
     if value.disenchant then
-        local rows = SuggestionRows()
-        rows.enchanters = rows.enchanters or addon.GuildCrafting.Enchanters(rows.crafters)
-        local names = #rows.enchanters > 0 and table.concat(rows.enchanters, ", ") or "None known"
+        local people = Enchanters()
+        local names = #people > 0 and table.concat(people, ", ") or "None known"
         tooltip:AddLine("Guild enchanters · " .. names, .55, 1, .75, true)
     end
 end
 
-local function ScanTooltip(tooltip, data, ref, bound, key, bag)
+-- Mail and hover can finish independently, even if attaching the item clears
+-- the bag tooltip partway through a large guild roster.
+local function ScanAdvice(ref, bound, bag, data, active, finish)
     if not (C_Timer and C_Timer.After) then return end
-    if tooltipJob and tooltipJob.key == key then tooltipJob.data = data return end
     local item, _, state, partial = gear.Read(ref, bound)
     local craft, recipe, matches = addon.GuildCrafting
     if state == "Recipe" then
@@ -521,13 +533,11 @@ local function ScanTooltip(tooltip, data, ref, bound, key, bag)
     if bag and craft and _G.AuctionDB and item and item.slots and Plain(item.quality, "number")
         and item.quality >= 2 and item.quality <= 4 then market = item end
     if not recipe and not item.model and not market then return end
-    local job, cursor, best = { key = key, data = data }, 1
-    tooltipJob = job
+    local cursor, best = 1, nil
     local function Continue()
-        if tooltipJob ~= job then return end
-        if not tooltip:IsShown() or (tooltip.IsForbidden and tooltip:IsForbidden()) then tooltipJob = nil return end
+        if not active() then return end
         local rows = SuggestionRows()
-        if tooltipJob ~= job then return end
+        if not active() then return end
         local candidates = recipe and rows.crafters or (item.model and rows.gear) or {}
         for i = cursor, math.min(#candidates, cursor + 7) do
             local row = candidates[i]
@@ -545,7 +555,25 @@ local function ScanTooltip(tooltip, data, ref, bound, key, bag)
             best = { recipe=recipe, matches={}, more=#matches - count }
             for i=1,count do best.matches[i] = matches[i] end
         end
-        local result = (best or market) and { best=best, item=market } or false
+        finish((best or market) and { best=best, item=market } or false)
+    end
+    C_Timer.After(0, Continue)
+    return true
+end
+
+local function AdviceKey(ref, bound, bag)
+    return ref .. "|" .. tostring(bound) .. (bag and "|bag" or "")
+end
+
+local function ScanTooltip(tooltip, data, ref, bound, key, bag)
+    if tooltipJob and tooltipJob.key == key then tooltipJob.data = data return end
+    local job = { key = key, data = data }
+    local function Active()
+        if tooltipJob ~= job then return false end
+        if not tooltip:IsShown() or (tooltip.IsForbidden and tooltip:IsForbidden()) then tooltipJob = nil return false end
+        return true
+    end
+    local function Finish(result)
         tooltipCache[key], tooltipKeys[#tooltipKeys + 1], tooltipJob = result, key, nil
         if #tooltipKeys > 64 then tooltipCache[table.remove(tooltipKeys, 1)] = nil end
         if not result then return end
@@ -559,7 +587,107 @@ local function ScanTooltip(tooltip, data, ref, bound, key, bag)
         AddLootAdvice(tooltip, job.data, result)
         tooltip:Show()
     end
-    C_Timer.After(0, Continue)
+    tooltipJob = job
+    if not ScanAdvice(ref, bound, bag, data, Active, Finish) then tooltipJob = nil end
+end
+
+local function MailRecipient(result, data)
+    if not result then return end
+    local best = result.best
+    if best and best.recipe then
+        local match = best.matches[1]
+        return match.scanned and match.row or nil
+    end
+    if best then return best.row end
+    local value = DisenchantAdvice(data, result.item)
+    if value and value.disenchant then
+        local _, first = Enchanters()
+        return first
+    end
+end
+
+local function MailAddress()
+    local address = _G.SendMailNameEditBox
+    if not address or (address.IsForbidden and address:IsForbidden()) or not address:IsVisible() then return end
+    local text = address:GetText()
+    if Plain(text, "string") then return address, text end
+end
+
+-- Only a single attached item can establish the recipient. Never infer an
+-- attachment from a bag click, a highlighted item or the last tooltip.
+local function Attachment()
+    local link, slot
+    for i = 1, _G.ATTACHMENTS_MAX_SEND or 12 do
+        local ref = _G.GetSendMailItemLink(i)
+        if issecretvalue and issecretvalue(ref) then return false end
+        if ref then
+            if link or not gear.ItemID(ref) then return false end
+            link, slot = ref, i
+        end
+    end
+    return link, slot
+end
+
+local draft
+function View.MailChanged(event)
+    if event ~= "MAIL_SEND_INFO_UPDATE" then draft = nil return end
+    if not _G.GetSendMailItemLink then return end
+    local address, text = MailAddress()
+    if not address then draft = nil return end
+    local ref, slot = Attachment()
+    if ref == false then
+        -- A second attachment must not redirect the draft. Remember which
+        -- item supplied the address in case the player removes that one.
+        draft = draft or {}
+        draft.multiple = true
+        if draft.filled == text then
+            local original = _G.GetSendMailItemLink(draft.slot)
+            if (not issecretvalue or not issecretvalue(original)) and original ~= draft.ref then
+                draft.filled = nil
+                address:SetText("")
+            end
+        end
+        return
+    end
+    if draft and draft.ref == ref and draft.slot == slot and ref then return end
+    local previous = draft
+    draft = nil
+    if previous and previous.filled == text then
+        address:SetText("")
+        text = ""
+    end
+    if not ref then return end
+    local job = {ref=ref, slot=slot}
+    draft = job
+    if previous and previous.multiple then return end
+    if text ~= "" or settings.guildLootTooltips == false or settings.guildMailAutofill == false then return end
+    local scope, cache = addon.GuildFinder.GuildScope(), tooltipCache
+    if not scope then return end
+    local data = {}
+    if C_TooltipInfo and C_TooltipInfo.GetSendMailItem then
+        local ok, info = pcall(C_TooltipInfo.GetSendMailItem, slot)
+        if not ok or (issecretvalue and issecretvalue(info)) or (info and not Public(info)) then return end
+        data = info or data
+        if Plain(data.isBound, "boolean") and data.isBound then return end
+    end
+    local function Active()
+        return draft == job and not job.multiple and cache == tooltipCache and settings.guildLootTooltips ~= false
+            and settings.guildMailAutofill ~= false and addon.GuildFinder.GuildScope() == scope
+    end
+    local function Finish(result)
+        local row = MailRecipient(result, data)
+        if not row or row.current or row.left or row.ambiguous or not Plain(row.name, "string")
+            or row.name == "" or row.name:find("[%c|]") then return end
+        local box, current = MailAddress()
+        if not Active() or box ~= address or current ~= "" then return end
+        local link, index = Attachment()
+        if link ~= ref or index ~= slot then return end
+        job.filled = row.name
+        address:SetText(row.name)
+    end
+    local cached = cache[AdviceKey(ref, false, true)]
+    if cached ~= nil then Finish(cached)
+    else ScanAdvice(ref, false, true, data, Active, Finish) end
 end
 
 function View.Init(options)
@@ -588,7 +716,7 @@ function View.Init(options)
         if settings.guildLootTooltips == false or self ~= GameTooltip or not addon.GuildFinder.GuildScope() then return end
         local ref, bound, bag = TooltipItem(self, data)
         if not ref then return end
-        local key = ref .. "|" .. tostring(bound) .. (bag and "|bag" or "")
+        local key = AdviceKey(ref, bound, bag)
         local result = tooltipCache[key]
         if result == nil then ScanTooltip(self, data, ref, bound, key, bag)
         elseif result then AddLootAdvice(self, data, result) end

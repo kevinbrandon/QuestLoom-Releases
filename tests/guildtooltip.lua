@@ -58,6 +58,18 @@ spare.exact[2] = { at=now-120, value={[5]=falcon} }
 addon.GuildFinder = { GuildScope = function() return "Fixture" end, Profiles = function() scans = scans + 1 return roster end }
 local view, options = addon.GuildLootView, {}
 view.Init(options)
+local attachments, recipient, open = {}, "", true
+_G.GetSendMailItemLink = function(slot) return attachments[slot] end
+_G.SendMailNameEditBox = {
+    IsVisible=function() return open end,
+    GetText=function() return recipient end,
+    SetText=function(_, value) recipient = value end,
+}
+_G.SendMail = function() error("Only the player can send mail") end
+local function Attach(ref, slot)
+    attachments[slot or 1] = ref
+    view.MailChanged("MAIL_SEND_INFO_UPDATE")
+end
 local function Hover()
     lines = {}
     local data = { id=15011, hyperlink="item:15011" }
@@ -71,6 +83,68 @@ assert(#lines == 0 and #timers == 1, "Finish every batch before picking the winn
 Tick()
 assert(lines[1] == "Possible guild upgrade · Birch" and lines[2] == "Lv 15 Hunter · Waist · +34 score")
 assert(lines[3] == "Gear scan · 2 min ago" and scans == 1)
+assert(recipient == "", "Hovering alone never fills mail")
+Attach(falcon)
+assert(recipient == "Birch" and scans == 1, "Reuse the top advisory for the exact attachment")
+Attach(bear, 2)
+assert(recipient == "Birch", "Extra items cannot redirect a draft")
+Attach(nil, 2)
+Attach(nil)
+assert(recipient == "", "Removing the attachment clears an untouched automatic address")
+Attach(falcon)
+Attach(bear, 2)
+Attach(old, 3)
+Attach(nil)
+assert(recipient == "", "Removing the item that supplied the address leaves no stale recipient")
+Attach(nil, 3)
+Attach(nil, 2)
+recipient = "Chosen Friend"
+Attach(falcon)
+Attach(nil)
+assert(recipient == "Chosen Friend", "Leave manual addresses alone")
+recipient = ""
+Attach(bear, 4)
+Tick()
+assert(recipient == "")
+recipient = "Changed Mind"
+Tick()
+assert(recipient == "Changed Mind", "Typing during a roster scan wins")
+Attach(nil, 4)
+recipient = ""
+Attach(bear, 4)
+Tick()
+Attach(nil, 4)
+Tick()
+assert(recipient == "", "Do not address a removed attachment")
+Attach(bear, 4)
+Tick()
+Tick()
+assert(recipient == "Ash", "A quick click without a hover checks the actual roll")
+recipient = ""
+Attach(bear, 4)
+assert(recipient == "" and #timers == 0, "Do not rewrite a manually cleared field on a repeat event")
+Attach(nil, 4)
+Attach(bear)
+view.MailChanged("MAIL_CLOSED")
+Tick()
+Tick()
+assert(recipient == "")
+Attach(nil)
+options.guildMailAutofill = false
+Attach(falcon)
+assert(recipient == "")
+Attach(nil)
+options.guildMailAutofill = nil
+options.guildLootTooltips = false
+Attach(falcon)
+assert(recipient == "")
+Attach(nil)
+options.guildLootTooltips = true
+open = false
+Attach(falcon)
+assert(recipient == "")
+open = true
+Attach(nil)
 Hover()
 assert(#lines == 3 and #timers == 0, "Use cached results for the same roll")
 copy.isBound = true
@@ -190,6 +264,9 @@ Tick()
 assert(lines[1] == "Guild recipe matches · Leatherworking 75+" and #lines == 5)
 assert(lines[2] == "Fern · 75 · Could use" and lines[3] == "Live · 90 · Ask first")
 assert(lines[4] == "Taylor · 81 · Ask first" and lines[5] == "Partial · 80 · Ask first")
+Attach(pattern)
+assert(recipient == "Fern", "Prefer a confirmed recipe match over an online unverified one")
+Attach(nil)
 do
     local redraws, before = 0, scans
     local function redraw() redraws = redraws + 1 end
@@ -236,6 +313,9 @@ assert(#lines == 0, "Discard recipe matches when the bag slot changes")
 copy.hyperlink = pattern
 PatternHover(requirement)
 assert(#lines == 7 and lines[7]:find("+2 more",1,true))
+Attach(pattern)
+assert(recipient == "", "Ask first is not advice to mail a recipe")
+Attach(nil)
 options.guildLootTooltips = false
 PatternHover(requirement)
 assert(#lines == 0 and #timers == 0)
@@ -288,10 +368,23 @@ Hover()
 Tick()
 assert(lines[1] == "Best · Sell at AH 14s 25c vs Disenchant ~11s 69c", table.concat(lines, " / "))
 assert(lines[2]:find("4 d ago") and not lines[3], "Use the oldest quote and the exact roll")
+Attach(falcon)
+assert(recipient == "", "Sale advice does not pick an enchanter")
+Attach(nil)
 prices[10938] = 1500
 Hover()
 assert(lines[1] == "Best · Disenchant ~17s 39c vs Sell at AH 14s 25c" and #timers == 0)
 assert(lines[3] == "Guild enchanters · Apprentice (online), Other, Offline", "Prioritize online guildmates and skip duplicates")
+Attach(falcon)
+assert(recipient == "Apprentice", "Address the top enchanter without the online label")
+Attach(nil)
+_G.ITEM_DISENCHANT_NOT_DISENCHANTABLE = "Cannot disenchant"
+C_TooltipInfo.GetSendMailItem = function() return {lines={{leftText="Cannot disenchant"}}} end
+Attach(falcon)
+assert(recipient == "", "Respect disenchant restrictions on the actual attachment")
+Attach(nil)
+C_TooltipInfo.GetSendMailItem = nil
+_G.ITEM_DISENCHANT_NOT_DISENCHANTABLE = nil
 prices[rolled], prices[10938] = nil, 100
 Hover()
 assert(lines[1] == "Best · Vendor 6s 10c vs Disenchant ~1s 43c" and lines[2]:find("Any suffix") and not lines[3])

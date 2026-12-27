@@ -1215,10 +1215,14 @@ function Finder.Init(saved, route, onChanged)
         "GET_ITEM_INFO_RECEIVED", "ITEM_DATA_LOAD_RESULT", "PLAYER_EQUIPMENT_CHANGED", "BAG_UPDATE_DELAYED",
         "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "DISPLAY_SIZE_CHANGED", "UI_SCALE_CHANGED", "QUEST_DATA_LOAD_RESULT",
         "QUEST_LOG_UPDATE", "QUEST_TURNED_IN", "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED", "ACTIVE_TALENT_GROUP_CHANGED",
-        "TRAIT_TREE_CURRENCY_INFO_UPDATED", "UPDATE_FACTION" }) do
+        "TRAIT_TREE_CURRENCY_INFO_UPDATED", "UPDATE_FACTION", "MAIL_SEND_INFO_UPDATE", "MAIL_CLOSED", "MAIL_SEND_SUCCESS" }) do
         pcall(events.RegisterEvent, events, event)
     end
     events:SetScript("OnEvent", function(_, event, prefix, body, channel, sender, ...)
+        if event == "MAIL_SEND_INFO_UPDATE" or event == "MAIL_CLOSED" or event == "MAIL_SEND_SUCCESS" then
+            if addon.GuildLootView then addon.GuildLootView.MailChanged(event) end
+            return
+        end
         local exchange = addon.GuildExchange
         if exchange then
             if event == "QUEST_LOG_UPDATE" or event == "QUEST_TURNED_IN" then exchange.Mark("quests")
