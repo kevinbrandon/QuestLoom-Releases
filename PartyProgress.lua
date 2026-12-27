@@ -27,21 +27,23 @@ local function QuestEntry(id, info, index, header)
     }
 end
 
-local function ActiveQuests()
+local function ActiveQuests(snapshot)
+    if snapshot and snapshot.candidates then return snapshot.candidates end
     local count = C_QuestLog.GetNumQuestLogEntries()
     if not IsReadable(count) then return {} end
     if type(count) == "table" then count = count.numShownEntries or count.numQuests end
     if not IsReadable(count) then return {} end
     local quests, header = {}, nil
     for index = 1, tonumber(count) or 0 do
-        local info = C_QuestLog.GetInfo(index)
-        if info and info.isHeader then
+        local info = addon.QuestItems.LogInfo(index, snapshot)
+        if info and IsReadable(info.isHeader) and info.isHeader then
             header = IsReadable(info.title) and info.title or nil
-        elseif info and not info.isHidden
+        elseif info and IsReadable(info.isHeader) and IsReadable(info.isHidden) and not info.isHidden
             and IsReadable(info.questID) and type(info.questID) == "number" and info.questID > 0 then
             quests[#quests + 1] = QuestEntry(info.questID, info, index, header)
         end
     end
+    if snapshot then snapshot.candidates = quests end
     return quests
 end
 
@@ -309,7 +311,7 @@ function PartyProgress.SharedCounts(stops)
 end
 
 function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onlyQuests, waypointDistances,
-    nearbyRange, dungeonFocus, sharedWith, requireAll, completionist, currentQuestID, ceiling, regional)
+    nearbyRange, dungeonFocus, sharedWith, requireAll, completionist, currentQuestID, ceiling, regional, snapshot)
     local members, names = CurrentParty()
     local selected = {}
     if sharedWith then
@@ -325,7 +327,7 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
         end
         return count > 0 and (not requireAll or count == #selected)
     end
-    local candidates, known, watched = ActiveQuests(), {}, {}
+    local candidates, known, watched = ActiveQuests(snapshot), {}, {}
     for _, quest in ipairs(candidates) do known[quest.id] = quest end
     local watchCount = C_QuestLog.GetNumQuestWatches()
     if IsReadable(watchCount) and type(watchCount) == "number" then
@@ -336,7 +338,7 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
                 if not known[id] then
                     local logIndex = C_QuestLog.GetLogIndexForQuestID and C_QuestLog.GetLogIndexForQuestID(id)
                     local info = IsReadable(logIndex) and type(logIndex) == "number" and logIndex > 0
-                        and C_QuestLog.GetInfo(logIndex)
+                        and addon.QuestItems.LogInfo(logIndex, snapshot)
                     if info and (not IsReadable(info.questID) or info.questID ~= id) then info = nil end
                     candidates[#candidates + 1] = QuestEntry(id, info, info and logIndex or math.huge)
                     known[id] = candidates[#candidates]
@@ -348,7 +350,7 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
     local extra = onlyQuests
     if (regional or nearbyOnly or dungeonFocus or #selected > 0) and not extra then
         local items = addon.QuestItems
-        extra = items and items.GetActiveQuests and items.GetActiveQuests()
+        extra = items and items.GetActiveQuests and items.GetActiveQuests(snapshot)
     end
     if extra then
         for id, entry in pairs(extra) do
@@ -357,7 +359,7 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
                 -- Restore the saved heading so the area filter can still locate it.
                 known[id].header = known[id].header or entry.header
             else
-                local info = entry.index and C_QuestLog.GetInfo(entry.index)
+                local info = entry.index and addon.QuestItems.LogInfo(entry.index, snapshot)
                 if not info or not IsReadable(info.questID) or info.questID ~= id then info = nil end
                 if not info or (IsReadable(info.isHidden) and not info.isHidden) then
                     candidates[#candidates + 1] = QuestEntry(id, info or { title = entry.title },

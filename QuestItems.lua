@@ -237,14 +237,25 @@ function QuestItems.EntryForObjective(group, objective)
     return match
 end
 
-local function ActiveQuests()
+-- A tracker refresh can check readiness, synchronize watches and build rows
+-- in the same callback. Share native log records only for that callback.
+function QuestItems.LogInfo(index, snapshot)
+    if not snapshot then return C_QuestLog.GetInfo(index) end
+    if snapshot[index] == nil then
+        local info = C_QuestLog.GetInfo(index)
+        snapshot[index] = IsTable(info) and info or false
+    end
+    return snapshot[index] or nil
+end
+
+local function ActiveQuests(snapshot)
     local active = {}
     if not (C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo) then return active end
     local count = C_QuestLog.GetNumQuestLogEntries()
     if IsTable(count) then count = count.numShownEntries or count.numQuests end
     local header
     for index = 1, IsNumber(count, 0) and count or 0 do
-        local info = C_QuestLog.GetInfo(index)
+        local info = QuestItems.LogInfo(index, snapshot)
         if IsTable(info) and Readable(info.isHeader) and info.isHeader then
             header = Plain(info.title)
         elseif IsTable(info) and Readable(info.isHeader) and not info.isHeader
@@ -279,8 +290,11 @@ local function ActiveQuests()
     return active
 end
 
-function QuestItems.GetActiveQuests()
-    if saved then return ActiveQuests() end
+function QuestItems.GetActiveQuests(snapshot)
+    if not saved then return end
+    if not snapshot then return ActiveQuests() end
+    if not snapshot.active then snapshot.active = ActiveQuests(snapshot) end
+    return snapshot.active
 end
 
 local deliveryVerbs = { bring = true, take = true, deliver = true, give = true, carry = true, ["return"] = true }

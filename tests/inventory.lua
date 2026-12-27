@@ -134,6 +134,17 @@ addon.QuestItems.Init(storage,function(s) state=s end)
 flush()
 assert(state.bagsKnown and state.at==nil and #state.pickups==0)
 do
+    local snapshot = {}
+    local active = addon.QuestItems.GetActiveQuests(snapshot)
+    assert(active[1486].index == 1 and addon.QuestItems.LogInfo(1, snapshot).questID == 1486)
+    assert(addon.QuestItems.GetActiveQuests(snapshot) == active)
+    hideLog = true
+    local nextRefresh = {}
+    assert(not addon.QuestItems.GetActiveQuests(nextRefresh)[1486].index)
+    assert(addon.QuestItems.LogInfo(1, nextRefresh).isHeader, "A collapsed heading replaces the earlier quest row")
+    hideLog = false
+end
+do
     local observed
     addon.GearRoute = {BagsChanged=function(before, after)
         assert(not before[1].items[5] and after[1].items[5].id == ids.normal)

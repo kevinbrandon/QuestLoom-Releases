@@ -333,6 +333,7 @@ end
 function addon.CreateRouteMap(summary)
     local view = CreateFrame("Button", nil, summary)
     view:SetClipsChildren(true)
+    view:EnableMouse(true)
     view:EnableMouseWheel(true)
     view:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     view:RegisterForDrag("LeftButton")
@@ -481,7 +482,7 @@ function addon.CreateRouteMap(summary)
         end
         Render(zoom, x, y)
     end
-    view:SetScript("OnMouseWheel", function(_, delta)
+    local function Zoom(_, delta)
         if panning or delta == 0 then return end
         local previous = target and target.zoom or map.zoom
         local zoom = previous * 1.25 ^ delta
@@ -520,11 +521,21 @@ function addon.CreateRouteMap(summary)
         target = {zoom = zoom, x = px, y = py, remaining = .16}
         if branch then Render(map.zoom, map.panX, map.panY) end
         view:SetScript("OnUpdate", Animate)
-    end)
+    end
+    view:SetScript("OnMouseWheel", Zoom)
+    -- Catch wheel input above pins, models and resize handles. Use the fixed
+    -- viewport bounds, never the much larger zoomed canvas. Clicks, drags
+    -- and tooltip hovers still go to the controls underneath.
+    local wheel = CreateFrame("Frame", nil, view)
+    wheel:SetAllPoints(view)
+    wheel:SetFrameLevel(map.player:GetFrameLevel() + 1)
+    wheel:EnableMouse(false)
+    wheel:EnableMouseWheel(true)
+    wheel:SetScript("OnMouseWheel", Zoom)
     view:SetScript("OnMouseDown", function(_, button)
+        dragged = false
         if button ~= "LeftButton" then return end
         Stop()
-        dragged = false
         lastX, lastY = Cursor()
     end)
     local function Drag()
@@ -548,7 +559,9 @@ function addon.CreateRouteMap(summary)
     view:SetScript("OnHide", Stop)
     view:SetScript("OnClick", function(_, button)
         lastX, lastY = nil, nil
-        if button == "RightButton" then
+        if not dragged and IsControlKeyDown() then
+            Zoom(view, button == "RightButton" and -1 or 1)
+        elseif button == "RightButton" then
             Stop()
             map.levels = map.homeLevels
             Render(1, 0, 0)

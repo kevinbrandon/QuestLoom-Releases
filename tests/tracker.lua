@@ -170,7 +170,11 @@ function widget:GetTop() return self.top or self:GetHeight() end
 function widget:GetBottom() return self:GetTop() - self:GetHeight() end
 function widget:GetLeft() return self.left or 0 end
 function widget:GetRight() return self:GetLeft() + self:GetWidth() end
-function widget.GetFrameLevel() return 1 end
+function widget:SetFrameLevel(level) self.frameLevel = level end
+function widget:GetFrameLevel() return self.frameLevel or 1 end
+function widget:SetAllPoints(target) self.allPoints = target or self.parent end
+function widget:EnableMouse(enabled) self.mouseEnabled = enabled end
+function widget:EnableMouseWheel(enabled) self.wheelEnabled = enabled end
 function widget:GetNormalTexture() return self.image or self:CreateTexture() end
 widget.GetHighlightTexture = widget.GetNormalTexture
 widget.GetPushedTexture = widget.GetNormalTexture
@@ -774,6 +778,13 @@ do
         Redraw()
         local map = addon.Tracker.routeMap
         local view, oldCursor = map.viewport, GetCursorPosition
+        local wheel
+        for _, child in ipairs(created) do
+            if child.parent == view and child.wheelEnabled then wheel = child end
+        end
+        assert(view.mouseEnabled and view.wheelEnabled and wheel and wheel.allPoints == view)
+        assert(wheel.mouseEnabled == false and wheel:GetFrameLevel() > map.player:GetFrameLevel()
+            and wheel:GetFrameLevel() > map.grips[1]:GetFrameLevel(), "Wheel-only input above the map controls")
         do
             local function sample(id)
                 return {kind="objective",label="Test",questNames={"Test"},questIDs={id},
@@ -819,9 +830,19 @@ do
             return (view.left + w * x) * view.scale, (view.top - h * y) * view.scale
         end
         local function Wheel(delta)
-            view.scripts.OnMouseWheel(view, delta)
+            wheel.scripts.OnMouseWheel(wheel, delta)
             if view.scripts.OnUpdate then view.scripts.OnUpdate(view, .2) end
         end
+        assert(ctrlDown)
+        view.scripts.OnMouseDown(view, "LeftButton")
+        view.scripts.OnClick(view, "LeftButton")
+        view.scripts.OnUpdate(view, .2)
+        assert(map.zoom == 1.25 and not opened)
+        view.scripts.OnMouseDown(view, "RightButton")
+        view.scripts.OnClick(view, "RightButton")
+        view.scripts.OnUpdate(view, .2)
+        assert(map.zoom == 1 and not opened)
+        Control(false, "RCTRL")
         Wheel(1)
         assert(surveys == 1 and math.abs(edge:GetWidth() - 44 * map:GetWidth()/600) < .001)
         discoveries[zone][3] = {textureWidth=56, textureHeight=48, offsetX=50, offsetY=80,
@@ -899,9 +920,10 @@ do
         Redraw()
         assert(map.panX == pan and map.zoom > 1)
         tracker.collapse:Click()
-        assert(not map:IsVisible() and tracker.scroll:IsVisible())
+        assert(not map:IsVisible() and not wheel:IsVisible() and tracker.scroll:IsVisible())
         zone = 1417
         tracker.collapse:Click()
+        assert(wheel:IsVisible())
         assert(map.zoom == 1 and map.panX == 0 and map.panY == 0, "New regions start zoomed out")
         assert(not edge:IsShown() and not map.overlays[5]:IsShown(), "Reveals stay on their own map")
         view.scripts.OnMouseDown(view, "LeftButton")
@@ -986,6 +1008,7 @@ do
         tracker.left = UIParent:GetWidth() - tracker:GetWidth()
         Redraw()
         assert(tracker.summary.anchors.TOP[4] == (430 - tracker.summary:GetWidth()) / 2)
+        Control(true, "RCTRL")
         gripLeft.scripts.OnDragStart(gripLeft)
         tracker.left = UIParent:GetWidth() - 268
         tracker:SetWidth(268)
@@ -1000,6 +1023,7 @@ do
         tracker.scripts.OnSizeChanged(tracker)
         assert(Aligned())
         gripLeft.scripts.OnDragStop(gripLeft)
+        Control(false, "RCTRL")
         flush()
         addon.Tracker.PlaceBar(false)
         right.scripts.OnDragStart(right)
@@ -1072,7 +1096,8 @@ do
         GetCursorPosition = oldCursor
         zone = 999
         Redraw()
-        assert(not map:IsVisible() and tracker.listHeight == previousHeight)
+        assert(not map:IsVisible() and not wheel:IsVisible() and tracker.listHeight == previousHeight)
+        Control(true, "RCTRL")
         C_Map, _G.OpenWorldMap = oldMap, oldOpen
         _G.C_MapExplorationInfo = nil
     end
@@ -2535,6 +2560,18 @@ do
         assert(changeArea()=="501" and shown(501) and shown(503) and not shown(502),
             "Only the local log heading is checked, even when a dungeon quest has a local turn-in")
         assert(changeArea("QUEST_WATCH_LIST_CHANGED")=="501" and #writes==3)
+        do
+            local getInfo, reads = C_QuestLog.GetInfo, 0
+            C_QuestLog.GetInfo = function(index)
+                reads = reads + 1
+                return getInfo(index)
+            end
+            assert(changeArea("QUEST_LOG_UPDATE") == "501")
+            assert(reads == #quests, "Readiness, watches and tracker rows must share one log scan")
+            assert(changeArea("QUEST_LOG_UPDATE") == "501" and reads == 2 * #quests,
+                "Each update must read fresh quest data")
+            C_QuestLog.GetInfo = getInfo
+        end
         -- The log heading wins even when the next stop lies across the border.
         route[1].mapID = 22
         watched = {506}

@@ -180,10 +180,10 @@ local function SyncIdleUpdates()
     end
 end
 
-function ReadyPulse.Observe()
+function ReadyPulse.Observe(snapshot)
     local previous, readiness = panel.questReadiness, {}
     local reveal
-    for _, quest in ipairs(addon.PartyProgress.ActiveQuests()) do
+    for _, quest in ipairs(addon.PartyProgress.ActiveQuests(snapshot)) do
         local id = quest.id
         local ready = C_QuestLog.IsComplete(id)
         if Readable(ready) and type(ready) == "boolean" then
@@ -1964,13 +1964,13 @@ end
 
 -- The Blizzard checkboxes follow the actual player, including while browsing
 -- another region or with the tracker collapsed. Never use a browsed map here.
-function Tracker.SyncWatches(positions)
+function Tracker.SyncWatches(positions, snapshot)
     local area, log, locations = panel.currentArea, C_QuestLog, addon.QuestieLocations
     if not area or not options.trackerEnabled or InCombatLockdown() then return end
     panel.watchDirty = nil
     if not (log.AddQuestWatch and log.RemoveQuestWatch and log.GetNumQuestWatches
         and log.GetQuestIDForQuestWatchIndex) then return end
-    local active = addon.QuestItems and addon.QuestItems.GetActiveQuests and addon.QuestItems.GetActiveQuests()
+    local active = addon.QuestItems.GetActiveQuests(snapshot)
     if not active or not next(active) then return end
     local count = log.GetNumQuestWatches()
     if not Readable(count) or type(count) ~= "number" then return end
@@ -1987,7 +1987,7 @@ function Tracker.SyncWatches(positions)
         watched[id] = true
     end
     for id, entry in pairs(active) do
-        local info = entry.index and log.GetInfo(entry.index)
+        local info = entry.index and addon.QuestItems.LogInfo(entry.index, snapshot)
         if not info or (Readable(info.isHidden) and not info.isHidden) then
             if type(area) == "string" then
                 local stop = routeStops[positions[id]] or (routePriorities and routePriorities[id])
@@ -2012,7 +2012,8 @@ end
 
 local function GroupQuestLocations(quests, routePositions, focus)
     local locations = addon.QuestieLocations
-    local grouped, byKey, spawnCache = {}, {}, {}
+    local grouped, byKey = {}, {}
+    local spawnCache = {previous = panel.locationSources, sources = {}}
     local runs = not bankOnly and RouteRows.Custom() and {} or nil
     local viewedMaps = locations and locations.ViewedQuestMaps and locations.ViewedQuestMaps() or {}
     for _, quest in ipairs(quests) do
@@ -2042,6 +2043,7 @@ local function GroupQuestLocations(quests, routePositions, focus)
             run.quests[#run.quests + 1] = quest
         end
     end
+    panel.locationSources = spawnCache.sources
     local sharedAreas = Tracker.RouteOptions().areas
     local selected, names = sharedAreas or selectedLocations, {}
     for key in pairs(selected) do
@@ -2163,7 +2165,13 @@ function RouteRows.LevelStop(positions)
     end
 end
 
-local function Refresh()
+if addon.Profiler then
+    ReadyPulse.Observe = addon.Profiler.Wrap("Check tracker readiness", ReadyPulse.Observe)
+    GroupQuestLocations = addon.Profiler.Wrap("Group tracker locations", GroupQuestLocations)
+    Tracker.SyncWatches = addon.Profiler.Wrap("Sync tracker watches", Tracker.SyncWatches)
+end
+
+local function Refresh(snapshot)
     if not panel or not panel:IsShown() then return end
     Tracker.UpdateArea()
     if options.trackerCollapsed and not panel.watchDirty then return end
@@ -2173,7 +2181,8 @@ local function Refresh()
         if stop.partyMembers then hasPartyRoute = true end
     end
     panel.hasPartyRoute = hasPartyRoute
-    if panel.watchDirty then Tracker.SyncWatches(routePositions) end
+    snapshot = snapshot or {}
+    if panel.watchDirty then Tracker.SyncWatches(routePositions, snapshot) end
     if options.trackerCollapsed then return end
     for id in pairs(panel.remoteOpen) do panel.remoteOpen[id] = nil end
     local routing = Tracker.RouteOptions()
@@ -2186,7 +2195,7 @@ local function Refresh()
         routePositions, routePriorities, bankOnly and inventory and inventory.bankQuests or nil,
         waypointDistances, routing.partyNearbyRange, focus, sharedWith, requireAll,
         (routing.completionist or RouteRows.Custom()) and not bankOnly,
-        panel.focusAccepted and panel.focusID, not bankOnly and routing.questDifficulty or nil, regional)
+        panel.focusAccepted and panel.focusID, not bankOnly and routing.questDifficulty or nil, regional, snapshot)
     -- A skipped quest remains in the game log and may still be watched.
     if panel.isSkipped and not bankOnly then
         for i = #quests, 1, -1 do
@@ -2451,12 +2460,13 @@ QueueRefresh = function(checkReadiness)
     refreshQueued = true
     C_Timer.After(0, function()
         refreshQueued = false
+        local snapshot = {}
         if panel.questCountDirty then Tracker.UpdateQuestCount() end
         if panel.questReadinessQueued then
             panel.questReadinessQueued = nil
-            ReadyPulse.Observe()
+            ReadyPulse.Observe(snapshot)
         end
-        Refresh()
+        Refresh(snapshot)
     end)
 end
 
@@ -3219,7 +3229,8 @@ function Tracker.LayoutSections()
     local below = footer and (TITLE_HEIGHT + height) or 0
     panel.summary:SetShown(expanded)
     panel.collapse.tooltip = options.trackerCollapsed and "Expand quest tracker"
-        or expanded and "Hide route controls\nMap: Scroll to zoom, drag to pan, right-click to reset."
+        or expanded and "Hide route controls\nScroll to zoom, drag to pan, right-click to reset."
+            .. "\nCtrl-left-click to zoom in or Ctrl-right-click to zoom out."
         or "Show route controls"
     panel.listShift = TITLE_HEIGHT + height - LIST_OFFSET
     panel.header:ClearAllPoints()

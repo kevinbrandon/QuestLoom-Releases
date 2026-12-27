@@ -267,10 +267,20 @@ function Locations.QuestRegionMap(id, header)
     return Locations.RegionMap(NativeQuestMap(log.GetNextWaypoint, id))
 end
 
-local function LocationForMap(mapID)
+local function LocationForMap(mapID, cache)
+    if not Readable(mapID) or type(mapID) ~= "number" or mapID <= 0 then return end
+    -- Only keep native map results for one draw. A map that isn't loaded
+    -- yet must be retried on the next update.
+    if cache and cache[mapID] then
+        local entry = cache[mapID]
+        return entry[1], entry[2]
+    end
     local dungeon = MapDungeon(mapID)
-    if dungeon then return dungeon, Locations.DungeonLabel(dungeon) end
-    return Locations.RegionMap(mapID)
+    local key, name
+    if dungeon then key, name = dungeon, Locations.DungeonLabel(dungeon)
+    else key, name = Locations.RegionMap(mapID) end
+    if cache then cache[mapID] = key and {key, name} or EMPTY end
+    return key, name
 end
 
 local DatabaseDestination
@@ -300,13 +310,13 @@ end
 -- Group by the next stop. Quest categories describe the chain and can point
 -- to a different region or dungeon than the current objective or hand-in.
 function Locations.QuestListLocation(id, header, mapHint, focus, spawnCache, viewedMap)
-    local location, name = LocationForMap(mapHint)
+    local location, name = LocationForMap(mapHint, spawnCache)
     if location then return location, name end
     local log = C_QuestLog or EMPTY
-    location, name = LocationForMap(NativeQuestMap(log.GetNextWaypoint, id))
+    location, name = LocationForMap(NativeQuestMap(log.GetNextWaypoint, id), spawnCache)
     if location then return location, name end
 
-    location, name = LocationForMap(viewedMap)
+    location, name = LocationForMap(viewedMap, spawnCache)
     if location then return location, name end
 
     location, name = DatabaseDestination(id, spawnCache)
@@ -328,7 +338,7 @@ function Locations.QuestListLocation(id, header, mapHint, focus, spawnCache, vie
         dungeon = MapDungeon(questMap)
         if dungeon then return dungeon, Locations.DungeonLabel(dungeon) end
     else
-        return LocationForMap(questMap)
+        return LocationForMap(questMap, spawnCache)
     end
 end
 
@@ -340,11 +350,12 @@ local legacySupplyOfficers = {
     [213077] = true, [214099] = true, [214101] = true, -- Alliance
 }
 
-local function ReadEntityLocations(entity, kind, id, key, filterMap)
+local function ReadEntityLocations(entity, kind, id, key, filterMap, mapsOnly)
     local points = {}
     if kind == 1 and legacySupplyOfficers[id] then return points end
     local spawns = entity.spawns(id)
     local faction = kind == 1 and entity.friendlyToFaction and entity.friendlyToFaction(id)
+    if mapsOnly then points.faction = faction end
     for areaID, spawnsInArea in pairs(spawns or EMPTY) do
         local mapID = areaMaps[areaID]
         if mapID and mapID > 0 and (not filterMap or mapID == filterMap) then
@@ -352,6 +363,10 @@ local function ReadEntityLocations(entity, kind, id, key, filterMap)
                 local x, y, phase = spawn[1], spawn[2], spawn[3]
                 if (not phase or phase == 0) and type(x) == "number" and type(y) == "number"
                     and x >= 0 and x <= 100 and y >= 0 and y <= 100 and (x ~= 0 or y ~= 0) then
+                    if mapsOnly then
+                        points[#points + 1] = mapID
+                        break
+                    end
                     points[#points + 1] = { mapID = mapID, x = x / 100, y = y / 100,
                         giver = key, faction = faction, npcID = kind == 1 and id or nil }
                 end
@@ -2072,6 +2087,21 @@ function Locations.HubFollowUpVisits(ready, makePosition, canInclude, onReady)
     return results
 end
 
+-- Retain only static source maps used by this draw. A source that leaves
+-- the tracker falls out on the next draw, as do failed lookups.
+local function SourceMaps(kind, id, cache)
+    local key = kind .. ":" .. id
+    local current = cache and cache.sources
+    if current and current[key] then return current[key] end
+    local maps = cache and cache.previous and cache.previous[key]
+    if not maps then
+        local entity = kind == 1 and provider.Npc or provider.Object
+        maps = ReadEntityLocations(entity, kind, id, nil, nil, true)
+    end
+    if current and #maps > 0 then current[key] = maps end
+    return maps
+end
+
 -- An unnumbered or remote quest may have no native waypoint. Classify it
 -- when its remaining DB objectives (or ready hand-in) agree on one area.
 DatabaseDestination = function(id, spawnCache)
@@ -2079,12 +2109,17 @@ DatabaseDestination = function(id, spawnCache)
     local complete = C_QuestLog.IsComplete and C_QuestLog.IsComplete(id)
     local key, name
     local function Check(sources, faction)
-        for _, point in ipairs(EntityLocations(sources, spawnCache)) do
-            if not faction or GiverMatchesFaction(point, faction) then
-                local location, label = LocationForMap(point.mapID)
-                if location then
-                    if key and key ~= location then return false end
-                    key, name = location, label
+        for kind = 1, 2 do
+            for _, source in ipairs(sources and sources[kind] or EMPTY) do
+                local maps = SourceMaps(kind, source, spawnCache)
+                if not faction or GiverMatchesFaction(maps, faction) then
+                    for _, mapID in ipairs(maps) do
+                        local location, label = LocationForMap(mapID, spawnCache)
+                        if location then
+                            if key and key ~= location then return false end
+                            key, name = location, label
+                        end
+                    end
                 end
             end
         end

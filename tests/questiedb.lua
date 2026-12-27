@@ -204,6 +204,31 @@ do
     assert(db.QuestListLocation(1, "Origin City") == 101)
     ready, ambiguous = false, true
     assert(db.QuestListLocation(1, "Origin City") == 101, "Don't invent a single DB destination for a multi-zone objective")
+    local spawnReads, mapReads, available = 0, 0, true
+    local dense = {}
+    for i = 1, 100 do dense[i] = {i, 50} end
+    questDB.Npc.spawns = function(id)
+        spawnReads = spawnReads + 1
+        if id == 21 then return {[7]={{50,50}}} end
+        return {[7]={{0,0},{42,42,1}}, [8]=dense}
+    end
+    C_Map.GetMapInfo = function(id)
+        mapReads = mapReads + 1
+        if available then return {mapType=3, name=id == 101 and "Origin City" or "Remote Valley"} end
+    end
+    local cache = {sources={}}
+    for i = 1, 40 do assert(db.QuestListLocation(i, "Origin City", nil, nil, cache) == 102) end
+    assert(mapReads == 2 and spawnReads == 1, "Classify the map once regardless of spawn and quest counts")
+    available = false
+    cache = {previous=cache.sources, sources={}}
+    assert(not db.QuestListLocation(1, "Origin City", nil, nil, cache))
+    available = true
+    cache = {previous=cache.sources, sources={}}
+    assert(db.QuestListLocation(1, "Origin City", nil, nil, cache) == 102 and spawnReads == 1,
+        "Reuse only static source maps and retry native map lookups")
+    ready = true
+    assert(db.QuestListLocation(1, "Origin City", nil, nil, cache) == 101 and spawnReads == 2,
+        "The hand-in replaces cached objective sites immediately")
     C_Map.GetMapInfo, C_QuestLog.GetQuestObjectives, C_QuestLog.IsComplete = priorMap, priorObjectives, nil
 end
 
