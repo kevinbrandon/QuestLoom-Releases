@@ -149,7 +149,7 @@ function GearRoute.BagsChanged(before, after)
     if added then GearRoute.Update() end
 end
 
-function GearRoute.Insert(route, start, dungeon, focus, skipped)
+function GearRoute.Insert(route, start, dungeon, focus, skipped, moved)
     if not next(targets) or not start or PartyRoute() then return end
     local minimum = router.PersonalStopStart(route, start)
     local byQuest, drops, groups = {}, {}, {}
@@ -161,8 +161,10 @@ function GearRoute.Insert(route, start, dungeon, focus, skipped)
         elseif target.dungeon == dungeon and (not focus or focus == dungeon) and not (skipped and skipped[target.key]) then
             local stop = groups[target.key]
             if not stop then
-                local p = target.point
+                local destination = moved and moved[target.key]
+                local p = destination or target.point
                 stop = position(p.mapID, p.x, p.y)
+                stop.movedDestination = destination
                 local info = C_Map.GetMapInfo(p.mapID)
                 stop.kind, stop.label, stop.title = "gear", target.label, target.label
                 stop.npcID = target.npcID

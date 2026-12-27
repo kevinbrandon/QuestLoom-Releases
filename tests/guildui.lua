@@ -258,15 +258,20 @@ do
     local originalInset = pool[2].icon.anchor[2]
     roster[1].tag, roster[1].ownerAlias = "Owner#1234", "Owner character"
     roster[3].tag = "owner#1234"
+    roster[3].skills = {"Mining 110/150", "Engineering 93/150"}
     ui.Draw()
     local rows = ui.CurrentModel().rows
     assert(rows[1].selfPortrait and rows[2].title == "Owner#1234")
+    assert(rows[1].meta:find(" · Tailoring 80/150", 1, true))
+    assert(rows[4].wrap and rows[4].meta:find(" · Mining 110/150, Engineering 93/150", 1, true))
+    assert(not rows[6].wrap and not rows[6].meta:find("Tailoring", 1, true))
     assert(rows[3].title == roster[1].name and rows[4].title == roster[3].name)
     assert(rows[5].title == "Other characters" and rows[6].title == roster[2].name)
     assert(rows[2].indent > 0 and rows[3].indent > rows[2].indent)
     assert(pool[3].icon.anchor[2] > pool[2].primary.anchor[2])
     assert(pool[3].primary.anchor[2] == pool[3].secondary.anchor[2])
     roster[1].tag, roster[1].ownerAlias, roster[3].tag = nil, nil, nil
+    roster[3].skills = {}
     ui.Draw()
     assert(#ui.CurrentModel().rows == 4 and pool[3].icon.anchor[2] == originalInset)
 end
@@ -275,7 +280,7 @@ do
     local characters, guildRoster, money = storage.Characters, finder.GuildRoster, addon.CharacterMoney.Rows
     local alt = {name = roster[1].name, guildServiceHistory={version=1, guilds={
         [scope]={at=time, xp=0, xpMax=900, free=4, rested=30, level=33, hearthName="Brill"} }}}
-    local other = {name = "Outside Guild"}
+    local other = {name = "Outside Guild", professions = record.professions}
     storage.Characters = function()
         return {{key=player, current=true, record=record}, {key="Fixture-A", record=alt}, {key="Other", record=other}}
     end
@@ -307,6 +312,7 @@ do
     Action(ui.CurrentModel().controls, "My alts")
     rows = ui.CurrentModel().rows
     assert(Find(rows, other.name) and Find(rows, alt.name) and not Find(rows, oldName))
+    assert(Find(rows, other.name).meta:find(" · Tailoring 80/150", 1, true))
     Action(rows, other.name)
     assert(Find(ui.CurrentModel().detail.rows, "Wallet of " .. other.name))
     local inventory, opened = addon.CharacterInventoryView, {}
@@ -336,6 +342,7 @@ do
     first.rosterSkills = {"Leatherworking 161", "Skinning 262", "Cooking 101/150"}
     other.snapshot = { recipes={[2963]=197}, professions={}, observedAt=time }
     Action(ui.CurrentModel().rows, first.name)
+    assert(Find(ui.CurrentModel().rows, first.name).meta:find("Leatherworking 161, Skinning 262, Cooking 101/150", 1, true))
     assert(Find(ui.CurrentModel().detail.rows, "No recipes shared"))
     offline.recipes, offline.recipeTimes = {[3766]=165,[3753]=165,[2538]=185}, {[3753]=time-120}
     ui.Draw()
@@ -428,6 +435,7 @@ do
     end
     UIParent:SetSize(1280, 370)
     ui.Draw()
+    ScrollTo(window.list, "member-8")
     local talent = ScrollTo(window.details, "build:1:tree:2")
     own.snapshot.trees[1][2] = 4
     table.insert(own.skills, "New profession")
@@ -435,7 +443,8 @@ do
     Tick()
     assert(details:GetVerticalScroll() == talent + 32, "Keep the same talent tree in view as profile sections arrive")
     Action(ui.CurrentModel().rows, "Member 10")
-    assert(details:GetVerticalScroll() == 0 and list:GetVerticalScroll() == 133)
+    assert(details:GetVerticalScroll() == 0 and window.list.anchor.key == "member-8" and window.list.anchor.offset == 5,
+        "Wrapped profession descriptions keep the same character in view")
     UIParent:SetSize(560, 350)
     ui.Draw()
     Action(ui.CurrentModel().rows, "You · " .. own.name)
@@ -447,7 +456,7 @@ do
     assert(list:GetVerticalScroll() == priorQuest and ui.State("Characters").detailAnchor.key == "goal:2",
         "Compact details follow the quest ID even with duplicate labels")
     ui.Escape()
-    assert(list:GetVerticalScroll() == 133, "Back restores the separate roster position")
+    assert(window.list.anchor.key == "member-8" and window.list.anchor.offset == 5, "Back restores the separate roster position")
     UIParent:SetSize(1280, 720)
     table.insert(roster, 1, member)
     while #roster > oldCount do table.remove(roster) end
@@ -668,8 +677,24 @@ do
 end
 Action(ui.CurrentModel().rows, recipe.name)
 assert(Find(ui.CurrentModel().detail.rows, "Linen Cloth").right == "1 missing")
-bankOpen = true
-Action(ui.CurrentModel().detail.rows, "Use open bank")
+do
+    local toggle = Window("QuestLoomGuildFinder").details.pool[3]
+    assert(toggle.check:IsVisible() and toggle.check.enabled, "Bank checkbox should work away from the bank")
+    assert(toggle.drawn.title == "Include bank" and toggle.drawn.meta:find("Last bank scan"))
+    toggle.check.scripts.OnClick(toggle.check)
+    assert(toggle.drawn.checked and Find(ui.CurrentModel().detail.rows, "Linen Cloth").right == "0 missing")
+    toggle.scripts.OnClick(toggle)
+    assert(not toggle.drawn.checked and Find(ui.CurrentModel().detail.rows, "Linen Cloth").right == "1 missing")
+    local snapshot = record.bank
+    record.bank = nil
+    ui.Draw()
+    assert(toggle.check.enabled and toggle.drawn.meta:find("Open your personal bank"))
+    toggle.check.scripts.OnClick(toggle.check)
+    assert(toggle.drawn.checked and Find(ui.CurrentModel().detail.rows, "Linen Cloth").right == "1 missing")
+    bankOpen, record.bank = true, snapshot
+    ui.Draw()
+    assert(toggle.drawn.checked and toggle.drawn.meta:find("Live bank"))
+end
 assert(Find(ui.CurrentModel().detail.rows, "Linen Cloth").right == "0 missing")
 assert(ui.CurrentModel().rows[1].right == "1 of 1 craftable" and ui.CurrentModel().rows[2].right:find("3 craftable"))
 local searchInput, quantityInput
@@ -688,6 +713,9 @@ quantityInput.scripts.OnEnterPressed(quantityInput)
 bankOpen = false
 ui.Refresh()
 Tick()
+assert(Find(ui.CurrentModel().detail.rows, "Include bank").meta:find("Last bank scan"))
+assert(Find(ui.CurrentModel().detail.rows, "Linen Cloth").right == "0 missing")
+Action(ui.CurrentModel().detail.rows, "Include bank")
 assert(Find(ui.CurrentModel().detail.rows, "Linen Cloth").right == "3 missing" and ui.State("Crafting").count == 2)
 local stockPlan = addon.GuildCrafting.Plan(recipe.crafting, 2, addon.GuildCrafting.Sources(record, false))
 local delta = addon.GuildCrafting.ShoppingDelta(saved, 2963, stockPlan.deficits)

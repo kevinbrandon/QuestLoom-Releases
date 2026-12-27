@@ -77,6 +77,28 @@ end
 local spawn = assert(lib.GetObjectives(1, 101, true)[1]).spawn
 assert(lib.GetObjectives(1, 101, false)[1].locationKind == "fight")
 do
+    local recorded, live = LibQuestieDB.Quest.objectives, C_QuestLog.GetQuestObjectives
+    local rows = {
+        {type="monster", text="0/1 Sample creature spoken to", finished=false, numRequired=1, numFulfilled=0},
+        {type="object", text="0/1 Lever pulled", finished=false},
+    }
+    C_QuestLog.GetQuestObjectives = function() return rows end
+    LibQuestieDB.Object = {name=function() return "Lever" end, spawns=function() return {[7]={{52,50}}} end}
+    LibQuestieDB.Quest.objectives = function() return {{{22}}, {{23}}} end
+    local sites = lib.GetObjectives(1, 101, true)
+    assert(#sites == 2 and sites[1].locationKind == "talk" and sites[2].locationKind == "interact")
+    assert(not sites[1].spawn and not lib.PreferredMob(sites, start, nil, point))
+    rows[1].type, rows[1].finished = "talk", true
+    sites = lib.GetObjectives(1, 101, true)
+    assert(#sites == 1 and sites[1].locationKind == "interact")
+    assert(lib.ObjectiveAction("event", "Speak with the guard") == "talk")
+    assert(lib.ObjectiveAction("killcredit", "0/1 Talk to the guard") == "talk")
+    assert(lib.ObjectiveAction("event", "Interact with the lever") == "interact")
+    assert(not lib.ObjectiveAction("monster", "0/1 Guard slain"))
+    assert(not lib.ObjectiveAction("item", "0/1 Talking Scroll"))
+    LibQuestieDB.Quest.objectives, C_QuestLog.GetQuestObjectives, LibQuestieDB.Object = recorded, live, nil
+end
+do
     local creatures, objects = LibQuestieDB.Item.npcDrops, LibQuestieDB.Item.objectDrops
     LibQuestieDB.Object = {spawns=function() return {[7]={{52,50}}} end}
     LibQuestieDB.Item.npcDrops = function() return {} end

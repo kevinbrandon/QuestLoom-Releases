@@ -31,6 +31,9 @@ local function Sharing(state)
                 else finder.SetIntent({ flags = codec.Has(saved.planFlags, 4) and saved.planFlags or (saved.planFlags or 0) + 4,
                     switching = saved.willingSwitch }) end
             end, "Your availability expires after you leave."),
+            present.Check("Share my map position", finder.MapSharing and finder.MapSharing(), function()
+                finder.SetMapSharing(not finder.MapSharing())
+            end, "Send this character’s coordinates to the guild every 5 seconds while moving. Independent of profile sharing."),
         }
     elseif addon.GuildPermissions then addon.GuildPermissions.Sharing(rows,state) end
     return { rows = rows, controls = controls }

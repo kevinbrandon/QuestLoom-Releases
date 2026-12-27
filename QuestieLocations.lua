@@ -387,6 +387,11 @@ function Locations.GatheringSpawns(mapID, objectID)
     return ReadEntityLocations(objects, 2, objectID, nil, mapID), name
 end
 
+function Locations.TrackedCreatureSpawns(mapID, npcID)
+    if not LoadProvider() or not provider.Npc or not provider.Npc.spawns then return EMPTY end
+    return ReadEntityLocations(provider.Npc, 1, npcID, nil, mapID)
+end
+
 -- Resolve only the sources the player chooses, never the whole loot table.
 function Locations.GearSpawns(kind, id, region, dungeon)
     if not id or availability.BetaSource(kind, id) or availability.Egg(kind, id) or not LoadProvider() then return EMPTY end
@@ -1253,12 +1258,14 @@ function Locations.GiverKey(guid)
 end
 
 -- The ordinary zone map and Questie spawn coordinates are 2D. Only add
--- indoor directions where the giver and building are known.
+-- indoor directions where the giver and building are known. Approximate
+-- Eastern Kingdoms heights from database.stonetavern.app/npc/<id> are
+-- used only to recognize arrival before we have a local NPC measurement.
 local brillNotes = {
     ["1:1500"] = { name = "Coleman Farthing", site = "gallows-end", hint = "Inside Gallows' End Tavern" },
-    ["1:1521"] = { name = "Gretchen Dedmar", site = "gallows-end", floor = 2, hint = "Upstairs in Gallows' End Tavern" },
-    ["1:2129"] = { name = "Dark Cleric Beryl", site = "gallows-end", floor = 2, hint = "Upstairs in Gallows' End Tavern" },
-    ["1:2211"] = { name = "Captured Mountaineer", site = "gallows-end", floor = 0,
+    ["1:1521"] = { name = "Gretchen Dedmar", site = "gallows-end", floor = 2, height = 41, hint = "Upstairs in Gallows' End Tavern" },
+    ["1:2129"] = { name = "Dark Cleric Beryl", site = "gallows-end", floor = 2, height = 41, hint = "Upstairs in Gallows' End Tavern" },
+    ["1:2211"] = { name = "Captured Mountaineer", site = "gallows-end", floor = 0, height = 27,
         hint = "Cellar of Gallows' End Tavern" },
 }
 
@@ -1267,6 +1274,10 @@ local mealAppeal = { id = 97246, title = "Meal Appeal", level = 15, mapID = 1454
     giver = "1:268701", x = .557, y = .721 }
 local pickupNotes = {
     [1420] = brillNotes,
+    [1421] = {
+        ["1:1952"] = { name = "High Executor Hadrec", site = "sepulcher", floor = "lower", height = 105,
+            hint = "Downstairs in the Sepulcher" },
+    },
     [mealAppeal.mapID] = {
         [mealAppeal.giver] = { name = "Thatog", site = "sorans-armory", floor = "upper",
             hint = "Upstairs in Soran's Leather and Steel Armory" },
@@ -1287,10 +1298,12 @@ function Locations.DescribeGiverFloor(stop, key)
     local note = (pickupNotes[stop.mapID] or EMPTY)[key]
     if note and note.floor then
         stop.floorSite, stop.floorNumber, stop.floorHint = note.site, note.floor, note.hint
+        stop.floorHeight = note.height
     end
 end
 
 function Locations.KnownTurnInGiver(questID, mapID)
+    if mapID == 1421 and questID == 449 then return "1:1952" end
     if mapID ~= 1420 then return end
     if questID == 5650 or questID == 5651 then return "1:2129" end
     if questID == 375 then return "1:1521" end
@@ -1590,6 +1603,25 @@ end
 
 local objectiveTypes = { "monster", "object", "item" }
 
+-- Conversations sometimes use kill credit. Check the actual instruction
+-- before treating a creature as a combat target. Item drops keep their source.
+function Locations.ObjectiveAction(kind, text)
+    if not Readable(kind) or kind == "item" then return end
+    if kind == "object" or kind == "interact" or kind == "gameobject" then return "interact" end
+    if kind == "talk" or kind == "talkto" or kind == "talkTo" or kind == "speak" or kind == "gossip" then
+        return "talk"
+    end
+    if not Readable(text) or type(text) ~= "string" then return end
+    text = text:lower():gsub("^%s*%d+%s*/%s*%d+%s*", "")
+    if text:match("^speak to ") or text:match("^speak with ") or text:match("^talk to ")
+        or text:match("^talk with ") or text:match("^converse with ") or text:match("^report to ")
+        or text:match("%f[%a]spoken to%f[%A]") or text:match("%f[%a]spoken with%f[%A]")
+        or text:match("%f[%a]talked to%f[%A]") or text:match("%f[%a]talked with%f[%A]") then
+        return "talk"
+    end
+    if text:match("^interact with ") or text:match("%f[%a]interacted with%f[%A]") then return "interact" end
+end
+
 local function ObjectiveStatus(native, kind, group, onlyGroup)
     local matchingRows, matchingNames = 0, 0
     local typePending, namePending = false, false
@@ -1599,7 +1631,15 @@ local function ObjectiveStatus(native, kind, group, onlyGroup)
     for index, row in ipairs(native) do
         local kindValue, text, finished = row.type, row.text, row.finished
         if not issecretvalue or not (issecretvalue(kindValue) or issecretvalue(text) or issecretvalue(finished)) then
-            if kindValue == kind or (kind == "monster" and kindValue == "killcredit") then
+            -- Preserve the database source type even for a conversation
+            -- credited as a kill. Only translate types without a direct group.
+            if kindValue == "killcredit" then
+                kindValue = "monster"
+            elseif kindValue ~= "monster" and kindValue ~= "object" and kindValue ~= "item" then
+                local action = Locations.ObjectiveAction(kindValue, text)
+                if action then kindValue = action == "talk" and "monster" or "object" end
+            end
+            if kindValue == kind then
                 matchingRows = matchingRows + 1
                 matchingIndex = index
                 typePending = typePending or finished == false
@@ -1614,6 +1654,13 @@ local function ObjectiveStatus(native, kind, group, onlyGroup)
     end
     if matchingNames > 0 then return namePending, matchingNames == 1 and namePending, namedIndex end
     return matchingRows == 0 or typePending, onlyGroup and matchingRows == 1 and typePending, matchingIndex
+end
+
+local function GroupAction(kind, group, row)
+    if kind == 2 then return "interact" end
+    if kind == 1 then
+        return (row and Locations.ObjectiveAction(row.type, row.text)) or Locations.ObjectiveAction(nil, group.text)
+    end
 end
 
 local function ObjectiveGroups(objectives)
@@ -2014,11 +2061,11 @@ function Locations.FindObjectiveWaypoint(id, start, makePosition, cache, project
     local single = #groups[1] + #groups[2] + #groups[3] == 1
     local area = QuestArea(id)
     local assignedMap = areaMaps[area]
-    local best, bestLabel, bestRank, bestDistance
+    local best, bestLabel, bestRank, bestDistance, bestAction
 
     for kind, entries in ipairs(groups) do
         for _, group in ipairs(entries) do
-            local _, matched = ObjectiveStatus(native, objectiveTypes[kind], group, #entries == 1)
+            local _, matched, row = ObjectiveStatus(native, objectiveTypes[kind], group, #entries == 1)
             -- Without a live objective list, only a single recorded objective
             -- is unambiguous. Don't route to an unconfirmed stage.
             if matched or (#native == 0 and single) then
@@ -2042,6 +2089,7 @@ function Locations.FindObjectiveWaypoint(id, start, makePosition, cache, project
                             if not best or rank < bestRank or (rank == bestRank and
                                 (distance < bestDistance or (distance == bestDistance and mapID < best.mapID))) then
                                 best, bestLabel = point, group.name or group.text
+                                bestAction = GroupAction(kind, group, native[row])
                                 bestRank, bestDistance = rank, distance
                             end
                         end
@@ -2050,7 +2098,8 @@ function Locations.FindObjectiveWaypoint(id, start, makePosition, cache, project
             end
         end
     end
-    return best and { mapID = best.mapID, x = best.x, y = best.y, label = bestLabel, npcID = best.npcID }
+    return best and { mapID = best.mapID, x = best.x, y = best.y, label = bestLabel, npcID = best.npcID,
+        locationKind = bestAction }
 end
 
 -- Compare travel for up to two known successors in a chain. Only trace an
@@ -2342,6 +2391,7 @@ function Locations.ObjectiveZones(id, start, project, pass, player, band, ceilin
                     local risk = ranked and 4 or npc and not level and 3 or delta >= 5 and 3
                         or delta >= 3 and 2 or (band == "orange" or band == "red") and delta > 0 and 1 or 0
                     source = { mapID = map, name = names[map], row = row, npcID = npc,
+                        locationKind = kind == 2 and "interact" or nil,
                         label = mob and mob.label or group.name, ranked = ranked, blocked = blocked,
                         risk = risk, work = kills * combat, chance = chance or nil }
                     sources[key] = source
@@ -2369,7 +2419,7 @@ function Locations.ObjectiveZones(id, start, project, pass, player, band, ceilin
     for kind, groups in ipairs(ObjectiveGroups(objectives)) do
         for _, group in ipairs(groups) do
             local _, matched, row = ObjectiveStatus(native, objectiveTypes[kind], group, #groups == 1)
-            if matched then Compare(group, kind, row) end
+            if matched and (kind ~= 1 or not GroupAction(kind, group, native[row])) then Compare(group, kind, row) end
         end
     end
     if not next(zones) then return end
@@ -2402,7 +2452,8 @@ function Locations.GetObjectives(questID, mapID, wantSpawns, objectivePass)
             local visible, routeEligible, row = ObjectiveStatus(native, nativeType, group, #groups[kind] == 1)
             if group.name and visible then
                 local objects = group.sources[2]
-                routeEligible = routeEligible and (not objects or #objects == 0)
+                local action = GroupAction(kind, group, routeEligible and native[row])
+                routeEligible = routeEligible and not action and (not objects or #objects == 0)
                 local amount
                 if wantSpawns and routeEligible and not group.sharedCredit and (kind == 1 or kind == 3) then
                     local have, needed = QuestLoomRouter.ObjectiveProgress(native[row])
@@ -2432,7 +2483,7 @@ function Locations.GetObjectives(questID, mapID, wantSpawns, objectivePass)
                                 credit = chance or 0.25, item = kind == 3, assumed = not chance }
                         end
                         points[#points + 1] = { mapID = mapID, x = point.x, y = point.y, name = group.name, npcID = point.npcID,
-                            locationKind = not point.npcID and "loot" or not allied and "fight" or nil,
+                            locationKind = action or not point.npcID and "loot" or not allied and "fight" or nil,
                             sourcePoint = objectivePass and point or nil,
                             mob = mob, routeEligible = routeEligible, spawn = spawn }
                     end

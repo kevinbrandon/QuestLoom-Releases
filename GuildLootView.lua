@@ -195,7 +195,7 @@ local function RecipeResults(state, item, controls)
         local skill = ("%s %d · %s"):format(recipe.label, match.rank, present.Presence(person))
         rows[#rows+1] = present.Result(key, person.name, skill, function()
             state.selected, state.detailAnchor = key, {}
-        end, { selected=state.selected == key, right=match.scanned and "Not on scan" or "Ask first" })
+        end, { selected=state.selected == key, right=match.scanned and "Could use" or "Ask first" })
         if state.selected == key then
             local details = { { title=skill, meta=match.scanned and "This recipe was absent from their shared scan."
                 or "Their rank qualifies. Check whether they already know the recipe.", wrap=true } }
@@ -365,7 +365,7 @@ end
 local function TooltipItem(tooltip, data)
     if not Public(data) or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
     local ref = data.hyperlink
-    local bound
+    local bound, bag
     if Plain(data.isBound, "boolean") then bound = data.isBound end
     if bound then return end
     if tooltip.GetPrimaryTooltipInfo then
@@ -381,11 +381,11 @@ local function TooltipItem(tooltip, data)
             local copy = C_Container.GetContainerItemInfo(args[1], args[2])
             if not Public(copy) or not Plain(copy.isBound, "boolean") then return end
             if Plain(data.id, "number") and data.id ~= gear.ItemID(copy.hyperlink) then return end
-            ref, bound = copy.hyperlink, copy.isBound
+            ref, bound, bag = copy.hyperlink, copy.isBound, true
         end
     end
     if bound or not gear.ItemID(ref) then return end
-    return ref, bound
+    return ref, bound, bag
 end
 
 local function AddSuggestion(tooltip, result)
@@ -393,7 +393,7 @@ local function AddSuggestion(tooltip, result)
         local recipe, matches = result.recipe, result.matches
         tooltip:AddLine(("Guild recipe matches · %s %d+"):format(recipe.label, recipe.rank), 1, .82, .35, true)
         for _, match in ipairs(matches) do
-            local status = match.scanned and "Not on scan" or "Ask first"
+            local status = match.scanned and "Could use" or "Ask first"
             tooltip:AddLine(("%s · %d · %s"):format(match.row.name, match.rank, status), .55, 1, .75, true)
         end
         if result.more > 0 then tooltip:AddLine(("+%d more in Guild Info > Loot"):format(result.more), .7, .8, .9, true) end
@@ -471,7 +471,41 @@ function View.WaypointLearners(id, refresh)
     C_Timer.After(0, Continue)
 end
 
-local function ScanTooltip(tooltip, data, ref, bound, key)
+local function AddLootAdvice(tooltip, data, result)
+    if result.best then AddSuggestion(tooltip, result.best) end
+    if not result.item then return end
+    if _G.ITEM_DISENCHANT_NOT_DISENCHANTABLE and Public(data.lines) then
+        for _, line in ipairs(data.lines) do
+            if Public(line) and Plain(line.leftText, "string") and line.leftText == _G.ITEM_DISENCHANT_NOT_DISENCHANTABLE then return end
+        end
+    end
+    -- Guild gear matches are cached, market prices can change between hovers.
+    local value = addon.GuildCrafting.DisenchantValue(result.item)
+    if not value then return end
+    if value.disenchant == nil then
+        local missing = not value.auction and "item" or "material"
+        tooltip:AddLine("Disenchant comparison · Missing " .. missing .. " prices", .7, .8, .9, true)
+        return
+    end
+    local coins = addon.QuestGold.Coins
+    local vendor = value.vendor >= value.auction
+    local sale = vendor and "Vendor" or "Sell at AH"
+    local sell = sale .. " " .. coins(math.max(value.vendor, value.auction))
+    local disenchant = "Disenchant ~" .. coins(value.materials)
+    local first, second = sell, disenchant
+    if value.disenchant then first, second = disenchant, sell end
+    tooltip:AddLine((result.best and "If spare · " or "Best · ") .. first .. " vs " .. second, 1, .82, .35, true)
+    local basis = value.generic and "Any suffix · " or ""
+    tooltip:AddLine(basis .. "After AH fees · Oldest scan " .. present.Age(value.oldest), .7, .8, .9, true)
+    if value.disenchant then
+        local rows = SuggestionRows()
+        rows.enchanters = rows.enchanters or addon.GuildCrafting.Enchanters(rows.crafters)
+        local names = #rows.enchanters > 0 and table.concat(rows.enchanters, ", ") or "None known"
+        tooltip:AddLine("Guild enchanters · " .. names, .55, 1, .75, true)
+    end
+end
+
+local function ScanTooltip(tooltip, data, ref, bound, key, bag)
     if not (C_Timer and C_Timer.After) then return end
     if tooltipJob and tooltipJob.key == key then tooltipJob.data = data return end
     local item, _, state, partial = gear.Read(ref, bound)
@@ -481,7 +515,12 @@ local function ScanTooltip(tooltip, data, ref, bound, key)
         recipe = craft.RecipeItem(partial, data)
         if not recipe then return end
         matches = {}
-    elseif not item or not item.model or gear.Transfer(item) ~= "transferable" then return end
+    elseif not item or gear.Transfer(item) ~= "transferable" then return end
+    -- Rolled weapons can have auction prices even without a guild score model.
+    local market
+    if bag and craft and _G.AuctionDB and item and item.slots and Plain(item.quality, "number")
+        and item.quality >= 2 and item.quality <= 4 then market = item end
+    if not recipe and not item.model and not market then return end
     local job, cursor, best = { key = key, data = data }, 1
     tooltipJob = job
     local function Continue()
@@ -489,7 +528,7 @@ local function ScanTooltip(tooltip, data, ref, bound, key)
         if not tooltip:IsShown() or (tooltip.IsForbidden and tooltip:IsForbidden()) then tooltipJob = nil return end
         local rows = SuggestionRows()
         if tooltipJob ~= job then return end
-        local candidates = recipe and rows.crafters or rows.gear
+        local candidates = recipe and rows.crafters or (item.model and rows.gear) or {}
         for i = cursor, math.min(#candidates, cursor + 7) do
             local row = candidates[i]
             if recipe then
@@ -506,17 +545,18 @@ local function ScanTooltip(tooltip, data, ref, bound, key)
             best = { recipe=recipe, matches={}, more=#matches - count }
             for i=1,count do best.matches[i] = matches[i] end
         end
-        tooltipCache[key], tooltipKeys[#tooltipKeys + 1], tooltipJob = best or false, key, nil
+        local result = (best or market) and { best=best, item=market } or false
+        tooltipCache[key], tooltipKeys[#tooltipKeys + 1], tooltipJob = result, key, nil
         if #tooltipKeys > 64 then tooltipCache[table.remove(tooltipKeys, 1)] = nil end
-        if not best then return end
-        local current, binding = TooltipItem(tooltip, job.data)
-        if current ~= ref or binding ~= bound then return end
+        if not result then return end
+        local current, binding, currentBag = TooltipItem(tooltip, job.data)
+        if current ~= ref or binding ~= bound or currentBag ~= bag then return end
         if not tooltip.GetPrimaryTooltipInfo then
             if not tooltip.GetItem then return end
             local _, link = tooltip:GetItem()
             if not Plain(link, "string") or link ~= ref then return end
         end
-        AddSuggestion(tooltip, best)
+        AddLootAdvice(tooltip, job.data, result)
         tooltip:Show()
     end
     C_Timer.After(0, Continue)
@@ -546,11 +586,11 @@ function View.Init(options)
     if not (processor and processor.AddTooltipPostCall and kind) then return end
     processor.AddTooltipPostCall(kind, function(self, data)
         if settings.guildLootTooltips == false or self ~= GameTooltip or not addon.GuildFinder.GuildScope() then return end
-        local ref, bound = TooltipItem(self, data)
+        local ref, bound, bag = TooltipItem(self, data)
         if not ref then return end
-        local key = ref .. "|" .. tostring(bound)
+        local key = ref .. "|" .. tostring(bound) .. (bag and "|bag" or "")
         local result = tooltipCache[key]
-        if result == nil then ScanTooltip(self, data, ref, bound, key)
-        elseif result then AddSuggestion(self, result) end
+        if result == nil then ScanTooltip(self, data, ref, bound, key, bag)
+        elseif result then AddLootAdvice(self, data, result) end
     end)
 end

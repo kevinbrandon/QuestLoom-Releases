@@ -2,9 +2,15 @@ local _, addon = ...
 local QuestLoomRouter = {}
 addon.Router = QuestLoomRouter
 
+-- A travel instruction is indexed by the leg it starts, so its departure
+-- belongs to the preceding waypoint. Leg one departs from the player.
+function QuestLoomRouter.HearthDeparture(plan)
+    if plan and plan.kind == "hearth" and plan.index > 1 then return plan.index - 1, plan.name end
+end
+
 function QuestLoomRouter.NormalizeTrailLegs(value)
     if value == "all" then return value end
-    if type(value) == "number" and value >= 0 and value <= 10 and value % 1 == 0 then return value end
+    if type(value) == "number" and value >= 0 and value % 1 == 0 then return value end
     return 2
 end
 
@@ -98,14 +104,15 @@ end
 local difficultyTiers = { lastGreen = 1, nearGrey = 2, normal = 3, orange = 4, red = 5 }
 QuestLoomRouter.DifficultyTiers = difficultyTiers
 
-function QuestLoomRouter.DifficultyTier(stop, player)
+function QuestLoomRouter.DifficultyTier(stop, player, prioritizeGreen)
     if stop.kind == "objective" then return difficultyTiers[stop.difficulty] or difficultyTiers.normal end
     if stop.kind == "turnIn" and stop.difficulty == "green" and not player.atCap
         and player.level and stop.level and player.greenRange then
         -- Measure against today's inclusive cutoff. The client can widen its range on level-up.
         local margin = stop.level + player.greenRange - player.level
         if (margin == 0 or margin == 1) and QuestLoomRouter.RewardXP(stop.questID) ~= 0 then
-            return margin == 0 and difficultyTiers.lastGreen or difficultyTiers.nearGrey
+            local tier = margin == 0 and difficultyTiers.lastGreen or difficultyTiers.nearGrey
+            return prioritizeGreen == false and difficultyTiers.normal or tier, true
         end
     end
     return difficultyTiers.normal
@@ -426,7 +433,7 @@ local function ModelSweep(seed, points, requirements, level, partySize, atMax, l
     end
     local current = seed.at
     local seconds, kills, killXP, firstPass, firstDrops, passes = 0, 0, 0, {}, 0, 0
-    local assumedDrops
+    local assumedDrops, firstPassKills
     local function Gain(point)
         if point.singleCredit then
             local gain = math.min(remaining[point.source.index], point.singleCredit)
@@ -504,6 +511,7 @@ local function ModelSweep(seed, points, requirements, level, partySize, atMax, l
             if not next(covered) then break end
         end
         if actions == 0 then return end
+        if passes == 1 then firstPassKills = kills end
         if next(covered) then
             -- A lone recorded location is not an endless queue of mobs.
             seconds = math.max(seconds, nextVisit)
@@ -516,7 +524,8 @@ local function ModelSweep(seed, points, requirements, level, partySize, atMax, l
     if current ~= firstPass[#firstPass] then bends[#bends + 1] = current end
     for index in pairs(requirements) do covered[index] = true end
     return { entry = seed.at, exit = current, path = bends, label = seed.source.label, npcID = seed.source.npcID,
-        locations = #firstPass, passes = passes, kills = kills, firstDrops = firstDrops, assumedDrops = assumedDrops,
+        locations = #firstPass, passes = passes, kills = kills, firstPassKills = firstPassKills,
+        firstDrops = firstDrops, assumedDrops = assumedDrops,
         killXP = math.floor(killXP + 0.5), seconds = seconds, covered = covered }, nearby
 end
 
@@ -717,6 +726,7 @@ function QuestLoomRouter.StopReason(stop, sort, completionist)
     if stop.customOrder and #stop.questIDs > 0 and not stop.fieldStep then return "Custom route" end
     if stop.taxiContinuation then return "Continue toward the quest you flew here for" end
     if stop.beforeHearth then return "Nearby quest before leaving" end
+    if stop.localObjective then return "Saves travel time on this route" end
     if QuestLoomRouter.UrgentTurnIn(stop) then return "Turn in before this quest goes grey" end
     if stop.fieldStep then return stop.fieldStep.collect and "Required quest item" or "Use the quest item" end
     if stop.kind == "vendor" then
@@ -799,7 +809,7 @@ end
 -- Insert personal detours without disturbing protected work or reordering quest stops.
 function QuestLoomRouter.PersonalStopStart(route, start)
     local lead = route[1]
-    local protectFirst = lead and (lead.manualNext or lead.taxiContinuation or lead.chainTravelSaved
+    local protectFirst = lead and (lead.manualNext or lead.taxiContinuation or lead.chainTravelSaved or lead.localObjective
         or lead.vendorHandIns or lead.vendorFree == 0 or QuestLoomRouter.UrgentTurnIn(lead)
         or ((lead.turnInCount or 0) > 0 and QuestLoomRouter.FindNearbyTurnIn(route, start) == lead))
     return protectFirst and 2 or 1
@@ -822,13 +832,60 @@ function QuestLoomRouter.InsertPersonalStop(route, start, stop, first, distance)
     table.insert(route, index, stop)
 end
 
-local function AccessibleJourney(from, to)
-    local seconds, source = JourneySeconds(from, to)
+local function AccessibleJourney(from, to, travel)
+    local seconds, source = (travel or JourneySeconds)(from, to)
     -- A direct estimate cannot establish a shortcut across a known barrier.
     if seconds and (source or not terrain or not terrain.Blocks(from, to)) then return seconds end
 end
 
 QuestLoomRouter.AccessibleJourney = AccessibleJourney
+
+-- Moving one stop changes only the first leg and the two edges at its old
+-- position. Work at each stop cancels, but a sweep can end far from its entry.
+local function MoveSaving(route, index, direct, approach, travel, maxExtra)
+    local stop = route[index]
+    local exit = QuestLoomRouter.Exit(stop)
+    local onward = AccessibleJourney(exit, route[1], travel)
+    if not onward then return end
+    local extra = approach + onward - direct
+    if maxExtra and extra > maxExtra then return end
+    local previous, tail = QuestLoomRouter.Exit(route[index - 1]), route[index + 1]
+    local oldIn = AccessibleJourney(previous, stop, travel)
+    if not oldIn then return end
+    if not tail then return oldIn - extra end
+    local oldOut, bypass = AccessibleJourney(exit, tail, travel), AccessibleJourney(previous, tail, travel)
+    if oldOut and bypass then return oldIn + oldOut - bypass - extra end
+end
+
+-- With green deadlines disabled, compare each eligible solo objective to
+-- the selected order. Preserve that order on ties or unknown connections.
+function QuestLoomRouter.LeadWithLocalObjective(route, player, differentFloors, transport)
+    local first = route[1]
+    if #route < 2 or first.fieldStep or first.manualNext or first.taxiContinuation or first.customOrder
+        or QuestLoomRouter.UrgentTurnIn(first) then return end
+    -- When the planner prices the shared fare budget and Hearthstone, start
+    -- with walking times so a flight cannot be counted twice.
+    local travel = transport and TravelSeconds or JourneySeconds
+    local direct = AccessibleJourney(player, first, travel)
+    if not direct then return end
+    local best, index = 0, nil
+    for i = 2, #route do
+        local stop = route[i]
+        if stop.kind == "objective" and stop.difficultyTier == difficultyTiers.normal and stop.mapID == player.mapID
+            and not stop.fieldStep and not stop.xpGroup and stop.turnInCount == 0 and not stop.sharedPickupTargets
+            and not differentFloors(player, stop) then
+            local approach = AccessibleJourney(player, stop, travel)
+            local saving = approach and MoveSaving(route, i, direct, approach, travel)
+            if saving and transport then saving = saving + transport(i) end
+            if saving and saving > best + 1e-7 then best, index = saving, i end
+        end
+    end
+    if index then
+        first.xpRoutePlan, first.xpQuick = nil, nil
+        table.insert(route, 1, table.remove(route, index))
+        route[1].localObjective, route[1].onWaySaving = true, best
+    end
+end
 
 -- Compare the first two legs after inserting pickups. Keep the first
 -- objective fixed and avoid leaving the area just to walk back to it.
@@ -877,8 +934,6 @@ function QuestLoomRouter.PairNearbyObjectives(route, player, differentFloors)
     end
 end
 
--- Compare moving one accepted objective to the front with leaving it in its
--- current slot. Only three directed legs change. Work at each stop cancels.
 function QuestLoomRouter.PromoteNearbyObjective(route, start, differentFloors, onWay)
     local first = route[1]
     if #route < 2 or (first.xpRoutePlan and not onWay) or first.xpQuick or first.fieldStep or QuestLoomRouter.UrgentTurnIn(first)
@@ -898,17 +953,7 @@ function QuestLoomRouter.PromoteNearbyObjective(route, start, differentFloors, o
         end
         local approach = AccessibleJourney(start, stop)
         if not approach or (not onWay and approach > 15) or approach >= direct then return end
-        local exit = QuestLoomRouter.Exit(stop)
-        local onward = AccessibleJourney(exit, first)
-        if not onward then return end
-        local extra = approach + onward - direct
-        if extra > (onWay and 8 or 15) then return end
-        local previous, tail = QuestLoomRouter.Exit(route[index - 1]), route[index + 1]
-        local oldIn = AccessibleJourney(previous, stop)
-        if not oldIn then return end
-        if not tail then return oldIn - extra end
-        local oldOut, bypass = AccessibleJourney(exit, tail), AccessibleJourney(previous, tail)
-        if oldOut and bypass then return oldIn + oldOut - bypass - extra end
+        return MoveSaving(route, index, direct, approach, nil, onWay and 8 or 15)
     end
     local bestIndex, bestSaving = nil, onWay and 20 or 5
     for index = 2, #route do

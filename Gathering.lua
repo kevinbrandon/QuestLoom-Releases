@@ -171,8 +171,37 @@ local function Minimum(value)
     return math.min(999999, math.floor(value))
 end
 
+-- Only recurring world containers. Quest-specific lockboxes and item drops
+-- are handled by the quest tracker, not by the proximity alert.
+local treasureTypes = {
+    { icon = "Interface\\Icons\\INV_Misc_Key_03",
+        123330,123331,123333,175802,178244,178246,179486,179487,179488,179489,179490,179491,
+        179492,179493,179494,179496,179497,179498 },
+    { icon = "Interface\\Icons\\INV_Box_01",
+        2843,2849,2850,2852,2855,2857,4149,74447,74448,75293,75295,75296,75297,75298,75299,75300,
+        106318,106319,131978,153451,153453,153454,153463,153464,153468,153469,179697 },
+}
+local treasureZone, nextAlert
+
+function Gathering.TrackingKind(objectID)
+    for kind, objects in pairs(resources) do
+        if objects[objectID] then return kind end
+    end
+    for _, group in ipairs(treasureTypes) do
+        for _, id in ipairs(group) do if id == objectID then return "treasure" end end
+    end
+end
+
+function Gathering.SetTreasureRange(yards)
+    if type(yards) ~= "number" or yards ~= yards then yards = 100 end
+    options.treasureRange = math.max(0, math.min(500, math.floor(yards / 5 + .5) * 5))
+end
+
 function Gathering.Configure(saved)
     options = saved
+    treasureZone, nextAlert = nil, nil
+    Gathering.SetTreasureRange(saved.treasureRange)
+    saved.treasureSound = saved.treasureSound ~= false
     options.gatheringThreshold = SliderValue(saved.gatheringThreshold, 25)
     options.gatheringDefaultMinimum = SliderValue(saved.gatheringDefaultMinimum, 0)
     local minimums = {}
@@ -183,6 +212,65 @@ function Gathering.Configure(saved)
     end
     options.gatheringMinimums = minimums
     InvalidateAreas()
+end
+
+local function TreasureZone(id, lookup, makePosition)
+    local sites, seen = {}, {}
+    for _, kind in ipairs(treasureTypes) do
+        for _, object in ipairs(kind) do
+            local locations, name = lookup(id, object)
+            for _, site in ipairs(locations) do
+                local key = ("%0.5f,%0.5f"):format(site.x, site.y)
+                if not seen[key] then
+                    local point = makePosition(id, site.x, site.y)
+                    if point and point.worldX and point.worldY then
+                        point.icon, point.title, point.profession = kind.icon, name, "treasure"
+                        point.detail = "QuestieDB · Possible spawn"
+                        sites[#sites + 1], seen[key] = point, true
+                    end
+                end
+            end
+        end
+    end
+    return {mapID=id, lookup=lookup, sites=sites}
+end
+
+local function ChestCache(player, lookup, makePosition)
+    if not treasureZone or treasureZone.mapID ~= player.mapID or treasureZone.lookup ~= lookup then
+        treasureZone = TreasureZone(player.mapID, lookup, makePosition)
+    end
+    return treasureZone
+end
+
+function Gathering.GetTreasures(player, makePosition, now)
+    local lookup = LibQuestieDB and addon.QuestieLocations and addon.QuestieLocations.GatheringSpawns
+    local range = options.treasureRange
+    if not lookup or not player or not player.worldX or not player.worldY or not range or range == 0 then
+        return empty
+    end
+    local cache = ChestCache(player, lookup, makePosition)
+    if cache.x == player.worldX and cache.y == player.worldY and cache.range == range then return cache.near end
+    cache.x, cache.y, cache.range = player.worldX, player.worldY, range
+    local near, entered
+    for _, point in ipairs(cache.sites) do
+        local dx, dy = point.worldX - player.worldX, point.worldY - player.worldY
+        local distance = dx * dx + dy * dy
+        if distance <= range * range then
+            near = near or {}
+            near[#near + 1] = point
+            if not point.alerted then entered, point.alerted = true, true end
+        elseif distance > (range + 15) ^ 2 then
+            -- Require a real departure before another sound at this site.
+            point.alerted = nil
+        end
+    end
+    if entered and options.treasureSound and _G.PlaySoundFile and (not nextAlert or now >= nextAlert) then
+        nextAlert = now + 5
+        local ok, played = pcall(_G.PlaySoundFile, 567613, "SFX") -- UseLockPick01
+        if not ok or played == false then pcall(_G.PlaySoundFile, 567462, "SFX") end -- KeyRingOpen
+    end
+    cache.near = near or empty
+    return cache.near
 end
 
 function Gathering.SetThreshold(value)
@@ -373,9 +461,9 @@ end
 -- Cache the current zone separately from personal route stops. Only project
 -- candidate cells near the player onto the minimap during movement.
 local CELL = 160
-local function DatabaseZone(mapID, makePosition, lookup)
+local function DatabaseZone(mapID, makePosition, lookup, kinds)
     local cells = {}
-    for kind in pairs(learned) do
+    for kind in pairs(kinds) do
         for id, resource in pairs(resources[kind]) do
             local sites, name = lookup(mapID, id)
             if name then byName[kind][name] = resource end
@@ -398,17 +486,62 @@ local function DatabaseZone(mapID, makePosition, lookup)
     return { mapID = mapID, cells = cells }
 end
 
+local function NearbyZone(player, makePosition)
+    local mapID = player.mapID
+    local lookup = LibQuestieDB and addon.QuestieLocations and addon.QuestieLocations.GatheringSpawns
+    if not zone or zone.mapID ~= mapID or zone.lookup ~= lookup then
+        zone = lookup and DatabaseZone(mapID, makePosition, lookup, learned) or { mapID = mapID, cells = {} }
+        zone.lookup = lookup
+    end
+    return zone
+end
+
+local function CellBounds(player, radius)
+    return math.floor((player.worldX - radius) / CELL), math.floor((player.worldX + radius) / CELL),
+        math.floor((player.worldY - radius) / CELL), math.floor((player.worldY + radius) / CELL)
+end
+
+local function VisitCells(cells, visit, left, right, bottom, top)
+    for x = left, right do
+        local column = cells[x]
+        if column then
+            for y = bottom, top do
+                for _, point in ipairs(column[y] or empty) do visit(point) end
+            end
+        end
+    end
+end
+
+-- A tracking spell includes grey nodes and does not depend on stock targets.
+-- Keep its results separate from the skill-up filters and treasure alerts.
+function Gathering.VisitTracked(player, radius, makePosition, active, visit)
+    local nearby = NearbyZone(player, makePosition)
+    if active.treasure and nearby.lookup then
+        for _, point in ipairs(ChestCache(player, nearby.lookup, makePosition).sites) do visit(point) end
+    end
+    if not (active.herb or active.ore or active.fish) then return end
+    local function Include(point)
+        if active[point.profession] then visit(point) end
+    end
+    for _, point in ipairs(Gathering.GetNodes(player.mapID, makePosition)) do Include(point) end
+    VisitCells(nearby.cells, Include, CellBounds(player, radius))
+    -- The tracking spell may be available before the profession scan.
+    if nearby.lookup then
+        for _, kind in ipairs(Gathering.Types) do
+            if active[kind] and not learned[kind] then
+                nearby[kind] = nearby[kind] or DatabaseZone(player.mapID, makePosition, nearby.lookup, {[kind]=true})
+                VisitCells(nearby[kind].cells, Include, CellBounds(player, radius))
+            end
+        end
+    end
+end
+
 function Gathering.GetAreas(player, radius, makePosition)
     local mapID = player.mapID
     local personal = Gathering.GetNodes(mapID, makePosition)
     if not mapID or not next(learned) then return empty end
-    local lookup = LibQuestieDB and addon.QuestieLocations and addon.QuestieLocations.GatheringSpawns
-    if not zone or zone.mapID ~= mapID or zone.lookup ~= lookup then
-        zone = lookup and DatabaseZone(mapID, makePosition, lookup) or { mapID = mapID, cells = {} }
-        zone.lookup = lookup
-    end
-    local left, right = math.floor((player.worldX - radius) / CELL), math.floor((player.worldX + radius) / CELL)
-    local bottom, top = math.floor((player.worldY - radius) / CELL), math.floor((player.worldY + radius) / CELL)
+    NearbyZone(player, makePosition)
+    local left, right, bottom, top = CellBounds(player, radius)
     if zone.points and zone.personal == personal and zone.left == left and zone.right == right
         and zone.bottom == bottom and zone.top == top then
         return zone.points
@@ -423,16 +556,9 @@ function Gathering.GetAreas(player, radius, makePosition)
             points[#points + 1] = point
         end
     end
-    for x = left, right do
-        local column = zone.cells[x]
-        if column then
-            for y = bottom, top do
-                for _, point in ipairs(column[y] or empty) do
-                    if Highlight(point) then points[#points + 1] = point end
-                end
-            end
-        end
-    end
+    VisitCells(zone.cells, function(point)
+        if Highlight(point) then points[#points + 1] = point end
+    end, left, right, bottom, top)
     zone.left, zone.right, zone.bottom, zone.top = left, right, bottom, top
     zone.personal, zone.points = personal, points
     return points

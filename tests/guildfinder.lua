@@ -525,4 +525,45 @@ end
 assert(completed > 0 and #result > 0 and #result[1].members == 4,
     "Suggestions finish and remain visible while roster updates arrive")
 
+do
+    local scout = Client("Map Scout", "Map Guild", nil, 1421, {})
+    local watcher = Client("Map Watcher", "Map Guild", nil, 1420, {})
+    watcher.legacyRoster = {
+        {name=scout.name, guid=scout.guid, level=18, online=true},
+        {name=watcher.name, guid=watcher.guid, level=18, online=true},
+    }
+    watcher.event(nil, "GUILD_ROSTER_UPDATE")
+    local _, mapRoster = watcher.finder.GuildRoster()
+    local key = "map scout"
+    local function Location() return watcher.finder.MapPosition(key, mapRoster[key]) end
+    local x = .375
+    scout.finder.SetLocalPosition(function() return {mapID=1421, x=x, y=.5} end)
+    assert(not scout.finder.MapSharing() and not Packet(Deliver(), "M"))
+    scout.finder.SetMapSharing(true)
+    local packet = assert(Packet(Deliver(), "M"))
+    local pos = assert(Location())
+    assert(pos.mapID == 1421 and math.abs(pos.x - x) < .00002 and math.abs(pos.y - .5) < .00002)
+    time = time + 5
+    scout.tick()
+    assert(not Packet(Deliver(), "M"), "No stationary position spam")
+    x, time = .7, time + 5
+    scout.tick()
+    Deliver()
+    assert(math.abs(Location().x - x) < .00002)
+    time = time + 26
+    assert(not Location(), "Old positions expire")
+    Receive(watcher, packet, "PARTY")
+    Receive(watcher, packet, nil, nil, nil, "M58d,fffff,1")
+    assert(not Location())
+    scout.tick()
+    Deliver()
+    assert(Location(), "Stationary heartbeat restores the position")
+    scout.finder.SetMapSharing(false)
+    assert(Packet(Deliver(), "MX") and not Location())
+    scout.finder.SetMapSharing(true)
+    Deliver()
+    scout.guild = "Another Guild"
+    scout.event(nil, "PLAYER_GUILD_UPDATE")
+    assert(not scout.finder.MapSharing() and not Packet(Deliver(), "M"))
+end
 assert(forbiddenCalls==0,"Dedicated guild note APIs must not be called even through pcall")

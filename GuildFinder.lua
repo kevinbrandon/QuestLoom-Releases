@@ -20,6 +20,7 @@ local storageListener
 local matchVersion = 0
 local partySearch
 local localPosition, observedQuestOffer
+local positions, lastPosition, positionAt = {}, nil, nil
 local Tick
 
 local function Readable(value, kind)
@@ -62,6 +63,7 @@ local function UpdateGuild()
     local scope = key and (club and key .. "\031" .. club or key) or nil
     if scope == guildScope then return end
     guildScope, clubID = scope, club
+    positions, lastPosition, positionAt = {}, nil, nil
     rosterStats, nextRoster, recheckAt, lastRequest, checks = nil, nil, nil, nil, 0
     profiles.SetScope(scope)
     guild, guildKey, peers, withdrawn = name, key, {}, {}
@@ -525,8 +527,57 @@ local function Publish(now)
     nextPublish = now + UPDATE_INTERVAL
 end
 
+-- Location sharing is independent of viewing the map or sharing a profile.
+-- Only the consent is saved. Never put coordinates in retained snapshots.
+function Finder.MapSharing()
+    return guildScope ~= nil and options.guildMapGuild == guildScope
+end
+
+local function PositionMessage()
+    if not (localPosition and Finder.MapSharing()) then return end
+    local ok, point = pcall(localPosition)
+    if not ok or not PublicTable(point) or not Integer(point.mapID, 1, 65535) then return end
+    local x, y = point.x, point.y
+    if not (Readable(x, "number") and Readable(y, "number") and x >= 0 and y >= 0 and x <= 1 and y <= 1) then return end
+    x, y = math.floor(x * 65535 + .5), math.floor(y * 65535 + .5)
+    if x + y > 0 then return ("M%x,%x,%x"):format(point.mapID, x, y) end
+end
+
+local function PublishPosition(now)
+    if not inWorld or not guildScope then return end
+    if Finder.MapSharing() and positionAt and now - positionAt < UPDATE_INTERVAL then return end
+    local body = PositionMessage()
+    if not body and not lastPosition then return end
+    if body == lastPosition and now - positionAt < 15 then return end
+    if Send(body or "MX") then lastPosition, positionAt = body, body and now end
+end
+
+local function ReceivePosition(key, guid, body, now)
+    if body == "MX" then positions[key] = nil return end
+    if #body > 15 then return end
+    local id, x, y = body:match("^M(%x+),(%x+),(%x+)$")
+    if not id or #id > 4 or #x > 4 or #y > 4 then return end
+    id, x, y = tonumber(id, 16), tonumber(x, 16), tonumber(y, 16)
+    if id == 0 or x + y == 0 then return end
+    local member = GuildMembers()[key]
+    if not member or member.ambiguous or member.current or not member.online
+        or (member.identityGUID and Name(guid, 96) and member.identityGUID ~= guid) then return end
+    positions[key] = {guid=member.identityGUID, at=now, mapID=id, x=x/65535, y=y/65535}
+end
+
+function Finder.MapPosition(key, member)
+    local pos = positions[key]
+    if not pos then return end
+    if not member.online or member.ambiguous or pos.guid ~= member.identityGUID or GetTime() - pos.at >= 25 then
+        positions[key] = nil
+        return
+    end
+    return {mapID=pos.mapID, x=pos.x, y=pos.y}
+end
+
 local function UpdateTicker()
-    local needed = inWorld and guildKey and (watching or Publishing() or withdrawal or (sync and sync.NeedsTick()))
+    local needed = inWorld and guildKey and (watching or Publishing() or withdrawal or Finder.MapSharing()
+        or lastPosition or (sync and sync.NeedsTick()))
     if needed and not ticker and C_Timer and C_Timer.NewTicker then
         ticker = C_Timer.NewTicker(UPDATE_INTERVAL, Tick)
     elseif not needed and ticker then
@@ -540,6 +591,7 @@ function Finder.WakeGuild() UpdateTicker() end
 Tick = function()
     UpdateGuild()
     Publish(GetTime())
+    PublishPosition(GetTime())
     if sync and inWorld and guildKey then sync.Tick(GetTime()) end
     UpdateTicker()
     if watching then changed() end
@@ -611,6 +663,7 @@ local function Receive(prefix, body, channel, sender, guid)
     end
     local key = roster.Key(sender)
     if not key then return end
+    if body:sub(1, 1) == "M" then return ReceivePosition(key, guid, body, now) end
     local peer = peers[key]
     if body == "X" then
         peers[key] = nil
@@ -619,6 +672,7 @@ local function Receive(prefix, body, channel, sender, guid)
             if publisher.altProfiles then publisher.altProfiles[key] = nil end
         end
     elseif body == "L" then
+        positions[key] = nil
         if peer then
             peer.left = true
             peer.matchVersion, peer.matchBatch = nil, nil
@@ -693,6 +747,13 @@ function Finder.SetSharing(enabled)
     end
     sent, nextPublish, altPackets, clearAlts = nil, nil, nil, nil
     matchPackets, matchSignature, submittedGoals = nil, nil, nil
+    Tick()
+end
+
+function Finder.SetMapSharing(enabled)
+    UpdateGuild()
+    if not inWorld or not guildScope then return end
+    options.guildMapGuild = enabled and guildScope or nil
     Tick()
 end
 
@@ -1189,6 +1250,7 @@ function Finder.Init(saved, route, onChanged)
             if addon.GuildWorkspace then addon.GuildWorkspace.InvalidatePreview() end
             if watching then changed() end
         elseif event == "PLAYER_LOGOUT" then
+            if lastPosition then Send("MX") end
             if sync and sync.Seeking() then sync.SetIntent(nil) end
             if withdrawal then Send("X")
             elseif Publishing() then

@@ -177,6 +177,90 @@ end
 -- Outdoor minimap textures use the same 64 by 64 world grid as GroundPaths.
 -- Keep them on the moving canvas, above discoveries and below the pin frames.
 local TILE_YARDS = 1600 / 3
+local MAX_ZOOM = 16
+
+-- Resolve the player's room in the same world grid as the outdoor tiles.
+-- A building can span several cells and several floors at the same x,y.
+local function Interior(zone, player)
+    local grid = addon.InteriorTiles and addon.InteriorTiles[zone.continentID]
+    if not grid or not player or player.continentID ~= zone.continentID
+        or not Number(player.worldX) or not Number(player.worldY) then return end
+    local row, col = math.floor(32-player.worldX/TILE_YARDS), math.floor(32-player.worldY/TILE_YARDS)
+    local buildings = grid[row*64+col]
+    if not buildings or not addon.MinimapOverlay.IndoorMap(player) then return end
+    local best, level, distance
+    for _, site in ipairs(buildings) do
+        local angle = math.rad(site[4])
+        local c, s = math.cos(angle), math.sin(angle)
+        local north, west = player.worldX-site[1], player.worldY-site[2]
+        local x, y = -c*north-s*west, s*north-c*west
+        local z = player.elevationMap == zone.continentID and Number(player.elevation)
+            and player.elevation-site[3] or nil
+        for _, room in ipairs(site[5]) do
+            local dx, dy = math.max(room[1]-x, x-room[4], 0), math.max(room[2]-y, y-room[5], 0)
+            local dz = z and math.max(room[3]-z, z-room[6], 0) or 0
+            local d = dx*dx + dy*dy + dz*dz
+            if d <= 16 and (not distance or d < distance) then
+                best, level, distance = site, z and math.floor(z), d
+            end
+        end
+    end
+    return best, level
+end
+
+-- A room texture starts at its local lower left. Rotate its UVs inside a
+-- north-up bounding rectangle so the route and all pins keep their projection.
+local function PlaceRoom(tile, map, zone, site, room, c, s)
+    local w, h = room[8], room[9]
+    local x, y = room[1]+w/2, room[2]+h/2
+    local north, west = site[1]-c*x+s*y, site[2]-s*x-c*y
+    local a, b = (math.abs(s)*w+math.abs(c)*h)/2, (math.abs(c)*w+math.abs(s)*h)/2
+    local sx, sy = map:GetWidth()/zone.width, map:GetHeight()/zone.height
+    tile:SetPoint("CENTER", map, "TOPLEFT", (zone.west-west)*sx, (north-zone.north)*sy)
+    tile:SetSize(2*a*sx, 2*b*sy)
+    local u, v, r, t = s*a/w, c*b/w, c*a/h, s*b/h
+    tile:SetTexCoord(.5-u-v, .5+r-t, .5-u+v, .5+r+t, .5+u-v, .5-r-t, .5+u+v, .5-r+t)
+end
+
+local function DrawInterior(map, player)
+    local pool = map.interior
+    local zone = map.layer and map.zoom * math.min(map.layer.w, map.layer.h) >= MAX_ZOOM - .00001
+        and addon.GroundPaths.ZoneBounds(map.art.id)
+    local site, level
+    if zone then site, level = Interior(zone, player) end
+    if pool.site == site and (not site or (pool.zone == zone and pool.level == level
+        and pool.width == map:GetWidth() and pool.height == map:GetHeight())) then return end
+    pool.site, pool.level, pool.zone = site, level, zone
+    pool.width, pool.height = map:GetWidth(), map:GetHeight()
+    local used = 0
+    if site then
+        local angle = math.rad(site[4])
+        local c, s = math.cos(angle), math.sin(angle)
+        for _, room in ipairs(site[5]) do
+            if not level or (level >= room[3]-4 and level <= room[6]+4) then
+                local tile = pool[used+1] or map:CreateTexture(nil, "ARTWORK", nil, 4)
+                pool[used+1] = tile
+                local ok, loaded = pcall(tile.SetTexture, tile, room[7], "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+                if ok and loaded ~= false then
+                    PlaceRoom(tile, map, zone, site, room, c, s)
+                    tile:Show()
+                    used = used+1
+                else tile:Hide() end
+            end
+        end
+    end
+    for i = used+1, pool.used do pool[i]:Hide() end
+    pool.used = used
+    if used > 0 then
+        if not pool.shade then
+            pool.shade = map:CreateTexture(nil, "ARTWORK", nil, 3)
+            pool.shade:SetAllPoints(map)
+            pool.shade:SetColorTexture(0, 0, 0, .65)
+        end
+        pool.shade:Show()
+    elseif pool.shade then pool.shade:Hide() end
+end
+
 local function TerrainTile(map, index, file, x, y)
     local pool = map.terrain
     local tile = pool[index]
@@ -238,17 +322,93 @@ local function DrawTerrain(map)
     TrimTerrain(pool, used)
 end
 
+-- QuestPOIFrame accepts textures for the fill and rim. Keep the native blue
+-- and supply solid textures for the other colors.
+addon.QuestAreaColors = {"Blue", "Teal", "Green", "Gold", "Orange", "Red", "Pink", "Purple", "White"}
+addon.QuestAreaTextures = { Blue = "Interface\\WorldMap\\UI-QuestBlob-Inside" }
+for i = 2, #addon.QuestAreaColors do
+    local name = addon.QuestAreaColors[i]
+    addon.QuestAreaTextures[name] = "Interface\\AddOns\\QuestLoom\\Area" .. name .. ".tga"
+end
+
+-- Use the same quest polygons as the world map on an independent layer.
+-- The header may be drawing the zone inside a larger continent canvas.
+local function PaintArea(map, zone, focus)
+    local area = map.questArea
+    if not area then
+        area = CreateFrame("QuestPOIFrame", nil, map)
+        area:Hide()
+        area:EnableMouse(false)
+        area:SetFrameLevel(map:GetFrameLevel() + 1)
+        map.questArea = area
+    end
+    local fill = addon.QuestAreaTextures[map.areaColor]
+    local native = map.areaColor == "Blue"
+    area:SetFillTexture(fill)
+    area:SetBorderTexture(native and "Interface\\WorldMap\\UI-QuestBlob-Outside" or fill)
+    area:SetBorderScalar(native and 1 or .25)
+    local alpha = math.floor(map.areaOpacity * 255 / 100 + .5)
+    area:SetFillAlpha(alpha)
+    area:SetBorderAlpha(math.min(255, math.floor(alpha * 1.5)))
+    local layer = map.layer
+    local w = map:GetWidth() / (layer and layer.w or 1)
+    local h = map:GetHeight() / (layer and layer.h or 1)
+    area:SetPoint("TOPLEFT", map, "TOPLEFT", layer and -layer.x * w or 0, layer and layer.y * h or 0)
+    area:SetSize(w, h)
+    area:SetMapID(zone)
+    area:DrawNone()
+    for id in pairs(focus) do area:DrawBlob(id, true) end
+    area:Show()
+end
+
+function addon.DrawTrackerQuestArea(map, zone, focus, color, opacity)
+    if not focus or not next(focus) or opacity == 0 then
+        if map.areaFocus and map.questArea then map.questArea:Hide() end
+        map.areaFocus = nil
+        return
+    end
+    if not addon.QuestAreaTextures[color] then color = "Blue" end
+    opacity = opacity or 50
+    if map.areaFocus == focus and map.areaZone == zone and map.areaLayer == map.layer
+        and map.areaColor == color and map.areaOpacity == opacity
+        and map.areaWidth == map:GetWidth() and map.areaHeight == map:GetHeight() then return end
+    map.areaColor, map.areaOpacity = color, opacity
+    map.areaFocus, map.areaZone, map.areaLayer = focus, zone, map.layer
+    map.areaWidth, map.areaHeight = map:GetWidth(), map:GetHeight()
+    -- Quests without drawable POIs still get individual icon highlights.
+    if not pcall(PaintArea, map, zone, focus) and map.questArea then map.questArea:Hide() end
+end
+
+function addon.SetTrackerGlow(pin, focused, size)
+    local glow = rawget(pin, "questGlow")
+    if not focused then
+        if glow then glow:Hide() end
+        return
+    end
+    if not glow then
+        glow = pin:CreateTexture(nil, "BACKGROUND", nil, -1)
+        glow:SetPoint("CENTER")
+        glow:SetTexture("Interface\\Minimap\\Minimap-blip")
+        glow:SetBlendMode("ADD")
+        glow:SetVertexColor(.68, .88, 1, .95)
+        pin.questGlow = glow
+    end
+    glow:SetSize(size * 2.4, size * 2.4)
+    glow:Show()
+end
+
 -- Keep spawn icons at their true map positions. Cull offscreen sites and
 -- separate dense groups as the view zooms in, without scaling up the icons.
-function addon.DrawTrackerSites(map, points, project, size, opacity)
+function addon.DrawTrackerSites(map, points, project, size, opacity, tokens, focus)
     if not points and not map.sitePins then return end
     if map.drawnSites == points and map.siteLayer == map.layer and map.siteZoom == map.zoom
-        and map.siteSize == size and map.siteOpacity == opacity
+        and map.siteSize == size and map.siteOpacity == opacity and map.siteTokens == tokens and map.siteFocus == focus
         and map.siteX == map.panX and map.siteY == map.panY
         and map.siteWidth == map:GetWidth() and map.siteHeight == map:GetHeight() then return end
     map.drawnSites, map.siteLayer, map.siteZoom = points, map.layer, map.zoom
     map.siteX, map.siteY = map.panX, map.panY
-    map.siteSize, map.siteOpacity = size, opacity
+    map.siteSize, map.siteOpacity, map.siteTokens = size, opacity, tokens
+    map.siteFocus = focus
     map.siteWidth, map.siteHeight = map:GetWidth(), map:GetHeight()
     local pins, used = map.sitePins or {}, 0
     map.sitePins = pins
@@ -261,22 +421,25 @@ function addon.DrawTrackerSites(map, points, project, size, opacity)
             if x and y then
                 x, y = x * w, y * h
                 if x >= left and x <= left + width and y >= top and y <= top + height then
-                    visible[#visible+1] = {x=x, y=y, point=point, order=#visible+1}
+                    visible[#visible+1] = {x=x, y=y, point=point, order=#visible+1, focused=focus and focus[point.questID]}
                 end
             end
         end
         local overlay, occupied = addon.MinimapOverlay, {}
         overlay.ClusterSites(visible, size)
         table.sort(visible, function(a, b)
+            if a.focused ~= b.focused then return a.focused == true end
             if a.spawnCount ~= b.spawnCount then return a.spawnCount > b.spawnCount end
             return a.order < b.order
         end)
         for _, site in ipairs(visible) do
-            local radius = size / 2 + (site.spawnCount > 1 and 3 or 0)
+            local diameter = overlay.QuestPinSize(site, size, tokens)
+            local radius = diameter / 2 + (site.spawnCount > 1 and 3 or 0)
             if not site.clustered and overlay.HasSpace(site.x, site.y, occupied, radius) then
                 used = used + 1
                 overlay.Occupy(occupied, site.x, site.y, radius)
-                local pin = overlay.QuestPin(pins, used, site.point, map, size, site.spawnCount)
+                local pin = overlay.QuestPin(pins, used, site.point, map, diameter, site.spawnCount)
+                addon.SetTrackerGlow(pin, site.focused, diameter)
                 pin.siteX, pin.siteY = site.x, site.y
                 pin:SetAlpha(opacity / 100)
                 pin:SetPoint("CENTER", map, "TOPLEFT", site.x, -site.y)
@@ -286,21 +449,65 @@ function addon.DrawTrackerSites(map, points, project, size, opacity)
         end
     end
     for i = used + 1, #pins do
-        addon.MonsterIcons.Bind(pins[i].serviceIcon, nil)
-        pins[i]:Hide()
-        pins[i].point = nil
+        addon.MinimapOverlay.ReleaseQuestPin(pins[i])
     end
 end
 
--- Leave the cluster and its count unobscured. Move only the number, keeping
--- the trail endpoint at the real stop.
-function addon.NearbyTrackerSite(map, stop, x, y)
-    if not map.sitePins or stop.kind ~= "objective" then return end
-    for _, pin in ipairs(map.sitePins) do
-        if type(pin.point) ~= "table" then break end
-        if pin.point.questID == stop.questID and pin.point.npcID
-            and (pin.siteX - x)^2 + (pin.siteY - y)^2 < map.siteSize^2 then return pin end
+-- The trail stays at the true location. Keep its first token in view when
+-- zoomed in on the player and leave room for the portrait and spawn icons.
+function addon.TrackerTokenPosition(map, markers, index, x, y, expanded)
+    local marker = markers[index]
+    local radius = math.ceil(marker.diameter / 2)
+    local left, top, w, h = ViewportBounds(map)
+    local right, bottom = left + w - radius, top + h - radius
+    local px, py = map.playerX and map.playerX * map:GetWidth(), map.playerY and map.playerY * map:GetHeight()
+    local visible = px and px >= left and px <= left+w and py >= top and py <= top+h
+    if index == 1 and visible then
+        local dx, dy = x - px, y - py
+        local t = 1
+        if dx > 0 then t = math.min(t, (right - px) / dx)
+        elseif dx < 0 then t = math.min(t, (left + radius - px) / dx) end
+        if dy > 0 then t = math.min(t, (bottom - py) / dy)
+        elseif dy < 0 then t = math.min(t, (top + radius - py) / dy) end
+        x, y = px + dx * math.max(0, t), py + dy * math.max(0, t)
+    elseif x < left or x > left+w or y < top or y > top+h then
+        marker.previewX = false
+        return x, y
     end
+    left, top = left + radius, top + radius
+    x, y = math.max(left, math.min(right, x)), math.max(top, math.min(bottom, y))
+    local step = marker.diameter + 2
+    -- Revealing a folded quest must never displace the token under the mouse.
+    if map.sitePins and (not expanded or expanded[marker.stop.questID]) then
+        for _, pin in ipairs(map.sitePins) do
+            if type(pin.point) ~= "table" then break end
+            if pin.point.questID == marker.stop.questID
+                and (pin.siteX - x)^2 + (pin.siteY - y)^2 < (pin:GetWidth()/2 + radius)^2 then
+                local gap = pin:GetWidth()/2 + radius + 2
+                x = pin.siteX - gap >= left and pin.siteX - gap or math.min(right, pin.siteX + gap)
+                break
+            end
+        end
+    end
+    for attempt = 0, 4 do
+        local offset = math.ceil(attempt / 2) * (attempt % 2 == 1 and step or -step)
+        local candidate = y + offset
+        if candidate >= top and candidate <= bottom
+            and (not visible or (x-px)^2 + (candidate-py)^2 >= (18+radius)^2) then
+            local clear = true
+            for i = 1, index - 1 do
+                local prior = markers[i]
+                if prior.previewX and (x-prior.previewX)^2 + (candidate-prior.previewY)^2
+                    < (radius + prior.diameter/2 + 1)^2 then
+                    clear = false
+                    break
+                end
+            end
+            if clear then y = candidate break end
+        end
+    end
+    marker.previewX, marker.previewY = x, y
+    return x, y
 end
 
 -- WoW measures facing counterclockwise from north. Keep the chevron in
@@ -336,10 +543,12 @@ local function UnitPin(map, unit, size)
     rim:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask")
     rim:SetSize(size + 4, size + 4)
     rim:SetPoint("CENTER")
-    if player then rim:SetVertexColor(1, .8, .2) else rim:SetVertexColor(.3, .87, 1) end
+    if player then rim:SetVertexColor(1, .8, .2)
+    elseif unit then rim:SetVertexColor(.3, .87, 1)
+    else rim:SetVertexColor(.35, .95, .5) end
     pin.icon = pin:CreateTexture(nil, "ARTWORK")
     pin.icon:SetAllPoints()
-    addon.PartyProgress.DrawPortrait(pin.icon, unit)
+    if unit then addon.PartyProgress.DrawPortrait(pin.icon, unit) end
     if player and pin.CreateLine then
         pin.arrow = {}
         for i = 1, 4 do
@@ -356,7 +565,7 @@ local function UnitPin(map, unit, size)
     return pin
 end
 
-local function PartyPosition(map, unit)
+local function UnitMapPoint(map, unit)
     local exists = UnitExists(unit)
     if (issecretvalue and issecretvalue(exists)) or not exists then return end
     local connected = UnitIsConnected(unit)
@@ -367,13 +576,133 @@ local function PartyPosition(map, unit)
     if (issecretvalue and issecretvalue(pos)) or not pos then return end
     local x, y = pos:GetXY()
     if not Number(x) or not Number(y) or (x == 0 and y == 0) then return end
-    return map:Project({mapID=id, x=x, y=y})
+    return {mapID=id, x=x, y=y}
+end
+
+local function PartyPosition(map, unit)
+    local point = UnitMapPoint(map, unit)
+    if point then return map:Project(point) end
+end
+
+-- The roster normally gives only a localized zone. Keep those names together
+-- and distinguish them from guildmates with a readable live unit position.
+local function GuildLocations(map)
+    local _, members = addon.GuildFinder.GuildRoster()
+    local points, zones = {}, {}
+    if not members then return points end
+    if not map.guildZoneIDs then
+        map.guildZoneIDs = {}
+        for _, id in ipairs(addon.GuildManifest.latest.zones) do
+            local info = C_Map.GetMapInfo(id)
+            if info and info.name then map.guildZoneIDs[info.name] = id end
+        end
+    end
+    for key, member in pairs(members) do
+        if member.online and not member.current and member.name then
+            local guid = member.identityGUID
+            local unit = guid and _G.UnitTokenFromGUID and _G.UnitTokenFromGUID(guid)
+            if issecretvalue and issecretvalue(unit) then unit = nil end
+            if guid and not unit and addon.GuildWorkspace then unit = addon.GuildWorkspace.VisibleUnit(guid) end
+            local pin = map.party[unit]
+            if unit ~= "player" and not (pin and pin:IsShown()) then
+                local point
+                if unit then
+                    local ok, pos = pcall(UnitMapPoint, map, unit)
+                    if ok then point = pos end
+                end
+                if not point and addon.GuildFinder.MapPosition then
+                    point = addon.GuildFinder.MapPosition(key, member)
+                    if point then point.shared = true end
+                end
+                if point then
+                    point.member, point.unit = member, unit
+                    point.names = {member.name}
+                    points[#points + 1] = point
+                else
+                    local id = map.guildZoneIDs[member.zone]
+                    if id then
+                        if not zones[id] then
+                            zones[id] = {mapID=id, x=.5, y=.5, zone=member.zone, names={}}
+                            points[#points + 1] = zones[id]
+                        end
+                        local names = zones[id].names
+                        names[#names + 1] = member.name
+                        if not zones[id].member or member.name < zones[id].member.name then
+                            zones[id].member, zones[id].unit = member, unit
+                        end
+                    end
+                end
+            end
+        end
+    end
+    for _, point in ipairs(points) do table.sort(point.names) end
+    return points
+end
+
+local function GuildTooltip(pin)
+    local point = pin.point
+    GameTooltip:SetOwner(pin, "ANCHOR_LEFT")
+    GameTooltip:SetText(point.zone and (point.zone .. " · Zone only")
+        or (point.shared and "Shared guildmate location" or "Guildmate location"))
+    for i = 1, math.min(20, #point.names) do GameTooltip:AddLine(point.names[i], .55, 1, .6) end
+    if #point.names > 20 then GameTooltip:AddLine("+" .. (#point.names - 20) .. " more") end
+    GameTooltip:Show()
+end
+
+local function GuildPortrait(icon, point)
+    local member = point.member
+    icon:SetTexCoord(0, 1, 0, 1)
+    if point.unit then
+        addon.PartyProgress.DrawPortrait(icon, point.unit)
+        return
+    end
+    -- A remote roster entry has no unit portrait. Prefer a static racial
+    -- portrait when the client knows the character, then the class icon.
+    if member.identityGUID and _G.GetPlayerInfoByGUID then
+        local ok, _, _, _, race, sex = pcall(_G.GetPlayerInfoByGUID, member.identityGUID)
+        if ok and not (issecretvalue and issecretvalue(race)) and type(race) == "string"
+            and race ~= "" and Number(sex) and (sex == 2 or sex == 3) then
+            if race == "Scourge" then race = "Undead" end
+            icon:SetTexture("Interface\\Icons\\Achievement_Character_" .. race .. (sex == 3 and "_Female" or "_Male"))
+            return
+        end
+    end
+    local class = member.classID and addon.GuildParties.Class(member.classID)
+    local coords = class and _G.CLASS_ICON_TCOORDS and _G.CLASS_ICON_TCOORDS[class.file]
+    if coords then
+        icon:SetTexture("Interface\\GLUES\\CHARACTERCREATE\\UI-CHARACTERCREATE-CLASSES")
+        icon:SetTexCoord(unpack(coords))
+    else
+        icon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
+    end
+end
+
+local function GuildPin(map)
+    local pin = UnitPin(map, nil, 20)
+    pin:SetFrameLevel(map:GetFrameLevel() + 3)
+    if pin.EnableMouseMotion then pin:EnableMouseMotion(true) else pin:EnableMouse(true) end
+    if pin.CreateMaskTexture and pin.icon.AddMaskTexture then
+        local mask = pin:CreateMaskTexture()
+        mask:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        mask:SetAllPoints(pin.icon)
+        pin.icon:AddMaskTexture(mask)
+    end
+    pin.count = pin:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    pin.count:SetPoint("BOTTOMRIGHT", 3, -3)
+    pin.count:SetTextColor(.55, 1, .6)
+    local function Clear(self)
+        if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+    end
+    pin:SetScript("OnEnter", GuildTooltip)
+    pin:SetScript("OnLeave", Clear)
+    pin:SetScript("OnHide", Clear)
+    return pin
 end
 
 -- Keep the player fixed. Fan out overlapping party portraits and connect
 -- them to their real positions without bringing offscreen units into view.
 local offsets = {{32,0}, {-32,0}, {0,32}, {0,-32}, {24,24}, {-24,24}, {24,-24}, {-24,-24}}
-local function PlaceTeammate(map, pin, x, y, occupied)
+local function PlaceUnitPin(map, pin, x, y, occupied)
     local overlay = addon.MinimapOverlay
     if pin.line then pin.line:Hide() end
     if not overlay.HasSpace(x, y, occupied, 12) then
@@ -422,15 +751,157 @@ local function DrawParty(map)
                 addon.PartyProgress.DrawPortrait(pin.icon, unit)
                 pin.dirty = nil
             end
-            PlaceTeammate(map, pin, x * map:GetWidth(), y * map:GetHeight(), occupied)
+            PlaceUnitPin(map, pin, x * map:GetWidth(), y * map:GetHeight(), occupied)
         elseif pin then
             pin:Hide()
             pin.dirty = true
         end
     end
+    return occupied
 end
 
-function addon.CreateRouteMap(summary)
+local function DrawGuild(map, occupied)
+    if not map.showGuild and not map.guildPins then return end
+    local pins, used = map.guildPins or {}, 0
+    if map.showGuild then
+        local now = GetTime()
+        if not map.guildRefresh or now >= map.guildRefresh then
+            map.guildPoints, map.guildRefresh = GuildLocations(map), now + 2
+        end
+        for _, point in ipairs(map.guildPoints) do
+            local x, y = map:Project(point)
+            if x and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
+                used = used + 1
+                local pin = pins[used] or GuildPin(map)
+                pins[used] = pin
+                if pin.point ~= point then
+                    GuildPortrait(pin.icon, point)
+                    pin.point = point
+                    pin.count:SetText(point.zone and tostring(#point.names) or "")
+                    if GameTooltip:IsOwned(pin) then GuildTooltip(pin) end
+                end
+                if point.zone and point.mapID == map.art.id then
+                    -- Inside the zone, avoid implying an exact spot at its center.
+                    if pin.line then pin.line:Hide() end
+                    pin:SetPoint("CENTER", map.viewport, "TOPLEFT", 15, -15)
+                    pin:Show()
+                else
+                    PlaceUnitPin(map, pin, x * map:GetWidth(), y * map:GetHeight(), occupied)
+                end
+            end
+        end
+    end
+    for i = used + 1, #pins do pins[i]:Hide() pins[i].point = nil end
+    map.guildPins = pins
+end
+
+local function RefreshUnitPortraits(map, event, unit)
+    if event == "GROUP_ROSTER_UPDATE" then unit = nil end
+    if issecretvalue and issecretvalue(unit) then return end
+    if not unit or unit == "player" then addon.PartyProgress.DrawPortrait(map.player.icon, "player") end
+    for token, pin in pairs(map.party) do
+        if not unit or unit == token then pin.dirty = true end
+    end
+end
+
+-- Convert the cursor through the panned, scaled canvas. The scroll frame
+-- clips that canvas, so a drop outside the window must cancel even at zoom.
+local function WorldCursor(map)
+    local canvas = map:GetParent()
+    local left, top, scale = canvas:GetLeft(), canvas:GetTop(), canvas:GetEffectiveScale()
+    if not Number(left) or not Number(top) or not Number(scale) or scale <= 0 then return end
+    local x, y = GetCursorPosition()
+    return (x / scale - left) / canvas:GetWidth(), (top - y / scale) / canvas:GetHeight()
+end
+
+local function WorldDrop(map, source)
+    local scroll = WorldMapFrame.ScrollContainer
+    if scroll and not scroll:IsMouseOver() then return end
+    local id = map.art.id
+    local x, y = WorldCursor(map)
+    if not x or x < 0 or y < 0 or x > 1 or y > 1 or id ~= WorldMapFrame:GetMapID() then return end
+    local info = C_Map.GetMapInfo and C_Map.GetMapInfo(id)
+    if id == source.mapID or (info and Number(info.mapType) and info.mapType >= 3) then return id, x, y end
+
+    -- On continent/world views, invert the same zone rectangles used to
+    -- display the marker. Never store a continent fraction as a zone point.
+    local zone = source.mapID
+    if C_Map.GetMapInfoAtPosition then
+        local ok, child = pcall(C_Map.GetMapInfoAtPosition, id, x, y)
+        if ok and child and child.mapType == 3 then zone = child.mapID end
+    end
+    if not zone then return end
+    local left, top = Project(map, {mapID=zone, x=0, y=0})
+    local right, bottom = Project(map, {mapID=zone, x=1, y=1})
+    if left and right and x >= left and x <= right and y >= top and y <= bottom then
+        return zone, (x-left)/(right-left), (y-top)/(bottom-top)
+    end
+end
+
+local function BindWorldToken(map, token)
+    local source, dragged, startMap
+    local function Drag()
+        local x, y = WorldCursor(map)
+        if not x then return end
+        token:ClearAllPoints()
+        token:SetPoint("CENTER", map:GetParent(), "TOPLEFT", x * map:GetWidth(), -y * map:GetHeight())
+    end
+    local function Cancel()
+        if map.movingToken == token then map.movingToken = nil end
+        token:SetScript("OnUpdate", nil)
+        source, startMap = nil, nil
+    end
+    token.cancelDrag = Cancel
+    if token.SetPassThroughButtons then token:SetPassThroughButtons("RightButton") end
+    token:SetScript("OnMouseDown", function(_, button)
+        if button ~= "LeftButton" then return end
+        dragged, source, startMap = false, token.stop, map.art.id
+    end)
+    token:SetScript("OnClick", function(_, button)
+        if button == "LeftButton" and not dragged and source and addon.Router.SameWaypoint(source, token.stop) then
+            source = nil
+            addon.Tracker.ToggleTokenGlow(map, token)
+        end
+    end)
+    token:SetScript("OnDragStart", function()
+        dragged = true
+        if not source or not addon.Router.SameWaypoint(source, token.stop) or not addon.Tracker.CanMoveDestination(source) then return end
+        map.movingToken = token
+        token:SetScript("OnUpdate", Drag)
+        Drag()
+    end)
+    token:SetScript("OnDragStop", function()
+        local moving = map.movingToken == token and source
+        local id, x, y
+        if moving and startMap == map.art.id then id, x, y = WorldDrop(map, moving) end
+        Cancel()
+        if id then addon.Tracker.MoveDestination(moving, id, x, y) end
+        if moving then addon.Tracker.RedrawRouteMap(map) end
+    end)
+end
+
+-- Blizzard supplies the canvas and terrain. Keep this layer in screen pixels
+-- so the header's portrait, spawn and token layout works at any canvas scale.
+function addon.CreateWorldRouteLayer(canvas)
+    local map = CreateFrame("Frame", nil, canvas)
+    map:SetPoint("TOPLEFT", canvas, "TOPLEFT", 0, 0)
+    map:EnableMouse(false)
+    map.viewport, map.art, map.rects, map.Project = map, {}, {}, Project
+    map.BindToken = BindWorldToken
+    map.player, map.party = UnitPin(map, "player", 28), {}
+    map:RegisterEvent("UNIT_PORTRAIT_UPDATE")
+    map:RegisterEvent("GROUP_ROSTER_UPDATE")
+    map:SetScript("OnEvent", RefreshUnitPortraits)
+    function map:TrackUnits(x, y)
+        self.playerX, self.playerY = x, y
+        DrawGuild(self, DrawParty(self))
+    end
+    return map
+end
+
+-- An inspection uses the same camera and terrain, with a fixed objective
+-- zone and its own pin pool. Only the route view follows player events.
+function addon.CreateRouteMap(summary, drawInspection)
     local view = CreateFrame("Button", nil, summary)
     view:SetClipsChildren(true)
     view:EnableMouse(true)
@@ -440,13 +911,16 @@ function addon.CreateRouteMap(summary)
     local map = CreateFrame("Frame", nil, view)
     map.viewport, map.tiles, map.Project = view, {}, Project
     map.terrain = {used = 0}
+    map.interior = {used = 0}
     local detail = CreateFrame("Frame", nil, map)
     detail:SetFrameLevel(map:GetFrameLevel() + 1)
     detail.tiles = {}
-    map.player, map.party = UnitPin(map, "player", 28), {}
+    if not drawInspection then map.player, map.party = UnitPin(map, "player", 28), {} end
 
     local lastX, lastY, dragged, panning, target, delay, returning
+    local pressed, source
     local function Stop()
+        pressed, source, map.movingToken = nil, nil, nil
         view:SetScript("OnUpdate", nil)
         map:SetScript("OnUpdate", nil)
         delay, returning = nil, nil
@@ -460,6 +934,7 @@ function addon.CreateRouteMap(summary)
         map.panX, map.panY = Clamp(map.layer, map.zoom, x, y)
         Position(map, map.layer)
         DrawTerrain(map)
+        if drawInspection then drawInspection(map) end
         if detail:IsShown() then Position(detail, map.levels[map.layerIndex - 1]) end
     end
     local function CenterTarget()
@@ -496,10 +971,16 @@ function addon.CreateRouteMap(summary)
             map:SetScript("OnUpdate", Follow)
         end
     end
-    function map:TrackUnits(x, y)
+    function map:TrackUnits(x, y, player)
         self.playerX, self.playerY = x, y
-        DrawParty(self)
+        DrawInterior(self, player)
+        local occupied = DrawParty(self)
+        if self.showGuild then DrawGuild(self, occupied) end
         ResumeFollow()
+    end
+    function map:RefreshGuild()
+        self.guildRefresh, self.guildPoints = nil, nil
+        DrawGuild(self, self.showGuild and DrawParty(self))
     end
     local function Draw(frame, layer)
         local art = layer.art
@@ -530,7 +1011,8 @@ function addon.CreateRouteMap(summary)
             detail:SetAlpha(math.min(1, alpha))
             detail:Show()
         else detail:Hide() end
-        if addon.Tracker.RedrawRouteMap then addon.Tracker.RedrawRouteMap(map) end
+        if drawInspection then drawInspection(map)
+        elseif addon.Tracker.RedrawRouteMap then addon.Tracker.RedrawRouteMap(map) end
     end
     local function RefreshExploration()
         if not map.layer or not view:IsVisible() then return end
@@ -551,7 +1033,7 @@ function addon.CreateRouteMap(summary)
             returning = true
             if not map.playerX and map.levels ~= map.homeLevels then
                 map.levels = map.homeLevels
-                local zoom = math.max(1, math.min(16, map.zoom))
+                local zoom = math.max(1, math.min(MAX_ZOOM, map.zoom))
                 local x, y = Clamp(map.levels[1], zoom, map.panX, map.panY)
                 Render(zoom, x, y)
             elseif event == "PLAYER_DEAD" then
@@ -560,12 +1042,7 @@ function addon.CreateRouteMap(summary)
             return
         end
         if event ~= "MAP_EXPLORATION_UPDATED" then
-            if event == "GROUP_ROSTER_UPDATE" then unit = nil end
-            if issecretvalue and issecretvalue(unit) then return end
-            if not unit or unit == "player" then addon.PartyProgress.DrawPortrait(map.player.icon, "player") end
-            for token, pin in pairs(map.party) do
-                if not unit or unit == token then pin.dirty = true end
-            end
+            RefreshUnitPortraits(map, event, unit)
             return
         end
         for _, layer in ipairs(map.levels) do layer.explored = nil end
@@ -573,13 +1050,15 @@ function addon.CreateRouteMap(summary)
         RefreshExploration()
     end)
     pcall(view.RegisterEvent, view, "MAP_EXPLORATION_UPDATED")
-    pcall(view.RegisterEvent, view, "UNIT_PORTRAIT_UPDATE")
-    pcall(view.RegisterEvent, view, "GROUP_ROSTER_UPDATE")
-    pcall(view.RegisterEvent, view, "PLAYER_DEAD")
-    pcall(view.RegisterEvent, view, "PLAYER_ALIVE")
+    if not drawInspection then
+        pcall(view.RegisterEvent, view, "UNIT_PORTRAIT_UPDATE")
+        pcall(view.RegisterEvent, view, "GROUP_ROSTER_UPDATE")
+        pcall(view.RegisterEvent, view, "PLAYER_DEAD")
+        pcall(view.RegisterEvent, view, "PLAYER_ALIVE")
+    end
     function map:RecenterAfterHearth(point)
         if not view:IsVisible() or not self.layer then return end
-        local zoom = math.max(1, math.min(16, self.zoom * math.min(self.layer.w, self.layer.h)))
+        local zoom = math.max(1, math.min(MAX_ZOOM, self.zoom * math.min(self.layer.w, self.layer.h)))
         local levels = self.homeLevels
         if point.mapID ~= self.homeArt.id then
             -- The landing can arrive before the tracker changes zones, or
@@ -597,7 +1076,7 @@ function addon.CreateRouteMap(summary)
         returning = true
         self:TrackUnits(point.x, point.y)
     end
-    function map:Fit(art, scale)
+    function map:Fit(art, scale, focus)
         Stop()
         if self.homeArt ~= art then
             local current = self.levels and self.levels[1]
@@ -614,12 +1093,48 @@ function addon.CreateRouteMap(summary)
         end
         self.tileScale = scale
         view:SetSize(art.w * scale, art.h * scale)
+        if focus then
+            self.zoom = focus.zoom
+            self.panX, self.panY = Clamp(self.levels[1], self.zoom, focus.x * self.zoom - .5, focus.y * self.zoom - .5)
+        end
         Render(self.zoom, self.panX, self.panY)
     end
     local function Cursor()
         local x, y = GetCursorPosition()
         local scale = view:GetEffectiveScale()
         return (x / scale - view:GetLeft()) / view:GetWidth(), (view:GetTop() - y / scale) / view:GetHeight()
+    end
+    -- Use the rendered center, including edge clamping and collision offsets.
+    function map:CursorToken()
+        if not self.tokenCount or self.tokenCount == 0 then return end
+        local x, y = Cursor()
+        if x < 0 or y < 0 or x > 1 or y > 1 then return end
+        local left, top, width, height = ViewportBounds(self)
+        x, y = left + x * width, top + y * height
+        for i = self.tokenCount, 1, -1 do
+            local token = self.tokens[i]
+            if token.previewX and (x-token.previewX)^2 + (y-token.previewY)^2 <= (token.diameter/2)^2 then
+                return token
+            end
+        end
+    end
+    local function DropPoint()
+        local x, y = Cursor()
+        if x < 0 or y < 0 or x > 1 or y > 1 then return end
+        local cx, cy = (map.panX + x) / map.zoom, (map.panY + y) / map.zoom
+        -- Store zone coordinates even when the viewport shows its parent.
+        local levels = CursorBranch(map, cx, cy) or map.levels
+        for _, level in ipairs(levels) do
+            local id = level.art.id
+            local u, v = (cx-level.x)/level.w, (cy-level.y)/level.h
+            if u >= 0 and u <= 1 and v >= 0 and v <= 1 then
+                if id == source.mapID then return id, u, v end
+                local info = C_Map.GetMapInfo and C_Map.GetMapInfo(id)
+                if info and Number(info.mapType) and info.mapType >= 3 then
+                    return id, u, v
+                end
+            end
+        end
     end
     local function Animate(_, elapsed)
         local t = math.min(1, elapsed / target.remaining)
@@ -638,12 +1153,12 @@ function addon.CreateRouteMap(summary)
         if panning or delta == 0 then return end
         local previous = target and target.zoom or map.zoom
         local zoom = previous * 1.25 ^ delta
-        if zoom < 1 and not map.levels.minimum then LoadParents(map) end
+        if zoom < 1 and not drawInspection and not map.levels.minimum then LoadParents(map) end
         local x, y = Cursor()
         local cx, cy = (map.panX + x) / map.zoom, (map.panY + y) / map.zoom
         zoom = math.max(map.levels.minimum or 1, zoom)
         local branch, adjacent
-        if delta > 0 then branch, adjacent = CursorBranch(map, cx, cy) end
+        if delta > 0 and not drawInspection then branch, adjacent = CursorBranch(map, cx, cy) end
         local levels = branch or map.levels
         if adjacent then
             -- Cross directly to the neighboring zone without stopping on
@@ -655,7 +1170,7 @@ function addon.CreateRouteMap(summary)
             if cx >= layer.x and cy >= layer.y and cx <= layer.x + layer.w and cy <= layer.y + layer.h then
                 local size = math.min(layer.w, layer.h)
                 if not limited then
-                    zoom = math.min(math.max(previous, 16 / size), zoom)
+                    zoom = math.min(math.max(previous, MAX_ZOOM / size), zoom)
                     limited = true
                 end
                 if zoom * size >= .99999 then
@@ -680,36 +1195,55 @@ function addon.CreateRouteMap(summary)
     -- and tooltip hovers still go to the controls underneath.
     local wheel = CreateFrame("Frame", nil, view)
     wheel:SetAllPoints(view)
-    wheel:SetFrameLevel(map.player:GetFrameLevel() + 1)
+    wheel:SetFrameLevel(map:GetFrameLevel() + 8)
     wheel:EnableMouse(false)
     wheel:EnableMouseWheel(true)
     wheel:SetScript("OnMouseWheel", Zoom)
-    view:SetScript("OnMouseDown", function(_, button)
+    local function MouseDown(buttonFrame, button)
         dragged = false
         if button ~= "LeftButton" then return end
         Stop()
         lastX, lastY = Cursor()
-    end)
+        if buttonFrame ~= view and not IsControlKeyDown() then
+            pressed, source = buttonFrame, buttonFrame.stop
+        end
+    end
     local function Drag()
         local x, y = Cursor()
+        if map.movingToken then
+            local left, top, width, height = ViewportBounds(map)
+            pressed:ClearAllPoints()
+            pressed:SetPoint("CENTER", map, "TOPLEFT", left + x * width, -top - y * height)
+            return
+        end
         if x == lastX and y == lastY then return end
         Pan(map.panX + lastX - x, map.panY + lastY - y)
         lastX, lastY = x, y
     end
-    view:SetScript("OnDragStart", function()
+    local function DragStart()
         dragged = true
         if not lastX then return end
+        if source and addon.Tracker.CanMoveDestination(source) then map.movingToken = pressed end
         panning = true
         view:SetScript("OnUpdate", Drag)
         Drag()
-    end)
-    view:SetScript("OnDragStop", function()
+    end
+    local function DragStop()
         if panning then Drag() end
+        local moving = map.movingToken and source
+        local id, x, y
+        if moving then id, x, y = DropPoint() end
         Stop()
+        if moving then
+            if id then addon.Tracker.MoveDestination(moving, id, x, y) end
+            addon.Tracker.RedrawRouteMap(map)
+        end
         ResumeFollow(1)
-    end)
-    view:SetScript("OnHide", Stop)
-    view:SetScript("OnClick", function(_, button)
+    end
+    local function Click(buttonFrame, button)
+        if panning then return end
+        local token = buttonFrame ~= view and buttonFrame
+        pressed, source = nil, nil
         lastX, lastY = nil, nil
         if not dragged and IsControlKeyDown() then
             Zoom(view, button == "RightButton" and -1 or 1)
@@ -717,9 +1251,120 @@ function addon.CreateRouteMap(summary)
             Stop()
             map.levels = map.homeLevels
             Render(1, 0, 0)
-        elseif not dragged and _G.OpenWorldMap then
+        elseif not dragged and token and button == "LeftButton" then
+            addon.Tracker.ToggleTokenGlow(map, token)
+        elseif not dragged and not token and _G.OpenWorldMap then
             _G.OpenWorldMap(map.art.id)
         end
-    end)
+    end
+    -- Bind directly to the numbered buttons. A hoverable child can consume
+    -- a click before it reaches the viewport, even when the cursor is still.
+    local function Bind(button)
+        button:SetScript("OnMouseDown", MouseDown)
+        button:SetScript("OnDragStart", DragStart)
+        button:SetScript("OnDragStop", DragStop)
+        button:SetScript("OnClick", Click)
+    end
+    function map.BindToken(_, token)
+        token:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        token.cancelDrag = function()
+            if pressed == token then
+                dragged = true
+                Stop()
+            end
+        end
+        Bind(token)
+    end
+    Bind(view)
+    view:SetScript("OnHide", Stop)
     return map
+end
+
+local function InspectionTarget(map)
+    local marker = CreateFrame("Frame", nil, map)
+    marker:SetFrameLevel(map:GetFrameLevel() + 2)
+    marker:EnableMouse(false)
+    -- Open corners leave the creature and its cluster count readable.
+    for _, corner in ipairs({"TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT"}) do
+        local x = corner:find("LEFT") and -1 or 1
+        local y = corner:find("TOP") and 1 or -1
+        for _, horizontal in ipairs({true, false}) do
+            local shadow = marker:CreateTexture(nil, "BACKGROUND")
+            shadow:SetColorTexture(.12, .06, 0, .95)
+            shadow:SetSize(horizontal and 10 or 4, horizontal and 4 or 10)
+            shadow:SetPoint(corner, marker, corner, x, y)
+            local bar = marker:CreateTexture(nil, "ARTWORK")
+            bar:SetColorTexture(1, .83, .16, 1)
+            bar:SetSize(horizontal and 8 or 2, horizontal and 2 or 8)
+            bar:SetPoint(corner)
+        end
+    end
+    return marker
+end
+
+local function SitePosition(point)
+    return point.x, point.y
+end
+
+local function DrawInspection(map)
+    addon.DrawTrackerSites(map, map.sites, SitePosition, map.iconSize, map.opacity)
+    local marker, target = map.targetPin, map.target
+    if target then
+        marker:SetSize(map.iconSize + 12, map.iconSize + 12)
+        marker:SetPoint("CENTER", map, "TOPLEFT", target.x * map:GetWidth(), -target.y * map:GetHeight())
+    end
+    marker:SetShown(target ~= nil)
+end
+
+function addon.LayoutInspectorMap(frame, info, size, opacity)
+    local map, target, sites = frame.questMap, info.mapTarget, info.sites
+    local anchor = target or (sites and sites[1])
+    local art = map and map.homeArt
+    if not anchor then
+        art = nil
+    elseif not art or art.id ~= anchor.mapID then
+        local ok, result = pcall(addon.MapArt, anchor.mapID)
+        art = ok and result
+    end
+    if not art then
+        if map then
+            map.viewport:Hide()
+            map.caption:Hide()
+            addon.DrawTrackerSites(map, nil)
+        end
+        return 0
+    end
+    if not map then
+        map = addon.CreateRouteMap(frame, DrawInspection)
+        frame.questMap = map
+        map.viewport:SetPoint("TOP", frame.status, "BOTTOM", 0, -9)
+        map.targetPin = InspectionTarget(map)
+        map.caption = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        map.caption:SetPoint("TOP", map.viewport, "BOTTOM", 0, -5)
+    end
+    local maxHeight = math.max(76, frame:GetHeight() - (info.zones and 284 or 254))
+    local scale = math.min((frame:GetWidth() - 30) / art.w, maxHeight / art.h)
+    local focus
+    if map.questID ~= frame.questID or map.homeArt ~= art or not map.viewport:IsShown()
+        or map.prefer ~= info.prefer or map.kind ~= (target and target.kind) then
+        local left, right, top, bottom = anchor.x, anchor.x, anchor.y, anchor.y
+        for _, point in ipairs(sites or {}) do
+            left, right = math.min(left, point.x), math.max(right, point.x)
+            top, bottom = math.min(top, point.y), math.max(bottom, point.y)
+        end
+        focus = {x=(left+right)/2, y=(top+bottom)/2, zoom=math.max(1, .8 / math.max(.14, right-left, bottom-top))}
+    end
+    map.questID, map.prefer, map.kind = frame.questID, info.prefer, target and target.kind
+    map.target, map.sites, map.iconSize, map.opacity = target, sites, size, opacity
+    if focus or map.tileScale ~= scale then map:Fit(art, scale, focus) else DrawInspection(map) end
+    local count = 0
+    for _, point in ipairs(sites or {}) do if point.recorded then count = count + 1 end end
+    local caption = count > 0 and (count .. (count == 1 and " recorded location" or " recorded locations")) or ""
+    if target then
+        caption = "|cffffd342[ ] Route target|r" .. (count > 0 and "   ·   " .. caption or "")
+    end
+    map.caption:SetText(caption ~= "" and caption or "Quest location")
+    map.caption:Show()
+    map.viewport:Show()
+    return art.h * scale + 21
 end

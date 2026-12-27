@@ -135,6 +135,7 @@ end
 
 local function BagDeadline(route, candidates, player, free)
     local expected, deadline, counted = 0, free == 0 and 1 or nil, {}
+    local firstPassSlots
     for index = 1, math.min(LOOKAHEAD_STOPS, #route) do
         local stop = route[index]
         if not SameSpace(player, stop) then break end
@@ -148,10 +149,26 @@ local function BagDeadline(route, candidates, player, free)
             end
         end
         if stop.nodeKey then collection = collection + 1 end
+        if index == 1 and stop.spawnPlan and stop.spawnPlan.firstPassKills then
+            -- Sweeps are separate stops. Reserve whole stacks for one circuit
+            -- before considering a sale between visits to the same targets.
+            firstPassSlots = math.ceil(collection + stop.spawnPlan.firstPassKills / KILLS_PER_SLOT - .0001)
+        end
         expected = expected + collection + combat
         if not deadline and expected + .0001 >= free then deadline = index end
     end
-    return deadline, math.floor(expected + .0001)
+    return deadline, math.floor(expected + .0001), firstPassSlots
+end
+
+-- The last kill of a multi-pass sweep can be far from the entry, but the
+-- player can sell between passes. Compare reaching both stops in each order.
+local function StartSweepFirst(player, stop, vendor)
+    if player.mapID ~= stop.mapID or vendor.mapID ~= stop.mapID then return false end
+    local travel = router.AccessibleJourney
+    local toQuest, toShop = travel(player, stop), travel(player, vendor)
+    local fromQuest, fromShop = travel(stop, vendor), travel(vendor, stop)
+    return toQuest and toShop and fromQuest and fromShop and fromQuest < toShop
+        and toQuest + fromQuest < toShop + fromShop
 end
 
 local function FindSites(player, route, last, home)
@@ -265,7 +282,7 @@ function Vendor.Insert(route, candidates, player, protectFirst, home, travel, ca
     if not routing.vendorRouting or not Mapped(player) then return end
     local free, bags = GeneralBags()
     if not free then return end
-    local deadline, expected = BagDeadline(route, candidates, player, free)
+    local deadline, expected, firstPassSlots = BagDeadline(route, candidates, player, free)
     forecast = { free = free, needed = expected }
     if not deadline or (skippedAt and (free > skippedAt or free == 0 and skippedAt > 0)) then skippedAt = nil end
     if not deadline or skippedAt or not CanMakeRoom(bags) then return end
@@ -283,6 +300,12 @@ function Vendor.Insert(route, candidates, player, protectFirst, home, travel, ca
         end
     end
     if not best then return end
+
+    if at == 1 and firstPassSlots and firstPassSlots < free and StartSweepFirst(player, route[1], best) then
+        -- Keep the sale in the forecast. Bag updates will bring it forward
+        -- when another pass would fill the remaining space.
+        at, extra = 2, nil
+    end
 
     if home then
         local combined, vendor, count, savings = HearthVisit(route, candidates, player, home, travel, vendors, best, at, canInclude)

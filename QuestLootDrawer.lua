@@ -1179,7 +1179,7 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function UpdateNearby()
-        if questGear or dungeon or not frame:IsShown() then return end
+        if questGear or dungeon or mode == "creature" or not frame:IsShown() then return end
         local units, seen = NearbyUnits(locations, nearbyCatalog)
         local changed = #units ~= #nearby.units
         if not changed then
@@ -1226,7 +1226,10 @@ function Drawer.Attach(owner, keepVisible, options)
         if not frame or not frame:IsShown() then return end
         if questGear then Render() return end
         local cached = models[mode]
-        if mode ~= "quest" then
+        if mode == "creature" then
+            Render()
+            return
+        elseif mode ~= "quest" then
             local inDungeon = mode == "dungeon"
             local key = inDungeon and dungeon or areaMap
             if cached and cached.key == key then
@@ -1341,6 +1344,13 @@ function Drawer.Attach(owner, keepVisible, options)
         frame.hint:SetText("Filter creatures, objects or drops")
         search:SetScript("OnTextChanged", function(_, user)
             if user then
+                if mode == "creature" then
+                    mode = dungeon and "dungeon" or "area"
+                    frame.scroll:SetVerticalScroll(0)
+                    Refresh()
+                    UpdateNearby()
+                    return
+                end
                 if model then model.filteredExpanded = nil end
                 nearby.filteredExpanded = nil
                 frame.scroll:SetVerticalScroll(0)
@@ -1467,12 +1477,26 @@ function Drawer.Attach(owner, keepVisible, options)
         self:Toggle(key)
     end
 
-    function controller:Toggle(preview)
+    function controller:ShowCreature(id)
+        if not id then return end
+        self:Close()
+        if not frame then Build() end
+        if upgrades then SetUpgrades(false) end
+        qualityFilter, rankFilter = nil, nil
+        frame.rarity:SetText("Rarity")
+        self:Toggle(nil, locations.ObservedLootUnit(id))
+    end
+
+    function controller:Toggle(preview, creature)
         if frame and frame:IsShown() then self:Close() return end
         if not frame then Build() end
         UpdateClassFilter()
         noblegarden = availability.NoblegardenActive()
         UpdateLocation(true, preview)
+        if creature then
+            mode = "creature"
+            frame.search:SetText(creature.name)
+        end
         controller:Place()
         frame:Show()
         keepVisible()
@@ -1493,8 +1517,16 @@ function Drawer.Attach(owner, keepVisible, options)
             pcall(frame.RegisterEvent, frame, event)
         end
         for event in pairs(nearbyEvents) do pcall(frame.RegisterEvent, frame, event) end
-        Refresh()
-        UpdateNearby()
+        if creature then
+            -- Look up this exact NPC even when the player is in another zone.
+            Use({mode=mode, title=dungeonName or areaName or "Creature loot", lines=EMPTY,
+                units={creature}, available=true})
+            StartDrops(model)
+            Render()
+        else
+            Refresh()
+            UpdateNearby()
+        end
     end
     return controller
 end

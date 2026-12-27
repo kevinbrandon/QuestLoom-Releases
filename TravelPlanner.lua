@@ -332,6 +332,28 @@ local function planLegs(start, route, context, home, limit)
     return legs
 end
 
+-- Only the advice window needs repricing. The router already compares the
+-- changed walking legs, including those beyond this window.
+function Planner.FirstStopTransportAdjustment(start, route, context, home)
+    if not home and not next(context.origins) then return end
+    local function credit(stops)
+        local saved = 0
+        for _, leg in ipairs(planLegs(start, stops, context, home, MAX_LEGS)) do
+            if leg.walk then saved = saved + leg.walk - leg.choice.seconds end
+        end
+        return saved
+    end
+    local baseline, moved = nil, {}
+    return function(index)
+        baseline = baseline or credit(route)
+        moved[1] = route[index]
+        for i = 2, math.min(#route, MAX_LEGS) do
+            moved[i] = route[i <= index and i - 1 or i]
+        end
+        return credit(moved) - baseline
+    end
+end
+
 function Planner.Plan(start, route, context, home)
     if not start or not context or #route == 0 then return end
     if not home and not next(context.origins) then return end

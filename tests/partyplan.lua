@@ -160,7 +160,8 @@ gamma.route = { Stop(104, "pickup", .28) }
 alpha.route[1].npcID, beta.route[1].npcID = 555, 556
 alpha.route[2].turnInGiver = "1:123"
 alpha.options.partyQuestSort, alpha.options.partyNearbyOnly, alpha.options.partyNearbyRange = "xp", true, 2000
-alpha.options.stickToRoads, alpha.options.terrainRouting, alpha.options.routeTrailLegs = true, false, "all"
+alpha.options.stickToRoads, alpha.options.terrainRouting, alpha.options.trackerMapStops = true, false, 25
+alpha.options.ignoreGreenPriority = true
 alpha.options.vendorRouting, alpha.options.gatheringDetours, alpha.options.includeDungeonQuests = true, true, false
 alpha.options.gatheringTypes, alpha.options.recipeProfessions = { ore = true }, { [185] = true }
 alpha.dungeon, alpha.areas = "shadowfangkeep", { [9000] = true, shadowfangkeep = true }
@@ -195,7 +196,8 @@ assert(not Find(alpha, 108) and not Find(alpha, 109), "Other continents and spec
 local synced = assert(beta.plan.LeaderOptions())
 assert(beta.plan.ControlsLocked() and gamma.plan.ControlsLocked() and not alpha.plan.ControlsLocked())
 assert(synced.partyQuestSort == "xp" and synced.partyNearbyOnly and synced.partyNearbyRange == 2000)
-assert(synced.stickToRoads and synced.terrainRouting == false and synced.routeTrailLegs == "all")
+assert(synced.stickToRoads and synced.terrainRouting == false and synced.trackerMapStops == nil)
+assert(synced.ignoreGreenPriority and beta.options.ignoreGreenPriority == nil)
 assert(synced.vendorRouting and synced.gatheringDetours and not synced.includeDungeonQuests)
 assert(synced.gatheringTypes.ore and not synced.gatheringTypes.herb and synced.recipeProfessions[185])
 assert(synced.dungeonFocus == "shadowfangkeep" and synced.areas[9000] and synced.areas.shadowfangkeep)
@@ -205,10 +207,12 @@ beta.event(nil, "CHAT_MSG_ADDON", shared[2][1], forged, "PARTY", "Bela Hill")
 beta.event(nil, "CHAT_MSG_ADDON", shared[2][1], forged:gsub(",5000,", ",9999,"), "PARTY", shared[2][4])
 assert(beta.settingsChanges == 1, "Only the leader can set controls")
 alpha.areas = {}
+alpha.options.ignoreGreenPriority = nil
 for map = 0x40000, 0x40027 do alpha.areas[map] = true end
 Step(2)
 assert(beta.plan.LeaderOptions() == synced, "A partial settings snapshot does not change selections")
 Step(2)
+assert(not beta.plan.LeaderOptions().ignoreGreenPriority)
 assert(beta.plan.LeaderOptions().areas[0x40000] and beta.plan.LeaderOptions().areas[0x40027])
 
 assert(Find(alpha, 104).title == "Quest 104" and alpha.requests[104] == 1)

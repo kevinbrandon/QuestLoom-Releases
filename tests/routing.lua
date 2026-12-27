@@ -62,9 +62,11 @@ do
     local lonely=assert(R.PlanSpawnSweep(raw,start,nil,22,1,false))
     assert(not lonely.searchArea, 'duplicate sightings should keep precise guidance')
     assert(lonely.locations==1 and lonely.passes==7 and lonely.seconds>600)
+    assert(math.abs(lonely.firstPassKills-.8)<.001 and lonely.firstPassKills<lonely.kills)
     for x=320,470,25 do raw[#raw+1]=make(x,0,1,5,1) end
     local dense=assert(R.PlanSpawnSweep(raw,start,nil,22,1,false))
     assert(dense.entry.worldX>300 and dense.locations==7 and dense.passes==1)
+    assert(dense.firstPassKills == dense.kills)
     assert(#dense.searchArea == 7 and dense.searchArea[1].worldX >= 320)
     local lastDrop = { make(40,0,1,1,1), make(80,10,1,1,1), make(120,0,1,1,1) }
     local lastPlan = assert(R.PlanSpawnSweep(lastDrop,start,nil,22,1,false))
@@ -303,6 +305,63 @@ do
     assert(planned() == first, "Retain an already priced hub batch")
     first.xpRoutePlan, first.kind, first.turnInCount, first.worldX = nil, "turnIn", 1, 20
     assert(planned() == first, "Hand in when already within reach")
+end
+
+do
+    local function point(x)
+        return {mapID=1, continentID=1, worldX=x, worldY=0, kind="objective", turnInCount=0, difficultyTier=3}
+    end
+    local player, rotHide, ivar = point(0), point(395), point(-86)
+    local function lead(floor)
+        local route = {rotHide, point(600), point(800), point(900), point(1100), point(500), ivar}
+        QuestLoomRouter.LeadWithLocalObjective(route, player, function() return floor end)
+        return route[1]
+    end
+    ivar.worldX = -109
+    assert(lead() == ivar and math.abs(ivar.onWaySaving - 391 * 1.25 / 7) < .001,
+        "At 109 yards Ivar saves a return trip")
+    ivar.worldX = -92
+    assert(lead() == ivar, "Crossing 100 yards does not change the winner")
+    ivar.worldX = -86
+    rotHide.xpRoutePlan = {}
+    assert(lead() == ivar and ivar.localObjective and not rotHide.xpRoutePlan)
+    assert(lead(true) == rotHide)
+    for _, flag in ipairs({"customOrder", "manualNext", "taxiContinuation"}) do
+        rotHide[flag] = true
+        assert(lead() == rotHide)
+        rotHide[flag] = nil
+    end
+    ivar.xpGroup = true
+    assert(lead() == rotHide)
+    ivar.xpGroup, ivar.difficultyTier = nil, 4
+    assert(lead() == rotHide)
+    ivar.difficultyTier = 3
+    QuestLoomRouter.SetTerrain({Plan=function() end, Blocks=function() return true end})
+    assert(lead() == rotHide)
+    QuestLoomRouter.SetTerrain(nil)
+
+    local function compare(...)
+        local route = {...}
+        QuestLoomRouter.LeadWithLocalObjective(route, player, function() return false end)
+        return route[1]
+    end
+    local first, near, far, tail = point(400), point(-20), point(-160), point(-100)
+    tail.kind = "turnIn"
+    assert(compare(first, near, tail) == first, "A close objective already on the return leg would add travel")
+    first.worldX = 50
+    assert(compare(first, far) == first, "No shortcut when visiting the far end first would add time")
+    first.worldX = 160
+    assert(compare(first, far) == first, "Equal travel time keeps the selected order")
+    first.worldX = 161
+    assert(compare(first, far) == far, "Even a subsecond gain counts beyond 25 seconds of walking")
+    first.worldX, near.worldX, far.worldX, tail.worldX = 400, 20, 200, 0
+    local hub = point(20)
+    hub.kind = "turnIn"
+    assert(compare(first, near, hub, far, tail) == far, "The best saving wins over the closest objective")
+    first.worldX = 50
+    assert(compare(first, near) == near, "The original first stop has no distance exemption")
+    near.spawnPlan = {exit=point(-200)}
+    assert(compare(first, near) == first, "Include the walk from the end of a sweep")
 end
 
 -- Raptor Horns and Plainstrider Menace near the player, with a distant

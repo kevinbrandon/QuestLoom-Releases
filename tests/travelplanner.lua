@@ -24,6 +24,19 @@ local a, b, c, d = station(0, 1, true), station(200, 2, true), station(800, 3, t
 local nodes = { a, b, c, d }
 local start, to = point(2), point(810)
 local pass = makePass(nodes, { [1] = { [3] = ticket(101, 7, false), [4] = ticket(42, 40, true) } }, 10)
+do
+    local goal, solo = point(500), point(-150)
+    goal.kind, solo.kind = "objective", "objective"
+    solo.turnInCount, solo.difficultyTier = 0, 3
+    local route = {goal, solo}
+    local function compare(home)
+        local adjust = planner.FirstStopTransportAdjustment(a, route, planner.BuildContext(), home)
+        Q.Router.LeadWithLocalObjective(route, a, function() return false end, adjust)
+        return route[1]
+    end
+    assert(compare(solo) == goal, "Hearthing back to the solo objective beats doing it first")
+    assert(compare(nil) == solo, "Without a ready stone the same detour saves time")
+end
 local seconds, source, quotedFare = pass:TravelSeconds(start, to)
 assert(seconds == 121 and source == "Flight path" and quotedFare == 7, "Quote the fare for the timed trip")
 local first = assert(planner.Plan(start, { to }, pass))
@@ -68,6 +81,8 @@ assert(calls == 6, "Repeated quotes reuse both endpoint caches and reprice only 
 local budgeted = makePass(nodes, { [1] = { [2] = ticket(60, 6, true) },
     [2] = { [3] = ticket(40, 6, true) } }, 6)
 local later = assert(planner.Plan(a, {b, c}, budgeted))
+local adjust = planner.FirstStopTransportAdjustment(a, {b, c}, budgeted)
+assert(adjust(2) == 0, "Both orders can walk to B and spend the same purse on B to C")
 assert(later.index == 2 and later.from == b and later.savings == 552)
 -- A slightly longer first ride preserves the fare for the following leg.
 local alternate = station(170, 5, true)

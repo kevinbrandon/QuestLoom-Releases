@@ -187,22 +187,49 @@ local function MaterialLine(material, bags, bank)
     end
     local count = table.concat(names, " or ")
     if count == "" then count = material.name end
-    local line = count .. " ×" .. material.quantity
+    local stock = {}
     if #material.items > 0 then
-        if bags then line = line .. " · " .. carried .. " in bags" end
-        if bank then line = line .. " · " .. stored .. " in bank" end
+        if bags then stock[#stock+1] = carried .. " in bags" end
+        if bank then stock[#stock+1] = stored .. " in bank" end
     end
-    return line
+    return count .. " ×" .. material.quantity, table.concat(stock, " · ")
 end
 
 local function AddCraftingDetails(tooltip, details, character)
     local materials, requirements = details.materials, details.requirements
     if materials and #materials > 0 then
         local bags, bank = SnapshotCounts(character.bags), SnapshotCounts(character.bank)
+        -- Forever can supply both characters' GUIDs before it supplies a realm name.
+        local sameRealm = storage.SameRealm(frame.characterKey, character.realm)
+        local unknownRealm = not character.realm or character.realm == "" or not frame.currentRealm or frame.currentRealm == ""
+        local faction = sameRealm and character.faction
+        local prices, ages, priced = {}, {}, false
+        if sameRealm or unknownRealm then
+            for i, material in ipairs(materials) do
+                if #material.items > 0 then
+                    local house
+                    prices[i], ages[i], house = addon.BagAuctionHighlights.MaterialBuyout(material.items, faction)
+                    if house then priced = true end
+                end
+            end
+        end
+        local title = "Materials per craft · " .. storage.CharacterName(character)
         tooltip:AddLine(" ")
-        tooltip:AddLine("Materials per craft · " .. storage.CharacterName(character), unpack(GOLD))
-        for _, material in ipairs(materials) do
-            tooltip:AddLine(MaterialLine(material, bags, bank), .82, .86, .85, true)
+        if priced then
+            local label = faction and faction ~= "" and "AH min each" or "Current AH min each"
+            tooltip:AddDoubleLine(title, label, 1, .83, .31, .6, .9, 1)
+        else tooltip:AddLine(title, unpack(GOLD)) end
+        for i, material in ipairs(materials) do
+            local line, stock = MaterialLine(material, bags, bank)
+            if priced and #material.items > 0 then
+                tooltip:AddDoubleLine(line, prices[i] or "No buyout", .82, .86, .85, 1, 1, 1)
+                if stock ~= "" or ages[i] then
+                    tooltip:AddDoubleLine("  " .. stock, ages[i] and (ages[i] .. " ago") or "",
+                        .66, .73, .74, .66, .73, .74)
+                end
+            else
+                tooltip:AddLine(line .. (stock ~= "" and " · " .. stock or ""), .82, .86, .85, true)
+            end
         end
     end
     if requirements and #requirements > 0 then
@@ -353,6 +380,7 @@ Render = function()
     local current = storage.Current()
     local record = entry and entry.record or {}
     frame.character, frame.currentRealm = record, current and current.realm
+    frame.characterKey = entry and entry.key
     local panelWidth = addon.WindowLayout.Fit(frame, 790, 543)
     DrawTabs(characters, panelWidth)
     local nameInset = 14

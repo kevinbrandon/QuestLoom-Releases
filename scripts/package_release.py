@@ -65,6 +65,11 @@ def release_files(root: Path, addon: str = "QuestLoom") -> tuple[str, dict[str, 
     names = [*entries, manifest_name, "README.md", "LICENSE"]
     if icon_name:
         names.append(icon_name)
+    textures = re.search(r"(?im)^## X-QuestAreaTextures:[ \t]*([^\r\n]*)$", manifest)
+    swatches = textures[1].split() if textures else []
+    if any(not re.fullmatch(r"Area[A-Za-z]+\.tga", name) for name in swatches):
+        raise ValueError("Quest area textures must be top-level Area*.tga files")
+    names.extend(swatches)
     for name in names:
         path = source / name
         if path.is_symlink() or not path.is_file():
@@ -73,6 +78,12 @@ def release_files(root: Path, addon: str = "QuestLoom") -> tuple[str, dict[str, 
         if name == icon_name:
             if not files[name].startswith(b"\x89PNG\r\n\x1a\n"):
                 raise ValueError(f"{name} must be a PNG")
+        elif name in swatches:
+            # Only ship solid 8x8 BGRA swatches with no embedded metadata.
+            header = bytes.fromhex("000002000000000000000000080008002008")
+            pixel = files[name][18:21] + b"\xff"
+            if len(pixel) != 4 or files[name] != header + pixel * 64:
+                raise ValueError(f"{name} must be a solid 8x8 TGA")
         else:
             scan_text(name, files[name])
     return version[1], files

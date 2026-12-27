@@ -171,16 +171,48 @@ function Voice.SoundEnabled()
     return options and options.questCompletionSound == true
 end
 
+Voice.Sounds = {
+    {id="work", label="Work complete", file=558132},
+    {id="quest", label="Quest complete", kit="IG_QUEST_LIST_COMPLETE", fallback=878},
+    {id="page", label="Page turn", kit="IG_ABILITY_PAGE_TURN", fallback=836},
+    {id="lock", label="Lockpick", file=567613},
+}
+
+function Voice.GetSound()
+    for _, sound in ipairs(Voice.Sounds) do
+        if options and sound.id == options.questCompletionCue then return sound end
+    end
+    return Voice.Sounds[1]
+end
+
+local function PlayCue(sound)
+    if sound.file and _G.PlaySoundFile then
+        local ok, played = pcall(_G.PlaySoundFile, sound.file, "SFX")
+        if ok and played ~= false then return end
+    end
+    if _G.PlaySound then
+        local kit = _G.SOUNDKIT and _G.SOUNDKIT[sound.kit or "IG_QUEST_LIST_COMPLETE"]
+        _G.PlaySound(kit or sound.fallback or 878, "SFX")
+    end
+end
+
+function Voice.SetSound(id)
+    for _, sound in ipairs(Voice.Sounds) do
+        if sound.id == id then
+            options.questCompletionCue = id
+            PlayCue(sound)
+            return
+        end
+    end
+end
+
 local function StandardLine(title, turnedIn)
     return title .. (turnedIn and " complete." or " is ready to turn in.")
 end
 
 local function Announce(id, quest, turnedIn)
     quest.announced = true
-    if Voice.SoundEnabled() and _G.PlaySound then
-        local kit = _G.SOUNDKIT and _G.SOUNDKIT.IG_QUEST_LIST_COMPLETE
-        _G.PlaySound(kit or 878, "SFX")
-    end
+    if Voice.SoundEnabled() then PlayCue(Voice.GetSound()) end
     local mode = Voice.GetMode()
     if mode == "off" then return end
     local title = PlainText(quest.title) or "Quest"

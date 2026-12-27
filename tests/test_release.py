@@ -39,6 +39,16 @@ class ReleaseTest(unittest.TestCase):
             manifest = package.read("QuestLoom/QuestLoom.toc").decode("utf-8").splitlines()
             self.assertIn(r"## IconTexture: Interface\AddOns\QuestLoom\QuestLoom.png", manifest)
             self.assertEqual(package.read("QuestLoom/QuestLoom.png"), (source / "QuestLoom.png").read_bytes())
+            for color in ("Teal", "Green", "Gold", "Orange", "Red", "Pink", "Purple", "White"):
+                self.assertEqual(len(package.read(f"QuestLoom/Area{color}.tga")), 18 + 8 * 8 * 4)
+
+    def test_reject_unsafe_or_invalid_quest_area_textures(self):
+        for name in ("../AreaGold.tga", "AreaGold.tga"):
+            with self.subTest(name=name):
+                (self.root / name).write_bytes(b"invalid")
+                self.manifest.write_text(f"## Version: 1.2.3\n## X-QuestAreaTextures: {name}\nQuestLoom.lua\n")
+                with self.assertRaises(ValueError):
+                    release_files(self.root)
 
     def test_sayings_companion_has_an_independent_install_layout(self):
         source = self.root

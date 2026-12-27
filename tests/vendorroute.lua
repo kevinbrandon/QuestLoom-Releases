@@ -122,6 +122,32 @@ first.spawnPlan = {kills=5,exit=point(10,.27,.21)}
 assert(plan()[1].kind=="vendor", "Count the encounter plan for a loot objective even without kill text")
 first.spawnPlan = nil
 
+-- A long drop hunt can fill ten slots across several passes. The first
+-- enemies are 68 yards away, with a merchant just beyond them at 115.
+do
+    local oldSites, oldRows = sightings, objectives[101]
+    free = 10
+    sightings = {{mapID=10, x=.215, y=.2, name="Huntsman"}}
+    objectives[101] = {{type="item", numFulfilled=6, numRequired=6, finished=true},
+        {type="item", numFulfilled=0, numRequired=6}}
+    local hunt = quest(101, .168)
+    hunt.spawnPlan = {kills=55, firstPassKills=14.4, passes=4, exit=point(10,.09,.24)}
+    local function Hunt()
+        local stops = {hunt, second}
+        vendor.Insert(stops, {[101]=hunt, [102]=second}, player)
+        return stops
+    end
+    local stops = Hunt()
+    assert(stops[1]==hunt and stops[2].label=="Huntsman" and stops[2].vendorFree==10)
+    free = 4
+    assert(Hunt()[1].kind=="vendor", "Reserve one quest stack and three loot stacks before hunting")
+    free = 0
+    assert(Hunt()[1].kind=="vendor")
+    free, sightings[1].x = 10, .13
+    assert(Hunt()[1].kind=="vendor", "Sell first when the vendor is on the way to the quest")
+    sightings, objectives[101] = oldSites, oldRows
+end
+
 sightings = {}
 free = 0
 assert(#plan()==2, "Leave the itinerary alone when no vendor is known")

@@ -428,8 +428,11 @@ local function BindList(list, rows, x, y, width, height, anchor)
         local rowHeight = (model.compact and 26 or ROW) + (model.meta and 2 or 1) * extra
         if model.wrap then
             local text = model.meta or model.title or ""
-            local measureWidth = math.max(50, list.width - (model.icon and 42 or 18)
-                - (model.button and 182 or model.checked ~= nil and 35 or model.right and 90 or 0))
+            local hasIcon = model.icon or model.selfPortrait or model.portraitGUID or model.classID
+            local left = (hasIcon and 35 or 6) + (model.indent or 0)
+            local right = model.meter ~= nil and METER_MAX + RIGHT_INSET + GAP
+                or model.button and 182 or model.checked ~= nil and 35 or model.right and 90 or 7
+            local measureWidth = math.max(20, list.width - left - right)
             local measure = list.measure
             measure:SetWidth(measureWidth)
             local template = model.meta and "GameFontHighlightSmall" or "GameFontNormal"

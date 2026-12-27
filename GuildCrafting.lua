@@ -110,13 +110,95 @@ function Crafting.AcceptDelta(settings, delta)
     end
 end
 
-function Crafting.Price(id)
+local function PlayerHouse()
     local auction = _G.AuctionDB
     if not (auction and auction.PlayerHouse and auction.LastPrice) then return end
     local ok, house = pcall(auction.PlayerHouse, auction)
-    if not ok or type(house) ~= "string" or house == "" then return end
+    if ok and (not issecretvalue or not issecretvalue(house)) and type(house) == "string" and house ~= "" then return house end
+end
+
+local function Price(id, house)
+    if not house then return end
+    local auction = _G.AuctionDB
     local ready, result = pcall(auction.LastPrice, auction, id, house)
-    if ready and type(result) == "table" and Number(result[1]) and Number(result[2]) then return result[2], result[1] end
+    if ready and (not issecretvalue or not issecretvalue(result)) and type(result) == "table"
+        and (not _G.issecrettable or not _G.issecrettable(result))
+        and Number(result[1]) and Number(result[2]) then return result[2], result[1] end
+end
+
+function Crafting.Price(id)
+    return Price(id, PlayerHouse())
+end
+
+-- Forever equip-level bands. Each row gives dust, average count, essence and shard.
+-- https://www.wow-professions.com/forever/disenchanting-guide
+local materials = {
+    {10940, 1.5, 10938},             -- 1-10
+    {10940, 2.5, 10939, 10978},      -- 11-15
+    {10940, 5,   10998, 10978},
+    {11083, 1.5, 11082, 11084},
+    {11083, 3.5, 11134, 11138},
+    {11137, 1.5, 11135, 11139},
+    {11137, 3.5, 11174, 11177},
+    {11176, 1.5, 11175, 11178},
+    {11176, 3.5, 16202, 14343},
+    {16204, 1.5, 16203, 14344},
+    {16204, 3.5, 16203, 14344},      -- 56-60
+}
+
+function Crafting.DisenchantValue(item)
+    local level, quality = item.required, item.quality
+    if not Number(level) or level < 1 or level > 60 or not Number(item.vendorPrice)
+        or not addon.GearPlanner.ItemPositions[item.loc] or (item.classID ~= 2 and item.classID ~= 4)
+        or (item.classID == 2 and item.subclassID == 20) or (quality ~= 2 and quality ~= 3 and quality ~= 4)
+        or (quality == 4 and level < 35) or addon.GuildGear.Transfer(item) ~= "transferable" then return end
+    local house = PlayerHouse()
+    if not house then return end
+    local auction, suffix = _G.AuctionDB, nil
+    if auction.SuffixKey then
+        local ok, key = pcall(auction.SuffixKey, auction, item.link)
+        if not ok or (issecretvalue and issecretvalue(key)) then return end
+        if type(key) == "string" and key ~= "" then suffix = key end
+    end
+    local buyout, oldest = Price(suffix or item.id, house)
+    local generic = not suffix and (item.suffix or 0) ~= 0
+    if suffix and (not buyout or buyout == 0) then
+        buyout, oldest = Price(item.id, house)
+        generic = true
+    end
+    local cut = house == "Neutral" and 15 or 5
+    local result = { vendor=item.vendorPrice, generic=generic }
+    if buyout and buyout > 0 then result.auction = buyout - math.floor(buyout * cut / 100) end
+
+    -- A missing quote is unknown, even for the low-probability outcomes.
+    local total, incomplete = 0, false
+    local function Add(id, quantity)
+        local price, at = Price(id, house)
+        if not price or price == 0 then incomplete = true return end
+        oldest = math.min(oldest or at, at)
+        total = total + price * quantity
+    end
+    local band = materials[math.max(1, math.ceil(level / 5) - 1)]
+    if quality == 2 then
+        local weapon = item.classID == 2 or item.loc == "SHIELD" or item.loc == "HOLDABLE"
+        local common = band[4] and .75 or .80
+        Add(band[1], (weapon and .20 or common) * band[2])
+        Add(band[3], (weapon and common or .20) * (level > 55 and 2 or 1.5))
+        if band[4] then Add(band[4], .05) end
+    elseif quality == 3 then
+        Add(band[4] or 10978, level > 50 and .995 or 1)
+        if level > 50 then Add(20725, .005) end
+    elseif level <= 50 then
+        Add(band[4], 3)
+    else
+        Add(20725, level > 55 and 1.5 or 1)
+    end
+    if not incomplete then result.materials = math.floor(total * (100 - cut) / 100 + .5) end
+    result.oldest = oldest
+    if result.auction and result.materials then
+        result.disenchant = result.materials > math.max(result.auction, result.vendor)
+    end
+    return result
 end
 
 function Crafting.Known(record, spell)
@@ -179,21 +261,26 @@ local function MatchesRecipe(recipe, id)
     return key == recipe.short or key == recipe.full
 end
 
+local function SkillRank(row, id, label, localized)
+    local profile = row.snapshot
+    local shared = row.skillRanks and row.skillRanks[id]
+    local rank = row.live and shared
+    local manifest = profile and addon.GuildManifest.Get(profile.revision)
+    if not rank and manifest then
+        for _, skill in ipairs(profile.professions or EMPTY) do
+            if manifest.professions[skill.id] == id then rank = skill.skill break end
+        end
+    end
+    if not rank and row.rosterRanks then rank = row.rosterRanks[label] or row.rosterRanks[localized] end
+    return rank or shared
+end
+
 function Crafting.RecipeLearner(recipe, row)
     local profile = row.snapshot
     if row.ambiguous or row.current or (profile and profile.unverified) then return end
     local level = row.facts and row.facts.level and row.facts.level.value or row.level
     if Number(recipe.required) and recipe.required > 1 and (not level or level < recipe.required) then return end
-    local shared = row.skillRanks and row.skillRanks[recipe.skill]
-    local rank = row.live and shared
-    local manifest = profile and addon.GuildManifest.Get(profile.revision)
-    if not rank and manifest then
-        for _, skill in ipairs(profile.professions or EMPTY) do
-            if manifest.professions[skill.id] == recipe.skill then rank = skill.skill break end
-        end
-    end
-    if not rank and row.rosterRanks then rank = row.rosterRanks[recipe.label] or row.rosterRanks[recipe.localized] end
-    rank = rank or shared
+    local rank = SkillRank(row, recipe.skill, recipe.label, recipe.localized)
     if not Number(rank) or rank < recipe.rank or rank >= 511 then return end
 
     local detail = row.detail and row.detail.recipes
@@ -220,6 +307,30 @@ function Crafting.SortLearners(matches)
         if a.rank ~= b.rank then return a.rank > b.rank end
         return a.row.name < b.row.name
     end)
+end
+
+function Crafting.Enchanters(rows)
+    local matches, names, seen = {}, {}, {}
+    local localized = addon.ProfessionKnowledge.SkillLabel(333)
+    for _, row in ipairs(rows) do
+        if row.name and not row.current and not row.alt and row.partyAccount ~= "local" and not row.left
+            and not row.ambiguous and not (row.snapshot and row.snapshot.unverified) then
+            local rank = SkillRank(row, 333, "Enchanting", localized)
+            if Number(rank) and rank >= 1 and rank < 511 then
+                matches[#matches+1] = {row=row, rank=rank}
+            end
+        end
+    end
+    Crafting.SortLearners(matches)
+    for _, match in ipairs(matches) do
+        local name = match.row.name
+        if not seen[name] then
+            seen[name] = true
+            names[#names+1] = name .. (match.row.availableNow and " (online)" or "")
+            if #names == 3 then break end
+        end
+    end
+    return names
 end
 
 function Crafting.MaterialRequests(rows)

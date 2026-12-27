@@ -151,8 +151,12 @@ local function Unavailable(check, ...)
     return not ok or not Readable(value) or value == true
 end
 
+function Hearthstone.InCombat()
+    return Unavailable(InCombatLockdown) or Unavailable(UnitAffectingCombat, "player")
+end
+
 function Hearthstone.Ready()
-    if not HasStone() or Unavailable(InCombatLockdown) or Unavailable(UnitAffectingCombat, "player")
+    if not HasStone() or Hearthstone.InCombat()
         or Unavailable(UnitIsDeadOrGhost, "player") or Unavailable(UnitOnTaxi, "player")
         or Unavailable(IsFlying) then return false end
     local cooldown = C_Container and C_Container.GetItemCooldown or GetItemCooldown

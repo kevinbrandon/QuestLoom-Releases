@@ -219,7 +219,7 @@ function widget:AddLine(text) self.lines = self.lines or {}; self.lines[#self.li
 function widget:SetEnabled(value) self.enabled = value end
 function widget:SetQuestPartyProgress(id) self.shownQuest = id; self:Show() end
 local noop = function() end
-function CreateFrame(kind, name, parent)
+function CreateFrame(kind, name, parent, template)
     local frame = setmetatable({kind=kind, name=name, parent=parent, scripts={}, visible=true}, {
         __index = function(_, key)
             return widget[key] or (key:find("^Set") or key == "EnableMouse" or key == "EnableMouseWheel" or key == "EnableKeyboard" or key == "RegisterForDrag"
@@ -227,6 +227,13 @@ function CreateFrame(kind, name, parent)
         end,
     })
     created[#created+1] = frame
+    if template == "SecureActionButtonTemplate" then
+        frame.attributes = {}
+        function frame:SetAttribute(key, value)
+            assert(not inCombat, "Cannot edit protected quest actions in combat")
+            self.attributes[key] = value
+        end
+    end
     if kind == "PlayerModel" then
         function frame:ClearModel() self.file, self.zoom, self.unit = nil, nil, nil end
         function frame:SetUnit(unit)
@@ -435,6 +442,16 @@ do
     editor:Show()
     assert(editor.slider:GetValue() == 25 and editor.enabled:GetChecked())
     assert(editor.minimumSlider:GetValue() == 0)
+    local questing = ConfigMenu().Questing.children
+    local chests = questing["Lockboxes and treasure chests"].create(content)
+    chests:Show()
+    local sound = questing["Play a lockpick sound when in range"]
+    assert(not editor.treasureSlider and chests.slider:GetValue() == 100 and sound.selected())
+    chests.slider:SetValue(225)
+    sound.click()
+    assert(saved.treasureRange == 225 and not saved.treasureSound)
+    chests.slider:SetValue(0)
+    assert(saved.treasureRange == 0 and editor.enabled:GetChecked())
     assert(not editor.selected and not editor.tabs.herb:IsShown() and not next(editor.rows))
     local function skills(herb, ore, fish)
         addon.Gathering.SetProfessions({professions={
@@ -660,7 +677,15 @@ do
     C_Map = {GetBestMapForUnit=function() return 1420 end, GetMapInfo=function(id) return {name="Zone "..id} end}
     assert(loadfile("LibraryBooks.lua"))("QuestLoom", addon)
     local function project(map,x,y) return {mapID=map,x=x,y=y} end
-    addon.LibraryBooks.Init({}, project, addon.Tracker.RefreshBooks)
+    addon.LibraryBooks.Init({options=saved}, project, addon.Tracker.RefreshBooks)
+    local questing = ConfigMenu().Questing.children
+    local range = questing["Library books"].create(CreateFrame("Frame"))
+    range:Show()
+    local sound = questing["Play a page-turn sound when in range"]
+    assert(range.slider:GetValue() == 100 and not sound.selected())
+    range.slider:SetValue(55)
+    sound.click()
+    assert(saved.bookAlertRange == 55 and saved.bookAlertSound and not saved.treasureSound)
     OpenSettings()
     context.children["Quest tools"].children["Library books"].action()
     local books = tracker.books
@@ -884,6 +909,48 @@ do
             and math.abs(map.anchor[5] - map:GetHeight() * y + h * y) < .001, "Zoom anchors to the scaled cursor")
         Redraw()
         assert(map.zoom == 1.25 and view:GetWidth() == w and view:GetHeight() == h and tracker.listHeight == listHeight)
+        do
+            local token = CreateFrame("Button", nil, map)
+            map:BindToken(token)
+            token.stop, token.diameter = {mapID=zone}, 18
+            token.previewX, token.previewY = (map.panX+x)*w, (map.panY+y)*h
+            map.tokens, map.tokenCount = {token}, 1
+            local toggled, moved
+            addon.Tracker.CanMoveDestination = function() return true end
+            addon.Tracker.ToggleTokenGlow = function(_, t) toggled = t end
+            addon.Tracker.MoveDestination = function(source, id, u, v)
+                assert(source == token.stop and id == zone)
+                moved = {u, v}
+            end
+            addon.Tracker.RedrawRouteMap = noop
+            x = .75 + 9.1 / w
+            assert(not map:CursorToken(), "Outside the circle")
+            x = .75 + 8.9 / w
+            assert(map:CursorToken() == token, "Hit the outer rim at non-default UI scale and zoom")
+            token.scripts.OnMouseDown(token, "LeftButton")
+            token.scripts.OnClick(token, "LeftButton")
+            assert(toggled == token and not opened)
+            toggled = nil
+            token.scripts.OnMouseDown(token, "LeftButton")
+            token.scripts.OnDragStart(token)
+            x, y = .4, .7
+            view.scripts.OnUpdate(view)
+            assert(map.movingToken == token)
+            token.scripts.OnDragStop(token)
+            token.scripts.OnClick(token, "LeftButton")
+            assert(math.abs(moved[1] - (.4 + .1875)/1.25) < .001 and math.abs(moved[2] - (.7 + .0625)/1.25) < .001)
+            assert(not toggled and not opened and not map.movingToken)
+            x, y, moved = .75, .25, nil
+            token.scripts.OnMouseDown(token, "LeftButton")
+            token.scripts.OnDragStart(token)
+            x = 1.1
+            token.scripts.OnDragStop(token)
+            assert(not moved, "Dropping outside cancels")
+            x = .75
+            map.tokens, map.tokenCount = nil, nil
+            addon.Tracker.CanMoveDestination, addon.Tracker.MoveDestination = nil, nil
+            addon.Tracker.ToggleTokenGlow, addon.Tracker.RedrawRouteMap = nil, nil
+        end
         view.scripts.OnMouseDown(view, "LeftButton")
         view.scripts.OnDragStart(view)
         x, y = x + .1, y - .1
@@ -970,6 +1037,7 @@ do
         x, y = .5, .5
         do
             assert(loadfile("MinimapTiles.lua"))("QuestLoom", addon)
+            assert(loadfile("InteriorTiles.lua"))("QuestLoom", addon)
             assert(loadfile("GroundPaths.lua"))("QuestLoom", addon)
             Enum.UIMapType = {Zone=3}
             C_Map.GetMapInfo = function() return {mapType=3} end
@@ -982,7 +1050,34 @@ do
             assert(#pool == 0)
             Wheel(6)
             assert(pool.used == 4 and pool[1].alpha > 0 and pool[1].alpha < 1)
+            local cave = {continentID=0, worldX=1451, worldY=1950, knownIndoors=true, elevation=19, elevationMap=0}
+            map:TrackUnits(.5, .5, cave)
+            assert(map.interior.used == 0, "Interior stays hidden below maximum zoom")
             Wheel(40)
+            map:TrackUnits(.5, .5, cave)
+            local inside = map.interior
+            assert(inside.used == 11 and inside[1].texture == 215383 and #inside[1].uv == 8
+                and inside.shade:IsShown(), "The Skittering Dark draws the rotated spider mine at full zoom")
+            local firstTile = inside[1]
+            Wheel(-1)
+            map:TrackUnits(.5, .5, cave)
+            assert(inside.used == 0 and not firstTile:IsShown() and not inside.shade:IsShown())
+            Wheel(1)
+            map:TrackUnits(.5, .5, cave)
+            assert(inside.used == 11 and firstTile:IsShown())
+            map:TrackUnits(.5, .5, {continentID=0, worldX=530, worldY=1635, knownIndoors=true,
+                elevation=107, elevationMap=0})
+            assert(inside.used > 0 and inside.used <= 4 and inside[1] == firstTile
+                and inside[inside.used].texture == 214524 and not inside[11]:IsShown(),
+                "Moving to the Sepulcher reuses textures and hides old cave rooms")
+            map:TrackUnits(.5, .5, {continentID=0, worldX=530, worldY=1635, knownIndoors=true,
+                elevation=145, elevationMap=0})
+            assert(inside.used == 0 and not inside.shade:IsShown(), "Unmatched floors fall back to outdoor terrain")
+            map:TrackUnits(.5, .5, cave)
+            cave.knownIndoors = false
+            map:TrackUnits(.5, .5, cave)
+            assert(inside.used == 0 and not firstTile:IsShown() and not inside.shade:IsShown())
+            map:TrackUnits(nil, nil)
             assert(pool.used == 4 and pool[1].alpha == 1 and pool[1].sublevel == 2)
             assert(pool[1].texture == 204431 and pool[2].texture == 204471
                 and pool[3].texture == 204432 and pool[4].texture == 204472, "North-up client minimap tiles")
@@ -1067,6 +1162,83 @@ do
         assert(map.art.id == 947 and math.abs(map:GetWidth() - view:GetWidth()) < .001)
         local worldX, worldY = map:Project({mapID=zone, x=.5, y=.5})
         assert(math.abs(worldX - .725) < .001 and math.abs(worldY - .525) < .001)
+        do
+            local finder, manifest, clock = addon.GuildFinder, addon.GuildManifest, _G.GetTime
+            local info, now, calls = C_Map.GetMapInfo, 10, 0
+            local members = {
+                {name="Zed", online=true, zone="Arathi"},
+                {name="Ari", online=true, zone="Arathi"},
+                {name="Offline", online=false, zone="Arathi"},
+                {name="Self", online=true, current=true, zone="Arathi"},
+                {name="Unknown", online=true},
+            }
+            addon.GuildManifest = {latest={zones={zone}}}
+            addon.GuildFinder = {GuildRoster=function() calls = calls + 1 return "Guild", members end}
+            C_Map.GetMapInfo = function(id) local record = info(id) record.name = "Arathi" return record end
+            _G.GetTime = function() return now end
+            local guild = tracker.guildMapButton
+            assert(not guild.selectedWash:IsShown() and not map.guildPins)
+            guild:Click()
+            assert(saved.showGuildLocations and guild.selectedWash:IsShown() and calls == 1)
+            local pin = map.guildPins[1]
+            assert(pin.count.text == "2" and not map.guildPins[2])
+            assert(math.abs(pin.anchor[4] - worldX * map:GetWidth()) < .01)
+            pin.scripts.OnEnter(pin)
+            assert(GameTooltip.text == "Arathi · Zone only" and GameTooltip.lines[1] == "Ari"
+                and GameTooltip.lines[2] == "Zed")
+            map:TrackUnits(nil, nil)
+            assert(calls == 1)
+            members[1].online, now = false, 13
+            map:TrackUnits(nil, nil)
+            assert(pin.count.text == "1" and #GameTooltip.lines == 1)
+            members[2].online, now = false, 16
+            map:TrackUnits(nil, nil)
+            assert(not pin:IsShown() and not GameTooltip.visible)
+            members[2].online, now = true, 19
+            map:TrackUnits(nil, nil)
+            assert(pin:IsShown())
+            local oldArt = map.art
+            map.art = {id=1415}
+            map:TrackUnits(nil, nil)
+            assert(math.abs(pin.anchor[4] - .45 * map:GetWidth()) < .01)
+            map.art = {id=zone}
+            map:TrackUnits(nil, nil)
+            assert(pin.anchor[2] == view, "A zone-level count stays in the corner while viewing its zone")
+            local token, exists, position = _G.UnitTokenFromGUID, UnitExists, C_Map.GetPlayerMapPosition
+            _G.UnitTokenFromGUID = function(guid) if guid == "AriGUID" then return "target" end end
+            UnitExists = function(unit) return unit == "target" end
+            C_Map.GetPlayerMapPosition = function(id, unit)
+                assert(id == zone and unit == "target")
+                return {GetXY=function() return .22, .49 end}
+            end
+            members[2].identityGUID, now = "AriGUID", 22
+            map:TrackUnits(nil, nil)
+            assert(pin.anchor[2] == map and pin.count.text == "" and pin.point.names[1] == "Ari")
+            assert(pin.icon.portraitUnit == "target" and pin:GetWidth() == 20)
+            assert(math.abs(pin.anchor[4] - map:GetWidth() * .22) < .01)
+            _G.UnitTokenFromGUID, UnitExists, C_Map.GetPlayerMapPosition = token, exists, position
+            local oldInfo, width = _G.GetPlayerInfoByGUID, map:GetWidth()
+            _G.GetPlayerInfoByGUID = function(guid)
+                assert(guid == "AriGUID")
+                return "Mage", "MAGE", "Undead", "Scourge", 3
+            end
+            addon.GuildFinder.MapPosition = function(key, member)
+                if key == 2 and member == members[2] then return {mapID=zone, x=.35, y=.61} end
+            end
+            now = 25
+            map:TrackUnits(nil, nil)
+            assert(pin.point.shared and pin.icon.texture == "Interface\\Icons\\Achievement_Character_Undead_Female")
+            assert(math.abs(pin.anchor[4] - width * .35) < .01)
+            map:SetWidth(width * 3)
+            map:TrackUnits(nil, nil)
+            assert(math.abs(pin.anchor[4] - width * 3 * .35) < .01 and pin.anchor[2] == map)
+            map:SetWidth(width)
+            _G.GetPlayerInfoByGUID = oldInfo
+            map.art = oldArt
+            guild:Click()
+            assert(not saved.showGuildLocations and not pin:IsShown())
+            addon.GuildFinder, addon.GuildManifest, _G.GetTime, C_Map.GetMapInfo = finder, manifest, clock, info
+        end
         view.scripts.OnMouseDown(view, "LeftButton")
         view:Click()
         assert(opened == 947)
@@ -1473,7 +1645,20 @@ do
     assert(loadfile("CharacterMoney.lua"))("QuestLoom", addon)
     addon.CharacterMoney.Init()
     local snapshotGlow, snapshotTooltip
+    local quote
+    addon.CharacterStorage.SameRealm = function(key, realm)
+        return key == "alt" and (realm == player.realm or realm == "")
+    end
     addon.BagAuctionHighlights = {PriceContext=function() return true end,
+        MaterialBuyout=function(ids, faction)
+            if quote then
+                assert(ids[1] == 6291)
+                if not faction then return "42c", "2d", "Horde" end
+                assert(faction == "Alliance")
+                if quote == "missing" then return nil, nil, faction end
+                return "75c", "4d", faction
+            end
+        end,
         ShowSnapshot=function(_, item, cache) if item and cache then snapshotGlow = item.id end end,
         AddSnapshotPrices=function(_, item, faction) snapshotTooltip = item.id == 6443 and faction == "Horde" end}
     assert(loadfile("ProfessionKnowledge.lua"))("QuestLoom", addon)
@@ -1541,6 +1726,29 @@ do
     _G.C_TradeSkillUI = nil
     recipeRow.scripts.OnEnter(recipeRow)
     assert(GameTooltip.lines[3] == "Raw Brilliant Smallfish ×2 · 1 in bags · 3 in bank", "Preserve captured materials offline")
+    do
+        local original = GameTooltip.AddDoubleLine
+        GameTooltip.AddDoubleLine = function(self, left, right) self:AddLine(left .. " / " .. right) end
+        quote, alt.faction = true, "Alliance"
+        recipeRow.scripts.OnEnter(recipeRow)
+        assert(GameTooltip.lines[2] == "Materials per craft · Bank alt / AH min each")
+        assert(GameTooltip.lines[3] == "Raw Brilliant Smallfish ×2 / 75c")
+        assert(GameTooltip.lines[4] == "  1 in bags · 3 in bank / 4d ago")
+        assert(GameTooltip.lines[5] == "Requires Cooking Fire")
+        alt.realm = ""
+        recipeRow.scripts.OnEnter(recipeRow)
+        assert(GameTooltip.lines[3] == "Raw Brilliant Smallfish ×2 / 75c", "Use realm IDs when the realm text is blank")
+        quote = "missing"
+        recipeRow.scripts.OnEnter(recipeRow)
+        assert(GameTooltip.lines[3] == "Raw Brilliant Smallfish ×2 / No buyout")
+        alt.realm, alt.faction, quote = nil, nil, true
+        recipeRow.scripts.OnEnter(recipeRow)
+        assert(GameTooltip.lines[2]:find("Current AH min each") and GameTooltip.lines[3]:find("42c"))
+        alt.realm = "Another Realm"
+        recipeRow.scripts.OnEnter(recipeRow)
+        assert(GameTooltip.lines[3] == "Raw Brilliant Smallfish ×2 · 1 in bags · 3 in bank")
+        GameTooltip.AddDoubleLine, alt.realm, alt.faction, quote = original, player.realm, "Horde", nil
+    end
     _G.C_TradeSkillUI, C_Item = tradeSkill, itemAPI
     recipeView.scripts.OnClick(recipeView)
     assert(not search:IsShown() and not recipeRow:IsShown() and window.slots[1].item == items[1])
@@ -1869,6 +2077,17 @@ saved.terrainRouting,saved.terrainLearn=true,true
 local submenu=ConfigMenu().Travel
 local changes = terrainChanged
 local roads = assert(tracker.roadButton)
+do
+    local green = assert(tracker.greenButton)
+    assert(green.anchors.RIGHT[2] == roads and green.icon.texture == "Interface\\Icons\\INV_Misc_Note_05")
+    assert(green.selectedWash:IsShown() and Routing()["Prioritize green turn-ins"].selected())
+    sortChanged = false
+    green:Click()
+    assert(saved.ignoreGreenPriority and sortChanged and not green.selectedWash:IsShown())
+    assert(green.tooltip:find("Off", 1, true) and not Routing()["Prioritize green turn-ins"].selected())
+    Routing()["Prioritize green turn-ins"].click()
+    assert(not saved.ignoreGreenPriority and green.selectedWash:IsShown())
+end
 assert(not roads.selectedWash:IsShown() and not submenu.children["Stick to roads"].selected())
 roads:Click()
 assert(saved.stickToRoads and roads.selectedWash:IsShown() and submenu.children["Stick to roads"].selected())
@@ -2001,6 +2220,14 @@ do
     assert(task.label.anchors.TOPLEFT[2] == 24 and model:GetWidth() == 36 and model:GetHeight() == 36)
     assert(-model.anchors.TOPLEFT[5] >= task.label:GetStringHeight() and task.detail.anchors.TOPLEFT[4] > model:GetWidth())
     assert(task:GetHeight() >= -model.anchors.TOPLEFT[5] + model:GetHeight())
+    local plan = {kind="hearth", index=2, name="The Sepulcher"}
+    local itinerary = {vendor, stops[1]}
+    addon.Tracker.SetRouteState(true, itinerary, 45, {}, nil, nil, plan)
+    flush()
+    assert(task.hearthHint:IsShown() and task.hearthHint.text:find("to The Sepulcher after completing", 1, true))
+    addon.Tracker.SetRouteState(true, itinerary, 45, {})
+    flush()
+    assert(not task.hearthHint:IsShown(), "Withdraw hearth instructions even if the route table hasn't changed")
     addon.Tracker.SetRouteState(true, {vendor}, 25, {})
     assert(model.calls==1, "Moving toward the same NPC must not restart its animation")
     local handin = stop("Hand-in", {2})
@@ -2024,6 +2251,15 @@ do
     addon.Tracker.SetRouteState(true, {handin}, 10, {})
     flush()
     assert(not model:IsShown() and not model.file and handRow.header.anchors.TOPLEFT[2]==24)
+    addon.Tracker.SetRouteState(true, {handin, vendor}, 20, {}, nil, nil, plan)
+    flush()
+    assert(handRow.hearthHint:IsShown() and handRow.hearthHint.text ==
+        "|TInterface\\Icons\\INV_Misc_Rune_01:14:14|t to The Sepulcher after completing")
+    handRow.disclosure:Click()
+    flush()
+    assert(not handRow.hearthHint:IsShown(), "Folded waypoint titles stay unchanged")
+    handRow.disclosure:Click()
+    flush()
     vendor.vendorGiver = "1:999"
     addon.Tracker.SetRouteState(true, {vendor}, 5, {})
     addon.Tracker.SetRouteState(true, {stops[1]}, 4, {})
@@ -2073,35 +2309,45 @@ do
     assert(model:GetWidth() == 36 and model:GetHeight() == 36 and tokenRow.header.anchors.TOPLEFT[2] == 24)
     assert(-model.anchors.TOPLEFT[5] > tokenRow.header:GetHeight() and tokenRow:GetHeight() >= 36 - model.anchors.TOPLEFT[5])
     assert(tokenRow.objectives[1].anchors.TOPLEFT[2] > model.anchors.TOPLEFT[4] + model:GetWidth())
-    assert(tracker.focusID == 556 and model.kind == "Frame" and model.icon.texture == "display-522",
+    assert(tracker.focusID == 556 and model.kind == "PlayerModel" and model.creature == 322 and model.zoom == 1 and not model.unit,
         "Use the first waypoint's specific farming enemy, even when a merchant is still targeted")
     addon.MonsterIcons.SetStyle("sword")
-    assert(model.icon.texture == addon.MonsterIcons.sword and task.stopPortrait.unit == "target")
-    addon.MonsterIcons.SetStyle("portrait")
+    assert(model:IsShown() and model.creature == 322 and task.stopPortrait.unit == "target",
+        "Sword map markers leave the animated monster and merchant models intact")
     model.scripts.OnEnter(model)
-    assert(GameTooltip.lines[1]:find("322"))
+    assert(GameTooltip.lines[1] == "Click to view drops" and #GameTooltip.lines == 1)
+    local oldDrawer, clicked = tracker.lootDrawer
+    tracker.lootDrawer = {ShowCreature=function(_, id) clicked = id end}
+    model.scripts.OnMouseUp(model, "LeftButton")
+    assert(clicked == 322, "Clicking a waypoint portrait opens its creature's drops")
+    tracker.lootDrawer = oldDrawer
     model.scripts.OnLeave(model)
     units.target = "Creature-0-1-0-1-322-ABC"
     events.scripts.OnEvent(events, "PLAYER_TARGET_CHANGED")
-    assert(model.icon.portraitUnit == "target", "The matching live enemy supplies the target portrait")
+    assert(model.unit == "target" and model.zoom == 1, "The matching live enemy supplies the animated model")
     units.target = "Creature-0-1-0-1-2397-ABCDE"
     events.scripts.OnEvent(events, "PLAYER_TARGET_CHANGED")
-    assert(model.icon.texture == "display-522")
+    assert(not model.unit and model.creature == 322 and model.file == 422)
     tokens.spawnPlan = {npcID=999}
     addon.Tracker.SetRouteState(true, {tokens, vendor}, 750, {})
     flush()
-    assert(model.icon.texture == addon.MonsterIcons.sword, "An unknown display falls back to a sword")
+    assert(not tokenRow.portraitReady and not model.file and model:GetAlpha() == 0,
+        "A loading monster never shows the previous enemy or the map sword")
+    local staleLoad = model.scripts.OnModelLoaded
     tokens.spawnPlan = nil
     addon.Tracker.SetRouteState(true, {tokens, vendor}, 740, {})
     flush()
-    assert(model.icon.texture == "display-521" and tokenRow.portraitReady, "Refresh the enemy even when the quest ID stays the same")
+    staleLoad(model)
+    assert(model.creature == 321 and model.file == 421 and tokenRow.portraitReady,
+        "Refresh the animated enemy even when the quest ID stays the same and map markers use swords")
+    addon.MonsterIcons.SetStyle("portrait")
     tokens.manualQuestID, tokens.questIDs = 2, {556,2}
     tokens.pickups = {{kind="pickup", questID=2, title="Another quest", pickupGiver="1:456"}}
     addon.Tracker.SetRouteState(true, {tokens}, 730, {})
     flush()
     if not questRow(2).detailsExpanded then questRow(2).disclosure:Click() flush() end
     local other = questRow(2).stopPortrait
-    assert(tracker.focusID == 2 and other.creature == 456 and model.icon.texture == "display-521", "Each grouped action owns its portrait")
+    assert(tracker.focusID == 2 and other.creature == 456 and model.creature == 321, "Each grouped action owns its portrait")
     tokens.pickups[1].pickupGiver = "2:456"
     addon.Tracker.SetRouteState(true, {tokens}, 730, {})
     flush()
@@ -2232,6 +2478,17 @@ do
     assert(other.header.label.textColor[2] == .75, "Each quest at a shared stop has its own difficulty color")
     assert(current.objectives[1].text == "You · 1/10 Harpies")
     assert(not other.focusWash.visible and not other.header.label.text:find("NOW", 1, true))
+    do
+        local previous = C_QuestLog.GetQuestObjectives
+        C_QuestLog.GetQuestObjectives = function()
+            return {{type="object", text="Use lever"}, {type="monster", text="Speak with the guard"}}
+        end
+        events.scripts.OnEvent(events, "QUEST_LOG_UPDATE")
+        flush()
+        assert(current.objectives[1].text:find("BinderGossipIcon:0|t Use lever", 1, true))
+        assert(current.objectives[2].text:find("GossipGossipIcon:0|t Speak with the guard", 1, true))
+        C_QuestLog.GetQuestObjectives = previous
+    end
     local wasComplete, priorBank = C_QuestLog.IsComplete, inventory.bankQuests
     inventory.bankQuests = {}
     C_QuestLog.IsComplete = function() return true end
@@ -2371,15 +2628,7 @@ do
     assert(info:find("From Second, continue on foot",1,true) and info:find("~3.0 min walking",1,true))
     addon.Tracker.SetRouteState(false,{},nil,{})
 end
-local trails=context.children["Route & map"].children["Trail length · 2 legs"].children
-assert(trails["2 legs"].selected())
-trails["All legs"].click()
-assert(saved.routeTrailLegs=="all" and trails["All legs"].selected())
-trails["No trail"].click()
-assert(saved.routeTrailLegs==0 and trails["No trail"].selected())
-trails["5 legs"].click()
-assert(saved.routeTrailLegs==5 and trails["5 legs"].selected())
-print("Verified route trail options default, all, no trail and a custom count")
+assert(not context.children["Route & map"].children["Trail length · 2 legs"])
 
 OpenSettings()
 assert(table.concat(context.order,",")=="#QuestLoom options,Auto-open quests · Manual only,Dungeon filter,Quest difficulty · Automatic,Route & map,XP tracking,Quest tools")
@@ -2483,6 +2732,11 @@ do
     assert(ConfigMenu().Social.children["Sayings picker fade · Never"].children.Never.selected())
     fade["15 sec"].click()
     local dance = social["Dance on level up"]
+    local thanks = social["Auto-thank players for buffs"]
+    assert(not thanks.selected())
+    thanks.click()
+    assert(saved.autoThankBuffs and thanks.selected())
+    thanks.click()
     assert(not dance.selected())
     dance.click()
     assert(saved.danceOnLevelUp == true and ConfigMenu().Social.children["Dance on level up"].selected())
@@ -2491,6 +2745,10 @@ do
     local modes = Modes("Off")
     assert(modes.Off.selected() and not modes["Say a sample"])
     local sound = social["Play Quest Complete sound"]
+    local cues = social["Completion sound · Work complete"].children
+    assert(cues["Work complete"].selected())
+    cues["Page turn"].click()
+    assert(saved.questCompletionCue=="page" and cues["Page turn"].selected())
     assert(not sound.selected())
     sound.click()
     assert(saved.questCompletionSound and voice.GetMode()=="off")
@@ -2520,13 +2778,21 @@ do
     assert(saved.questCompletionVoice == "off")
 end
 local configSections = ConfigMenu()
+for label, key in pairs({["Auto-accept quests"]="autoAcceptQuests",
+    ["Auto-turn in completed quests"]="autoTurnInQuests"}) do
+    local option = configSections.Questing.children[label]
+    assert(not option.selected())
+    option.click()
+    assert(saved[key] and option.selected())
+    option.click()
+end
 assert(configSections.Minimap and configSections.Appearance and configSections.Travel and configSections.Gathering
     and configSections.Social)
 assert(not configSections.Tracker and not configSections["Route & map"] and not configSections["XP tracking"]
     and not configSections["Quest tools"])
 assert(not context.children.Minimap and not context.children.Appearance and not context.children.Travel)
 local routeOptions=context.children["Route & map"]
-assert(routeOptions.children["Trail length · 5 legs"])
+for label in pairs(routeOptions.children) do assert(not label:find("Trail length",1,true)) end
 assert(table.concat(routeOptions.order,","):find("#Route planning",1,true))
 assert(table.concat(routeOptions.order,","):find("#Map display",1,true))
 do
@@ -2967,6 +3233,11 @@ assert(saved.monsterIcon == "sword" and appearance.questIcons.monster.text == "S
 appearance.questIcons.size:SetValue(18)
 appearance.questIcons.opacity:SetValue(50)
 assert(saved.questIconSize == 18 and saved.questIconOpacity == 50)
+assert(saved.questAreaColor == "Blue" and saved.questAreaOpacity == 50)
+appearance.questIcons.areaColors.Teal:Click()
+appearance.questIcons.areaOpacity:SetValue(0)
+assert(saved.questAreaColor == "Teal" and saved.questAreaOpacity == 0 and saved.questIconOpacity == 50)
+assert(appearance.questIcons.areaColors.Teal.selected.visible and not appearance.questIcons.areaColors.Blue.selected.visible)
 assert(appearance.visible and appearance.themeButton.text=="QuestLoom"
     and appearance.opacityValue.text=="0% · Transparent" and appearance.fade:GetChecked())
 do
@@ -3025,6 +3296,7 @@ appearance.fade.scripts.OnClick(appearance.fade)
 assert(saved.trackerFadeOnIdle==false)
 reset.scripts.OnClick(reset)
 assert(saved.monsterIcon == "portrait")
+assert(saved.questAreaColor == "Blue" and saved.questAreaOpacity == 50)
 assert(saved.trackerTextSize == 100 and tracker.routeLabel.fontSize == 16 and appearance.textSizeSlider:GetValue() == 100)
 assert(tracker.background[4]==0 and tracker.background[1]==.06 and appearance.slider:GetValue()==0)
 assert(appearance.opacityValue.text=="0% · Transparent" and appearance.fade:GetChecked()
@@ -3385,6 +3657,41 @@ for _, frame in ipairs(created) do
     if frame.visible and frame.prefer and frame.next then inspectFrame = frame break end
 end
 assert(inspectFrame and controlCalls == 0, "Opening Inspect quest must not change routing")
+do
+    local oldMap, cursor, oldTiles = C_Map, GetCursorPosition, addon.MinimapTiles
+    addon.MinimapTiles = nil
+    C_Map = {
+        GetMapArtLayers = function(id)
+            if id ~= 999 then return {{layerWidth=600,layerHeight=400,tileWidth=256,tileHeight=256}} end
+        end,
+        GetMapArtLayerTextures = function(id) return {id,2,3,4,5,6} end,
+    }
+    local function site(x)
+        return {mapID=101, x=x, y=.45, questID=1, questLocation=true, npcID=44,
+            locationKind="fight", recorded=true, label="Wolf", detail="Recorded location"}
+    end
+    local info = {mapTarget=site(.55), sites={site(.55),site(.558),site(.60)}}
+    local function draw() return addon.LayoutInspectorMap(inspectFrame, info, 14, 85) end
+    assert(draw() > 100)
+    local map = inspectFrame.questMap
+    local view = map.viewport
+    assert(map ~= addon.Tracker.routeMap and not map.player and map.zoom > 1 and map.targetPin:IsShown())
+    assert(map.sitePins[1].spawnCount == 2 and map.sitePins[2].point == info.sites[3])
+    assert(map.caption.text:find("3 recorded locations") and map.targetPin.anchor[4] == .55 * map:GetWidth())
+    GetCursorPosition = function() return view:GetLeft()+view:GetWidth()/2,view:GetTop()-view:GetHeight()/2 end
+    view.scripts.OnMouseWheel(view, 5)
+    view.scripts.OnUpdate(view, .2)
+    assert(map.sitePins[3]:IsShown() and map.sitePins[1].spawnCount == 1)
+    local zoom = map.zoom
+    draw()
+    assert(map.zoom == zoom, "Refreshing quest data preserves the inspection camera")
+    info = {mapTarget={mapID=102,x=.7,y=.8}}
+    draw()
+    assert(map.art.id == 102 and not map.sitePins[1]:IsShown() and map.targetPin:IsShown())
+    info.mapTarget.mapID = 999
+    assert(draw() == 0 and not view:IsShown() and not map.caption:IsShown())
+    C_Map, GetCursorPosition, addon.MinimapTiles = oldMap, cursor, oldTiles
+end
 assert(inspectFrame.text.text:find("Game quest marker",1,true))
 assert(inspectFrame.text.text:find("Historical QuestieDB sighting",1,true))
 assert(inspectFrame.text.text:find("A prior quest",1,true))
@@ -3549,11 +3856,21 @@ do
     flush()
     tracker = currentTracker()
     for i = #created, 1, -1 do
-        if created[i].scripts.OnEvent then events = created[i]; break end
+        if created[i].events and created[i].events.QUEST_LOG_UPDATE then events = created[i]; break end
     end
     local toolRow, dropRow = tracker.rows[1], tracker.rows[2]
     local icon = assert(toolRow.useIcon, "Show the use-item icon for the native special item")
     assert(icon:IsShown() and icon:GetWidth() == 32 and icon:GetHeight() == 32)
+    assert(icon.kind == "Button" and icon.parent == UIParent and icon.anchor[2] == UIParent)
+    assert(icon.attributes.type1 == "item" and icon.attributes.type2 == "item" and icon.attributes.item == "item:99001")
+    assert(table.concat(icon.clicks, ",") == "LeftButtonDown,LeftButtonUp,RightButtonDown,RightButtonUp")
+    local slot = toolRow.useSlot
+    slot.top = -20
+    slot.scripts.OnUpdate(slot)
+    assert(not icon:IsShown(), "A scrolled-out quest shouldn't leave a click target")
+    slot.top = nil
+    slot.scripts.OnUpdate(slot)
+    assert(icon:IsShown())
     assert(icon.icon.texture == tool.icon and icon.charges.text == "3" and icon.anchor[1] == "TOPRIGHT")
     assert(toolRow.header.anchors.TOPRIGHT[2] == -41 and toolRow.objectives[1].anchors.TOPRIGHT[2] == -41,
         "Reserve room beside the quest text")
@@ -3570,9 +3887,14 @@ do
     flush()
     assert(toolRow.collapsed and icon:IsShown() and toolRow:GetHeight() >= 34,
         "The full-size icon fits beside a folded quest")
+    inCombat = true
     complete = true
     events.scripts.OnEvent(events, "QUEST_LOG_UPDATE")
     flush()
+    assert(icon:IsShown() and icon.attributes.item == "item:99001", "Preserve the item and its visible action in combat")
+    inCombat = false
+    icon.scripts.OnEvent(icon, "PLAYER_REGEN_ENABLED")
+    assert(not icon.attributes.item)
     assert(not icon:IsShown() and toolRow.header.anchors.TOPRIGHT[2] == -4)
     showWhenComplete = true
     events.scripts.OnEvent(events, "QUEST_LOG_UPDATE")
@@ -3740,6 +4062,7 @@ do
         route[i].mapID = destination
     end
     local boundary = (100/.9144)^2
+    route[3].kind, route[3].turnInGiver, route[3].floorHint = "turnIn", "1:1952", "Downstairs in the Sepulcher"
     local distances = {[601]=boundary, [602]=400^2, [603]=110^2, [604]=900^2}
     local routed, proximity = {}, {}
     local function updateDistances()
@@ -3782,8 +4105,12 @@ do
     assert(find(602).collapsed, "The usual grace period applies after leaving the area")
     distances[602], distances[603] = 105^2, 95^2
     updateDistances()
-    assert(not find(602).collapsed and find(603).collapsed,
-        "Coming into range opens unfinished quests and keeps ready quests folded")
+    assert(not find(602).collapsed and not find(603).collapsed and addon.Tracker.ExpandedQuests()[603],
+        "Coming into range opens unfinished quests and nearby turn-ins")
+    assert(find(603).stopPortrait.creature == 1952 and find(603).objectives[2].text == route[3].floorHint)
+    toggle(603)
+    updateDistances()
+    assert(find(603).collapsed, "Manually folding a nearby turn-in sticks until re-entry")
     assert(addon.Tracker.ExpandedQuests()[602])
     distances[602] = 200^2
     updateDistances()
@@ -3806,7 +4133,7 @@ do
         flush()
     end
     hover(remote.header)
-    assert(not addon.Tracker.ExpandedQuests()[602])
+    assert(addon.Tracker.HoveredQuest() == 602 and not addon.Tracker.ExpandedQuests()[602])
     assert(not remote.collapsed and remote.objectives[1].visible and remote.disclosure.texture:find("Plus", 1, true),
         "Hover shows the quest details and keeps the expand toggle available")
     remote.header.scripts.OnLeave(remote.header)
@@ -3814,7 +4141,7 @@ do
     assert(remote.objectives[1].visible, "Moving from the title into the details keeps the preview open")
     remote.mouseOver = false
     idle(0)
-    assert(remote.collapsed and not remote.objectives[1].visible and not tracker.scripts.OnUpdate,
+    assert(not addon.Tracker.HoveredQuest() and remote.collapsed and not remote.objectives[1].visible and not tracker.scripts.OnUpdate,
         "Leaving the row folds the preview even while the pointer remains on the tracker")
     hover(remote.disclosure)
     assert(remote.objectives[1].visible, "Hovering the expand toggle also previews the details")
@@ -4294,7 +4621,7 @@ do
     grouped = true
     quests = { { questID = 2, title = "Solo quest", level = 6 } }
     addon.VendorRoute = {FreeSlots=function() return 7 end}
-    InitManualDetails(options, { terrainChanged = noop, gatheringChanged = noop, dungeonsChanged = noop, vendorRoutingChanged = noop })
+    InitManualDetails(options, { sortChanged = noop, terrainChanged = noop, gatheringChanged = noop, dungeonsChanged = noop, vendorRoutingChanged = noop })
     local partyTracker = currentTracker()
     local route = { partyStop, personal, later }
     addon.Tracker.SetRouteState(true, route, 50, {}, {}, { [partyStop] = 50^2, [personal] = 75^2, [later] = 900^2 })
@@ -4402,7 +4729,7 @@ do
     assert(options.partyRoute and context.children["Copy pairing debug"].action == partyPlan.ShowDiagnostics)
     following = true
     preferences = { partyQuestSort = "xp", partyNearbyOnly = true, partyNearbyRange = 2000, stickToRoads = true,
-        areas = { [9020] = true }, routeTrailLegs = 1, recipeProfessions = {},
+        areas = { [9020] = true }, ignoreGreenPriority = true, recipeProfessions = {},
         includeDungeonQuests = false, questDifficulty = "green" }
     addon.Tracker.PartySettingsChanged()
     flush()
@@ -4415,6 +4742,10 @@ do
     assert(not options.vendorRouting)
     assert(not partyTracker.recalculate.enabled and not partyTracker.roadButton.enabled)
     assert(partyTracker.roadButton.selectedWash:IsShown())
+    assert(not partyTracker.greenButton.enabled and not partyTracker.greenButton.selectedWash:IsShown())
+    assert(partyTracker.guildMapButton.enabled, "The guild overlay is personal even on a shared route")
+    partyTracker.greenButton:Click()
+    assert(not options.ignoreGreenPriority)
     assert(firstRow:IsShown() and ownRow:IsShown() and laterRow:IsShown(), "All numbered party stops survive the local view filters")
     OpenSettings()
     local nearbyRange = context.children["Route & map"].children["Nearby range · 2000 yd"].children["2000 yd"]

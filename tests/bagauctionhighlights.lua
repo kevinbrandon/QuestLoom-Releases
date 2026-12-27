@@ -169,10 +169,23 @@ assert(loadfile("BagAuctionHighlights.lua"))("QuestLoom", addon)
 local highlights, saved = addon.BagAuctionHighlights, { bagAuctionListingHours = 2, bagAuctionMinPercent = 0 }
 highlights.Init(saved)
 assert(not events and #timers == 0 and reads == 0, "Inactive without AuctionDB")
+assert(not highlights.MaterialBuyout({102}, "Horde"))
 _G.AuctionDB = provider
 highlights.ProviderLoaded()
 Flush()
 assert(reads == 0 and not events.scripts.OnUpdate, "Closed player bags need no slot reads or per-frame polling")
+do
+    provider.Money = function(_, value) return value .. "c" end
+    provider.Age = function(_, at) if at == 500 then return "4d" end end
+    local each, age = highlights.MaterialBuyout({102}, "Horde")
+    assert(each == "75c" and age == "4d", "Use the last minimum buyout, not the median")
+    prices[105] = {500, 0, 100, 2}
+    local missing, _, source = highlights.MaterialBuyout({105, 999}, "Horde")
+    assert(not missing and source == "Horde")
+    assert(highlights.MaterialBuyout({102}, nil) == "75c", "Missing faction uses the current AH")
+    assert(highlights.MaterialBuyout({102, 105, 103}, "Horde") == "from 60c")
+    prices[105], provider.Money, provider.Age = nil, nil, nil
+end
 
 combined.visible = true
 combined.size = nil

@@ -170,6 +170,35 @@ assert(#points == 4 and not touched[1731] and not touched[180663])
 assert(not next(records) and #gathering.GetNodes(1421, position) == 0, "DB sites should not become personal detours")
 local count = reads
 assert(gathering.GetAreas(player, 100, position) == points and count == reads)
+do
+    local prefs, sounds = {}, 0
+    gathering.Configure(prefs)
+    db[179486] = {"Battered Footlocker", {[130]={{50,60},{50,60},{50,51,3}}}}
+    db[2843] = {"Battered Chest", {[130]={{50,55}}, [85]={{50,50}}}}
+    _G.PlaySoundFile = function(id, channel)
+        assert(id == 567613 and channel == "SFX")
+        sounds = sounds + 1
+        return true
+    end
+    local function near(y, now)
+        return gathering.GetTreasures(position(1421,.5,y), position, now)
+    end
+    local nearby = near(.5, 0)
+    assert(#nearby == 2 and sounds == 1 and nearby[1].icon ~= nearby[2].icon)
+    local loaded = reads
+    assert(near(.5, 8) == nearby and #near(.499, 10) == 1 and #near(.5, 12) == 2)
+    assert(sounds == 1 and reads == loaded, "No repeats from movement near the radius or map redraws")
+    assert(#near(.4, 13) == 0 and #near(.5, 14) == 2 and sounds == 2)
+    prefs.treasureSound = false
+    assert(#near(.4, 20) == 0 and #near(.5, 21) == 2 and sounds == 2)
+    gathering.SetTreasureRange(75)
+    assert(#near(.5, 23) == 1)
+    gathering.SetTreasureRange(0)
+    assert(#near(.5, 24) == 0)
+    db[179486], db[2843], _G.PlaySoundFile = nil, nil, nil
+    gathering.Configure(saved)
+    count = reads
+end
 draw(points, 100, 1, 0)
 assert(areas[1].visible and not areas[2].visible)
 local herbNames = "Possible resources/Briarthorn/Bruiseweed"

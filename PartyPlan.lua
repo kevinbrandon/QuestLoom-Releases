@@ -35,6 +35,7 @@ local FLAGS = {
     { "stickToRoads" }, { "terrainRouting", true }, { "hearthstoneRouting", true }, { "flightRouting", true },
     { "vendorRouting" }, { "hearthstoneBindSuggestions" }, { "gatheringDetours" },
     { "keepQuestAreaHighlights", true }, { "autoDungeonFocus", true },
+    { "ignoreGreenPriority" },
 }
 local SORTS = { log = true, route = true, distance = true, xp = true, gold = true, name = true, teammates = true }
 
@@ -86,10 +87,12 @@ local function EncodeSettings()
         elseif key == "other" or DungeonKey(key) then areas[#areas + 1] = "_" .. key end
     end
     table.sort(areas)
-    local trail = router.NormalizeTrailLegs(options.routeTrailLegs)
+    -- Older clients expect a single hex digit for trail length. New clients
+    -- use their own Waypoints slider, even while following the party leader.
+    local trail = router.NormalizeTrailLegs(options.trackerMapStops)
     professions = professions + DIFFICULTY_BIT * router.DifficultyRank(options.questDifficulty)
     return ("%x,%s,%d,%x,%x,%x,%s,%s"):format(flags, SORTS[options.partyQuestSort] and options.partyQuestSort or "route",
-        options.partyNearbyRange or 1000, trail == "all" and 11 or trail, professions, gathering,
+        options.partyNearbyRange or 1000, trail == "all" and 11 or math.min(11, trail), professions, gathering,
         dungeon and DungeonKey(dungeon) or "", table.concat(areas, "/"))
 end
 
@@ -104,7 +107,7 @@ local function DecodeSettings(body)
     local difficulty = math.floor(professions / DIFFICULTY_BIT)
     local ceiling = router.DifficultyBands[difficulty]
     if difficulty > 0 and not ceiling then return end
-    local values = { partyQuestSort = sort, partyNearbyRange = range, routeTrailLegs = trail == 11 and "all" or trail,
+    local values = { partyQuestSort = sort, partyNearbyRange = range,
         dungeonFocus = dungeon ~= "" and dungeon or false, recipeProfessions = {}, gatheringTypes = {}, areas = {},
         questDifficulty = ceiling }
     for index, field in ipairs(FLAGS) do values[field[1]] = Includes(flags, 2 ^ (index - 1)) end

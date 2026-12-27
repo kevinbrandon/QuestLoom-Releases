@@ -61,6 +61,7 @@ Site(84399,228136,1452,60.7,37.7,"Ka-Boom!","Everlook · alchemy shop")
 local targets, position, changed, options
 -- Automatic stops only live for the current visit. A manual choice always wins.
 local automatic, autoZone
+local nearby, nextCheck
 local function SelectedMap(id)
     return targets[id] or automatic[id]
 end
@@ -87,10 +88,54 @@ local function MapName(map)
     return info and info.name or ("Map " .. map)
 end
 
+function Books.SetAlertRange(yards)
+    if type(yards) ~= "number" or yards ~= yards then yards = 100 end
+    options.bookAlertRange = math.max(0, math.min(500, math.floor(yards / 5 + .5) * 5))
+end
+
+-- The sound follows missing books, independent of manual or automatic stops.
+function Books.CheckAlerts(player, now)
+    if not options or not options.bookAlertSound or options.bookAlertRange == 0 then
+        nearby = nil
+        return
+    end
+    if not player or not player.worldX or not player.worldY or now < nextCheck then return end
+    nextCheck = now + .5
+    if IsInInstance and IsInInstance() then return end
+    if not nearby or nearby.mapID ~= player.mapID then
+        local zone = addon.QuestieLocations and addon.QuestieLocations.RegionMap(player.mapID) or player.mapID
+        nearby = {mapID=player.mapID}
+        for _, site in ipairs(sites) do
+            if site.mapID == zone then nearby[#nearby+1] = {site=site} end
+        end
+    end
+    local range, play = options.bookAlertRange
+    for _, entry in ipairs(nearby) do
+        local site = entry.site
+        local point = entry.point or position(site.mapID, site.x, site.y)
+        if point.worldX and point.worldY and point.continentID == player.continentID then
+            entry.point = point
+            local distance = (player.worldX-point.worldX)^2 + (player.worldY-point.worldY)^2
+            if distance <= range^2 and not entry.inside then
+                entry.inside = true
+                if not Collected(site) then play = true end
+            elseif distance > (range + 15)^2 then
+                entry.inside = nil
+            end
+        end
+    end
+    if play and _G.PlaySound then
+        _G.PlaySound(_G.SOUNDKIT and _G.SOUNDKIT.IG_ABILITY_PAGE_TURN or 836, "SFX")
+    end
+end
+
 function Books.Init(db, project, refresh)
     if type(db.bookWaypoints) ~= "table" then db.bookWaypoints = {} end
     db.options = db.options or {}
     targets, position, changed, options = db.bookWaypoints, project, refresh, db.options
+    nearby, nextCheck = nil, 0
+    options.bookAlertSound = options.bookAlertSound == true
+    Books.SetAlertRange(options.bookAlertRange)
     automatic, autoZone = {}, nil
     for id, map in pairs(targets) do
         if not (byQuest[id] and byQuest[id][map]) then targets[id] = nil end

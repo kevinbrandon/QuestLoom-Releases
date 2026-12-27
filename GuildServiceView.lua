@@ -28,8 +28,10 @@ function View.DescribeConfig(menu, options)
     if addon.GuildPermissions then guild.build = addon.GuildPermissions.DescribeConfig end
 end
 
-local function BankAccessible()
-    return addon.QuestItems and addon.QuestItems.Get().bankLive == true
+local function BankStatus(record)
+    if not (record and record.bank) then return "Open your personal bank for the first scan." end
+    if addon.QuestItems and addon.QuestItems.Get().bankLive then return "Live bank inventory" end
+    return "Last bank scan · " .. present.Age(record.bank.at)
 end
 
 local function CountStepper(label, count, step, maximum)
@@ -65,7 +67,7 @@ local function ShoppingDelta(spell, needed)
     ui.Popup("Review shopping changes", lines)
 end
 
-local function RecipeDetail(state, entry, record, stock, bank, exact)
+local function RecipeDetail(state, entry, record, stock, exact)
     local rows = {}
     local spell, recipe = entry.spell, entry.recipe
     local materials = recipe and recipe.crafting
@@ -73,8 +75,8 @@ local function RecipeDetail(state, entry, record, stock, bank, exact)
     local count = state.count or 1
     if not exact or materials then
         rows[1] = CountStepper("Crafts", count, function(value) state.count = value end, 1000)
-        rows[2] = present.Check("Use open bank", bank and state.useBank == true,
-            function() state.useBank = not state.useBank or nil end, bank and nil or "Open your personal bank to include its current stock.", not bank)
+        rows[2] = present.Check("Include bank", state.useBank == true,
+            function() state.useBank = not state.useBank or nil end, BankStatus(record))
         if materials then
             local plan = craft.PlanStock(materials, count, stock, craft.Price)
             if plan then
@@ -281,8 +283,8 @@ local function Crafting(state)
         end
         roster = { member }
     end
-    local record, bank = addon.CharacterStorage.Current(), BankAccessible()
-    local stock = craft.Stock(craft.Sources(record, bank and state.useBank))
+    local record = addon.CharacterStorage.Current()
+    local stock = craft.Stock(craft.Sources(record, state.useBank))
     local entries, results = {}, {}
     local choices = RecordRecipes(record, entries, shared)
     if remote then
@@ -347,7 +349,7 @@ local function Crafting(state)
     }
     return { title = member and ("Recipes · "..member.name) or remote and "Find a crafter" or "What I can make",
         back = member and not selected and BackToCharacter or nil, search = "Search recipe, result item or recipe link",
-        rows = rows, controls = controls, detail = selected and RecipeDetail(state, selected, record, stock, bank, remote and selected.people or nil) }
+        rows = rows, controls = controls, detail = selected and RecipeDetail(state, selected, record, stock, remote and selected.people or nil) }
 end
 
 local function NewMaterial(state, id)

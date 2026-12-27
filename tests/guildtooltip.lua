@@ -188,7 +188,7 @@ Tick()
 assert(#lines == 0 and #timers == 1)
 Tick()
 assert(lines[1] == "Guild recipe matches · Leatherworking 75+" and #lines == 5)
-assert(lines[2] == "Fern · 75 · Not on scan" and lines[3] == "Live · 90 · Ask first")
+assert(lines[2] == "Fern · 75 · Could use" and lines[3] == "Live · 90 · Ask first")
 assert(lines[4] == "Taylor · 81 · Ask first" and lines[5] == "Partial · 80 · Ask first")
 do
     local redraws, before = 0, scans
@@ -254,3 +254,82 @@ do
     assert(#learners == 1 and learners[1].name == "New tailor", "Skip local alts, old matches and known spells")
 end
 print("Verified vendor waypoint guild suggestions, ranking, three-name limit and roster invalidation")
+
+assert(loadfile("QuestGold.lua"))("QuestLoom", addon)
+options.guildLootTooltips = true
+copy.hyperlink, copy.isBound = falcon, false
+C_Item.GetItemInfo = function(ref)
+    return "Spiked Club of the Wolf", ref, 2, 13, 8, nil,nil,1,"INVTYPE_2HWEAPON",nil,610,2,5,2
+end
+C_Item.GetItemStats = function() return {} end
+local house, rolled = "Horde", "15011:123"
+local prices = {[rolled]=1500, [15011]=625, [10940]=100, [10938]=1000}
+_G.AuctionDB = {
+    PlayerHouse = function() return house end,
+    SuffixKey = function(_, link) assert(link == falcon) return rolled end,
+    LastPrice = function(_, key, faction)
+        assert(faction == house)
+        if prices[key] then return { now - (key == 10940 and 345600 or 60), prices[key] } end
+    end,
+}
+roster = {
+    {name="Offline", snapshot={revision=1, professions={{id=3, skill=200}}}},
+    {name="Apprentice", availableNow=true, live=true, skillRanks={[333]=1}},
+    {name="Other", rosterRanks={Enchanting=125}},
+    {name="My alt", alt=true, rosterRanks={Enchanting=300}},
+    {name="Unverified", snapshot={unverified=true}, skillRanks={[333]=300}},
+    {name="Unknown", skillRanks={[333]=511}},
+    {name="Ambiguous", ambiguous=true, skillRanks={[333]=300}},
+    {name="Me", current=true, skillRanks={[333]=300}},
+    {name="Other", rosterRanks={Enchanting=250}},
+}
+view.RosterChanged()
+Hover()
+Tick()
+assert(lines[1] == "Best · Sell at AH 14s 25c vs Disenchant ~11s 69c", table.concat(lines, " / "))
+assert(lines[2]:find("4 d ago") and not lines[3], "Use the oldest quote and the exact roll")
+prices[10938] = 1500
+Hover()
+assert(lines[1] == "Best · Disenchant ~17s 39c vs Sell at AH 14s 25c" and #timers == 0)
+assert(lines[3] == "Guild enchanters · Apprentice (online), Other, Offline", "Prioritize online guildmates and skip duplicates")
+prices[rolled], prices[10938] = nil, 100
+Hover()
+assert(lines[1] == "Best · Vendor 6s 10c vs Disenchant ~1s 43c" and lines[2]:find("Any suffix") and not lines[3])
+prices[10938] = nil
+Hover()
+assert(#lines == 1 and lines[1]:find("Missing material"), "Missing prices cannot count as free materials")
+prices[15011], prices[10938] = nil, 1500
+Hover()
+assert(#lines == 1 and lines[1]:find("Missing item"))
+prices[rolled] = 1500
+copy.isBound = true
+Hover()
+assert(#lines == 0)
+copy.isBound = false
+local linked = { hyperlink=falcon, isBound=false }
+primary = { getterName="GetHyperlink", tooltipData=linked }
+post(GameTooltip, linked)
+Tick()
+assert(#lines == 0, "Do not reuse bag recommendations for unrelated links")
+roster = {}
+view.RosterChanged()
+Hover()
+Tick()
+assert(lines[3] == "Guild enchanters · None known")
+local item = assert(gear.Read(falcon, false))
+item.classID, item.loc, item.required = 4, "CHEST", 15
+prices[10939], prices[10978] = 500, 1000
+local value = addon.GuildCrafting.DisenchantValue
+assert(value(item).materials == 368, "Uncommon armor favors dust")
+house, item.quality = "Neutral", 3
+assert(value(item).materials == 850 and value(item).auction == 1275)
+item.quality, item.required, prices[20725] = 4, 56, 2000
+assert(value(item).materials == 2550)
+item.quality, item.required, prices[10978] = 3, 15, 1500
+assert(value(item).disenchant == false, "Prefer a sale on ties")
+item.quality = 1
+assert(not value(item))
+_G.AuctionDB = nil
+Hover()
+assert(#lines == 0)
+print("Verified disenchant estimates, exact roll, fees, missing prices and eligible guild enchanters")

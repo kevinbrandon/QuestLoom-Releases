@@ -154,7 +154,19 @@ local function PersonalDetails(rows, alt, alts, profiles)
     end
 end
 
+local function CharacterSkills(row, alt)
+    if row and row.rosterSkills and #row.rosterSkills > 0 then return row.rosterSkills end
+    if row and row.skills and #row.skills > 0 then return row.skills end
+    if not alt or not alt.record.professions then return EMPTY end
+    local knowledge, skills = addon.ProfessionKnowledge, {}
+    for _, entry in ipairs(knowledge.List(alt.record)) do
+        skills[#skills + 1] = entry.name .. " " .. knowledge.RankLabel(entry.skill)
+    end
+    return skills
+end
+
 local function Professions(rows, row, alt)
+    local skills = CharacterSkills(row, alt)
     local note = row.snapshot
     local counts, total = {}, 0
     for _, id in pairs(note and note.recipes or EMPTY) do
@@ -173,11 +185,11 @@ local function Professions(rows, row, alt)
             local name = addon.ProfessionKnowledge.SkillLabel(id)
             if name then labels[name] = id end
         end
-    elseif not alt and not row.localView and row.identity and (note or next(row.rosterSkills or row.skills or EMPTY)) then
+    elseif not alt and not row.localView and row.identity and (note or #skills > 0) then
         rows[#rows+1] = { title="No recipes shared", wrap=true,
             meta="They can open their profession window and share Learned recipes in Guild Info." }
     end
-    for _, profession in ipairs(row.rosterSkills or row.skills or EMPTY) do
+    for _, profession in ipairs(skills) do
         -- Roster and live labels can include a rank or a rank/cap suffix.
         local id = labels[profession] or labels[profession:match("^(.-) %d+/?%d*$")]
         local count = counts[id]
@@ -310,6 +322,11 @@ local function Characters(state)
             local description = ("Level %s %s · %s · %s"):format(Label(row.level), class, row.zone or "Location unknown", present.Presence(row))
             result = present.Result(key, row.name, description, Choose, {
                 portraitGUID = row.identity, classID = row.classID, color = color, selected = selected })
+        end
+        local skills = CharacterSkills(row, alt)
+        if #skills > 0 then
+            result.meta = result.meta .. " · " .. table.concat(skills, ", ")
+            result.wrap = true
         end
         local meter, label, xpText = Progress(row, alt)
         local age = present.Age(alt and alt.at or row and Seen(row))

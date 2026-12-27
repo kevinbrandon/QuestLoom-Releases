@@ -391,6 +391,26 @@ function Highlights.ShowSnapshot(button, item, cache)
     if effect then UpdateEffect(button, effect, strength, count, strength and cache.sparkleIntensity) end
 end
 
+local function Money(value)
+    return Call(auction.Money, auction, value) or Call(_G.GetCoinTextureString, value) or (value .. " copper")
+end
+
+-- Buyouts are per item. Selling fees and bag highlight thresholds do not
+-- apply when shopping for reagents. A slot may accept alternative items.
+function Highlights.MaterialBuyout(items, house)
+    if not auction then return end
+    if not house or house == "" then house = Call(auction.PlayerHouse, auction) end
+    if not house or house == "" then return end
+    local best
+    for _, id in ipairs(items) do
+        local row = Call(auction.LastPrice, auction, id, house)
+        if PublicTable(row) and Number(row[2], 1) and (not best or row[2] < best[2]) then best = row end
+    end
+    if not best then return nil, nil, house end
+    local age = Number(best[1], 1) and Call(auction.Age, auction, best[1])
+    return (#items > 1 and "from " or "") .. Money(best[2]), age, house
+end
+
 function Highlights.AddSnapshotPrices(tooltip, item, house)
     -- The normal item tooltip already gets prices for the current faction.
     if not (auction and house and house ~= Call(auction.PlayerHouse, auction)) then return end
@@ -398,10 +418,6 @@ function Highlights.AddSnapshotPrices(tooltip, item, house)
     local row = suffix and Call(auction.LastPrice, auction, suffix, house)
         or Call(auction.LastPrice, auction, item.id, house)
     if not (PublicTable(row) and Number(row[2], 0) and Number(row[3], 0)) then return end
-    local function Money(value)
-        return Call(auction.Money, auction, value) or (_G.GetCoinTextureString and _G.GetCoinTextureString(value))
-            or (value .. " copper")
-    end
     local age = Number(row[1], 1) and Call(auction.Age, auction, row[1])
     tooltip:AddDoubleLine(house .. " AH min" .. (age and " · " .. age .. " ago" or ""), Money(row[2]), .6, .9, 1)
     if row[3] ~= row[2] then tooltip:AddDoubleLine(house .. " AH median", Money(row[3]), .6, .9, 1) end

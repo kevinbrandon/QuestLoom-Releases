@@ -56,6 +56,8 @@ When upgrading, log in first on the character where you previously set permissio
 
 ## Who can see what
 
+- **Share my map position** under **Sharing → Live profile** starts off. Enabling it sends this character’s map ID and coordinates to the guild every five seconds while moving and every fifteen seconds while stationary. QuestLoom keeps only the latest position in memory and stops displaying it after 25 seconds without updates. Turn off this switch separately to stop sending coordinates. Viewing guildmates on the map does not enable sharing.
+
 - **Live profile** keeps the older session exchange. Check active quests, BattleTag and linked alts separately. These settings do not enable persistent sharing. Stop live sharing separately when withdrawing richer profiles.
 - **Session only** allows online guildmates to see the chosen category for the session. **Retained** permits a saved copy. Neither allows forwarding. Presence and live checks are temporary. Your bags, bank and personal route remain local.
 - **Remember shared guild profiles** starts on for authorized records. Choose 7, 30 (default) or 90 days from observation. Ordinary scans become stale after seven days. Active quest snapshots and material requests last at most one day. Earlier sender deadlines win. Reconnecting or receiving another copy does not refresh a scan.

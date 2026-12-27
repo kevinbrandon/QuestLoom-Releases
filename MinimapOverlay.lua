@@ -69,7 +69,32 @@ function Overlay.DifferentFloors(a, b)
             and a.floorNumber ~= b.floorNumber))
 end
 
+-- A matching height on the other side of the zone is not an arrival.
+local function NearGiver(point, player, yards)
+    return point.mapID == player.mapID and Number(point.worldX) and Number(point.worldY)
+        and Number(player.worldX) and Number(player.worldY)
+        and (point.worldX-player.worldX)^2 + (point.worldY-player.worldY)^2 <= yards^2
+end
+
+-- An indoor minimap can be active even when the client doesn't report IsIndoors.
+local indoorRadii = { [0]=150, 120, 90, 60, 40, 25 }
+function Overlay.IndoorMap(player)
+    if player.knownIndoors then return true end
+    if not (Minimap and Minimap.GetZoom and C_Minimap and C_Minimap.GetViewRadius) then return false end
+    local zoom = Minimap:GetZoom()
+    local radius = Number(zoom) and indoorRadii[zoom]
+    if not radius then return false end
+    local ok, actual = pcall(C_Minimap.GetViewRadius)
+    return ok and Number(actual) and math.abs(actual - radius) < 1
+end
+
 function Overlay.ElevationHint(point, player)
+    -- In Hadrec's room, a mismatched height must not send the player
+    -- downstairs again. Keep the cue outside and at other multi-floor sites.
+    if point.floorSite == "sepulcher" and point.floorNumber == "lower"
+        and NearGiver(point, player, 16) and Overlay.IndoorMap(player) then
+        return nil, nil, true
+    end
     -- An interaction position records the player's height, not necessarily
     -- the NPC's. Don't let that approximation hide a known floor badge.
     if not (point.floorNumber and point.elevationEstimated)
@@ -80,15 +105,20 @@ function Overlay.ElevationHint(point, player)
             return delta > 0 and "↑" or "↓",
                 string.format("About %.0f yd %s you", math.abs(delta), delta > 0 and "above" or "below")
         end
-        return nil
+        return nil, nil, NearGiver(point, player, 24)
     end
-    if point.floorNumber == "upper" then return "UP", point.floorHint end
+    if point.floorHeight and NearGiver(point, player, 24) and player.elevationMap == 0
+        and Number(player.elevation) and math.abs(point.floorHeight - player.elevation) < LEVEL_GAP then
+        return nil, nil, true
+    end
+    if point.floorNumber == "upper" then return "↑", point.floorHint end
+    if point.floorNumber == "lower" then return "↓", point.floorHint end
     if point.floorNumber then return point.floorNumber == 0 and "B" or point.floorNumber .. "F", point.floorHint end
 end
 
 local function CreateElevationBadge(pin)
     local badge = CreateFrame("Frame", nil, pin)
-    badge:SetFrameStrata("HIGH")
+    if pin:GetParent() == Minimap then badge:SetFrameStrata("HIGH") end
     badge:SetFrameLevel((pin:GetFrameLevel() or 0) + 5)
     badge.border = badge:CreateTexture(nil, "BACKGROUND", nil, 0)
     badge.border:SetAllPoints(badge)
@@ -100,11 +130,39 @@ local function CreateElevationBadge(pin)
     local font = badge.text:GetFont()
     if font then badge.text:SetFont(font, 15, "OUTLINE") end
     badge.text:SetPoint("CENTER", badge, "CENTER", 0, 0)
+    badge.arrow = {}
     return badge
 end
 
+-- Some client fonts draw a missing-glyph box for Unicode arrows.
+local function DrawDirection(badge, symbol)
+    local up = symbol == "↑"
+    if not up and symbol ~= "↓" then
+        for _, line in ipairs(badge.arrow) do line:Hide() end
+        badge.text:SetText(symbol)
+        return
+    end
+    badge.text:SetText("")
+    if #badge.arrow == 0 then
+        for i = 1, 3 do
+            local line = badge:CreateLine(nil, "OVERLAY")
+            line:SetThickness(3)
+            badge.arrow[i] = line
+        end
+    end
+    local tip = up and 5 or -5
+    for i, line in ipairs(badge.arrow) do
+        line:SetStartPoint("CENTER", badge, (i - 2) * 5, i == 2 and -tip or 0)
+        line:SetEndPoint("CENTER", badge, 0, tip)
+        if up then line:SetColorTexture(.73, 1, .94, 1)
+        else line:SetColorTexture(1, .84, .59, 1) end
+        line:Show()
+    end
+end
+
 function Overlay.PaintElevation(pin, point, player, x, y, hw, hh, occupied)
-    local symbol, hint = Overlay.ElevationHint(point, player)
+    local symbol, hint, arrived = Overlay.ElevationHint(point, player)
+    pin.onFloor = arrived or false
     pin.elevationHint = hint or false
     if not symbol then
         if pin.elevationLabel then pin.elevationLabel:Hide() end
@@ -113,19 +171,20 @@ function Overlay.PaintElevation(pin, point, player, x, y, hw, hh, occupied)
     if not pin.elevationLabel then pin.elevationLabel = CreateElevationBadge(pin) end
     local badge = pin.elevationLabel
     local arrow = symbol == "↑" or symbol == "↓"
-    local width, height = (arrow or symbol == "B") and 18 or (symbol == "UP" and 28 or 24), 18
+    local width, height = (arrow or symbol == "B") and 18 or 24, 18
     -- Prefer the side away from the player arrow, unless the rim is in the way.
     local left = x < 0
-    if ((math.abs(x) + 11 + width) / hw) ^ 2
+    if not hw then
+        left = x > .5
+    elseif ((math.abs(x) + 11 + width) / hw) ^ 2
         + ((math.abs(y) + height / 2) / hh) ^ 2 > 0.95 ^ 2 then left = not left end
     if pin.elevationSymbol ~= symbol or pin.elevationLeft ~= left then
         badge:ClearAllPoints()
         if left then badge:SetPoint("RIGHT", pin, "LEFT", -2, 0)
         else badge:SetPoint("LEFT", pin, "RIGHT", 2, 0) end
         badge:SetSize(width, height)
-        badge.text:SetText(symbol)
+        DrawDirection(badge, symbol)
         if symbol == "↑" then
-            badge.text:SetTextColor(0.73, 1, 0.94)
             badge.border:SetColorTexture(0.43, 0.76, 0.67, 1)
         elseif symbol == "↓" or symbol == "B" then
             badge.text:SetTextColor(1, 0.84, 0.59)
@@ -731,6 +790,8 @@ end
 Overlay.ObjectiveIcons = {
     fight = { fallback = addon.MonsterIcons.sword },
     loot = { fallback = "Interface\\Icons\\INV_Misc_Bag_10" },
+    interact = { fallback = "Interface\\GossipFrame\\BinderGossipIcon" },
+    talk = { fallback = "Interface\\GossipFrame\\GossipGossipIcon" },
 }
 
 function Overlay.StyleQuestIcon(icon, kind)
@@ -799,6 +860,16 @@ function Overlay.ClusterSites(list, size)
     end
 end
 
+Overlay.MIN_TOKEN_SIZE = 15
+
+function Overlay.QuestPinSize(site, size, tokens)
+    local point = site.point
+    if tokens and point.single and point.npcID and site.spawnCount == 1 then
+        return tokens[point.questID] or Overlay.MIN_TOKEN_SIZE
+    end
+    return size
+end
+
 local function FitsQuestIcon(location, size, hw, hh, occupied)
     local half, x, y = size / 2, location.x, location.y
     local free, blocker = Overlay.HasSpace(x, y, occupied, half)
@@ -817,13 +888,45 @@ local function FitsQuestIcon(location, size, hw, hh, occupied)
     end
 end
 
+local function PrepareQuestModel(model, pin)
+    model:SetAllPoints(pin)
+end
+
+local function QuestModelChanged(pin)
+    pin.serviceIcon:SetShown(not pin.portraitReady)
+end
+
+local function RefreshModels(pool, unit)
+    for _, pin in ipairs(pool) do
+        if pin.portraitID and (not unit or pin.portraitUnit == unit) then
+            addon.MonsterIcons.BindModel(pin, pin.portraitID, unit ~= nil, PrepareQuestModel, QuestModelChanged)
+        end
+    end
+end
+
+function Overlay.RefreshQuestModels(unit)
+    RefreshModels(questPins, unit)
+    local map = addon.Tracker.routeMap
+    if map and map.sitePins then RefreshModels(map.sitePins, unit) end
+    local world = addon.Tracker.worldRouteMap
+    if world and world.sitePins then RefreshModels(world.sitePins, unit) end
+end
+
+function Overlay.ReleaseQuestPin(pin)
+    addon.MonsterIcons.Bind(pin.serviceIcon, nil)
+    if pin.portraitID then addon.MonsterIcons.BindModel(pin, nil, false, PrepareQuestModel, QuestModelChanged) end
+    pin:Hide()
+    pin.point = nil
+end
+
 function Overlay.QuestPin(pool, index, point, parent, size, count)
     local pin = pool[index]
     if not pin then
         pin = CreatePin(parent)
+        pin.portraitID, pin.portraitReady, pin.portraitVersion, pin.stopPortrait = false, false, 0, false
         pool[index] = pin
         if parent then
-            pin:SetFrameLevel(parent:GetFrameLevel() + 1)
+            pin:SetFrameLevel(parent:GetFrameLevel() + (parent == addon.Tracker.routeMap and 2 or 1))
             if pin.EnableMouseClick then pin:EnableMouseClick(false) end
         end
         pin.serviceIcon:Show()
@@ -832,7 +935,14 @@ function Overlay.QuestPin(pool, index, point, parent, size, count)
         if GameTooltip:IsOwned(pin) then GameTooltip:Hide() end
         Overlay.StyleQuestIcon(pin.serviceIcon, point.locationKind)
         addon.MonsterIcons.Bind(pin.serviceIcon, point.locationKind == "fight" and point.npcID or nil)
-        pin.serviceIcon:Show()
+        -- Zooming into scattered spawns must not turn every site into a model.
+        local navigation = not parent or parent == addon.Tracker.routeMap or parent == addon.Tracker.worldRouteMap
+        local action = point.locationKind == "talk" or point.locationKind == "interact"
+        local id = navigation and not action and point.single and count == 1 and point.npcID or nil
+        if id or pin.portraitID then
+            addon.MonsterIcons.BindModel(pin, id, false, PrepareQuestModel, QuestModelChanged)
+        end
+        QuestModelChanged(pin)
         pin.point, pin.spawnCount = point, count
     end
     pin:SetSize(size, size)
@@ -867,11 +977,12 @@ function Overlay.QuestPin(pool, index, point, parent, size, count)
     return pin
 end
 
-function Overlay.PulseQuestPins(alpha)
+function Overlay.PulseQuestPins(alpha, arrived)
     for _, pin in ipairs(questPins) do
         if type(pin.point) ~= "table" then break end
-        local pulse = pin.point.single and alpha or 1
+        local pulse = pin.point.single and not (arrived and arrived[pin.point.questID]) and alpha or 1
         pin.serviceIcon:SetAlpha(pulse)
+        if pin.portraitReady then pin.stopPortrait:SetAlpha(pulse) end
     end
 end
 
@@ -884,7 +995,7 @@ local function PaintQuestPin(index, location, size, opacity)
 end
 
 function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, routedQuests,
-    gatheringPoints, routedGathering, servicePoints, known, size, opacity)
+    gatheringPoints, routedGathering, servicePoints, known, size, opacity, tokens)
     local used, questUsed, gatheringUsed, serviceUsed = 0, 0, 0, 0
     local count, knownUsed = 0, 0
     if points or gatheringPoints or servicePoints or known then
@@ -950,10 +1061,11 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
                     PaintArea(gatheringUsed, mapRadius, reach)
                 end
             elseif location.point.questLocation then
-                if not location.clustered and knownUsed < 32 and FitsQuestIcon(location, size, hw, hh, occupied) then
+                local diameter = Overlay.QuestPinSize(location, size, tokens)
+                if not location.clustered and knownUsed < 32 and FitsQuestIcon(location, diameter, hw, hh, occupied) then
                     knownUsed = knownUsed + 1
-                    PaintQuestPin(knownUsed, location, size, opacity)
-                    Overlay.Occupy(occupied, location.x, location.y, size / 2 + 1)
+                    PaintQuestPin(knownUsed, location, diameter, opacity)
+                    Overlay.Occupy(occupied, location.x, location.y, diameter / 2 + 1)
                 end
             elseif (isService and serviceUsed < 6 or not isService and questUsed < MAX_QUEST_INTERESTS)
                 and Overlay.HasSpace(location.x, location.y, occupied) then
@@ -990,9 +1102,7 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
     end
     for index = used + 1, #pins do pins[index]:Hide() end
     for index = knownUsed + 1, #questPins do
-        addon.MonsterIcons.Bind(questPins[index].serviceIcon, nil)
-        questPins[index]:Hide()
-        questPins[index].point = nil
+        Overlay.ReleaseQuestPin(questPins[index])
     end
     for index = gatheringUsed + 1, activeAreas do areas[index]:Hide() end
     activeAreas = gatheringUsed

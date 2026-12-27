@@ -23,6 +23,43 @@ local function refresh(state) changes, added = changes+1, state end
 local db = {bookWaypoints={[1]=42,[78127]=99999}}
 books.Init(db, project, refresh)
 assert(not next(db.bookWaypoints))
+do
+    local plays = 0
+    _G.PlaySound = function(kit, channel)
+        assert(kit == 836 and channel == "SFX")
+        plays = plays + 1
+    end
+    local function approach(x, now)
+        books.CheckAlerts(project(1420, x, .523), now)
+    end
+    approach(.594, 0)
+    assert(plays == 0 and db.options.bookAlertRange == 100)
+    db.options.bookAlertSound = true
+    books.SetAlertRange(51)
+    assert(db.options.bookAlertRange == 50)
+    approach(.650, 1)
+    assert(plays == 0)
+    approach(.640, 2)
+    approach(.594, 3)
+    approach(.650, 4)
+    approach(.640, 5)
+    assert(plays == 1 and not books.Selected(79095), "No repeat near the boundary or waypoint requirement")
+    approach(.670, 6)
+    approach(.640, 7)
+    assert(plays == 2)
+    items[208185] = 1
+    approach(.670, 8)
+    approach(.594, 9)
+    items[208185], complete[79095] = nil, true
+    approach(.670, 10)
+    approach(.594, 11)
+    complete[79095] = nil
+    approach(.670, 12)
+    books.SetAlertRange(0)
+    approach(.594, 13)
+    assert(plays == 2, "Owned, handed-in and disabled books stay silent")
+    db.options.bookAlertSound, _G.PlaySound = false, nil
+end
 local list, owned, selected, localCount = books.List()
 assert(#list == 41 and owned == 0 and selected == 0 and localCount == 3)
 local ids, seen, total = {}, {}, 0

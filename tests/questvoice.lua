@@ -201,6 +201,12 @@ _G.PlaySound = function(kit, channel)
     sounds[#sounds+1] = kit
 end
 assert(not voice.SoundEnabled())
+assert(voice.GetSound().id == "work")
+_G.PlaySoundFile = function(file, channel)
+    assert(channel == "SFX" and file == 558132)
+    sounds[#sounds+1] = file
+    return true
+end
 voice.ToggleSound()
 assert(saved.questCompletionSound and events.QUEST_LOG_UPDATE and #sounds==0)
 active[8], ready[8] = {title="Sound only"}, false
@@ -209,11 +215,17 @@ ready[8] = true
 Fire("QUEST_LOG_UPDATE")
 Fire("QUEST_WATCH_UPDATE", 8)
 Flush()
-assert(#sounds==1 and sounds[1]==878 and voice.PendingCount()==0 and #notices==0 and attempts==0)
+assert(#sounds==1 and sounds[1]==558132 and voice.PendingCount()==0 and #notices==0 and attempts==0)
 Fire("QUEST_TURNED_IN", 8)
 active[8], ready[8] = nil, nil
 Flush()
 assert(#sounds==1, "Turn-in must not repeat a readiness alert")
+_G.PlaySoundFile = function() return false end
+voice.SetSound("work")
+assert(sounds[2]==878, "Missing client audio falls back to the completion chime")
+voice.SetSound("quest")
+assert(saved.questCompletionCue=="quest" and sounds[3]==878)
+sounds[2], sounds[3] = nil, nil
 _G.SOUNDKIT = {IG_QUEST_LIST_COMPLETE=12345}
 active[9] = {title="Instant turn-in"}
 Fire("QUEST_ACCEPTED", 9)

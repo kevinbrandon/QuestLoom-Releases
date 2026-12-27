@@ -1,0 +1,156 @@
+local addon, options, emotes = {}, {}, {}
+local now, combat, chatLock, inRange, known, current = 10, false, false, true, true, "Player-2"
+local events, button, active
+local nameplate = "Player-2"
+local function noop() end
+local function region()
+    return {SetAllPoints=noop, SetColorTexture=noop, SetPoint=noop, SetSize=noop,
+        SetTexture=noop, SetText=function(self, text) self.text = text end}
+end
+function _G.CreateFrame(kind, _, _, template)
+    local frame = {SetScript=function(self, event, fn) self[event] = fn end, RegisterEvent=noop,
+        RegisterUnitEvent=function(self, event, unit) self[event] = unit end,
+        UnregisterEvent=function(self, event) self[event] = nil end}
+    if kind == "Frame" then events = frame
+    else
+        assert(template == "SecureActionButtonTemplate")
+        button = frame
+        frame.Hide = function(self) self.shown = false end
+        frame.SetAttribute = function(self, key, value) assert(not combat) self[key] = value end
+        frame.SetPoint, frame.SetSize, frame.RegisterForClicks, frame.SetHighlightTexture = noop, noop, noop, noop
+        frame.CreateTexture, frame.CreateFontString = region, region
+    end
+    return frame
+end
+function _G.RegisterStateDriver(frame, state, cond)
+    assert(state == "visibility" and cond == "[combat] hide; show")
+    button = frame
+    frame.shown = true
+end
+_G.UnregisterStateDriver = noop
+function _G.GetTime() return now end
+function _G.InCombatLockdown() return combat end
+function _G.IsInInstance() return false, "none" end
+function _G.UnitIsDeadOrGhost() return false end
+function _G.UnitGUID(token)
+    if token == "nameplate1" then return nameplate end
+    return token == "player" and "Player-1" or current
+end
+function _G.UnitFullName() return "Ari", "OtherRealm" end
+function _G.UnitIsPlayer(unit) return unit ~= "npc" end
+function _G.UnitCanAssist(_, unit) return unit ~= "enemy" end
+function _G.UnitPowerType() return 0 end
+function _G.issecretvalue(value) return value == "private" end
+_G.C_UnitAuras = {GetAuraDataByIndex=function(_, i) if i == 1 and active then return {name=active} end end}
+_G.C_SpellBook = {IsSpellKnown=function(id) return known and id == 1243 end}
+_G.C_Spell = {GetSpellName=function(id) return id == 1243 and "Fortitude" or "Prayer" end,
+    IsSpellUsable=function() return true end, GetSpellTexture=function() return 123 end,
+    IsSpellInRange=function() return inRange end}
+_G.C_ChatInfo = {
+    InChatMessagingLockdown=function() return chatLock end,
+    PerformEmote=function(token, name, quiet)
+        assert(token == "THANK" and quiet and name == nil)
+        emotes[#emotes+1] = _G.UnitGUID("target")
+        return true
+    end,
+}
+assert(loadfile("BuffThanks.lua"))("QuestLoom", addon)
+local thanks = addon.BuffThanks
+thanks.Init(options)
+assert(not events and not options.autoThankBuffs)
+options.autoThankBuffs = true
+thanks.SettingsChanged()
+assert(events.UNIT_AURA == "player")
+local function buff(source, duration, full)
+    local aura = {isHelpful=true, duration=duration or 1800, sourceUnit=source}
+    events:OnEvent("UNIT_AURA", "player", {addedAuras={aura}, isFullUpdate=full})
+end
+buff("target", 1800, true)
+buff("player")
+buff("npc")
+buff("enemy")
+buff(nil)
+buff("private")
+buff("target", 10)
+buff("target", "private")
+chatLock = true
+buff("target")
+chatLock, combat = false, true
+buff("target")
+assert(not button and #emotes == 0)
+combat = false
+buff("target")
+assert(#emotes == 1 and emotes[1] == "Player-2" and button.shown and button.type == "spell" and button.unit == "target"
+    and button.spell == "Fortitude" and button.label.text:find("Ari"))
+current = "Player-3"
+button:PreClick()
+assert(not button.type and not button.shown, "Do not cast on a different player")
+buff("target")
+current, now = "Player-2", 15
+buff("target")
+assert(#emotes == 1, "Throttle rapid buffs and repeated buffs from one player")
+now, active = 80, "Prayer"
+buff("target")
+assert(#emotes == 2 and not button.shown, "Skip equivalent group buffs")
+now, active, inRange = 150, nil, false
+buff("target")
+assert(#emotes == 3 and not button.shown)
+now, inRange, known = 220, true, false
+buff("target")
+assert(#emotes == 4 and not button.shown)
+now, known, current = 290, true, "Player-3"
+buff("nameplate1")
+local target = button
+assert(target.shown and target.type == "target" and target.unit == "nameplate1"
+    and target.label.text:find("Ari") and #emotes == 4, "Wait for the player to select the caster")
+current = "Player-4"
+events:OnEvent("PLAYER_TARGET_CHANGED")
+assert(target.shown and #emotes == 4, "Do not thank an unrelated target")
+target:PreClick()
+current = _G.UnitGUID(target.unit)
+events:OnEvent("PLAYER_TARGET_CHANGED")
+events:OnEvent("PLAYER_TARGET_CHANGED")
+assert(not target.shown and button ~= target and #emotes == 5 and emotes[5] == nameplate)
+button:PreClick()
+assert(button.type == "spell" and button.unit == "nameplate1")
+button:PostClick("LeftButton", false)
+assert(not button.shown and not button.type)
+now = 360
+buff("target")
+now = now + 13
+button:OnUpdate()
+assert(not button.shown)
+now, current = 430, nil
+buff("nameplate1")
+assert(target.shown and #emotes == 6, "No untargeted thanks")
+nameplate = "Player-5"
+target:PreClick()
+assert(not target.shown and not target.type, "Never select a reused nameplate")
+buff("nameplate1")
+current, nameplate = nameplate, "Player-6"
+events:OnEvent("PLAYER_TARGET_CHANGED")
+assert(#emotes == 7 and emotes[7] == "Player-5" and button.unit == "target",
+    "The selected caster remains identifiable if the source token changes during targeting")
+button:PostClick("LeftButton", false)
+current, now = nil, now + 5
+buff("nameplate1")
+now = now + 13
+target:OnUpdate()
+current = nameplate
+events:OnEvent("PLAYER_TARGET_CHANGED")
+assert(not target.shown and #emotes == 7, "An expired prompt cannot thank a later target")
+current = nil
+buff("nameplate1")
+chatLock, current = true, nameplate
+events:OnEvent("PLAYER_TARGET_CHANGED")
+assert(not target.shown and #emotes == 7, "Recheck chat restrictions after switching targets")
+chatLock = false
+buff("target")
+assert(#emotes == 8 and button.type == "spell", "Only successful thanks start the cooldown")
+combat, options.autoThankBuffs = true, false
+thanks.SettingsChanged()
+assert(not events.UNIT_AURA)
+combat = false
+events:OnEvent("PLAYER_REGEN_ENABLED")
+assert(not button.shown and not button.unit)
+print("Verified target-first thanks, stale targets, throttling, return buffs, expiration and combat cleanup")

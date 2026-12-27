@@ -86,3 +86,92 @@ function Icons.SetStyle(style)
     swords = style == "sword"
     for icon, id in pairs(bound) do Icons.Bind(icon, id) end
 end
+
+local function Readable(value)
+    return not issecretvalue or not issecretvalue(value)
+end
+
+-- The generic creature model can use a different skin or outfit. Prefer the
+-- actual interaction partner or target, but only for this exact creature ID.
+local portraitUnits = {"npc", "target"}
+local function PortraitUnit(id)
+    if not id or not UnitGUID then return end
+    for _, token in ipairs(portraitUnits) do
+        local guid = UnitGUID(token)
+        if Readable(guid) and type(guid) == "string" then
+            local key = addon.QuestieLocations.GiverKey(guid)
+            if key == "1:" .. id then return token, guid end
+        end
+    end
+end
+
+-- Rows and single minimap targets reuse one model per owner. The version
+-- invalidates pending retries when a waypoint is folded or a pin is recycled.
+function Icons.BindModel(owner, id, force, prepare, changed)
+    local unit, guid = PortraitUnit(id)
+    if id == owner.portraitID
+        and unit == owner.portraitUnit and guid == owner.portraitGUID and not force then return end
+    owner.portraitID, owner.portraitUnit, owner.portraitGUID = id, unit, guid
+    local version = (owner.portraitVersion or 0) + 1
+    owner.portraitVersion = version
+    if owner.portraitReady then
+        owner.portraitReady = false
+        changed(owner)
+    end
+    local model = owner.stopPortrait
+    if model then
+        model:Hide()
+        model:SetScript("OnModelLoaded", nil)
+        model:ClearModel()
+        model:EnableMouse(false)
+    end
+    if not id then return end
+    if not model then
+        local ok, frame = pcall(CreateFrame, "PlayerModel", nil, owner)
+        if not ok or not frame or not frame.SetCreature or not frame.SetPortraitZoom
+            or not frame.ClearModel or not frame.GetModelFileID then
+            if ok and frame then frame:Hide() end
+            return
+        end
+        model = frame
+        owner.stopPortrait = model
+        prepare(model, owner)
+        model:EnableMouse(false)
+    end
+    model:SetAlpha(0)
+    model:Show()
+    local function ModelLoaded(self)
+        if owner.portraitVersion ~= version then return end
+        local file = self:GetModelFileID()
+        if not Readable(file) or not file or file == 0 then return end
+        self:SetPortraitZoom(1)
+        self:SetAlpha(1)
+        if not owner.portraitReady then
+            owner.portraitReady = true
+            changed(owner)
+        end
+    end
+    model:SetScript("OnModelLoaded", ModelLoaded)
+    local function Load(attempt)
+        if owner.portraitVersion ~= version or owner.portraitReady then return end
+        local loaded
+        if unit and model.SetUnit then
+            local current = UnitGUID(unit)
+            if Readable(current) and current == guid then
+                local ok, result = pcall(model.SetUnit, model, unit)
+                loaded = ok and result ~= false
+            end
+        end
+        if not loaded then
+            local ok, result = pcall(model.SetCreature, model, id)
+            if not ok then model:Hide() return end
+            loaded = result ~= false
+        end
+        -- Cached creatures may already be ready on return.
+        if loaded and not owner.portraitReady then ModelLoaded(model) end
+        if not owner.portraitReady and attempt < 3 then
+            C_Timer.After(.5, function() Load(attempt + 1) end)
+        end
+    end
+    Load(1)
+end
