@@ -1070,13 +1070,35 @@ do
             assert(inside.used > 0 and inside.used <= 4 and inside[1] == firstTile
                 and inside[inside.used].texture == 214524 and not inside[11]:IsShown(),
                 "Moving to the Sepulcher reuses textures and hides old cave rooms")
-            map:TrackUnits(.5, .5, {continentID=0, worldX=530, worldY=1635, knownIndoors=true,
-                elevation=145, elevationMap=0})
-            assert(inside.used == 0 and not inside.shade:IsShown(), "Unmatched floors fall back to outdoor terrain")
+            -- Silverpine 43.2, 40.8 in the crypt. Test both missing and
+            -- contradictory height/indoor signals at the same position.
+            local crypt = {continentID=0, worldX=1666.6666-.408*2800, worldY=3450-.432*4200,
+                knownIndoors=true, elevation=145, elevationMap=0}
+            map:TrackUnits(.5, .5, crypt)
+            assert(inside.used == 4 and inside[4].texture == 214524, "Indoor view wins over conflicting height")
+            crypt.knownIndoors = false
+            map:TrackUnits(.5, .5, crypt)
+            assert(inside.used == 0 and inside.canZoom, "Surface stays visible until the player inspects below it")
+            crypt.elevation = 105
+            map:TrackUnits(.5, .5, crypt)
+            assert(inside.used > 0, "Crypt altitude identifies the room without an indoor flag")
+            crypt.elevation = nil
+            map:TrackUnits(.5, .5, crypt)
+            Wheel(1)
+            map:TrackUnits(.5, .5, crypt)
+            assert(map.zoom == 20 and inside.used == 4 and inside.shade:IsShown())
+            local width = inside[4]:GetWidth()
+            Wheel(40)
+            map:TrackUnits(.5, .5, crypt)
+            assert(map.zoom == 64 and math.abs(inside[4]:GetWidth() - width*64/20) < .001)
+            Wheel(-40)
+            map:TrackUnits(.5, .5, crypt)
+            assert(inside.used == 0 and not inside.canZoom and not inside.shade:IsShown())
+            Wheel(40)
+            cave.knownIndoors, cave.worldY = false, 1800
             map:TrackUnits(.5, .5, cave)
-            cave.knownIndoors = false
-            map:TrackUnits(.5, .5, cave)
-            assert(inside.used == 0 and not firstTile:IsShown() and not inside.shade:IsShown())
+            Wheel(2)
+            assert(map.zoom == 16 and inside.used == 0 and not firstTile:IsShown() and not inside.shade:IsShown())
             map:TrackUnits(nil, nil)
             assert(pool.used == 4 and pool[1].alpha == 1 and pool[1].sublevel == 2)
             assert(pool[1].texture == 204431 and pool[2].texture == 204471

@@ -177,7 +177,7 @@ end
 -- Outdoor minimap textures use the same 64 by 64 world grid as GroundPaths.
 -- Keep them on the moving canvas, above discoveries and below the pin frames.
 local TILE_YARDS = 1600 / 3
-local MAX_ZOOM = 16
+local MAX_ZOOM, INTERIOR_ZOOM = 16, 64
 
 -- Resolve the player's room in the same world grid as the outdoor tiles.
 -- A building can span several cells and several floors at the same x,y.
@@ -187,8 +187,8 @@ local function Interior(zone, player)
         or not Number(player.worldX) or not Number(player.worldY) then return end
     local row, col = math.floor(32-player.worldX/TILE_YARDS), math.floor(32-player.worldY/TILE_YARDS)
     local buildings = grid[row*64+col]
-    if not buildings or not addon.MinimapOverlay.IndoorMap(player) then return end
-    local best, level, distance
+    if not buildings then return end
+    local best, level, distance, footprint, nearest
     for _, site in ipairs(buildings) do
         local angle = math.rad(site[4])
         local c, s = math.cos(angle), math.sin(angle)
@@ -199,13 +199,21 @@ local function Interior(zone, player)
         for _, room in ipairs(site[5]) do
             local dx, dy = math.max(room[1]-x, x-room[4], 0), math.max(room[2]-y, y-room[5], 0)
             local dz = z and math.max(room[3]-z, z-room[6], 0) or 0
-            local d = dx*dx + dy*dy + dz*dz
+            local horizontal = dx*dx + dy*dy
+            local d = horizontal + dz*dz
+            if horizontal <= 16 and (not nearest or horizontal < nearest) then
+                footprint, nearest = site, horizontal
+            end
             if d <= 16 and (not distance or d < distance) then
-                best, level, distance = site, z and math.floor(z), d
+                best, level, distance = site, z, d
             end
         end
     end
-    return best, level
+    if not footprint then return end
+    -- A player in a crypt can have the surface height, or no indoor flag.
+    -- Keep the horizontal match available for explicit close inspection.
+    local inside = addon.MinimapOverlay.IndoorMap(player)
+    return best or footprint, level and math.floor(level), inside or (level and distance == 0)
 end
 
 -- A room texture starts at its local lower left. Rotate its UVs inside a
@@ -224,10 +232,12 @@ end
 
 local function DrawInterior(map, player)
     local pool = map.interior
-    local zone = map.layer and map.zoom * math.min(map.layer.w, map.layer.h) >= MAX_ZOOM - .00001
-        and addon.GroundPaths.ZoneBounds(map.art.id)
-    local site, level
-    if zone then site, level = Interior(zone, player) end
+    local zoom = map.layer and map.zoom * math.min(map.layer.w, map.layer.h) or 0
+    local zone = zoom >= MAX_ZOOM - .00001 and addon.GroundPaths.ZoneBounds(map.art.id)
+    local site, level, inside
+    if zone then site, level, inside = Interior(zone, player) end
+    pool.canZoom = site ~= nil
+    if not inside and zoom <= MAX_ZOOM + .00001 then site = nil end
     if pool.site == site and (not site or (pool.zone == zone and pool.level == level
         and pool.width == map:GetWidth() and pool.height == map:GetHeight())) then return end
     pool.site, pool.level, pool.zone = site, level, zone
@@ -237,10 +247,13 @@ local function DrawInterior(map, player)
         local angle = math.rad(site[4])
         local c, s = math.cos(angle), math.sin(angle)
         for _, room in ipairs(site[5]) do
-            if not level or (level >= room[3]-4 and level <= room[6]+4) then
+            if not level or (level >= math.floor(room[3]-4) and level <= room[6]+4) then
                 local tile = pool[used+1] or map:CreateTexture(nil, "ARTWORK", nil, 4)
                 pool[used+1] = tile
                 local ok, loaded = pcall(tile.SetTexture, tile, room[7], "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+                if not ok or loaded == false then
+                    ok, loaded = pcall(tile.SetTexture, tile, room[7])
+                end
                 if ok and loaded ~= false then
                     PlaceRoom(tile, map, zone, site, room, c, s)
                     tile:Show()
@@ -255,7 +268,7 @@ local function DrawInterior(map, player)
         if not pool.shade then
             pool.shade = map:CreateTexture(nil, "ARTWORK", nil, 3)
             pool.shade:SetAllPoints(map)
-            pool.shade:SetColorTexture(0, 0, 0, .65)
+            pool.shade:SetColorTexture(0, 0, 0, .88)
         end
         pool.shade:Show()
     elseif pool.shade then pool.shade:Hide() end
@@ -1170,7 +1183,8 @@ function addon.CreateRouteMap(summary, drawInspection)
             if cx >= layer.x and cy >= layer.y and cx <= layer.x + layer.w and cy <= layer.y + layer.h then
                 local size = math.min(layer.w, layer.h)
                 if not limited then
-                    zoom = math.min(math.max(previous, MAX_ZOOM / size), zoom)
+                    local limit = layer == map.layer and map.interior.canZoom and INTERIOR_ZOOM or MAX_ZOOM
+                    zoom = math.min(math.max(previous, limit / size), zoom)
                     limited = true
                 end
                 if zoom * size >= .99999 then
