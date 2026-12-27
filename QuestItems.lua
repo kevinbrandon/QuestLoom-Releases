@@ -433,6 +433,18 @@ local function CollectAbandoned(all, snapshot)
     return groups, count
 end
 
+-- Turn-ins consume their materials. A quest tool can serve multiple quests.
+function QuestItems.PickupCount(item, skipped)
+    local collectionCount, reusableCount = 0, 0
+    for id, quest in pairs(item.quests) do
+        if not skipped or not skipped[id] then
+            collectionCount = collectionCount + quest.collect
+            if quest.collect == 0 then reusableCount = math.max(reusableCount, quest.required) end
+        end
+    end
+    return math.max(0, math.min(item.bank, math.max(collectionCount, reusableCount) - item.bags))
+end
+
 local function BuildResult()
     local all, names = OwnedItems()
     MatchQuestItems(all, names)
@@ -443,15 +455,7 @@ local function BuildResult()
     for _, item in pairs(all) do
         if item.questItem then
             item.name = item.name or ("Item " .. item.id)
-            item.pickup = 0
-            if bags and item.bank > 0 then
-                local collectionCount, reusableCount = 0, 0
-                for _, quest in pairs(item.quests) do
-                    collectionCount = collectionCount + quest.collect
-                    if quest.collect == 0 then reusableCount = math.max(reusableCount, quest.required) end
-                end
-                item.pickup = math.max(0, math.min(item.bank, math.max(collectionCount, reusableCount) - item.bags))
-            end
+            item.pickup = bags and item.bank > 0 and QuestItems.PickupCount(item) or 0
             local titles = {}
             for id, quest in pairs(item.quests) do
                 titles[#titles + 1] = quest.title

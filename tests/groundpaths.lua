@@ -36,6 +36,38 @@ assert(not terrain.Plan(player, stop, true))
 print("Verified first-visit Desolace ridge detour from atlas data, bounded search and cache reuse")
 
 do
+    -- Approximate Orgrimmar map bounds. Approach the Valley of Spirits
+    -- through the reported 42.5,41.0 and 42.1,42.2 player positions.
+    local function city(map, x, y)
+        return {mapID=map, x=x, y=y, continentID=1,
+            worldX=2273.877-y*935.417, worldY=-3680.601-x*1402.604}
+    end
+    for _, roads in ipairs({false, true}) do
+        terrain.Init({}, {stickToRoads=roads}, city)
+        local goal = city(1454, .388, .780)
+        terrain.Plan(city(1454, .433, .386), goal, true)
+        drain()
+        assert(terrain.Plan(city(1454, .429, .398), goal, true))
+        local before = terrain.Plan(city(1454, .425, .410), goal, true)
+        assert(before and #before.path > 1 and #tasks == 0)
+        local here = city(1454, .421, .422)
+        local pending = terrain.Plan(here, goal, true)
+        assert(#tasks == 1, "Moving past the reuse limit still needs a fresh search")
+        assert(pending and #pending.path > 1, "The mapped city bends must survive a pending search")
+        assert(pending.path[1].y > here.y and pending.yards < before.yards, "Keep advancing toward the next bend")
+        table.remove(tasks, 1)()
+        terrain.BeginPass()
+        assert(not terrain.Plan(here, goal), "A temporary connection must not count as a solved search")
+        local repeated = terrain.Plan(here, goal, true)
+        assert(repeated and repeated.yards == pending.yards and #tasks == 1)
+        assert(drain() > 0)
+        local updated = terrain.Plan(here, goal)
+        assert(updated and #updated.path > 1 and updated.yards < before.yards and #tasks == 0)
+    end
+end
+print("Verified continuous Orgrimmar detours during moving-start searches with road preference on and off")
+
+do
     -- Approach the Lost Deathstalkers turn-in from the west in Silverpine.
     local function silverpine(map, x, y)
         return {mapID=map, x=x, y=y, continentID=0, worldX=1666.6666-y*2800, worldY=3450-x*4200}
@@ -123,6 +155,14 @@ for _, vertex in ipairs(vertices) do
     previous = vertex
 end
 assert(crossed and #plan.path > 0)
+-- Walk during the replacement search. Temporary joins share the work
+-- and cannot move the original solve's reuse boundary.
+local walking = terrain.Plan(at(11, 55, 26), stop, true)
+assert(walking and #walking.path > 0 and #tasks == 1)
+local moved = terrain.Plan(at(11, 54, 26), stop, true)
+assert(moved and #moved.path > 0 and #tasks == 1)
+assert(not terrain.Plan(at(11, 47, 26), stop, true) and #tasks == 1)
+drain()
 -- A player across a second wall cannot join the first path. Once that
 -- search finishes, the deferred start must still be eligible for its own.
 addon.GroundTiles[1] = {[2080]=tile(function(x, y) return open(x, y) and (x ~= 66 or y == 10) end)}

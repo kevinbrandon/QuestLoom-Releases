@@ -18,6 +18,7 @@ assert(loadfile("QuestGold.lua"))("QuestLoom", addon)
 assert(loadfile("Gathering.lua"))("QuestLoom", addon)
 assert(loadfile("MinimapOverlay.lua"))("QuestLoom", addon)
 assert(loadfile("DungeonGuides.lua"))("QuestLoom", addon)
+assert(loadfile("TrackerMap.lua"))("QuestLoom", addon)
 assert(loadfile("PartyProgress.lua"))("QuestLoom", addon)
 assert(loadfile("WindowMover.lua"))("QuestLoom", addon)
 assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
@@ -182,6 +183,8 @@ function widget:StopMovingOrSizing() self.gesture = nil end
 function widget:GetStringHeight() return self.fontSize or 12 end
 function widget:GetStringWidth() return self.text and #self.text * 6 or 0 end
 function widget:SetTexture(texture) self.texture=texture end
+function widget:SetTexCoord(...) self.uv = {...} end
+function widget:SetDrawLayer(layer, order) self.layer, self.sublevel = layer, order end
 function widget:SetAtlas(atlas) self.atlas = atlas end
 local portraitCalls={}
 function SetPortraitTexture(texture,unit)
@@ -735,19 +738,28 @@ do
     assert(not tracker.accent and not tracker.header.backdrop and not tracker.header.background)
     assert(tracker.title.text == "Quest Loom: 2/40")
     assert(tracker.collapse.texture:find("ActiveQuestIcon") and tracker.title.anchors.LEFT[2] == tracker.collapse)
-    assert(tracker.summary:IsVisible() and tracker.summary.anchors.TOPLEFT[2] == tracker.header
-        and tracker.summary.anchors.TOPLEFT[3] == "BOTTOMLEFT")
+    assert(tracker.summary:IsVisible() and tracker.summary.anchors.TOP[2] == tracker.header
+        and tracker.summary.anchors.TOP[3] == "BOTTOM")
     local previousHeight = tracker.listHeight
     tracker.collapse:Click()
     assert(not saved.trackerCollapsed and not tracker.summary.visible and tracker.collapse.tooltip == "Show route controls")
     assert(tracker.optionsButton:IsVisible() and tracker.scroll:IsVisible() and tracker.rows[1]:IsVisible())
     assert(tracker.scroll.anchors.TOPLEFT[5] == 0 and tracker.listHeight == previousHeight + tracker.summaryHeight)
-    assert(gripRight:IsVisible() and not tracker.routeLabel:IsVisible() and not tracker.skip:IsVisible())
+    assert(gripRight:IsVisible() and not tracker.routeLabel:IsVisible() and not tracker.skip)
     tracker.collapse:Click()
     assert(tracker.summary:IsVisible() and tracker.listHeight == previousHeight)
     do
         local oldMap, oldOpen = C_Map, _G.OpenWorldMap
         local zone, opened, reads = 1424, nil, 0
+        local discoveries, surveys = {}, 0
+        _G.C_MapExplorationInfo = {GetExploredMapTextures = function(id)
+            surveys = surveys + 1
+            return discoveries[id]
+        end}
+        discoveries[zone] = {
+            {textureWidth=300, textureHeight=265, offsetX=16, offsetY=32, fileDataIDs={41,42,43,44}},
+            {textureWidth=32, textureHeight=32, offsetX=64, offsetY=40, fileDataIDs={45}, isShownByMouseOver=true},
+        }
         C_Map = { GetBestMapForUnit=function() return zone end,
             GetMapArtLayers=function(id)
                 reads = reads + 1
@@ -761,21 +773,308 @@ do
         end
         Redraw()
         local map = addon.Tracker.routeMap
-        assert(map:IsVisible() and map.parent == tracker.summary and map.art.id == zone and #map.tiles == 6)
-        assert(map:GetWidth() <= tracker:GetWidth()-24 and tracker.listHeight < previousHeight)
+        local view, oldCursor = map.viewport, GetCursorPosition
+        do
+            local function sample(id)
+                return {kind="objective",label="Test",questNames={"Test"},questIDs={id},
+                    turnInCount=0,pickupCount=0,possiblePickupCount=0,mapName="Hillsbrad",mapID=zone}
+            end
+            local a, b, c = sample(1), sample(2), sample(3)
+            addon.Tracker.SetRouteState(true, {a,b,c}, 100, {})
+            flush()
+            local slider = map.rangeSlider
+            assert(slider:IsVisible() and slider:GetValue() == 2 and map.stopLimit == 2)
+            slider:SetValue(2)
+            assert(saved.trackerMapStops == 2 and map.stopLimit == 2)
+            addon.Tracker.SetRouteState(true, {a}, 100, {})
+            flush()
+            assert(slider:GetValue() == 1 and saved.trackerMapStops == 2)
+            addon.Tracker.SetRouteState(true, {a,b,c}, 100, {})
+            flush()
+            assert(slider:GetValue() == 2)
+            slider:SetValue(3)
+            assert(saved.trackerMapStops == "all" and map.stopLimit == "all")
+            slider:SetValue(0)
+            assert(saved.trackerMapStops == 0 and map.stopLimit == 0)
+            addon.Tracker.SetRouteState(false, {}, nil, {})
+            flush()
+            assert(not slider:IsVisible())
+        end
+        assert(map:IsVisible() and map.parent == view and view.parent == tracker.summary and map.art.id == zone and #map.tiles == 6)
+        assert(map.player.parent == map and map.tiles[1].parent == map)
+        assert(map.player.icon.portraitUnit == "player" and map.player:GetWidth() == 28)
+        local edge = map.overlays[4]
+        assert(#map.overlays == 4 and edge.texture == 44 and edge.parent == map and edge.layer == "ARTWORK")
+        assert(edge.uv[2] == 44/64 and edge.uv[4] == 9/16)
+        assert(math.abs(edge.anchor[4] - 272 * map.tileScale) < .001
+            and math.abs(edge.anchor[5] + 288 * map.tileScale) < .001)
+        assert(map:GetWidth() == tracker:GetWidth()-24 and tracker.listHeight < previousHeight)
         assert(math.abs(map:GetWidth()/map:GetHeight()-1.5) < .001)
         Redraw()
         assert(reads == 1, "Refreshing quest rows should reuse map art")
+        local w, h, listHeight = view:GetWidth(), view:GetHeight(), tracker.listHeight
+        view.left, view.top, view.scale = 300, 530, .75
+        local x, y = .75, .25
+        GetCursorPosition = function()
+            return (view.left + w * x) * view.scale, (view.top - h * y) * view.scale
+        end
+        local function Wheel(delta)
+            view.scripts.OnMouseWheel(view, delta)
+            if view.scripts.OnUpdate then view.scripts.OnUpdate(view, .2) end
+        end
+        Wheel(1)
+        assert(surveys == 1 and math.abs(edge:GetWidth() - 44 * map:GetWidth()/600) < .001)
+        discoveries[zone][3] = {textureWidth=56, textureHeight=48, offsetX=50, offsetY=80,
+            fileDataIDs={46}, isDrawOnTopLayer=true}
+        assert(view.events.MAP_EXPLORATION_UPDATED)
+        view.scripts.OnEvent(view, "MAP_EXPLORATION_UPDATED")
+        assert(surveys == 2 and map.overlays[5].texture == 46 and map.overlays[5].sublevel == 1)
+        assert(map.zoom == 1.25 and math.abs(map:GetWidth() - w * map.zoom) < .001
+            and math.abs(map:GetHeight() - h * map.zoom) < .001)
+        assert(math.abs(map.anchor[4] + map:GetWidth() * x - w * x) < .001
+            and math.abs(map.anchor[5] - map:GetHeight() * y + h * y) < .001, "Zoom anchors to the scaled cursor")
+        Redraw()
+        assert(map.zoom == 1.25 and view:GetWidth() == w and view:GetHeight() == h and tracker.listHeight == listHeight)
+        view.scripts.OnMouseDown(view, "LeftButton")
+        view.scripts.OnDragStart(view)
+        x, y = x + .1, y - .1
+        view.scripts.OnUpdate(view)
+        assert(math.abs(map.panX - .0875) < .001 and math.abs(map.panY - .1625) < .001)
+        x, y = -1, 2
+        view.scripts.OnDragStop(view)
+        view:Click()
+        assert(not opened and not view.scripts.OnUpdate and map.panX == .25 and map.panY == 0,
+            "Drag ends at the map edges without opening the world map")
+        do
+            local exists = UnitExists
+            UnitExists = function(unit) return unit == "player" or roster[unit] ~= nil end
+            C_Map.GetPlayerMapPosition = function(id, unit)
+                assert(id == zone)
+                if unit == "party1" then return {GetXY=function() return .35,.53 end} end
+                if unit == "party2" then return {GetXY=function() return 0,0 end} end
+                if unit == "party3" then return {GetXY=function() return .5,.5 end} end
+                if unit == "party4" then return {GetXY=function() return .55,.66 end} end
+            end
+            map:TrackUnits(.5, .5)
+            local teammate = map.party.party1
+            assert(teammate:IsShown() and teammate.icon.portraitUnit == "party1" and teammate:GetWidth() == 20)
+            assert(math.abs(teammate.anchor[4] - map:GetWidth() * .35) < .001)
+            assert(map.party.party3.icon.portraitUnit == "party3"
+                and map.party.party3.anchor[4] == map:GetWidth() * .5 + 32, "Stacked teammate clears the player")
+            assert(not map.party.party2 and not map.party.party4, "No origin or offline teammate pins")
+            local before = portraitCalls.party1
+            map:TrackUnits(.5, .5)
+            assert(portraitCalls.party1 == before, "Position updates reuse portraits")
+            view.scripts.OnEvent(view, "GROUP_ROSTER_UPDATE")
+            map:TrackUnits(.5,.5)
+            assert(portraitCalls.party1 == before + 1)
+            C_Map.GetPlayerMapPosition, UnitExists = nil, exists
+            x, y = .5, .5
+            view.scripts.OnMouseDown(view, "LeftButton")
+            view.scripts.OnDragStart(view)
+            assert(not map.scripts.OnUpdate, "Taking hold cancels a return immediately")
+            view.scripts.OnDragStop(view)
+            map.scripts.OnUpdate(map, 1)
+            assert(map.panX == .25 and map.panY == 0)
+            map.scripts.OnUpdate(map, .04)
+            assert(map.panX > .125 and map.panX < .25 and map.panY > 0 and map.panY < .125)
+            for _ = 1, 20 do if map.scripts.OnUpdate then map.scripts.OnUpdate(map, .05) end end
+            assert(not map.scripts.OnUpdate and map.panX == .125 and map.panY == .125,
+                "After release the visible player eases to the viewport center")
+            map:TrackUnits(.95, .5)
+            assert(not map.scripts.OnUpdate and not teammate:IsShown(), "Stay put when the player is outside the view")
+            map:TrackUnits(nil, nil)
+        end
+        x, y = .5, .5
+        Wheel(40)
+        assert(map.zoom == 16 and #map.tiles == 6 and reads == 1)
+        view.scripts.OnClick(view, "RightButton")
+        assert(map.zoom == 1 and map.panX == 0 and map.panY == 0 and not opened)
+        Wheel(-1)
+        assert(map:GetWidth() == w and map:GetHeight() == h)
+        Wheel(2)
+        local pan = map.panX
+        map:Fit(map.art, map.tileScale * .8)
+        assert(map.panX == pan and math.abs(map.anchor[4] + pan * view:GetWidth()) < .001)
+        Redraw()
+        assert(map.panX == pan and map.zoom > 1)
         tracker.collapse:Click()
         assert(not map:IsVisible() and tracker.scroll:IsVisible())
         zone = 1417
         tracker.collapse:Click()
-        map:Click()
+        assert(map.zoom == 1 and map.panX == 0 and map.panY == 0, "New regions start zoomed out")
+        assert(not edge:IsShown() and not map.overlays[5]:IsShown(), "Reveals stay on their own map")
+        view.scripts.OnMouseDown(view, "LeftButton")
+        view:Click()
+        GetCursorPosition = oldCursor
         assert(map:IsVisible() and opened == zone and reads == 2)
+        C_Map.GetMapInfo = function(id)
+            if id == zone then return {mapType=3, parentMapID=1415} end
+            if id == 1415 then return {mapType=2, parentMapID=947} end
+            return {mapType=1, parentMapID=946}
+        end
+        C_Map.GetMapRectOnMap = function(id, parent)
+            if id == zone and parent == 1415 then return .4, .5, .5, .6 end
+            if id == 1415 and parent == 947 then return .5, 1, .25, .75 end
+            error("Unexpected map pair")
+        end
+        x, y = .5, .5
+        GetCursorPosition = function()
+            return (view.left + view:GetWidth() * x) * view.scale, (view.top - view:GetHeight() * y) * view.scale
+        end
+        local function Centered()
+            local a, b = map:Project({mapID=zone, x=.5, y=.5})
+            return math.abs(map.anchor[4] + a * map:GetWidth() - .5 * view:GetWidth()) < .001
+                and math.abs(map.anchor[5] - b * map:GetHeight() + .5 * view:GetHeight()) < .001
+        end
+        view.scripts.OnMouseWheel(view, -1)
+        view.scripts.OnUpdate(view, .04)
+        assert(map.zoom > .8 and map.zoom < 1 and map.art.id == 1415 and Centered())
+        Wheel(-1)
+        assert(math.abs(map.zoom - .64) < .00001 and Centered() and not view.scripts.OnUpdate)
+        Redraw()
+        assert(map.art.id == 1415 and reads == 4 and tracker.listHeight == listHeight)
+        Wheel(2)
+        assert(map.art.id == zone and Centered() and math.abs(map.zoom - 1) < .00001)
+        Wheel(-60)
+        assert(map.art.id == 947 and math.abs(map:GetWidth() - view:GetWidth()) < .001)
+        local worldX, worldY = map:Project({mapID=zone, x=.5, y=.5})
+        assert(math.abs(worldX - .725) < .001 and math.abs(worldY - .525) < .001)
+        view.scripts.OnMouseDown(view, "LeftButton")
+        view:Click()
+        assert(opened == 947)
+        x, y = worldX, worldY
+        Wheel(60)
+        assert(map.art.id == zone and map.zoom == 16 and reads == 4)
+        view.scripts.OnMouseWheel(view, -3)
+        view.scripts.OnClick(view, "RightButton")
+        assert(not view.scripts.OnUpdate and map.zoom == 1 and map.art.id == zone)
+        local left, right = unpack(map.grips)
+        local function Aligned()
+            return tracker.summary.anchors.TOP[4] == 0 and view.anchors.TOP[4] == 0
+                and view.anchors.TOP[2] == tracker.summary
+        end
+        assert(left:IsVisible() and right:IsVisible() and left.anchor[1] == "BOTTOMLEFT" and right.anchor[1] == "BOTTOMRIGHT")
+        local mx, my = 500, 300
+        GetCursorPosition = function() return mx * view.scale, my * view.scale end
+        Wheel(-1)
+        local width, oldZoom, oldX = view:GetWidth(), map.zoom, map.panX
+        left.scripts.OnDragStart(left)
+        mx = mx - 75
+        left.scripts.OnUpdate(left)
+        assert(Aligned() and math.abs(view:GetWidth() - width - 150) < .001)
+        left.scripts.OnDragStop(left)
+        flush()
+        assert(not left.scripts.OnUpdate and math.abs(view:GetWidth() - width - 150) < .001)
+        assert(saved.trackerSummary and tracker:GetWidth() == 430 and saved.trackerHeight == 355
+            and tracker.listHeight >= 100 and map.zoom == oldZoom and map.panX == oldX)
+        tracker.collapse:Click()
+        assert(not left:IsVisible() and not right:IsVisible())
+        tracker.collapse:Click()
+        assert(math.abs(view:GetWidth() - width - 150) < .001 and Aligned() and not saved.trackerSummary.offset)
+        addon.Tracker.PlaceBar(true)
+        assert(right:IsVisible() and tracker.header.anchor[1] == "BOTTOMRIGHT")
+        right.scripts.OnDragStart(right)
+        my = my + 50
+        right.scripts.OnUpdate(right)
+        assert(Aligned())
+        right.scripts.OnMouseUp(right, "LeftButton")
+        flush()
+        assert(not right.scripts.OnUpdate and math.abs(view:GetWidth() - width - 75) < .001)
+        assert(math.abs(view:GetWidth() / view:GetHeight() - 1.5) < .001)
+        local oldLeft = tracker.left
+        tracker.left = UIParent:GetWidth() - tracker:GetWidth()
+        Redraw()
+        assert(tracker.summary.anchors.TOP[4] == (430 - tracker.summary:GetWidth()) / 2)
+        gripLeft.scripts.OnDragStart(gripLeft)
+        tracker.left = UIParent:GetWidth() - 268
+        tracker:SetWidth(268)
+        tracker.scripts.OnSizeChanged(tracker)
+        assert(not saved.trackerSummary and Aligned() and view:GetWidth() == 268 - 24)
+        tracker.left = 600
+        tracker:SetWidth(580)
+        tracker.scripts.OnSizeChanged(tracker)
+        assert(Aligned() and view:GetWidth() == 580 - 24 and map.zoom == oldZoom and map.panX == oldX)
+        tracker.left = oldLeft
+        tracker:SetSize(430, 355)
+        tracker.scripts.OnSizeChanged(tracker)
+        assert(Aligned())
+        gripLeft.scripts.OnDragStop(gripLeft)
+        flush()
+        addon.Tracker.PlaceBar(false)
+        right.scripts.OnDragStart(right)
+        mx = mx + 25
+        right.scripts.OnUpdate(right)
+        right.scripts.OnDragStop(right)
+        flush()
+        assert(saved.trackerSummary and view:GetWidth() == width + 50)
+        right.scripts.OnClick(right, "RightButton")
+        flush()
+        assert(not saved.trackerSummary and view:GetWidth() == width and tracker.listHeight == listHeight)
+        do
+            -- Durotar overlaps the eastern edge of the Barrens. Orgrimmar
+            -- has its own smaller rectangle in the north of Durotar.
+            local barrens, durotar, city, kalimdor = 1413, 1411, 1454, 1414
+            zone = barrens
+            GetCursorPosition = function()
+                return (view.left + view:GetWidth() * x) * view.scale, (view.top - view:GetHeight() * y) * view.scale
+            end
+            local parents = {[barrens]=kalimdor, [durotar]=kalimdor, [city]=durotar, [kalimdor]=947}
+            C_Map.GetMapInfo = function(id)
+                return {mapID=id, mapType=id == 947 and 1 or id == kalimdor and 2 or 3, parentMapID=parents[id]}
+            end
+            C_Map.GetMapRectOnMap = function(id)
+                if id == kalimdor then return .1, .5, .2, .6 end
+                if id == barrens then return .3, .7, .3, .7 end
+                if id == durotar then return .5, .7, .3, .5 end
+                if id == city then return .25, .5, .125, .375 end
+            end
+            C_Map.GetMapInfoAtPosition = function(id, u, v)
+                if id == barrens and u > .5 and v < .5 then return C_Map.GetMapInfo(durotar) end
+                if id == durotar and u > .25 and u < .5 and v > .125 and v < .375 then return C_Map.GetMapInfo(city) end
+                if id == kalimdor and u > .5 and u < .7 and v > .3 and v < .5 then return C_Map.GetMapInfo(durotar) end
+            end
+            discoveries[durotar] = {{textureWidth=80,textureHeight=64,offsetX=15,offsetY=20,fileDataIDs={78}}}
+            Redraw()
+            x, y = .75, .25
+            Wheel(1)
+            assert(map.art.id == durotar and map.overlays[1].texture == 78 and map.homeArt.id == barrens)
+            x, y = map.anchor[4]/view:GetWidth() + .375*map:GetWidth()/view:GetWidth(),
+                -map.anchor[5]/view:GetHeight() + .25*map:GetHeight()/view:GetHeight()
+            for _ = 1, 8 do Wheel(1) end
+            assert(map.art.id == city and not map.overlays[1]:IsShown())
+            Redraw()
+            assert(map.art.id == city and map.homeArt.id == barrens)
+            view.scripts.OnMouseDown(view, "LeftButton")
+            view:Click()
+            assert(opened == city)
+            Wheel(-60)
+            assert(map.art.id == 947)
+            view.scripts.OnClick(view, "RightButton")
+            assert(map.art.id == barrens and map.zoom == 1 and map.panX == 0 and map.panY == 0)
+            -- A missing zone hit can still be resolved by the continent.
+            local locate = C_Map.GetMapInfoAtPosition
+            C_Map.GetMapInfoAtPosition = function(id, u, v)
+                if id ~= barrens then return locate(id, u, v) end
+            end
+            x, y = .75, .25
+            Wheel(1)
+            assert(map.art.id == durotar)
+            view.scripts.OnClick(view, "RightButton")
+            x, y = .75, .25
+            Wheel(-3)
+            assert(map.art.id == kalimdor)
+            x, y = map.anchor[4]/view:GetWidth() + .6*map:GetWidth()/view:GetWidth(),
+                -map.anchor[5]/view:GetHeight() + .4*map:GetHeight()/view:GetHeight()
+            Wheel(9)
+            assert(map.art.id == durotar, "Zoom into another zone from the continent")
+        end
+        GetCursorPosition = oldCursor
         zone = 999
         Redraw()
         assert(not map:IsVisible() and tracker.listHeight == previousHeight)
         C_Map, _G.OpenWorldMap = oldMap, oldOpen
+        _G.C_MapExplorationInfo = nil
     end
     addon.Tracker.SetCollapsed(true)
     assert(saved.trackerCollapsed and not tracker.body.visible and not tracker.summary.visible)
@@ -1658,6 +1957,12 @@ do
     task.disclosure:Click()
     flush()
     assert(not model:IsShown() and not task.stopPortrait:IsShown() and tokenRow:GetHeight()==tokenRow.header:GetHeight())
+    local bank = stop("Town banker", {})
+    bank.kind, bank.npcID, bank.mapID, bank.detail = "bank", 456, 21, "Withdraw 4 × Deviate Hide"
+    addon.Tracker.SetRouteState(true, {bank, tokens}, 100, {})
+    flush()
+    assert(task.label.text:find("Bank pickup", 1, true) and task.detail.text == bank.detail)
+    assert(task.stopPortrait.creature == 456 and task.stopPortrait:IsShown())
     quests, C_QuestLog.GetNumQuestWatches = priorQuests, priorWatches
     UnitGUID = oldGUID
 end
@@ -1830,6 +2135,13 @@ do
     tracker.partyDetails.scripts.OnEnter(tracker.partyDetails)
     assert(table.concat(GameTooltip.lines, " "):find("TestShaman · Offline", 1, true))
     assert(not table.concat(GameTooltip.lines, " "):find("4/5 Turnips", 1, true), "Ignore stale offline counts")
+    roster = {party4="TestShaman"}
+    events.scripts.OnEvent(events, "UNIT_CONNECTION", "party4", false)
+    flush()
+    assert(not tracker.partyProgress.visible and not tracker.partyDetails.visible and current.focusWash.visible,
+        "When the last teammate disconnects, keep our quest without an offline progress comparison")
+    roster = oldRoster
+    events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
     local override = stop("Shared quest", {1,2})
     override.questID, override.manualQuestID = 1, 2
     addon.Tracker.SetRouteState(true, {override}, nil, priorities)
@@ -2457,6 +2769,9 @@ local function openAppearance()
     return editor
 end
 local appearance=openAppearance()
+appearance.questIcons.size:SetValue(18)
+appearance.questIcons.opacity:SetValue(50)
+assert(saved.questIconSize == 18 and saved.questIconOpacity == 50)
 assert(appearance.visible and appearance.themeButton.text=="QuestLoom"
     and appearance.opacityValue.text=="0% · Transparent" and appearance.fade:GetChecked())
 do
@@ -2567,7 +2882,7 @@ do
     assert(not tracker.header.backdrop and not tracker.header.background, "Footer shares the tracker background")
     local summaryHeight = tracker.summary:GetHeight()
     assert(tracker.summary:IsVisible() and tracker.header.anchor[3] == summaryHeight)
-    assert(tracker.summary.anchors.TOPLEFT[2]==tracker.header and tracker.summary.anchors.TOPLEFT[3]=="BOTTOMLEFT")
+    assert(tracker.summary.anchors.TOP[2]==tracker.header and tracker.summary.anchors.TOP[3]=="BOTTOM")
     assert(tracker.body.anchors.TOPLEFT[3] == 0 and tracker.body.anchors.BOTTOMRIGHT[3] == 49 + summaryHeight)
     assert(tracker.resizeGrips[2].anchor[5] == 35 + summaryHeight and tracker.anchor[1]:match("^BOTTOM"))
     tracker.collapse:Click()
@@ -2662,7 +2977,7 @@ appearance.saveTheme.scripts.OnClick(appearance.saveTheme)
 assert(appearance.themeButton.text == "My Twilight" and saved.trackerSavedTheme == "my twilight")
 assert(saved.trackerSavedThemes["my twilight"].background.opacity == 65)
 assert(saved.trackerSavedThemes["my twilight"].palette.accent[1] == .70)
-assert(appearance.themeMessage.text:find("Saved for this character", 1, true))
+assert(appearance.themeMessage.text:find("Saved account-wide", 1, true))
 
 appearance.slider:SetValue(33)
 appearance.textSizeSlider:SetValue(130)
@@ -3534,7 +3849,10 @@ do
     local prefs = {partyQuestSort="xp", trackerWidth=268, trackerQuestPadding=0, trackerStopRange=50}
     local route
     local recalculations = 0
+    local removed
     InitManualDetails(prefs, {sortChanged=noop, rebuild=function() recalculations = recalculations + 1 end,
+        skip=function(waypoint, id) removed = {waypoint, id} end,
+        isSkipped=function(id) return removed and removed[2] == id end,
         moveWaypoint=function(source, target, after)
             prefs.customRoute = addon.Router.MoveWaypoint(route, source, target, after)
         end})
@@ -3561,7 +3879,17 @@ do
     GetCursorPosition = function() return 1, target:GetBottom() + 1 end
     source.scripts.OnDragStart(source)
     source.scripts.OnDragStop(source)
-    assert(not prefs.customRoute, "Dropping outside cancels")
+    assert(not prefs.customRoute and removed[1] == first and removed[2] == 701)
+    approach(90, {last})
+    local visible = {}
+    for _, entry in ipairs(window.rows) do if entry.visible then visible[entry.header.questID] = true end end
+    assert(not visible[701] and visible[702], "Only the dragged quest disappears from the log-backed rows")
+    removed = nil
+    approach(90)
+    window.scroll.mouseOver = true
+    source.scripts.OnDragStart(source)
+    source.scripts.OnDragStop(source)
+    assert(not removed and not prefs.customRoute, "Dropping on a blank part of the list cancels")
     window.scroll.mouseOver, target.mouseOver = true, true
     source.scripts.OnDragStart(source)
     first = stop("One", {701,702})
@@ -3750,7 +4078,7 @@ do
     flush()
     assert(partyTracker.focusKind == "Party route · Turn in" and partyTracker.focusTitle == partyStop.title)
     assert(partyTracker.routeDetail.text:find("For Test member", 1, true) and not partyTracker.routeDetail.visible)
-    assert(not partyTracker.focusID and not partyTracker.skip.enabled, "A teammate's hand-in does not become a personal quest")
+    assert(not partyTracker.focusID and not partyTracker.skip, "A teammate's hand-in does not become a personal quest")
     local memberLine
     for _, questRow in ipairs(partyTracker.rows) do
         if questRow.header.questID == partyStop.questID then memberLine = questRow.rule.color end
@@ -3779,6 +4107,27 @@ do
     assert(not opened, "A teammate's step never opens the personal quest log")
     ownRow.header.scripts.OnClick(ownRow.header, "LeftButton")
     assert(opened == 2)
+    do
+        local oldShift, oldShare, sharedID = _G.IsShiftKeyDown, addon.PartyShare
+        _G.IsShiftKeyDown = function() return true end
+        addon.PartyShare = {
+            CanOpenSingle = function(id) return id == 2 end,
+            OpenSingle = function(id) assert(not sharedID); sharedID = id end,
+        }
+        opened = nil
+        laterRow.header.scripts.OnClick(laterRow.header, "LeftButton")
+        ownRow.header.dragged = true
+        ownRow.header.scripts.OnClick(ownRow.header, "LeftButton")
+        ownRow.header.dragged = nil
+        assert(not sharedID and not opened, "Dragging or clicking a teammate's step cannot share a quest")
+        GameTooltip.lines = {}
+        ownRow.header.scripts.OnEnter(ownRow.header)
+        assert(table.concat(GameTooltip.lines, " "):find("Shift-click to open party sharing", 1, true))
+        ownRow.header.scripts.OnLeave(ownRow.header)
+        ownRow.header.scripts.OnClick(ownRow.header, "LeftButton")
+        assert(sharedID == 2 and not opened, "Shift-click targets the accepted quest without opening the map")
+        _G.IsShiftKeyDown, addon.PartyShare = oldShift, oldShare
+    end
     QuestMapFrame_OpenToQuestDetails = oldClick
     GameTooltip.lines = {}
     addon.Tracker.AddStopEntries(GameTooltip, partyStop, { compact = true, titleShown = true })
@@ -3840,7 +4189,7 @@ do
     assert(not partyTracker.bagButton.enabled and partyTracker.bagButton.count.text=="7")
     partyTracker.bagButton:Click()
     assert(not options.vendorRouting)
-    assert(not partyTracker.recalculate.enabled and not partyTracker.skip.enabled and not partyTracker.roadButton.enabled)
+    assert(not partyTracker.recalculate.enabled and not partyTracker.roadButton.enabled)
     assert(partyTracker.roadButton.selectedWash:IsShown())
     assert(firstRow:IsShown() and ownRow:IsShown() and laterRow:IsShown(), "All numbered party stops survive the local view filters")
     OpenSettings()

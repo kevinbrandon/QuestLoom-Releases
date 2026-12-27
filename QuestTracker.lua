@@ -545,7 +545,7 @@ local function SaveTheme(frame)
     options.trackerSavedTheme = key
     frame.themeName:SetText("")
     frame.themeName:ClearFocus()
-    frame.themeMessage:SetText("Saved for this character. Find it in the Theme menu.")
+    frame.themeMessage:SetText("Saved account-wide. Find it in the Theme menu.")
     ApplyAppearance()
 end
 
@@ -661,6 +661,59 @@ local function ToggleRoadPreference(actions)
     actions.terrainChanged()
 end
 
+-- Keep both handles reachable when the centered map meets a screen edge.
+function Tracker.SizeSummary(width)
+    local center = (panel:GetLeft() or 0) - (UIParent:GetLeft() or 0) + panel:GetWidth() / 2
+    width = math.min(width, UIParent:GetWidth())
+    local offset = math.max(width / 2 - center, math.min(0, UIParent:GetWidth() - center - width / 2))
+    panel.summary:SetWidth(width)
+    panel.summary:SetPoint("TOP", panel.header, "BOTTOM", offset, 0)
+end
+
+-- The last tick follows the whole route. A shorter route must not overwrite a saved count.
+function Tracker.LayoutMapRange(map, bottom)
+    local slider = map.rangeSlider
+    local total = #routeStops
+    if total == 0 or not panel.focusTitle then
+        if slider then slider:Hide() end
+        return bottom
+    end
+    local function Label()
+        local limit = map.stopLimit
+        slider.label:SetText("Waypoints · " .. (limit == "all" and "All" or math.min(limit, #routeStops)))
+    end
+    if not slider then
+        slider = Tracker.CreateSlider(panel.summary, 0)
+        map.rangeSlider = slider
+        slider:ClearAllPoints()
+        slider:SetStepsPerPage(1)
+        slider.label = TrackerText.New(slider, "GameFontHighlightSmall", "detail")
+        slider.label:SetPoint("RIGHT", slider, "LEFT", -6, 0)
+        ThemeText(slider.label, "detail")
+        SetControlHint(slider, "Header map waypoints and legs\nLeft · Hide route\nRight · Entire route")
+        slider:SetScript("OnValueChanged", function(self, value)
+            if self.syncing then return end
+            value = math.floor(value + .5)
+            map.stopLimit = value >= #routeStops and "all" or value
+            options.trackerMapStops = map.stopLimit
+            Label()
+            if Tracker.RedrawRouteMap then Tracker.RedrawRouteMap(map) end
+        end)
+    end
+    map.stopLimit = options.trackerMapStops
+    slider.syncing = true
+    slider:SetMinMaxValues(0, total)
+    slider:SetValue(map.stopLimit == "all" and total or math.min(total, map.stopLimit))
+    slider.syncing = nil
+    Label()
+    slider:SetWidth(math.min(156, panel.summary:GetWidth() * .4))
+    slider.label:SetWidth(panel.summary:GetWidth() - slider:GetWidth() - 30)
+    local height = math.max(19, math.ceil(slider.label:GetStringHeight()) + 4)
+    slider:SetPoint("RIGHT", panel.summary, "TOPRIGHT", -12, -bottom - height / 2)
+    slider:Show()
+    return bottom + height
+end
+
 -- The preview follows the tracker's region, independently of the full map.
 function Tracker.LayoutRouteMap(bottom)
     if panel.summaryFolded or options.trackerCollapsed then return bottom end
@@ -671,7 +724,7 @@ function Tracker.LayoutRouteMap(bottom)
         id = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
     end
     local map = Tracker.routeMap
-    local art = map and map.art
+    local art = map and map.homeArt
     if not Readable(id) or type(id) ~= "number" then
         art = nil
     elseif not art or art.id ~= id then
@@ -679,42 +732,31 @@ function Tracker.LayoutRouteMap(bottom)
         art = ok and result
     end
     if not art then
-        if map then map:Hide() end
+        if map then map.viewport:Hide() end
+        if map and map.rangeSlider then map.rangeSlider:Hide() end
+        Tracker.SizeSummary(panel:GetWidth())
         return bottom
     end
     if not map then
-        map = CreateFrame("Button", nil, panel.summary)
+        map = addon.CreateRouteMap(panel.summary)
         Tracker.routeMap = map
-        map.tiles = {}
-        map:SetClipsChildren(true)
-        map:SetScript("OnClick", function(self)
-            if _G.OpenWorldMap then _G.OpenWorldMap(self.art.id) end
-        end)
-        local player = CreateFrame("Frame", nil, map)
-        map.player = player
-        player:SetFrameLevel(map:GetFrameLevel() + 3)
-        player:SetSize(16, 16)
-        player.icon = player:CreateTexture(nil, "OVERLAY")
-        player.icon:SetAllPoints()
-        player.icon:SetTexture("Interface\\Minimap\\MinimapArrow")
-        player:Hide()
+        map.grips = { Tracker.CreateSummaryGrip(map, true), Tracker.CreateSummaryGrip(map, false) }
     end
-    local maxHeight = math.min(220, UIParent:GetHeight() * .25)
-    if options.trackerHeight then
-        maxHeight = math.min(maxHeight, math.max(80, options.trackerHeight - TITLE_HEIGHT - FOOTER - bottom - 90))
-    end
-    local scale = math.min((panel:GetWidth() - 24) / art.w, maxHeight / art.h)
-    if map.art ~= art or map.tileScale ~= scale then
-        map.art, map.tileScale = art, scale
-        addon.DrawMapTiles(map, map.tiles, art, scale)
-    end
-    map:SetPoint("TOP", panel.summary, "TOP", 0, -bottom - 4)
-    map:Show()
-    return bottom + 4 + math.ceil(map:GetHeight())
+    local maxHeight = math.max(80, math.min(UIParent:GetHeight() * .6, UIParent:GetHeight() - bottom - 199))
+    map.maxWidth = math.min(UIParent:GetWidth(), maxHeight * art.w / art.h + 24)
+    local custom = options.trackerSummary
+    local width = custom and math.min(custom.width, UIParent:GetWidth()) or panel:GetWidth()
+    local scale = math.min((width - 24) / art.w, maxHeight / art.h)
+    Tracker.SizeSummary(custom and math.max(MIN_WIDTH, art.w * scale + 24) or width)
+    bottom = Tracker.LayoutMapRange(map, bottom)
+    if map.homeArt ~= art or map.tileScale ~= scale then map:Fit(art, scale) end
+    map.viewport:SetPoint("TOP", panel.summary, "TOP", 0, -bottom - 4)
+    map.viewport:Show()
+    return bottom + 4 + math.ceil(map.viewport:GetHeight())
 end
 
 local function UpdateHeaderLayout()
-    local titleInset = panel.roadButton and (65 + panel.roadButton:GetWidth()) or 62
+    local titleInset = panel.roadButton and (39 + panel.roadButton:GetWidth()) or 36
     panel.routeLabel:SetPoint("TOPLEFT", panel.summary, "TOPLEFT", 12, -5)
     panel.routeLabel:SetPoint("TOPRIGHT", panel.summary, "TOPRIGHT", -titleInset, -5)
     local bottom = math.max(25, math.ceil(panel.routeLabel:GetStringHeight()) + 8)
@@ -746,7 +788,8 @@ local function SetBodyHeight(height)
     if layoutGesture == "resize" then return math.max(1, panel:GetHeight() - listOffset - FOOTER) end
     local limit = math.max(MIN_HEIGHT, UIParent:GetHeight() - 24)
     local automatic = listOffset + math.min(height, math.max(140, UIParent:GetHeight() * 0.55)) + FOOTER
-    local panelHeight = math.min(math.max(options.trackerHeight or automatic, listOffset + FOOTER + 32), limit)
+    local minimum = not panel.summaryFolded and Tracker.routeMap and Tracker.routeMap.viewport:IsShown() and 100 or 32
+    local panelHeight = math.min(math.max(options.trackerHeight or automatic, listOffset + FOOTER + minimum), limit)
     panel:SetHeight(panelHeight)
     return panelHeight - listOffset - FOOTER
 end
@@ -1087,7 +1130,8 @@ local function AddDistanceDetails(header)
         0.72, 0.80, 0.80, true)
 end
 
-local function AddInspectHint()
+local function AddQuestHints(canShare)
+    if canShare then GameTooltip:AddLine("Shift-click to open party sharing", 0.72, 0.80, 0.80, true) end
     if inspectActions then GameTooltip:AddLine("Right-click to inspect quest", 0.72, 0.80, 0.80, true) end
 end
 
@@ -1114,7 +1158,16 @@ end
 function RouteRows.DragTarget(button, elapsed)
     local line, scroll = panel.dropLine, panel.scroll
     line:Hide()
-    if not scroll:IsMouseOver() then return end
+    if not scroll:IsMouseOver() then
+        if panel.removeWaypoint and not GameTooltip:IsOwned(button) then
+            GameTooltip:SetOwner(button, "ANCHOR_CURSOR")
+            GameTooltip:SetText("Release to remove from route")
+            GameTooltip:AddLine("Recalculate to restore.", .72, .80, .80)
+            GameTooltip:Show()
+        end
+        return
+    end
+    HideTooltip(button)
     local _, y = GetCursorPosition()
     y = y / scroll:GetEffectiveScale()
     if elapsed then
@@ -1152,6 +1205,7 @@ function RouteRows.EnableDrag(button, row)
     button:SetScript("OnMouseDown", function(self) self.dragged = nil end)
     button:SetScript("OnDragStart", function(self)
         if not RouteRows.Draggable(row) then return end
+        self.dragQuestID = row.header and row.header.questID
         HideTooltip(self)
         panel.dragging, self.dragged, self.dragSource = self, true, row.waypoint
         if not panel.dropLine then
@@ -1165,7 +1219,8 @@ function RouteRows.EnableDrag(button, row)
     end)
     local function Finish(self)
         if panel.dragging ~= self then return end
-        panel.dragging, self.dragSource = nil, nil
+        panel.dragging, self.dragSource, self.dragQuestID = nil, nil, nil
+        HideTooltip(self)
         self:SetScript("OnUpdate", nil)
         row:SetAlpha(1)
         panel.dropLine:Hide()
@@ -1174,15 +1229,23 @@ function RouteRows.EnableDrag(button, row)
     button:HookScript("OnHide", Finish)
     button:SetScript("OnDragStop", function(self)
         if panel.dragging ~= self then return end
-        local source = self.dragSource
+        local source, id = self.dragSource, self.dragQuestID
         local target, after = RouteRows.DragTarget(self)
         Finish(self)
-        if target and source == row.waypoint then panel.moveWaypoint(source, target, after) end
+        if source ~= row.waypoint or not RouteRows.Draggable(row) then return end
+        if target then
+            panel.moveWaypoint(source, target, after)
+        elseif panel.removeWaypoint and not panel.scroll:IsMouseOver() then
+            panel.removeWaypoint(source, id)
+        end
     end)
     button:HookScript("OnEnter", function(self)
         if panel.dragging then HideTooltip(self)
         elseif RouteRows.Draggable(row) then
             GameTooltip:AddLine("Drag to reorder waypoints · Custom route", .72, .80, .80, true)
+            if panel.removeWaypoint then
+                GameTooltip:AddLine("Drag off the list to remove. Recalculate to restore.", .72, .80, .80, true)
+            end
             GameTooltip:Show()
         end
     end)
@@ -1302,8 +1365,12 @@ local function CreateQuestRow()
         if self.dragged or self.partyOnly then return end
         if button == "RightButton" then
             if inspectActions and self.questID then Tracker.ShowQuestInspector(self.questID, self.questTitle) end
-        elseif not self.pickup and self.questID and QuestMapFrame_OpenToQuestDetails then
-            QuestMapFrame_OpenToQuestDetails(self.questID)
+        elseif not self.pickup and self.questID then
+            if button == "LeftButton" and _G.IsShiftKeyDown and _G.IsShiftKeyDown() and addon.PartyShare then
+                addon.PartyShare.OpenSingle(self.questID)
+            elseif QuestMapFrame_OpenToQuestDetails then
+                QuestMapFrame_OpenToQuestDetails(self.questID)
+            end
         end
     end)
     local function AddPartyStop(self)
@@ -1333,28 +1400,29 @@ local function CreateQuestRow()
                 GameTooltip:AddLine("QuestieDB location. The offer has not been confirmed in game.", 0.72, 0.80, 0.80, true)
             end
             AddPartyStop(self)
-            AddInspectHint()
+            AddQuestHints()
             GameTooltip:Show()
             return
         end
         if not self.questID or (not IsInGroup() and not self.gameDistanceSq and not inspectActions) then return end
+        local canShare = addon.PartyShare and addon.PartyShare.CanOpenSingle(self.questID)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         if IsInGroup() and GameTooltip.SetQuestPartyProgress then
             GameTooltip:SetQuestPartyProgress(self.questID)
             if GameTooltip:IsShown() then
                 AddPartyStop(self)
                 AddDistanceDetails(self)
-                AddInspectHint()
+                AddQuestHints(canShare)
                 GameTooltip:Show()
                 return
             end
         end
-        if self.partyLines or self.gameDistanceSq or inspectActions or self.partyStop then
+        if self.partyLines or self.gameDistanceSq or inspectActions or self.partyStop or canShare then
             GameTooltip:SetText(self.questTitle)
             for _, line in ipairs(self.partyLines or {}) do GameTooltip:AddLine(line, 1, 1, 1, true) end
             AddPartyStop(self)
             AddDistanceDetails(self)
-            AddInspectHint()
+            AddQuestHints(canShare)
             GameTooltip:Show()
         end
     end)
@@ -1801,6 +1869,7 @@ function RouteRows.LayoutTask(row, entry)
     if style then row.label:SetTextColor(style[1], style[2], style[3])
     else TextColor(row.label, current and "accent" or "quest") end
     local action = stop.kind == "book" and "Library book" or stop.kind == "vendor" and "Sell items"
+        or stop.kind == "bank" and "Bank pickup"
         or stop.kind == "trainer" and "Train" or stop.kind == "gear" and "Farm gear" or style and "Gather" or ""
     if stop.recipeItems and #stop.recipeItems > 0 then
         local buy = RouteRows.RecipeIcon(stop)
@@ -1855,9 +1924,10 @@ function RouteRows.Merge(quests, routePositions, nearbyOnly, focus)
     local extras, known = {}, {}
     for _, quest in ipairs(quests) do known[quest.id] = true end
     for index, stop in ipairs(routeStops) do
-        if stop.kind == "gear" or not focus and (stop.kind == "book" or stop.kind == "vendor" or stop.kind == "recipe" or stop.kind == "trainer" or stop.profession) then
+        if stop.kind == "gear" or not focus and (stop.kind == "book" or stop.kind == "vendor" or stop.kind == "recipe"
+            or stop.kind == "trainer" or stop.kind == "bank" or stop.profession) then
             local distanceSq = routedDistances and routedDistances[stop]
-            if not nearbyOnly or (distanceSq and distanceSq <= rangeSq) then
+            if not nearbyOnly or (index == 1 and stop.kind == "bank") or (distanceSq and distanceSq <= rangeSq) then
                 extras[#extras + 1] = { task = stop, stopIndex = index, distanceSq = distanceSq }
             end
         end
@@ -2032,6 +2102,13 @@ local PARTY_STATES = {
 }
 
 local function UpdatePartySummary(statuses)
+    if statuses then
+        local online
+        for _, member in ipairs(statuses) do
+            if member.state ~= "offline" then online = true break end
+        end
+        if not online then statuses = nil end
+    end
     panel.focusMembers = statuses
     panel.hasPartySummary = false
     if not statuses or #statuses == 0 then
@@ -2057,6 +2134,10 @@ end
 
 function Tracker.ExpandedQuests()
     if panel and panel:IsShown() and not options.trackerCollapsed then return panel.expandedQuests end
+end
+
+function Tracker.ExpandedStops()
+    if panel and panel:IsShown() and not options.trackerCollapsed then return panel.expandedStops end
 end
 
 -- Priorities contain the individual accepted quests at merged waypoints.
@@ -2106,6 +2187,13 @@ local function Refresh()
         waypointDistances, routing.partyNearbyRange, focus, sharedWith, requireAll,
         (routing.completionist or RouteRows.Custom()) and not bankOnly,
         panel.focusAccepted and panel.focusID, not bankOnly and routing.questDifficulty or nil, regional)
+    -- A skipped quest remains in the game log and may still be watched.
+    if panel.isSkipped and not bankOnly then
+        for i = #quests, 1, -1 do
+            local id = quests[i].id
+            if not routePositions[id] and panel.isSkipped(id) then table.remove(quests, i) end
+        end
+    end
     UpdatePartySummary(statuses)
     UpdateHeaderLayout()
     local partyFiltered = #members > 0
@@ -2140,6 +2228,7 @@ local function Refresh()
     local usedRows, usedTasks, usedHeaders = 0, 0, 0
     local expanded, count, changed = {}, 0, false
     local levelStop = RouteRows.LevelStop(routePositions)
+    panel.expandedStops = {}
     local levelY
     panel.levelLine:Hide()
     local function DrawRow(quest, index, partyStop)
@@ -2160,7 +2249,7 @@ local function Refresh()
         -- A periodic rerank can rebuild the same stop while the mouse is down.
         -- Cancel if the recycled row now represents a different waypoint.
         if panel.dragging == button then
-            if QuestLoomRouter.SameWaypoint(button.dragSource, routeStops[index]) then
+            if button.dragQuestID == quest.id and QuestLoomRouter.SameWaypoint(button.dragSource, routeStops[index]) then
                 button.dragSource = routeStops[index]
             else
                 button:cancelDrag()
@@ -2172,6 +2261,9 @@ local function Refresh()
         row:SetWidth(width)
         local height = quest.task and RouteRows.LayoutTask(row, quest)
             or LayoutQuest(row, quest, index, inventory, partyStop)
+        if row.waypoint and (quest.task and row.expanded or quest.pickup and row.detailsExpanded) then
+            panel.expandedStops[row.waypoint] = true
+        end
         -- Hover previews, pickups and party-only rows don't open personal map locations.
         if not quest.task and row.detailsExpanded and not quest.pickup and not expanded[quest.id] then
             expanded[quest.id], count = true, count + 1
@@ -2346,7 +2438,8 @@ local function UpdatePartyRoster()
     partyRosterVersion = partyRosterVersion + 1
     local members = addon.PartyProgress.Roster()
     for key in pairs(sharedWith) do
-        if not addon.PartyProgress.FindMember(members, key) then sharedWith[key] = nil end
+        local member = addon.PartyProgress.FindMember(members, key)
+        if not member or member.offline then sharedWith[key] = nil end
     end
     if not next(sharedWith) then requireAll = false end
     Tracker.PartySettingsChanged()
@@ -3126,7 +3219,8 @@ function Tracker.LayoutSections()
     local below = footer and (TITLE_HEIGHT + height) or 0
     panel.summary:SetShown(expanded)
     panel.collapse.tooltip = options.trackerCollapsed and "Expand quest tracker"
-        or expanded and "Hide route controls" or "Show route controls"
+        or expanded and "Hide route controls\nMap: Scroll to zoom, drag to pan, right-click to reset."
+        or "Show route controls"
     panel.listShift = TITLE_HEIGHT + height - LIST_OFFSET
     panel.header:ClearAllPoints()
     if footer then
@@ -3155,14 +3249,23 @@ local function FinishLayoutGesture()
     local gesture = layoutGesture
     if not gesture then return end
     layoutGesture = nil
+    if gesture == panel.summarySizer then
+        panel.summarySizer = nil
+        gesture:SetScript("OnUpdate", nil)
+        QueueRefresh()
+        return
+    end
     panel:StopMovingOrSizing()
     panel:SetUserPlaced(false)
     if gesture == "resize" then
+        if panel.resizeWidth ~= panel:GetWidth() then options.trackerSummary = nil end
+        panel.resizeWidth = nil
         options.trackerWidth = panel:GetWidth()
         options.trackerHeight = panel:GetHeight()
         QueueRefresh()
     end
     SavePosition()
+    if options.trackerSummary then QueueRefresh() end
     if panel.lootDrawer then panel.lootDrawer:Place() end
 end
 
@@ -3170,6 +3273,7 @@ function Tracker.ResetPosition()
     if not panel then return end
     FinishLayoutGesture()
     options.trackerPosition, options.trackerWidth, options.trackerHeight = nil, nil, nil
+    options.trackerSummary = nil
     panel:SetWidth(WIDTH)
     QueueRefresh()
     panel:ClearAllPoints()
@@ -3298,7 +3402,9 @@ function Tracker.AddStopEntries(tooltip, stop, view)
         if color then tooltip:AddLine(label, color[1], color[2], color[3], true)
         else tooltip:AddLine(label, .72, .92, .89, true) end
     end
-    if stop.kind == "book" or stop.kind == "trainer" then tooltip:AddLine(stop.mapName .. " · " .. stop.detail, .72, .90, .86, true) end
+    if stop.kind == "book" or stop.kind == "trainer" or stop.kind == "bank" then
+        tooltip:AddLine(stop.mapName .. " · " .. stop.detail, .72, .90, .86, true)
+    end
     for _, item in ipairs(stop.gearItems or {}) do
         tooltip:AddLine("Gear · " .. RouteRows.GearLine(item), .57, .96, .75, true)
     end
@@ -3566,6 +3672,7 @@ local function FocusAtStop(stop)
         return id, "Party route · " .. action, stop.title, id and stop.kind ~= "pickup", nil, id and stop.kind
     end
     if stop.kind == "trainer" then return nil, "Current stop · Class trainer", stop.label end
+    if stop.kind == "bank" then return nil, "Current stop · Bank pickup", stop.label end
     if stop.kind == "vendor" then return nil, "Current stop · Vendor", stop.label end
     if stop.kind == "book" then return nil, "Current stop · Library book", stop.label end
     if stop.kind == "gear" then return nil, "Current stop · Farm gear", stop.label end
@@ -3630,7 +3737,7 @@ function RouteRows.StopCreature(stop, id)
     elseif kind == "pickup" or kind == "possiblePickup" then
         kind = "pickup"
         key = point.pickupGiver
-    elseif kind == "gear" or kind == "trainer" then
+    elseif kind == "gear" or kind == "trainer" or kind == "bank" then
         return point.npcID
     elseif kind == "objective" and not point.fieldStep then
         -- The sweep entry identifies the actual farming target, even when
@@ -3661,18 +3768,43 @@ function Tracker.PortraitUnit(id)
     end
 end
 
+-- Map markers share the row loader, but have a fixed footprint and leave
+-- mouse input to the parent pin. Keep a fallback until the model loads.
+function addon.MapPortrait(pin, id, icon, size, opacity)
+    local holder = pin.mapPortrait
+    if type(holder) ~= "table" then
+        if not id then return end
+        holder = CreateFrame("Frame", nil, pin)
+        holder:SetPoint("CENTER")
+        holder.mapFallback, holder.stopPortrait = icon, false
+        holder.portraitVersion, holder.portraitReady = 0, false
+        pin.mapPortrait = holder
+    end
+    if not id then
+        RouteRows.UpdatePortrait(holder, nil)
+        holder:Hide()
+        return
+    end
+    holder:SetSize(size, size)
+    holder:SetAlpha(opacity or 1)
+    holder:Show()
+    if holder.portraitID ~= id then RouteRows.UpdatePortrait(holder, id) end
+    icon:SetShown(not holder.portraitReady)
+end
+
 -- Each reusable row owns its model. Ignore late loads after a rerank.
 function RouteRows.UpdatePortrait(owner, id, force)
     local tracker = panel
-    local unit, guid = Tracker.PortraitUnit(id)
+    local unit, guid
+    if not owner.mapFallback then unit, guid = Tracker.PortraitUnit(id) end
     if id == owner.portraitID and unit == owner.portraitUnit and guid == owner.portraitGUID and not force then return end
     owner.portraitID, owner.portraitUnit, owner.portraitGUID = id, unit, guid
     local version = (owner.portraitVersion or 0) + 1
     owner.portraitVersion = version
     local model = owner.stopPortrait
     if owner.portraitReady then
-        owner.portraitReady = nil
-        QueueRefresh()
+        owner.portraitReady = false
+        if not owner.mapFallback then QueueRefresh() end
     end
     if model then
         model:SetScript("OnModelLoaded", nil)
@@ -3690,7 +3822,7 @@ function RouteRows.UpdatePortrait(owner, id, force)
         end
         model = frame
         owner.stopPortrait = model
-        model:SetSize(36, 36)
+        if owner.mapFallback then model:SetAllPoints(owner) else model:SetSize(36, 36) end
         model:EnableMouse(false)
         model:SetScript("OnEnter", function(self)
             if not owner.portraitReady then return end
@@ -3711,11 +3843,11 @@ function RouteRows.UpdatePortrait(owner, id, force)
         local file = self:GetModelFileID()
         if not Readable(file) or not file or file == 0 then return end
         self:SetPortraitZoom(1)
-        self:EnableMouse(true)
+        self:EnableMouse(not owner.mapFallback)
         self:SetAlpha(1)
         if not owner.portraitReady then
             owner.portraitReady = true
-            QueueRefresh()
+            if owner.mapFallback then owner.mapFallback:Hide() else QueueRefresh() end
         end
     end
     model:SetScript("OnModelLoaded", ModelLoaded)
@@ -3763,8 +3895,6 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
         QueueRefresh()
     end
     local stop = enabled and stops[1] or nil
-    panel.hasNextStop = stop ~= nil and (not stop.partyMembers or addon.PartyPlan.CanSkip()) == true
-    panel.skip:SetEnabled(panel.hasNextStop and Tracker.CanChangeRoute())
     if stop then
         local id, kind, title, accepted, difficulty, lootAction = FocusAtStop(stop)
         panel.focusDifficulty = difficulty
@@ -3926,10 +4056,10 @@ function Tracker.Toggle()
     end
 end
 
-local function CreateResizeGrip(corner, flip)
-    local grip = CreateFrame("Button", nil, panel)
+function Tracker.ResizeHandle(parent, flip, hint)
+    local grip = CreateFrame("Button", nil, parent)
     grip:SetSize(16, 16)
-    grip:SetFrameLevel(panel.scroll:GetFrameLevel() + 3)
+    grip:SetFrameLevel(math.max(panel.scroll:GetFrameLevel(), parent:GetFrameLevel()) + 5)
     grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
     grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
     grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
@@ -3938,12 +4068,62 @@ local function CreateResizeGrip(corner, flip)
         grip:GetHighlightTexture():SetTexCoord(1, 0, 0, 1)
         grip:GetPushedTexture():SetTexCoord(1, 0, 0, 1)
     end
-    SetControlHint(grip, flip and "Ctrl-drag to resize QuestLoom" or "Drag to resize QuestLoom")
+    SetControlHint(grip, hint)
     grip:RegisterForDrag("LeftButton")
+    return grip
+end
+
+function Tracker.CreateSummaryGrip(map, flip)
+    local view = map.viewport
+    local grip = Tracker.ResizeHandle(view, flip, "Drag to resize the expanded header. Right-click for automatic sizing.")
+    grip:SetPoint(flip and "BOTTOMLEFT" or "BOTTOMRIGHT")
+    grip:RegisterForClicks("RightButtonUp")
+    grip:SetScript("OnClick", function()
+        if layoutGesture then return end
+        options.trackerSummary = nil
+        QueueRefresh()
+    end)
+    grip:SetScript("OnDragStart", function(self)
+        if layoutGesture or options.trackerCollapsed or panel.summaryFolded then return end
+        HideTooltip(self)
+        layoutGesture, panel.summarySizer, panel.ctrlMove = self, self, false
+        local x, y = GetCursorPosition()
+        local scale = view:GetEffectiveScale()
+        local width = view:GetWidth() + 24
+        local aspect = map.homeArt.w / map.homeArt.h
+        local center = (panel:GetLeft() or 0) - (UIParent:GetLeft() or 0) + panel:GetWidth() / 2
+        local opposite = flip and UIParent:GetWidth() - center or center
+        local radius = math.max(width / 2, width - opposite)
+        self:SetScript("OnUpdate", function()
+            local u, v = GetCursorPosition()
+            local dx, dy = (u - x) * (flip and -1 or 1) / scale, (y - v) * aspect / scale
+            -- Both edges move until the opposite edge reaches the screen.
+            local reach = radius + dx
+            local horizontal = reach + math.min(reach, opposite)
+            local size = math.abs(horizontal - width) > math.abs(dy) and horizontal or width + dy
+            size = math.max(144, math.min(map.maxWidth, size))
+            if options.trackerSummary and options.trackerSummary.width == size then return end
+            options.trackerSummary = {width = size}
+            UpdateHeaderLayout()
+            SetBodyHeight(panel.content:GetHeight())
+        end)
+    end)
+    local function EndResize()
+        if layoutGesture == grip then FinishLayoutGesture() end
+    end
+    grip:SetScript("OnDragStop", EndResize)
+    grip:SetScript("OnMouseUp", EndResize)
+    grip:HookScript("OnHide", EndResize)
+    return grip
+end
+
+local function CreateResizeGrip(corner, flip)
+    local grip = Tracker.ResizeHandle(panel, flip, flip and "Ctrl-drag to resize QuestLoom" or "Drag to resize QuestLoom")
     grip:SetScript("OnDragStart", function(self)
         if (flip and not IsControlKeyDown()) or options.trackerCollapsed or layoutGesture then return end
         HideTooltip(self)
         panel.ctrlMove = IsControlKeyDown()
+        panel.resizeWidth = panel:GetWidth()
         layoutGesture = "resize"
         panel:StartSizing(corner)
     end)
@@ -3963,18 +4143,14 @@ end
 
 local function CreateListControls(parent, actions)
     local refresh = IconButton(parent, "Interface\\Buttons\\UI-RotationRight-Button-Up",
-        "Recalculate route and restore skipped quests\nCtrl-click to clear the custom route and resume the previous sort.",
+        "Recalculate route and restore removed waypoints\nCtrl-click to clear the custom route and resume the previous sort.",
         function()
             if not Tracker.CanChangeRoute() then return end
             if IsControlKeyDown() and RouteRows.Custom() then RouteRows.ClearCustom() end
             actions.rebuild()
         end)
-    refresh:SetPoint("TOPRIGHT", -35, -4)
+    refresh:SetPoint("TOPRIGHT", -9, -4)
     panel.recalculate = refresh
-    panel.skip = IconButton(parent, "Interface\\Buttons\\UI-SpellbookIcon-NextPage-Up",
-        "Skip next route stop", actions.skip)
-    panel.skip:SetPoint("TOPRIGHT", -9, -4)
-    panel.skip:SetDisabledTexture("Interface\\Buttons\\UI-SpellbookIcon-NextPage-Disabled")
     if actions.terrainChanged and addon.Terrain then
         local roads = HeaderButton(parent, "", 23, function(self)
             HideTooltip(self)
@@ -4239,17 +4415,17 @@ end
 function Tracker.CreateQuestLocationEditor(parent)
     local frame = CreateFrame("Frame", nil, parent)
     frame:Hide()
-    frame:SetSize(440, 145)
+    frame:SetSize(420, 145)
     local function Label(text, x, y, template)
         local label = NewText(frame, template or "GameFontHighlightSmall")
         label:SetPoint("TOPLEFT", x, -y)
         label:SetText(text)
         return label
     end
-    Label("Quest locations", 1, 8, "GameFontNormal")
+    Label("Quest map icons", 14, 8, "GameFontNormal")
     local preview = frame:CreateTexture(nil, "ARTWORK")
-    preview:SetPoint("TOP", frame, "TOPLEFT", 409, -1)
-    addon.MinimapOverlay.StyleQuestIcon(preview)
+    preview:SetPoint("TOPRIGHT", -14, -1)
+    addon.MinimapOverlay.StyleQuestIcon(preview, "loot")
     local function Slider(title, key, suffix, offset, minimum, maximum)
         Label(title, 14, offset)
         local value = Label("", 370, offset)
@@ -4267,7 +4443,7 @@ function Tracker.CreateQuestLocationEditor(parent)
     end
     frame.size = Slider("Icon size", "questIconSize", " px", 39, 8, 32)
     frame.opacity = Slider("Icon opacity", "questIconOpacity", "%", 81, 0, 100)
-    Label("Applies to expanded quest locations and Hearthstone bind advice.", 14, 122)
+    Label("Tracker map, world map, minimap and Hearthstone bind advice.", 14, 122)
     frame:SetScript("OnShow", function()
         frame.size:SetValue(options.questIconSize)
         frame.opacity:SetValue(options.questIconOpacity)
@@ -4542,7 +4718,7 @@ function Tracker.CreateAppearanceEditor(parent)
     if appearancePanel then return appearancePanel end
     local frame = CreateFrame("Frame", nil, parent)
     frame:Hide()
-    frame:SetSize(420, 688)
+    frame:SetSize(420, 833)
     frame:SetPoint("TOPLEFT")
     appearancePanel = frame
 
@@ -4551,7 +4727,7 @@ function Tracker.CreateAppearanceEditor(parent)
     title:SetText("QuestLoom appearance")
     local preview = NewText(frame, "GameFontHighlightSmall")
     preview:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
-    preview:SetText("Changes preview immediately. Tracker settings apply to this character.")
+    preview:SetText("Changes preview immediately and apply to all your characters.")
 
     local themeLabel = NewText(frame, "GameFontNormal")
     themeLabel:SetPoint("TOPLEFT", 14, -44)
@@ -4677,7 +4853,7 @@ function Tracker.CreateAppearanceEditor(parent)
     frame.themeName:SetScript("OnEnterPressed", function() SaveTheme(frame) end)
     frame.themeName:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
     frame.themeName:SetScript("OnTextChanged", function()
-        frame.themeMessage:SetText("Saved on this character only.")
+        frame.themeMessage:SetText("Themes are shared across your account.")
     end)
     frame.saveTheme = Button(frame, "Save theme", 90, function() SaveTheme(frame) end)
     frame.saveTheme:SetPoint("TOPRIGHT", -14, -583)
@@ -4685,7 +4861,7 @@ function Tracker.CreateAppearanceEditor(parent)
     frame.themeMessage:SetPoint("TOPLEFT", 14, -610)
     frame.themeMessage:SetPoint("TOPRIGHT", -14, -610)
     frame.themeMessage:SetTextColor(0.70, 0.80, 0.78)
-    frame.themeMessage:SetText("Saved on this character only.")
+    frame.themeMessage:SetText("Themes are shared across your account.")
     frame:SetScript("OnHide", function()
         frame.themeName:ClearFocus()
         ResetIdleFade(panel)
@@ -4707,10 +4883,16 @@ function Tracker.CreateAppearanceEditor(parent)
     fade:SetScript("OnClick", UpdateFadeSetting)
     frame.fade = fade
 
+    frame.questIcons = Tracker.CreateQuestLocationEditor(frame)
+    frame.questIcons:SetPoint("TOPLEFT", 0, -655)
+    frame.questIcons:Show()
+
     local reset = Button(frame, "Reset to default", 112, function()
         Tracker.PlaceBar(false)
         options.trackerQuestPadding = 8
         options.trackerLevelLine = true
+        frame.questIcons.size:SetValue(14)
+        frame.questIcons.opacity:SetValue(85)
         TrackerText.Load()
         TrackerText.Refresh()
         sizeSlider:SetValue(100)
@@ -4816,7 +4998,7 @@ local function DescribeConfig(menu, actions)
             function() return options.movableWindows == true end,
             function() mover.SetEnabled(options.movableWindows ~= true) end)
         windows:CreateTitle("Ctrl-drag a game window by its title.")
-        windows:CreateTitle("Positions are saved per character. Use the map in windowed mode.")
+        windows:CreateTitle("Positions are saved account-wide. Use the map in windowed mode.")
         windows:CreateButton("Reset window positions", mover.ResetPositions)
         if addon.LootSpace then
             windows:CreateTitle("Looting")
@@ -4950,6 +5132,7 @@ local function DescribeOptions(menu, actions)
     routing:CreateDivider()
     routing:CreateTitle("Route planning")
     ToggleOption(routing, "Class trainer on even levels", "classTrainerRouting", actions.sortChanged)
+    ToggleOption(routing, "Bank stops for quest items", "bankRouting", actions.sortChanged)
     ToggleOption(routing, "Include dungeon quests", "includeDungeonQuests", actions.dungeonsChanged, true)
     if actions.vendorRoutingChanged then
         ToggleOption(routing, "Vendor stops for bag space", "vendorRouting", actions.vendorRoutingChanged, true)
@@ -5084,7 +5267,6 @@ function Tracker.PartySettingsChanged()
         control:SetAlpha(locked and .62 or 1)
     end
     panel.recalculate:GetNormalTexture():SetDesaturated(locked)
-    panel.skip:SetEnabled(not locked and panel.hasNextStop == true)
     if panel.roadButton then
         panel.roadButton:SetEnabled(not locked)
         panel.roadButton:SetAlpha(locked and .62 or 1)
@@ -5167,6 +5349,7 @@ local function CreatePanel(actions)
             Tracker.SetCollapsed(false)
             return
         end
+        if panel.summarySizer then FinishLayoutGesture() end
         panel.summaryFolded = not panel.summaryFolded
         Tracker.LayoutSections()
         Refresh()
@@ -5288,7 +5471,8 @@ local function CreatePanel(actions)
     returnButton:Hide()
 
     panel.body = CreateFrame("Frame", nil, panel)
-    panel.moveWaypoint = actions.moveWaypoint
+    panel.moveWaypoint, panel.removeWaypoint = actions.moveWaypoint, actions.skip
+    panel.isSkipped = actions.isSkipped
     local scroll = CreateFrame("ScrollFrame", nil, panel.body, "UIPanelScrollFrameTemplate")
     panel.scroll = scroll
     scroll:SetPoint("TOPLEFT", 10, TITLE_HEIGHT - LIST_OFFSET)
@@ -5357,8 +5541,13 @@ local function CreatePanel(actions)
     ThemeText(abandoned.empty, "detail")
     abandoned:Hide()
     panel.summary = CreateFrame("Frame", nil, panel)
-    panel.summary:SetPoint("TOPLEFT", header, "BOTTOMLEFT")
-    panel.summary:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT")
+    panel.summary:SetPoint("TOP", header, "BOTTOM")
+    panel.summary:SetWidth(panel:GetWidth())
+    panel:HookScript("OnSizeChanged", function()
+        if layoutGesture ~= "resize" then return end
+        if panel.resizeWidth ~= panel:GetWidth() then options.trackerSummary = nil end
+        if not panel.summaryFolded then UpdateHeaderLayout() end
+    end)
     CreateListControls(panel.summary, actions)
     panel.resizeGrips = { CreateResizeGrip("BOTTOMLEFT", true), CreateResizeGrip("BOTTOMRIGHT") }
     Tracker.PartySettingsChanged()
@@ -5374,6 +5563,8 @@ function Tracker.Init(savedOptions, actions)
     options = savedOptions
     GetDungeonFocus = actions.getDungeonFocus or function() return options.dungeonFocus end
     options.trackerBackground = NormalizeBackground(options.trackerBackground)
+    options.questIconSize = options.questIconSize or 14
+    options.questIconOpacity = options.questIconOpacity or 85
     options.trackerTextSize = TrackerText.Normalize(options.trackerTextSize)
     options.trackerQuestPadding = math.floor(BackgroundValue(options.trackerQuestPadding, 24, 8) + .5)
     options.trackerFooter = options.trackerFooter == true
@@ -5404,6 +5595,12 @@ function Tracker.Init(savedOptions, actions)
         and options.trackerWidth or nil
     options.trackerHeight = type(options.trackerHeight) == "number" and options.trackerHeight >= MIN_HEIGHT
         and options.trackerHeight or nil
+    local size = options.trackerSummary
+    local limit = options.trackerMapStops
+    if limit ~= "all" and (type(limit) ~= "number" or limit < 0 or limit % 1 ~= 0) then options.trackerMapStops = 2 end
+    if type(size) == "table" and type(size.width) == "number" and size.width >= 144 and size.width < math.huge then
+        size.offset = nil
+    else options.trackerSummary = nil end
     if options.trackerEnabled == nil then options.trackerEnabled = true end
     local validSort
     for _, choice in ipairs(SORT_CHOICES) do

@@ -75,6 +75,15 @@ C_QuestLog.GetQuestObjectives = function()
     return { { type = "item", text = "1/3 Sample item", numFulfilled = 1, numRequired = 3, finished = false } }
 end
 local spawn = assert(lib.GetObjectives(1, 101, true)[1]).spawn
+assert(lib.GetObjectives(1, 101, false)[1].locationKind == "fight")
+do
+    local creatures, objects = LibQuestieDB.Item.npcDrops, LibQuestieDB.Item.objectDrops
+    LibQuestieDB.Object = {spawns=function() return {[7]={{52,50}}} end}
+    LibQuestieDB.Item.npcDrops = function() return {} end
+    LibQuestieDB.Item.objectDrops = function() return {23} end
+    assert(lib.GetObjectives(1, 101, false)[1].locationKind == "loot")
+    LibQuestieDB.Item.npcDrops, LibQuestieDB.Item.objectDrops, LibQuestieDB.Object = creatures, objects, nil
+end
 assert(spawn and spawn.level == 9 and spawn.amount == 2 and spawn.credit == 0.5 and not spawn.assumed)
 assert(lib.QuestNPC(1, "objective") == 22 and lib.CreatureName(22) == "Sample creature")
 assert(not lib.QuestNPC(1, "pickup"), "Never substitute a turn-in NPC for a quest starter")
@@ -90,6 +99,34 @@ local elite = lib.GetObjectives(1, 101, true)
 assert(elite[1].mob.rank == 1 and not elite[1].spawn)
 assert(not lib.PreferredMob(elite, start, native, point))
 assert(lib.PreferredMob(elite, start, nil, point).x == 0.6, "Keep a DB fallback when the game has no waypoint")
+
+do
+    local noop = function() end
+    local priorFrame, priorSpawns, priorRank = CreateFrame, LibQuestieDB.Npc.spawns, LibQuestieDB.Npc.rank
+    local probe = {Hide=noop, SetSize=noop, SetFillTexture=noop, SetBorderTexture=noop}
+    function probe:SetMapID(mapID) self.zone = mapID end
+    function probe:DrawNone() self.id = nil end
+    function probe:DrawBlob(id, draw) if draw then self.id = id end end
+    function probe:UpdateMouseOverTooltip(x, y)
+        if self.zone == 101 and self.id == 1 and y == .5 then
+            if x == .6 or x == .9 then return 1 end
+            if x == .51 then return 2 end
+        end
+    end
+    CreateFrame = function(kind) if kind == "QuestPOIFrame" then return probe end end
+    LibQuestieDB.Npc.spawns = function() return {[7]={{51,50},{60,50},{60,54},{90,50}}} end
+    LibQuestieDB.Npc.rank = function() return 0 end
+    local db = locations()
+    local pass = db.NewObjectivePass(101, point)
+    local sites, bounded = db.GetObjectives(1, 101, true, pass)
+    assert(bounded and #sites == 2 and sites[1].x == .6 and sites[2].x == .9,
+        "Keep disjoint areas for this quest and reject another quest's highlight")
+    assert(db.FindObjectiveWaypoint(1, start, point, pass).x == .6, "Do not route to the nearer excluded spawn")
+    assert(#db.GetObjectives(2, 101, false, pass) == 4, "A quest without an area retains its own sightings")
+    probe.UpdateMouseOverTooltip = function() error("Unavailable") end
+    assert(#db.GetObjectives(1, 101, false, pass) == 4, "A restricted area API must not break the map")
+    CreateFrame, LibQuestieDB.Npc.spawns, LibQuestieDB.Npc.rank = priorFrame, priorSpawns, priorRank
+end
 
 -- Invalid tables degrade gracefully, and table construction cannot call WoW globals.
 local touched = false
@@ -262,6 +299,7 @@ assert(not serviceLib.GetTownService("REPAIR", mapSet, TownReady) and scans == 2
 queue[#queue]()
 assert(townsReady == 1 and #serviceLib.GetTownService("BANKER", mapSet) == 2
     and #serviceLib.GetTownService("REPAIR", mapSet) == 2)
+assert(#serviceLib.GetTownService("BANKER") >= 2, "Include cities outside the current quest maps")
 local auctioneers = serviceLib.GetTownService("AUCTIONEER", mapSet)
 assert(#auctioneers == 2 and auctioneers[1].npcID == 2 and auctioneers[2].npcID == 2)
 assert(#serviceLib.GetFlightMasters(mapSet) == 2 and scans == 2)
@@ -318,6 +356,9 @@ do
     add(16, 8, {nextQuestInChain=25})
     add(17, 8, {nextQuestInChain=35})
     add(35, 209)                                      -- grey dungeon alone
+    add(18, 8, {questLevel=30})
+    add(19, 8, {questLevel=30})
+    rows[18].name, rows[19].name = "A Donation of Wool", "A Donation of Silk"
     active[29], finished[50] = true, true
 
     LibQuestieDB = provider()
@@ -372,6 +413,10 @@ do
         and found[5] == "Gear upgrade · Reward boots" and found[10] == "Class quest")
     for _, id in ipairs({1,3,4,6,7,9,11,13,14,16,17}) do assert(not found[id], "Unexpected grey exception " .. id) end
     assert(found[8] and found[12] and not scan(false)[2])
+    assert(not found[18] and not found[19] and not scan(true, "yellow")[19])
+    assert(lib.RouteQuestReason(18, "yellow", nil, true), "Keep accepted donations eligible")
+    rows[18].name = "A Donation of Mageweave"
+    assert(scan(true)[18], "Other donations remain eligible")
     active[2] = true
     lib.BeginPickupPass({level=30, greenRange=6}, true)
     assert(lib.RouteQuestReason(2, "grey", nil, true, function() end) == "Prerequisite for Quest 22",

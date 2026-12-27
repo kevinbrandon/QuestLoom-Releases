@@ -20,6 +20,11 @@ local prerequisiteCache = { {}, {} }
 local MAX_SUGGESTED_LEVEL_GAP = 4
 -- The library milestone records omit the number of books already handed in.
 local LIVE_OFFER_ONLY = { [78150] = true, [79536] = true, [82208] = true, [84394] = true }
+-- Each capital has its own quest IDs for the same cloth donations.
+local SKIP_SUGGESTION = {
+    ["a donation of wool"] = true, ["donation of wool"] = true,
+    ["a donation of silk"] = true, ["donation of silk"] = true,
+}
 
 -- QuestieDB exposes these support tables as Lua text. Compile only the table
 -- format and run it without access to WoW or other addon globals.
@@ -424,6 +429,46 @@ local function EntityLocations(entities, supportCache, filterMap, objectivePass)
     return points
 end
 
+-- Ask a private copy of Blizzard's quest layer about normalized map coordinates.
+-- Never change the live map's highlighted quest, mouse state or POI context.
+local areaFrame
+local function ProbeQuestArea(id, mapID, sites, anchor)
+    if not areaFrame then
+        local frame = CreateFrame("QuestPOIFrame", nil, UIParent)
+        frame:Hide()
+        frame:SetSize(1000, 667)
+        frame:SetFillTexture("Interface\\WorldMap\\UI-QuestBlob-Inside")
+        frame:SetBorderTexture("Interface\\WorldMap\\UI-QuestBlob-Outside")
+        areaFrame = frame
+    end
+    areaFrame:SetMapID(mapID)
+    areaFrame:DrawNone()
+    areaFrame:DrawBlob(id, true)
+    local function Inside(point)
+        local hit = areaFrame:UpdateMouseOverTooltip(point.x, point.y)
+        return Readable(hit) and hit == id
+    end
+    local kept, matched = {}, false
+    for _, site in ipairs(sites) do
+        if site.mapID ~= mapID then
+            kept[#kept + 1] = site
+        elseif Inside(site) then
+            matched = true
+            kept[#kept + 1] = site
+        end
+    end
+    -- A positive hit at the game pin can rule out every recorded site.
+    -- Other quests have only a point, with no area to test against.
+    if matched or (anchor and Inside(anchor)) then return kept end
+end
+
+local function AreaSites(id, sites, pass)
+    if not pass or not pass.areaMap or #sites == 0 or not CreateFrame then return sites end
+    local ok, filtered = pcall(ProbeQuestArea, id, pass.areaMap, sites, pass.anchor)
+    if ok and filtered then return filtered, true end
+    return sites
+end
+
 local objectiveZone, objectiveProjector, objectivePositions
 
 function Locations.NewObjectivePass(mapID, makePosition)
@@ -431,7 +476,7 @@ function Locations.NewObjectivePass(mapID, makePosition)
         objectiveZone, objectiveProjector = mapID, makePosition
         objectivePositions = setmetatable({}, {__mode = "k"})
     end
-    return { sources = {}, localSources = {}, maps = {}, positions = {}, sharedPositions = objectivePositions }
+    return { areaMap = mapID, sources = {}, localSources = {}, maps = {}, positions = {}, sharedPositions = objectivePositions }
 end
 
 local function ObjectivePosition(point, makePosition, cache)
@@ -554,7 +599,8 @@ local function GetServiceLocations(group, kind, maps, onReady)
     if not flags or not flags[kind] or not npc or not npc.npcFlags or not npc.GetAllIds then return EMPTY end
     if group.ready then
         local faction, result = UnitFactionGroup("player"), {}
-        for mapID in pairs(maps) do
+        -- A personal bank trip can require a city outside the quest maps.
+        for mapID in pairs(maps or group.index[kind]) do
             for _, site in ipairs(group.index[kind][mapID] or EMPTY) do
                 if site.faction and GiverMatchesFaction(site, faction) then result[#result + 1] = site end
             end
@@ -1115,6 +1161,8 @@ end
 local function CanSuggest(id, level, race, class, items, hasHandIn, projected)
     if LIVE_OFFER_ONLY[id] then return false end
     local quest, enum = provider.Quest, provider.Enum
+    local title = quest.name and quest.name(id)
+    if type(title) == "string" and SKIP_SUGGESTION[title:lower()] then return false end
     local profile = quest.GetAll(id, PLAYER_REQUIREMENTS)
     if not profile or (profile[1] or 0) > level or ((profile[2] or 0) > 0 and level > profile[2])
         or ((profile[5] or 0) > level + MAX_SUGGESTED_LEVEL_GAP and not hasHandIn)
@@ -1943,7 +1991,9 @@ function Locations.FindObjectiveWaypoint(id, start, makePosition, cache, project
             -- Without a live objective list, only a single recorded objective
             -- is unambiguous. Don't route to an unconfirmed stage.
             if matched or (#native == 0 and single) then
-                for _, point in ipairs(EntityLocations(group.sources, cache.sources, nil, cache.sharedPositions and cache)) do
+                local sites = EntityLocations(group.sources, cache.sources, nil, cache.sharedPositions and cache)
+                if not projected then sites = AreaSites(id, sites, cache) end
+                for _, point in ipairs(sites) do
                     local mapID = point.mapID
                     local mapped = cache.maps[mapID]
                     if mapped == nil then
@@ -2212,6 +2262,7 @@ function Locations.ObjectiveZones(id, start, project, pass, player, band, ceilin
             first = site.mapID
         end
         if not multiple then return end
+        sites = AreaSites(id, sites, pass)
         local have, need = router.ObjectiveProgress(native[row])
         local remaining = have and need and math.max(1, need - have) or 1
         local sources, maps = {}, {}
@@ -2292,7 +2343,7 @@ function Locations.GetObjectives(questID, mapID, wantSpawns, objectivePass)
         cache = objectivePass.localSources[mapID] or {}
         objectivePass.localSources[mapID] = cache
     end
-    local faction = wantSpawns and UnitFactionGroup("player")
+    local faction = UnitFactionGroup("player")
     if issecretvalue and issecretvalue(faction) then faction = nil end
     local groups = ObjectiveGroups(objectives)
     for kind, nativeType in ipairs(objectiveTypes) do
@@ -2330,6 +2381,7 @@ function Locations.GetObjectives(questID, mapID, wantSpawns, objectivePass)
                                 credit = chance or 0.25, item = kind == 3, assumed = not chance }
                         end
                         points[#points + 1] = { mapID = mapID, x = point.x, y = point.y, name = group.name, npcID = point.npcID,
+                            locationKind = not point.npcID and "loot" or not allied and "fight" or nil,
                             sourcePoint = objectivePass and point or nil,
                             mob = mob, routeEligible = routeEligible, spawn = spawn }
                     end
@@ -2337,7 +2389,7 @@ function Locations.GetObjectives(questID, mapID, wantSpawns, objectivePass)
             end
         end
     end
-    return points
+    return AreaSites(questID, points, objectivePass)
 end
 
 function Locations.SpawnPlan(points, start, native, turnIn, makePosition, reward, cache)

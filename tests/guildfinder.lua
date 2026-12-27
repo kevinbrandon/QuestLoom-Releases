@@ -144,6 +144,14 @@ local beta = Client("Bela Vale", "Sample Guild", "Crafting#12002", 1421, { [424]
 local alt = Client("Dara Brook", "Sample Guild", "Crafting#12002", 1421, { [98298] = { objectives = { objective } } },
     { [197] = { rank = 99, cap = 150 } })
 local outsider = Client("Elli Hill", "Different Guild", "Crafting#12002", 1421, {})
+do
+    local scope = assert(alpha.finder.GuildScope())
+    alpha.saved.guildProfiles = { [scope] = { loginSummary = true } }
+    local profile = alpha.finder.GuildSettings()
+    assert(alpha.saved.guildLoginSummary == true and profile.loginSummary == nil)
+    alpha.saved.guildLoginSummary, profile.loginSummary = false, true
+    assert(alpha.finder.GuildSettings() == profile and alpha.saved.guildLoginSummary == false)
+end
 assert(#wire == 0 and beta.registered and not beta.tick, "Guild profile sharing starts in receive-only mode")
 local own = beta.finder.OwnProfile()
 assert(own.name == beta.name and own.shareStatus == "Live profile off" and own.tag == nil)

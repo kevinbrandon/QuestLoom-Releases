@@ -208,13 +208,13 @@ function Books.Clear()
     changed(false)
 end
 
-function Books.Insert(route, start, dungeon, focus)
+function Books.Insert(route, start, dungeon, focus, skipped)
     if not next(targets) and not next(automatic) then return end
     if not start or dungeon or focus or IsInInstance and IsInInstance() then return end
     if PartyRoute() then return end
     local first = router.PersonalStopStart(route, start)
     for _, site in ipairs(sites) do
-        if SelectedMap(site.id) == site.mapID then
+        if SelectedMap(site.id) == site.mapID and not (skipped and skipped[site.id]) then
             local stop = position(site.mapID, site.x, site.y)
             stop.kind, stop.bookID, stop.detail = "book", site.id, site.detail
             stop.label, stop.title, stop.mapName = site.title, site.title, MapName(site.mapID)

@@ -22,6 +22,47 @@ function Storage.Init(saved)
     if type(account.characters) ~= "table" then account.characters = {} end
 end
 
+-- These entries describe a character's unfinished work or guild identity.
+-- New preferences default to the account unless explicitly listed here.
+local personal = {
+    customRoute = true, objectiveZones = true, preferGameWaypoints = true,
+    routePaused = true, xpPaused = true,
+    guildFinderGuild = true, guildFinderQuests = true, guildFinderBattleTag = true, guildFinderAlts = true,
+    guildProfiles = true, guildNotes = true, localRecovery = true, explainTransition = true,
+}
+
+function Storage.BindOptions(character)
+    local options = type(character.options) == "table" and character.options or {}
+    local first = type(account.options) ~= "table"
+    if first then account.options = {} end
+    local shared = account.options
+
+    -- Import the first login once. Later characters may contribute named themes,
+    -- but even an absent option can be an intentional reset to the default.
+    for key, value in pairs(options) do
+        if not personal[key] then
+            if first then
+                shared[key] = value
+            elseif key == "trackerSavedThemes" and type(value) == "table" then
+                if type(shared[key]) ~= "table" then shared[key] = {} end
+                for name, theme in pairs(value) do
+                    if shared[key][name] == nil then shared[key][name] = theme end
+                end
+            end
+            options[key] = nil
+        end
+    end
+
+    -- WoW saves raw fields. Rebuild the lookup on each login so modules can
+    -- read and edit both scopes without saving a second copy on the character.
+    character.options = setmetatable(options, {
+        __index = shared,
+        __newindex = function(t, key, value)
+            if personal[key] then rawset(t, key, value) else shared[key] = value end
+        end,
+    })
+end
+
 local function UpdateRealm(record, key)
     if verifiedRealm then return end
     local realm = _G.GetRealmName and _G.GetRealmName()

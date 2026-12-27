@@ -149,4 +149,4 @@ assert(db.bookWaypoints[79093] == 1436 and books.Selected(79093))
 zone = 1432
 books.SyncZone()
 assert(books.List(false,"Rumi")[1].action == "Move here", "respect the preferred copy")
-print("Verified automatic library stops, per-character preferences, skips, alternate copies and manual choices")
+print("Verified automatic library stops, saved preferences, skips, alternate copies and manual choices")

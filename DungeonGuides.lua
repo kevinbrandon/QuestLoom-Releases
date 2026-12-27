@@ -143,21 +143,24 @@ function addon.MapArt(id)
     return {id=id, files=files, cols=cols, rows=rows, w=w, h=h, tw=tw, th=th}
 end
 
-function addon.DrawMapTiles(map, tiles, art, scale)
-    map:SetSize(art.w * scale, art.h * scale)
+function addon.DrawMapTiles(map, tiles, art, scale, scaleY)
+    scaleY = scaleY or scale
+    map:SetSize(art.w * scale, art.h * scaleY)
     for index = 1, art.cols * art.rows do
         local tile = tiles[index] or map:CreateTexture(nil, "BACKGROUND")
         tiles[index] = tile
         local x = ((index - 1) % art.cols) * art.tw
         local y = math.floor((index - 1) / art.cols) * art.th
         local w, h = math.min(art.tw, art.w - x), math.min(art.th, art.h - y)
-        tile:ClearAllPoints()
-        tile:SetPoint("TOPLEFT", map, "TOPLEFT", x * scale, -y * scale)
-        tile:SetSize(w * scale, h * scale)
-        tile:SetTexture(art.files[index])
-        tile:SetTexCoord(0, w / art.tw, 0, h / art.th)
-        tile:Show()
+        tile:SetPoint("TOPLEFT", map, "TOPLEFT", x * scale, -y * scaleY)
+        tile:SetSize(w * scale, h * scaleY)
+        if tiles.art ~= art then
+            tile:SetTexture(art.files[index])
+            tile:SetTexCoord(0, w / art.tw, 0, h / art.th)
+            tile:Show()
+        end
     end
+    tiles.art = art
     for i = art.cols * art.rows + 1, #tiles do tiles[i]:Hide() end
 end
 

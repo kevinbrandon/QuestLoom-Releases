@@ -387,6 +387,7 @@ local function UpdateRoster()
             end
         end
         if not changed then return end
+        if not next(offers) then customOrder = nil end
         ordered, orderKey, published, current = nil, nil, nil, nil
         lastSent, settingsSent = nil, nil
         if roster.leader.offline then
@@ -590,6 +591,10 @@ local function BuildOrder(start, own, manual, revision, context)
     Admit(3)
 
     local previous = ordered and ordered[1]
+    if customOrder then
+        customOrder = router.RemainingCustomOrder(selected, customOrder)
+        if not customOrder then previous = nil end
+    end
     while #route < #selected do
         local wave, best = {}, math.huge
         for _, stop in ipairs(selected) do
@@ -683,7 +688,10 @@ function PartyPlan.Apply(route, priorities, start)
     localStages = Encode(own, true)
     local rows, manual
     if roster.player == roster.leader then
-        if not next(offers) then ordered, orderKey, published, difficultyPending = nil, nil, nil, {} return end
+        if not next(offers) then
+            customOrder, ordered, orderKey, published, difficultyPending = nil, nil, nil, nil, {}
+            return
+        end
         local first = route[1]
         if first and first.manualNext then
             for _, stop in ipairs(own) do

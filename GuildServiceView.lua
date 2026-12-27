@@ -6,11 +6,6 @@ local craft, knowledge = addon.GuildCrafting, addon.ProfessionKnowledge
 local EMPTY = {}
 local priorities = { [0] = "Low", "Normal", "High", "Urgent" }
 
-local function ToggleLogin()
-    local settings = finder.GuildSettings()
-    if settings then settings.loginSummary = not settings.loginSummary or nil end
-end
-
 function View.DescribeConfig(menu, options)
     local guild = menu:CreateButton("Guild")
     guild:CreateTitle("Guild Info")
@@ -19,9 +14,8 @@ function View.DescribeConfig(menu, options)
     guild:CreateButton("My inventories and recipes", function() addon.GuildFinderView.ShowAlts(nil, true) end)
     guild:CreateDivider()
     local login = guild:CreateCheckbox("Show guild overview at login", function()
-        local settings = finder.GuildSettings()
-        return settings ~= nil and settings.loginSummary == true
-    end, ToggleLogin)
+        return finder.GuildSettings() ~= nil and options.guildLoginSummary == true
+    end, function() options.guildLoginSummary = not options.guildLoginSummary end)
     login:SetEnabled(function() return finder.GuildSettings() ~= nil end)
     if addon.GuildLootView then
         guild:CreateCheckbox("Show guild loot suggestions in item tooltips", function() return options.guildLootTooltips ~= false end, function()

@@ -104,7 +104,12 @@ end
 
 function Finder.GuildSettings()
     if not (inWorld and guildScope) then return end
-    return profiles.Settings(options, guildScope)
+    local settings = profiles.Settings(options, guildScope)
+    if settings then
+        if options.guildLoginSummary == nil then options.guildLoginSummary = settings.loginSummary == true end
+        settings.loginSummary = nil
+    end
+    return settings
 end
 
 function Finder.GuildScope()
@@ -1225,10 +1230,10 @@ function Finder.Init(saved, route, onChanged)
                 if addon.GuildServices and inWorld and guildKey then
                     addon.GuildServices.Record()
                     local settings = Finder.GuildSettings()
-                    if event == "PLAYER_ENTERING_WORLD" and settings and settings.loginSummary and C_Timer and C_Timer.After then
+                    if event == "PLAYER_ENTERING_WORLD" and settings and options.guildLoginSummary and C_Timer and C_Timer.After then
                         local loginGuild = guildScope
                         C_Timer.After(2, function()
-                            if guildScope == loginGuild and settings.loginSummary and addon.GuildWorkspace and not addon.GuildWorkspace.Visible() then
+                            if guildScope == loginGuild and options.guildLoginSummary and addon.GuildWorkspace and not addon.GuildWorkspace.Visible() then
                                 addon.GuildWorkspace.Open("Overview")
                             end
                         end)

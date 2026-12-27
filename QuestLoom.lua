@@ -23,7 +23,7 @@ local routedGathering, visitedGathering = {}, {}
 local returningFromGathering
 local questOffers, knownTurnIns = {}, {}
 local recentTurnIn
-local skippedPickups = {}
+local skippedPickups, skippedTasks = {}, {}
 local manualNext
 local taxiIntent
 local currentDungeon, instanceDungeonFocus
@@ -105,13 +105,14 @@ local function ShowRouteTooltip(marker)
     if IsPickupStop(stop) then
         action = stop.possiblePickupCount == stop.pickupCount and "Possible pickup" or "Pick up quest"
     elseif stop.kind == "trainer" then action = "Class trainer"
+    elseif stop.kind == "bank" then action = "Bank pickup"
     elseif stop.kind == "vendor" then action = "Vendor"
     elseif stop.kind == "book" then action = "Library book"
     elseif stop.kind == "gear" then action = "Farm gear"
     elseif stop.kind == "recipe" then action = "Buy recipes"
     elseif stop.turnInCount > 0 then action = "Turn in quest" end
     GameTooltip:SetOwner(marker, "ANCHOR_LEFT")
-    if marker.previewQuests then
+    if marker.previewQuests and #stop.questIDs > 0 then
         -- A shared stop's title, rewards and other totals can include closed quests.
         local first = true
         for i, id in ipairs(stop.questIDs) do
@@ -126,6 +127,7 @@ local function ShowRouteTooltip(marker)
                 end
             end
         end
+        if first then GameTooltip:SetText("Stop " .. marker.index) end
         GameTooltip:Show()
         return
     end
@@ -394,9 +396,9 @@ local function BuildTravelPins(plan, stop)
     return pins
 end
 
-local function VisibleTrailLegs()
+local function VisibleTrailLegs(limit)
     if ridingTaxi then return 0 end
-    local limit = QuestLoomRouter.NormalizeTrailLegs(DB and PartyPlan.RouteOptions(DB.options).routeTrailLegs)
+    limit = limit or QuestLoomRouter.NormalizeTrailLegs(DB and PartyPlan.RouteOptions(DB.options).routeTrailLegs)
     local count = limit == "all" and #route or math.min(#route, limit)
     -- Leave the numbered pins in place. The simulated exit of a farming
     -- area is useful for timing, but the player can finish anywhere in it.
@@ -420,6 +422,25 @@ end
 
 local function MinimapDotAlpha(pulse, index)
     return .65 + .35 * math.sin(pulse - (index - 1) * .7)
+end
+
+function questLocations.Pulse(pulse, known)
+    local alpha = .67 + .33 * math.sin(pulse)
+    local tasks = addon.Tracker.ExpandedStops and addon.Tracker.ExpandedStops()
+    addon.MinimapOverlay.PulseQuestPins(alpha)
+    for index, stop in ipairs(route) do
+        local marker = minimapMarkers[index]
+        local single = tasks and tasks[stop]
+        if known then
+            for _, id in ipairs(stop.questIDs) do
+                if known.single[id] then single = true break end
+            end
+        end
+        if single or marker.pulsing then
+            marker:SetAlpha(single and alpha or 1)
+            marker.pulsing = single or false
+        end
+    end
 end
 
 local function UpdateMinimapRoute(pulse)
@@ -476,6 +497,7 @@ local function UpdateMinimapRoute(pulse)
         -- Keep animating the drawn trail and bind glow while their positions are stable.
         for index = 1, layout.dots do minimapDots[index]:SetAlpha(MinimapDotAlpha(pulse, index)) end
         if layout.bindVisible then PulseTravelPin(minimapBindPin[1], pulse) end
+        questLocations.Pulse(pulse, known)
         return
     end
 
@@ -554,7 +576,8 @@ local function UpdateMinimapRoute(pulse)
             if itemBadge then
                 overlay.Occupy(occupied, x, y)
                 x, y = overlay.ItemBadgePosition(x, y, hw, hh, ITEM_BADGE_WIDTH, ITEM_BADGE_HEIGHT)
-            elseif (IsPickupStop(stop) or stop.kind == "book" or stop.kind == "gear" or stop.kind == "vendor" or stop.kind == "recipe" or stop.kind == "trainer") and x * x + y * y < 13 ^ 2 then
+            elseif (IsPickupStop(stop) or stop.kind == "book" or stop.kind == "gear" or stop.kind == "vendor"
+                or stop.kind == "recipe" or stop.kind == "trainer" or stop.kind == "bank") and x * x + y * y < 13 ^ 2 then
                 x = 16
             end
             marker:ClearAllPoints()
@@ -587,6 +610,7 @@ local function UpdateMinimapRoute(pulse)
     for index = used + 1, #minimapDots do minimapDots[index]:Hide() end
     overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, routedQuests, gathering, routedGathering,
         servicePoints, known, size, opacity)
+    questLocations.Pulse(pulse, known)
 
     layout.player, layout.radius, layout.facing, layout.hw, layout.hh = player, radius, facing, hw, hh
     layout.route, layout.terrainLegs, layout.trailLegs = route, terrainLegs, trailLegs
@@ -598,8 +622,12 @@ end
 
 UpdateMinimapRoute = Profiler.Wrap("Minimap redraw", UpdateMinimapRoute)
 
-local function CoordinatesOnMap(stop, mapID)
+local function CoordinatesOnMap(stop, mapID, preview)
     if stop.mapID == mapID then return stop.x, stop.y end
+    if preview and preview.Project and preview.art ~= preview.homeArt then
+        local x, y = preview:Project(stop)
+        if x then return x, y end
+    end
     if stop.continentID and stop.worldX and stop.worldY and C_Map.GetMapPosFromWorldPos and CreateVector2D then
         local ok, projectedMap, position = pcall(C_Map.GetMapPosFromWorldPos, stop.continentID,
             CreateVector2D(stop.worldX, stop.worldY), mapID)
@@ -631,6 +659,18 @@ local function MakeTrailProjection(mapID)
         local dx, dy = point.worldX - ox, point.worldY - oy
         return .25 + .5 * (dx * by - dy * bx) / determinant,
             .25 + .5 * (ax * dy - ay * dx) / determinant
+    end
+end
+
+-- Some zones expose world positions but no rectangle on their continent.
+function addon.Tracker.ParentBounds(id, parent)
+    local project = MakeTrailProjection(parent)
+    if not project then return end
+    local x, y = project(MapPosition(id, .25, .25))
+    local u, v = project(MapPosition(id, .75, .75))
+    if x and u then
+        local dx, dy = (u - x) / 2, (v - y) / 2
+        return x - dx, u + dx, y - dy, v + dy
     end
 end
 
@@ -695,20 +735,33 @@ local function MatchingWorldObjective(objectives, stop, x, y, width, height)
     return nearest
 end
 
-local function StyleWorldMapQuest(marker, stop, nativePin)
-    local style = nativePin and WORLD_NUMBER_ONLY or stop.kind == "vendor" and addon.VendorRoute.WorldMarker
+local function StyleWorldMapQuest(marker, stop, nativePin, sites, sharedIcon)
+    local kind = sites and sites.kinds[stop.questID] or stop.locationKind
+    local enemy = kind == "fight" and (stop.npcID or stop.questPortrait or (sites and sites.creatures[stop.questID])) or nil
+    if kind == "fight" and not enemy then kind = nil end
+    local style = (nativePin or sharedIcon) and WORLD_NUMBER_ONLY or stop.kind == "vendor" and addon.VendorRoute.WorldMarker
         or stop.kind == "trainer" and addon.TrainerRoute.WorldMarker
+        or stop.kind == "bank" and addon.BankRoute.WorldMarker
         or stop.kind == "book" and addon.LibraryBooks.WorldMarker
         or stop.kind == "gear" and addon.GearRoute.WorldMarker
         or stop.kind == "recipe" and addon.ProfessionRoutes.WorldMarker
         or stop.turnInCount > 0 and WORLD_TURN_IN or IsPickupStop(stop) and WORLD_PICKUP
+        or addon.MinimapOverlay.ObjectiveIcons[kind]
         or (not stop.profession and WORLD_OBJECTIVE) or false
-    if not marker.worldNumberStyled or marker.worldQuestStyle ~= style then
+    local icons = addon.MinimapOverlay.ObjectiveIcons
+    local objective = style == icons.fight or style == icons.loot
+    local size = objective and DB.options.questIconSize or WORLD_QUEST_ICON_HEIGHT
+    local opacity = objective and DB.options.questIconOpacity or 100
+    if style ~= icons.fight or opacity == 0 then enemy = nil end
+    if not marker.worldNumberStyled or marker.worldQuestStyle ~= style or marker.mapEnemy ~= enemy
+        or marker.iconSize ~= size or marker.iconOpacity ~= opacity then
+        marker.mapEnemy = enemy
+        marker.iconSize, marker.iconOpacity = size, opacity
         marker.worldNumberStyled = true
         marker.worldQuestStyle = style
         marker.number:ClearAllPoints()
         local atlas = style and style.atlas and C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(style.atlas)
-        local showIcon = style and (atlas or style.fallback)
+        local showIcon = opacity > 0 and style and (atlas or style.fallback)
         local showBackground = style == WORLD_OBJECTIVE and atlas
             and C_Texture.GetAtlasInfo("UI-QuestPoi-QuestNumber")
         if showBackground and not marker.worldQuestBackground then
@@ -734,8 +787,7 @@ local function StyleWorldMapQuest(marker, stop, nativePin)
             else
                 icon:SetTexture(style.fallback)
             end
-            local height = style == WORLD_OBJECTIVE and math.min(WORLD_QUEST_ICON_HEIGHT, 14 / aspect)
-                or WORLD_QUEST_ICON_HEIGHT
+            local height = style == WORLD_OBJECTIVE and math.min(size, 14 / aspect) or size
             icon:SetSize(height * aspect, height)
         end
         local anchor = showIcon and style ~= WORLD_OBJECTIVE and marker.worldQuestIcon or marker
@@ -748,7 +800,8 @@ local function StyleWorldMapQuest(marker, stop, nativePin)
         marker.texture:SetShown(style ~= WORLD_NUMBER_ONLY and showBlip)
         if marker.worldQuestIcon then
             marker.worldQuestIcon:SetShown(not not showIcon)
-            marker.worldQuestIcon:SetAlpha(1)
+            marker.worldQuestIcon:SetAlpha(opacity / 100)
+            addon.MapPortrait(marker, enemy, marker.worldQuestIcon, size, opacity / 100)
         end
     end
     if style == WORLD_TURN_IN or style == WORLD_PICKUP then
@@ -787,13 +840,6 @@ local function PreviewPin(markers, index, x, y, width, height)
     return x, y
 end
 
-local function ExpandedQuestID(stop, expanded)
-    if not stop or expanded == EMPTY then return end
-    for _, id in ipairs(stop.questIDs) do
-        if expanded[id] then return id end
-    end
-end
-
 local worldOverlay, trackerOverlay = NewMapOverlay(), NewMapOverlay()
 local function UpdateWorldMapRoute(pulse, preview)
     local overlay = preview and trackerOverlay or worldOverlay
@@ -816,6 +862,8 @@ local function UpdateWorldMapRoute(pulse, preview)
     if not Finite(zoom) or zoom <= 0 then zoom = 1 end
     local markerScale = preview and .78 or 1 / zoom
     local width, height = canvas:GetWidth(), canvas:GetHeight()
+    local limit = preview and preview.stopLimit
+    local stopCount = type(limit) == "number" and math.min(limit, #route) or #route
     local expanded = preview and (addon.Tracker.ExpandedQuests() or EMPTY)
     local bind = not preview and bindAdvice and bindAdvice.pin
     local bx, by
@@ -823,33 +871,33 @@ local function UpdateWorldMapRoute(pulse, preview)
     local showBind, bindOffset = OnCanvas(bx, by), 0
     local nativeObjectives = not preview and routeEnabled and #route > 0 and VisibleWorldObjectives(mapFrame, canvas)
     local pinCount = travelPins and #travelPins or 0
-    if preview and pinCount > 0 and not ExpandedQuestID(route[travelAdvice.index], expanded) then pinCount = 0 end
-    local trailLegs = routeEnabled and VisibleTrailLegs() or 0
+    if preview and pinCount > 0 and travelAdvice.index > stopCount then pinCount = 0 end
+    local trailLegs = routeEnabled and VisibleTrailLegs(limit) or 0
     local firstTravelPin = travelPins and travelPins[1]
     local player = (preview or trailLegs > 0 or (firstTravelPin and firstTravelPin.atPlayer)) and PlayerPosition()
+    local sites
     if preview then
-        local arrow = preview.player
+        local zone = preview.levels and preview.levels[1].art.id or mapID
+        sites = player and expanded ~= EMPTY and questLocations.Get(player, expanded, zone)
+        addon.DrawTrackerSites(preview, sites, CoordinatesOnMap, DB.options.questIconSize, DB.options.questIconOpacity)
+        local portrait = preview.player
         local x, y
-        if player then x, y = CoordinatesOnMap(player, mapID) end
+        if player then x, y = CoordinatesOnMap(player, mapID, preview) end
         if OnCanvas(x, y) then
-            arrow:SetPoint("CENTER", canvas, "TOPLEFT", x * width, -y * height)
-            local facing = GetPlayerFacing and GetPlayerFacing()
-            arrow.icon:SetRotation(Finite(facing) and facing or 0)
-            arrow:Show()
-        else arrow:Hide() end
-        if expanded == EMPTY then
-            for _, marker in ipairs(worldMapMarkers) do marker:Hide() end
-            for _, dot in ipairs(worldMapDots) do dot:Hide() end
-            for _, pin in pairs(worldTravelPins) do pin:Hide() end
-            return
+            portrait:SetPoint("CENTER", canvas, "TOPLEFT", x * width, -y * height)
+            portrait:Show()
+        else
+            portrait:Hide()
+            x, y = nil, nil
         end
+        if preview.TrackUnits then preview:TrackUnits(x, y) end
     end
-    EnsureMarkers(worldMapMarkers, #route, canvas, 18)
+    EnsureMarkers(worldMapMarkers, stopCount, canvas, 18)
     for index = 1, pinCount do
         local info = travelPins[index]
         local point = info.atPlayer and player or info.station
         local x, y
-        if point then x, y = CoordinatesOnMap(point, mapID) end
+        if point then x, y = CoordinatesOnMap(point, mapID, preview) end
         if OnCanvas(x, y) then
             local offset = info.atPlayer and (y < .5 and -18 or 18) * markerScale or 0
             SetTravelPin(worldTravelPins, index, canvas, "TOPLEFT", canvas:GetWidth() * x,
@@ -876,20 +924,16 @@ local function UpdateWorldMapRoute(pulse, preview)
     -- share their normal hover, leave and tooltip lifecycle.
     local nativeHover = not preview and DB and PartyPlan.RouteOptions(DB.options).keepQuestAreaHighlights and not (_G.IsShiftKeyDown and _G.IsShiftKeyDown())
     if trailLegs > 0 and player then
-        points[0] = TrailPoint(player, CoordinatesOnMap(player, mapID))
+        points[0] = TrailPoint(player, CoordinatesOnMap(player, mapID, preview))
     end
-    for index, stop in ipairs(route) do
-        local marker = worldMapMarkers[index]
+    for index = 1, stopCount do
+        local stop, marker = route[index], worldMapMarkers[index]
         if marker:GetParent() ~= canvas then
             marker:SetParent(canvas)
             SetWorldLayer(marker, canvas, false)
         end
-        local x, y
-        local expandedID = preview and ExpandedQuestID(stop, expanded)
-        if not preview or expandedID then
-            x, y = CoordinatesOnMap(stop, mapID)
-            if index <= trailLegs then points[index] = TrailPoint(stop, x, y) end
-        end
+        local x, y = CoordinatesOnMap(stop, mapID, preview)
+        if index <= trailLegs then points[index] = TrailPoint(stop, x, y) end
         if routeEnabled and OnCanvas(x, y) then
             if preview and marker.previewQuests ~= expanded then
                 ClearRouteTooltip(marker)
@@ -900,9 +944,8 @@ local function UpdateWorldMapRoute(pulse, preview)
                 bindOffset = (by < .06 and -20 or 20) * markerScale
             end
             local nativePin = MatchingWorldObjective(nativeObjectives, stop, x, y, width * zoom, height * zoom)
-            -- A merged stop can combine a turn-in with an unrelated objective.
-            local member = expandedID and #stop.questIDs > 1 and routePriorities[expandedID]
-            StyleWorldMapQuest(marker, member or stop, nativePin)
+            local sharedIcon = sites and addon.NearbyTrackerSite(preview, stop, width * x, height * y)
+            StyleWorldMapQuest(marker, stop, nativePin, sites, sharedIcon)
             SetMarkerHover(marker, stop.partyMembers ~= nil or nativePin ~= nil
                 or not (nativeHover and #stop.questIDs > stop.turnInCount + stop.pickupCount))
             if marker.worldMapScale ~= markerScale then
@@ -914,6 +957,10 @@ local function UpdateWorldMapRoute(pulse, preview)
                 marker:SetPoint("LEFT", canvas, "TOPLEFT", nativePin.right / markerScale + 2, nativePin.centerY / markerScale)
             else
                 local px, py = width * x, height * y
+                if sharedIcon then
+                    px = sharedIcon.siteX - preview.siteSize / 2 - 6
+                    py = sharedIcon.siteY
+                end
                 if preview then px, py = PreviewPin(worldMapMarkers, index, px, py, width, height) end
                 marker:SetPoint("CENTER", canvas, "TOPLEFT", px / markerScale, -py / markerScale)
             end
@@ -965,11 +1012,10 @@ local function UpdateWorldMapRoute(pulse, preview)
     for index = 1, trailLegs do
         local stop, point = route[index], points[index]
         local color = stop.partyColor or Gathering.LegColor(index == 1 and returningFromGathering or route[index - 1], stop)
-        -- Missing preview points break the trail. Never draw the intervening
-        -- terrain bends or invent a shortcut across a collapsed waypoint.
+        -- Break the preview trail when one end cannot be projected onto this map.
         local bends = (not preview or previous and point) and terrainLegs[index]
         for vertex, bend in ipairs(bends or {}) do
-            local nextPoint = TrailPoint(bend, CoordinatesOnMap(bend, mapID))
+            local nextPoint = TrailPoint(bend, CoordinatesOnMap(bend, mapID, preview))
             if bends.breaks and bends.breaks[vertex] then
                 nextDot = 5
             else
@@ -981,7 +1027,7 @@ local function UpdateWorldMapRoute(pulse, preview)
         previous = point
         if (not preview or point) and stop.spawnPlan and not stop.spawnPlan.searchArea then
             for _, bend in ipairs(stop.spawnPlan.path) do
-                local nextPoint = TrailPoint(bend, CoordinatesOnMap(bend, mapID))
+                local nextPoint = TrailPoint(bend, CoordinatesOnMap(bend, mapID, preview))
                 DrawLeg(previous, nextPoint, Gathering.LegColor(stop, stop))
                 previous = nextPoint
             end
@@ -991,6 +1037,9 @@ local function UpdateWorldMapRoute(pulse, preview)
 end
 
 local UpdateTrackerMap = Profiler.Wrap("Tracker map redraw", UpdateWorldMapRoute)
+function addon.Tracker.RedrawRouteMap(map)
+    UpdateTrackerMap(GetTime() * 4, map)
+end
 UpdateWorldMapRoute = Profiler.Wrap("World map redraw", UpdateWorldMapRoute)
 local DrawRouteMaps = Profiler.Wrap("Map overlay refresh", function(pulse)
     UpdateMinimapRoute(pulse)
@@ -1010,12 +1059,14 @@ end)
 
 local function EnsureDB()
     if type(QuestLoomDB) ~= "table" then QuestLoomDB = {} end
+    if type(QuestLoomAccount) ~= "table" then QuestLoomAccount = {} end
     DB = QuestLoomDB
+    addon.CharacterStorage.Init(QuestLoomAccount)
+    addon.CharacterStorage.BindOptions(DB)
     if type(DB.skipped) ~= "table" then DB.skipped = {} end
     if type(DB.questGiverElevations) ~= "table" then DB.questGiverElevations = {} end
     if type(DB.gatheringSpawns) ~= "table" then DB.gatheringSpawns = {} end
     Gathering.SetRecordedSpawns(DB.gatheringSpawns)
-    if type(DB.options) ~= "table" then DB.options = {} end
     DB.options.danceOnLevelUp = DB.options.danceOnLevelUp == true
     if type(DB.options.minimapServices) ~= "table" then DB.options.minimapServices = {} end
     if type(DB.options.preferGameWaypoints) ~= "table" then DB.options.preferGameWaypoints = {} end
@@ -1183,51 +1234,114 @@ local function IsWaypoint(mapID, x, y)
         and x >= 0 and x <= 1 and y >= 0 and y <= 1 and (x ~= 0 or y ~= 0)
 end
 
+-- One game POI may represent several objectives. Only infer an icon when
+-- all unfinished objectives agree and no more specific source is known.
+function questLocations.NativeKind(id)
+    local rows = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
+    if (issecretvalue and issecretvalue(rows)) or type(rows) ~= "table" then return end
+    local kind
+    for _, row in ipairs(rows) do
+        if (issecretvalue and issecretvalue(row)) or type(row) ~= "table" then return end
+        if issecretvalue and (issecretvalue(row.finished) or issecretvalue(row.type)) then return end
+        if row.finished == false then
+            local value = (row.type == "monster" or row.type == "killcredit") and "fight"
+                or (row.type == "object" or row.type == "item") and "loot"
+            if not value or kind and kind ~= value then return end
+            kind = value
+        end
+    end
+    return kind
+end
+
 -- Cache world positions separately from route candidates. A quest can be filtered
 -- out of the route, or routed to just one of many recorded objective sites.
-function questLocations.Get(player, selected)
-    local mapID = player.mapID
-    if questLocations.mapID == mapID and questLocations.selected == selected and questLocations.points then
-        return questLocations.points
+function questLocations.Get(player, selected, mapID)
+    mapID = mapID or player.mapID
+    if questLocations.selected ~= selected or not questLocations.points then
+        questLocations.selected, questLocations.points = selected, {}
     end
+    if questLocations.points[mapID] then return questLocations.points[mapID] end
     local active = addon.QuestItems.GetActiveQuests() or EMPTY
-    local locations, points = addon.QuestieLocations, {}
+    local locations, points = addon.QuestieLocations, {single = {}, kinds = {}, creatures = {}}
     local pass = locations.NewObjectivePass(mapID, MapPosition)
-    local function Add(id, zone, x, y, detail)
+    local pois, anchors, hasSites = GetQuestPOIs(mapID, true), {}, {}
+    for _, poi in ipairs(pois) do
+        if IsQuestID(poi.questID) and selected[poi.questID] and (not issecretvalue or not issecretvalue(poi.isQuestStart))
+            and not poi.isQuestStart and Finite(poi.x) and Finite(poi.y) then
+            anchors[poi.questID] = poi
+        end
+    end
+    local function Add(id, zone, x, y, detail, kind, npcID)
         if not Finite(zone) or zone ~= mapID or not Finite(x) or not Finite(y) or not IsWaypoint(zone, x, y) then return end
         local point = MapPosition(zone, x, y)
-        point.questID, point.label, point.detail = id, active[id].title or ("Quest " .. id), detail
-        point.questLocation = true
+        point.questID, point.label = id, active[id].title or ("Quest " .. id)
+        point.native, point.detail = not detail, detail or "Game quest marker"
+        point.questLocation, point.locationKind = true, kind or points.kinds[id]
+        if point.locationKind == "fight" then point.npcID = npcID or points.creatures[id] end
         points[#points + 1] = point
     end
     for id in pairs(selected) do
         if active[id] then
             local complete = C_QuestLog.IsComplete(id)
             if not issecretvalue or not issecretvalue(complete) then
+                local zone, x, y = NextQuestWaypoint(id, mapID)
                 if complete then
                     local giver = knownTurnIns[id] or locations.FindTurnIn(id, player, MapPosition)
                     if giver then Add(id, giver.mapID, giver.x, giver.y, "Known turn-in") end
                 else
-                    for _, site in ipairs(locations.GetObjectives(id, mapID, false, pass)) do
+                    pass.anchor = anchors[id] or (zone == mapID and Finite(x) and Finite(y) and {x=x, y=y})
+                    local sites, bounded = locations.GetObjectives(id, mapID, false, pass)
+                    hasSites[id] = bounded and #sites > 0
+                    local sharedKind = sites[1] and sites[1].locationKind
+                    local creature, seen = sites[1] and sites[1].npcID, {}
+                    for _, site in ipairs(sites) do
+                        if site.locationKind ~= sharedKind then sharedKind = nil end
+                        if site.npcID ~= creature then creature = nil end
                         local mob = site.mob and site.mob.label
                         local name = mob or site.name
                         if mob and not mob:find(site.name, 1, true) then name = mob .. " · " .. site.name end
-                        Add(id, site.mapID, site.x, site.y, name .. "\nQuestieDB · recorded location")
+                        local key = site.npcID and (site.npcID .. "/" .. site.x .. "/" .. site.y)
+                        if not key or not seen[key] then
+                            if key then seen[key] = true end
+                            Add(id, site.mapID, site.x, site.y, name .. "\nQuestieDB · recorded location",
+                                site.locationKind, site.npcID)
+                        end
                     end
                     local step = locations.RequiredItemStep(id, mapID)
-                    if step then Add(id, step.mapID, step.x, step.y, step.target) end
+                    if step then Add(id, step.mapID, step.x, step.y, step.target, step.collect and "loot" or nil) end
+                    if not step then
+                        points.kinds[id] = sharedKind or (#sites == 0 and questLocations.NativeKind(id) or nil)
+                        if #sites == 0 and points.kinds[id] and locations.QuestNPC then
+                            creature = locations.QuestNPC(id, "objective")
+                            if creature then points.kinds[id] = "fight" end
+                        end
+                        points.creatures[id] = creature
+                    end
                 end
-                local zone, x, y = NextQuestWaypoint(id, mapID)
-                Add(id, zone, x, y, "Game quest marker")
+                if not hasSites[id] then Add(id, zone, x, y) end
             end
         end
     end
-    for _, poi in ipairs(GetQuestPOIs(mapID, true)) do
+    for _, poi in ipairs(pois) do
         local id = poi.questID
-        if IsQuestID(id) and selected[id] and active[id] and (not issecretvalue or not issecretvalue(poi.isQuestStart))
-            and not poi.isQuestStart then Add(id, mapID, poi.x, poi.y, "Game quest marker") end
+        if IsQuestID(id) and selected[id] and active[id] and not hasSites[id] and (not issecretvalue or not issecretvalue(poi.isQuestStart))
+            and not poi.isQuestStart then Add(id, mapID, poi.x, poi.y) end
     end
-    questLocations.mapID, questLocations.selected, questLocations.points = mapID, selected, points
+    -- Prefer actual sites when the game also reports a general area marker.
+    -- Two reports of the same NPC are still one destination.
+    local sites = {}
+    for _, point in ipairs(points) do
+        local prior = sites[point.questID]
+        if not prior or prior.native and not point.native then
+            sites[point.questID] = point
+        elseif prior.native == point.native and (point.npcID or QuestLoomRouter.Distance(prior, point) > INTERACTION_RADIUS) then
+            prior.multiple = true
+        end
+    end
+    for id, site in pairs(sites) do
+        if not site.multiple then site.single, points.single[id] = true, true end
+    end
+    questLocations.points[mapID] = points
     return points
 end
 
@@ -1390,6 +1504,7 @@ local function GetQuestStops(start, difficultyContext)
                 mapID, x, y = NextQuestWaypoint(questID, currentMapID)
             end
             local native = IsWaypoint(mapID, x, y) and MapPosition(mapID, x, y) or nil
+            objectiveCache.anchor = mapID == currentMapID and native or nil
             local preferGame = native and DB.options.preferGameWaypoints[questID]
             local fieldStep = not completed and addon.QuestieLocations.RequiredItemStep(questID, currentMapID)
             local source = native and "Game quest marker"
@@ -1494,6 +1609,18 @@ local function GetQuestStops(start, difficultyContext)
                 stop.fromQuestieDB = fromQuestieDB
                 stop.targetLabel = targetLabel
                 stop.npcID = targetNPC
+                if not completed then
+                    if targetNPC or spawnPlan then stop.locationKind = "fight"
+                    elseif stop.fieldStep then stop.locationKind = stop.fieldStep.collect and "loot" or nil
+                    elseif fromQuestieDB and targetLabel then stop.locationKind = "loot"
+                    else
+                        stop.locationKind = questLocations.NativeKind(questID)
+                        if stop.locationKind and locations.QuestNPC then
+                            stop.questPortrait = locations.QuestNPC(questID, "objective") or false
+                            if stop.questPortrait then stop.locationKind = "fight" end
+                        end
+                    end
+                end
                 stop.spawnPlan = spawnPlan
                 stop.xpGroup = xpGroup
                 stop.locationSource, stop.nativePosition = source, native
@@ -2019,6 +2146,10 @@ local function BuildRouteTrail(player, distance)
     if not Terrain then return distance end
     local previous = player
     local mappedLegs = math.max(1, VisibleTrailLegs())
+    local preview = addon.Tracker.routeMap
+    if preview and preview.stopLimit and preview:IsVisible() then
+        mappedLegs = math.max(mappedLegs, VisibleTrailLegs(preview.stopLimit))
+    end
     for index, entry in ipairs(route) do
         entry.terrainHint = nil
         if travelAdvice and travelAdvice.index == index then
@@ -2097,7 +2228,8 @@ local function UpdateDisplay(player, previous)
             target = stop.partyForYou and stop or nil
         else
             for _, candidate in ipairs(route) do
-                if candidate.kind ~= "vendor" and candidate.kind ~= "recipe" and candidate.kind ~= "gear" and candidate.kind ~= "book" and candidate.kind ~= "trainer" then target = candidate break end
+                if candidate.kind ~= "vendor" and candidate.kind ~= "recipe" and candidate.kind ~= "gear"
+                    and candidate.kind ~= "book" and candidate.kind ~= "trainer" and candidate.kind ~= "bank" then target = candidate break end
             end
         end
         XPMonitor.SetTarget(target, PartyPlan.RouteOptions(DB.options).partyQuestSort)
@@ -2343,6 +2475,10 @@ local function ApplyRouteOrder(start)
             addon.MinimapOverlay.DifferentFloors)
     end
     if manualNext and manualNext.action == "pickup" then PrioritizeManualStop(start) end
+    if start and not routing.customRoute and not continuation and not DungeonFocus()
+        and (sort == "route" or sort == "xp" or sort == "gold") then
+        QuestLoomRouter.PairNearbyObjectives(route, start, addon.MinimapOverlay.DifferentFloors)
+    end
     if start and not completing and not DungeonFocus() and routing.gatheringDetours and #route > 0 then
         local nodes = Gathering.GetNodes(start.mapID, MapPosition)
         route = Gathering.AddDetours(route, nodes, start, visitedGathering, lastSortRefresh,
@@ -2373,9 +2509,18 @@ local function ApplyRouteOrder(start)
     if addon.TrainerRoute and outdoors and not partyRoute and not PartyPlan.ControlsLocked() then
         addon.TrainerRoute.Insert(route, start, DB, MapPosition, QueueRebuild)
     end
-    addon.GearRoute.Insert(route, start, currentDungeon, DungeonFocus())
-    if addon.LibraryBooks then addon.LibraryBooks.Insert(route, start, currentDungeon, DungeonFocus()) end
-    if not partyRoute and routing.customRoute then QuestLoomRouter.ApplyCustomOrder(route, routing.customRoute) end
+    addon.GearRoute.Insert(route, start, currentDungeon, DungeonFocus(), skippedTasks)
+    if addon.LibraryBooks then addon.LibraryBooks.Insert(route, start, currentDungeon, DungeonFocus(), skippedTasks) end
+    local bank = outdoors and not partyRoute and not PartyPlan.ControlsLocked() and addon.BankRoute
+    -- Respect an explicitly dragged bank stop. A new pickup must be placed
+    -- against the final quest order, including an existing custom route.
+    local customBank = bank and routing.customRoute and routing.customRoute["bank:personal"]
+    if customBank then bank.Insert(route, start, DB, MapPosition, QueueRebuild) end
+    if start and not partyRoute and routing.customRoute then
+        routing.customRoute = QuestLoomRouter.RemainingCustomOrder(route, routing.customRoute, routePriorities, DB.skipped, skippedPickups)
+        if routing.customRoute then QuestLoomRouter.ApplyCustomOrder(route, routing.customRoute, routePriorities) end
+    end
+    if bank and not customBank then bank.Insert(route, start, DB, MapPosition, QueueRebuild) end
     RefreshRouteIndex()
     UpdateDisplay(start, previous)
 end
@@ -2434,6 +2579,9 @@ local function AdvanceGathering(expires, player)
     local remaining = {}
     for index = 2, #route do remaining[#remaining + 1] = route[index] end
     route = remaining
+    if DB.options.customRoute and not PartyPlan.Current() then
+        DB.options.customRoute = QuestLoomRouter.RemainingCustomOrder(route, DB.options.customRoute, routePriorities, DB.skipped, skippedPickups)
+    end
     RefreshRouteIndex()
     UpdateDisplay(player)
 end
@@ -2510,7 +2658,7 @@ local function UpdateRouteTick()
         local nearby = not routing.customRoute and not PartyPlan.Current()
             and not manualNext and not QuestLoomRouter.UrgentTurnIn(stop) and player
             and QuestLoomRouter.FindNearbyTurnIn(route, player)
-        if nearby and nearby ~= route[1] then
+        if nearby and nearby ~= route[1] and stop.kind ~= "bank" then
             ApplyRouteOrder(player)
             return
         end
@@ -2586,59 +2734,83 @@ local function StopRoute()
     UpdateDisplay()
 end
 
-local function SkipCurrentStop()
-    if not route[1] or PartyPlan.ControlsLocked() then return end
-    if route[1].partyMembers then
-        PartyPlan.Skip(route[1])
+local function SkipWaypoint(source, selectedID)
+    local stop = source or route[1]
+    if not routeEnabled or not stop or PartyPlan.ControlsLocked() then return end
+    if source then
+        -- The route can change before the tracker redraws a dragged row.
+        local found
+        for _, entry in ipairs(route) do
+            if entry == source then found = true break end
+        end
+        if not found then return end
+    end
+    if stop.partyMembers then
+        PartyPlan.Skip(stop)
         return
     end
-    if route[1].kind == "book" then
-        addon.LibraryBooks.Remove(route[1].bookID)
-        return
-    end
-    if route[1].kind == "gear" then
-        addon.GearRoute.Remove(route[1].gearItems)
-        return
-    end
-    if route[1].kind == "trainer" then
-        addon.TrainerRoute.Skip(route[1])
+    if source and (stop.kind == "book" or stop.kind == "gear") then
+        -- Dragging a task out leaves its manual selection intact.
+        skippedTasks[stop.bookID or stop.gearItems[1].key] = true
         QueueRouteRefresh("rank")
         return
     end
-    if route[1].kind == "vendor" then
+    if stop.kind == "book" then
+        addon.LibraryBooks.Remove(stop.bookID)
+        return
+    end
+    if stop.kind == "gear" then
+        addon.GearRoute.Remove(stop.gearItems)
+        return
+    end
+    if stop.kind == "bank" then
+        addon.BankRoute.Skip(true)
+        QueueRouteRefresh("rank")
+        return
+    end
+    if stop.kind == "trainer" then
+        addon.TrainerRoute.Skip(stop)
+        QueueRouteRefresh("rank")
+        return
+    end
+    if stop.kind == "vendor" then
         addon.VendorRoute.Skip()
         QueueRouteRefresh("rank")
         return
     end
-    if route[1].kind == "recipe" then
-        addon.ProfessionRoutes.Skip(route[1])
+    if stop.kind == "recipe" then
+        addon.ProfessionRoutes.Skip(stop)
         QueueRouteRefresh("rank")
         return
     end
-    if route[1].nodeKey then
-        AdvanceGathering(math.huge)
+    if stop.nodeKey then
+        visitedGathering[stop.nodeKey] = math.huge
+        QueueRouteRefresh("rank")
         return
     end
-    if route[1].manualNext then manualNext = nil end
-    taxiIntent = nil
-    for _, questID in ipairs(route[1].questIDs) do
-        if C_QuestLog.IsOnQuest(questID) then
-            DB.skipped[questID] = true
-        else
-            skippedPickups[questID] = true
+    for _, questID in ipairs(stop.questIDs) do
+        if not selectedID or selectedID == questID then
+            if manualNext and manualNext.id == questID then manualNext = nil end
+            if C_QuestLog.IsOnQuest(questID) then
+                DB.skipped[questID] = true
+            else
+                skippedPickups[questID] = true
+            end
         end
     end
+    if stop == route[1] then taxiIntent = nil end
     QueueRebuild()
 end
 
 local function RebuildResettingSkips()
     if PartyPlan.ControlsLocked() then return end
-    DB.skipped, skippedPickups = {}, {}
+    DB.skipped, skippedPickups, skippedTasks = {}, {}, {}
     PartyPlan.ResetSkips()
     visitedGathering = {}
     taxiIntent = nil
     if addon.VendorRoute then addon.VendorRoute.ResetSkip() end
     if addon.TrainerRoute then addon.TrainerRoute.Skip(nil) end
+    if addon.BankRoute then addon.BankRoute.Skip(nil) end
     addon.ProfessionRoutes.ResetSkip()
     StartRoute()
 end
@@ -2823,7 +2995,7 @@ SlashCmdList.QUESTLOOM = function(message)
     if command == "start" then StartRoute()
     elseif command == "stop" then StopRoute()
     elseif command == "rebuild" then RebuildResettingSkips()
-    elseif command == "next" then SkipCurrentStop()
+    elseif command == "next" then SkipWaypoint()
     elseif command:match("^mark%s") then
         local kind = command:match("^mark%s+(%a+)$")
         local player = PlayerPosition()
@@ -2893,7 +3065,7 @@ end
 local events = CreateFrame("Frame")
 for _, event in ipairs({
     "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "PLAYER_TARGET_CHANGED", "QUEST_LOG_UPDATE", "QUEST_ACCEPTED",
-    "QUEST_TURNED_IN", "QUEST_REMOVED", "QUEST_DATA_LOAD_RESULT", "QUEST_WATCH_LIST_CHANGED",
+    "QUEST_TURNED_IN", "QUEST_REMOVED", "QUEST_DATA_LOAD_RESULT", "QUEST_WATCH_LIST_CHANGED", "QUEST_POI_UPDATE",
     "PLAYER_LEVEL_UP", "PLAYER_EQUIPMENT_CHANGED", "ITEM_DATA_LOAD_RESULT", "BAG_UPDATE_DELAYED", "MERCHANT_SHOW", "TRAINER_SHOW",
     "SKILL_LINES_CHANGED", "CHAT_MSG_SKILL", "SPELLS_CHANGED", "MODIFIER_STATE_CHANGED",
     "ZONE_CHANGED_NEW_AREA", "GOSSIP_SHOW", "GOSSIP_OPTIONS_REFRESHED",
@@ -2922,8 +3094,6 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         return
     elseif event == "ADDON_LOADED" and arg1 == ADDON then
         EnsureDB()
-        if type(QuestLoomAccount) ~= "table" then QuestLoomAccount = {} end
-        addon.CharacterStorage.Init(QuestLoomAccount)
         addon.CharacterMoney.Init()
         addon.ActionLog.Init(DB)
         addon.BankWindow.Init()
@@ -2932,6 +3102,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         if addon.BagAuctionHighlights then addon.BagAuctionHighlights.Init(DB.options) end
         if addon.LootSpace then addon.LootSpace.Init(DB.options) end
         if DB.options.classTrainerRouting == nil then DB.options.classTrainerRouting = true end
+        if DB.options.bankRouting == nil then DB.options.bankRouting = true end
         if addon.VendorRoute then
             addon.VendorRoute.Init(DB, DB.options, MapPosition, function()
                 if routeEnabled and PartyPlan.RouteOptions(DB.options).vendorRouting then QueueRouteRefresh("rank") end
@@ -2991,7 +3162,8 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         end
         addon.Tracker.Init(DB.options, {
             rebuild = RebuildResettingSkips,
-            skip = SkipCurrentStop,
+            skip = SkipWaypoint,
+            isSkipped = function(id) return DB.skipped[id] end,
             inspectQuest = InspectQuest,
             restartQuest = RestartQuest,
             preferGameMarker = function(id, enabled)
@@ -3004,7 +3176,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
                 if not routeEnabled or PartyPlan.ControlsLocked() or taxiIntent and not taxiIntent.landed then return end
                 local party = PartyPlan.Current()
                 if party and not (source.partyMembers and target.partyMembers) then return end
-                local ranks = QuestLoomRouter.MoveWaypoint(route, source, target, after)
+                local ranks = QuestLoomRouter.MoveWaypoint(route, source, target, after, routePriorities)
                 if not ranks then return end
                 if party then PartyPlan.SetCustomOrder(ranks) else DB.options.customRoute = ranks end
                 manualNext, taxiIntent = nil, nil
@@ -3085,7 +3257,11 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         if addon.Transit then addon.Transit.Init(QuestLoomAccount, DB.options, addon.Tracker.SetTransitRows) end
         if addon.QuestItems then
             if type(DB.questInventory) ~= "table" then DB.questInventory = {} end
-            addon.QuestItems.Init(DB.questInventory, addon.Tracker.InventoryChanged)
+            addon.QuestItems.Init(DB.questInventory, function(state)
+                if addon.Tracker.InventoryChanged then addon.Tracker.InventoryChanged(state) end
+                if addon.BankRoute and addon.BankRoute.InventoryChanged(state, DB, PlayerPosition)
+                    and routeEnabled and DB.options.bankRouting then QueueRouteRefresh("rank") end
+            end)
         end
         addon.GuildProfile.Migrate(DB.options, QuestLoomAccount)
         addon.GuildFinder.Init(DB.options, function() return routeCandidates end, addon.GuildFinderView.Refresh)
@@ -3145,7 +3321,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         if event == "CONFIRM_BINDER" or event == "HEARTHSTONE_BOUND" then return end
         if PartyShare then PartyShare.OnEvent(event, arg1, DB.options.autoQueuePartyShares) end
         if event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED" or event == "QUEST_LOG_UPDATE"
-            or event == "QUEST_ACCEPTED" or event == "QUEST_DATA_LOAD_RESULT"
+            or event == "QUEST_ACCEPTED" or event == "QUEST_DATA_LOAD_RESULT" or event == "QUEST_POI_UPDATE"
             or event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
             questLocations.points = nil
         end

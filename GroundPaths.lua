@@ -236,7 +236,10 @@ local function Rejoin(tiles, start, goalKey, roads)
     -- replaces old[1], so following it can drag a stale bend across the zone.
     local origin = old.origin or old[1]
     local ox, oy = Center(origin)
-    if math.max(math.abs(x - ox), math.abs(y - oy)) > REJOIN_RADIUS then return end
+    local distance = math.max(math.abs(x - ox), math.abs(y - oy))
+    -- Allow one more search radius for a temporary connection while a
+    -- replacement runs. Never promote this extension to a solved route.
+    if distance > 2 * REJOIN_RADIUS then return end
     local limit = math.min(4, #old)
     local roadOnly = roads and old.usesRoad and Open(roads, math.floor(x), math.floor(y)) and roads
     if roads and old.usesRoad and not roadOnly then
@@ -248,8 +251,26 @@ local function Rejoin(tiles, start, goalKey, roads)
         local px, py = Center(old[i])
         if ClearLine(tiles, x, y, px, py, roadOnly) then
             local cells = {start, usesRoad = old.usesRoad, origin = origin}
-            for j = i, #old do cells[#cells + 1] = old[j] end
-            return cells
+            -- The next bend can be hidden even though part of its approach
+            -- is visible. Try joining along it before walking back to a
+            -- previous vertex. Rounding to cell centers requires both checks.
+            local join = i
+            local nx, ny
+            if i < limit then nx, ny = Center(old[i + 1]) end
+            if nx and (x - px) * (nx - px) + (y - py) * (ny - py) > 0 then
+                for step = 3, 1, -1 do
+                    local mx = math.floor(px + (nx - px) * step / 4)
+                    local my = math.floor(py + (ny - py) * step / 4)
+                    if ClearLine(tiles, x, y, mx + .5, my + .5, roadOnly)
+                        and ClearLine(tiles, mx + .5, my + .5, nx, ny, roadOnly) then
+                        cells[2] = my * STRIDE + mx
+                        join = i + 1
+                        break
+                    end
+                end
+            end
+            for j = join, #old do cells[#cells + 1] = old[j] end
+            return cells, distance > REJOIN_RADIUS
         end
     end
 end
@@ -292,10 +313,13 @@ function Ground.Plan(a, b, request, preferRoads)
     local goalKey = (roads and "road/" or "") .. a.continentID .. "/" .. goal
     local key = goalKey .. "/" .. start
     local cells = cache[key]
-    if cells == nil and request and Open(tiles, x, y) and Open(tiles, tx, ty) then
+    if cells == PENDING and request then
+        cells = Rejoin(tiles, start, goalKey, roads)
+    elseif cells == nil and request and Open(tiles, x, y) and Open(tiles, tx, ty) then
+        local temporary
         if ClearLine(tiles, x + .5, y + .5, tx + .5, ty + .5, roads) then cells = {start, goal, usesRoad = not not roads}
-        else cells = Rejoin(tiles, start, goalKey, roads) end
-        if cells then
+        else cells, temporary = Rejoin(tiles, start, goalKey, roads) end
+        if cells and not temporary then
             Remember(key, goalKey, cells)
         elseif #jobs < 12 and not NearbyPending(goalKey, x, y) then
             jobs[#jobs + 1] = {key=key, goalKey=goalKey, tiles=tiles, roads=roads, x=x, y=y, tx=tx, ty=ty, goal=goal, visits=0, spare={},

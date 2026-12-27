@@ -347,16 +347,19 @@ function Overlay.ClipLeg(x1, y1, x2, y2, radius)
     return x1 + first * dx, y1 + first * dy, x1 + last * dx, y1 + last * dy
 end
 
-local function CreatePin()
-    local pin = CreateFrame("Frame", nil, Minimap)
+local function CreatePin(parent)
+    local pin = CreateFrame("Frame", nil, parent or Minimap)
     pin.elevationLabel = false
-    pin:SetFrameStrata("MEDIUM")
+    if not parent then pin:SetFrameStrata("MEDIUM") end
     pin:SetSize(12, 12)
     if pin.EnableMouseMotion then pin:EnableMouseMotion(true) else pin:EnableMouse(true) end
     pin:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(self.point.label)
         if self.point.detail then GameTooltip:AddLine(self.point.detail, 0.84, 0.88, 0.94, true) end
+        if type(self.spawnCount) == "number" and self.spawnCount > 1 then
+            GameTooltip:AddLine(self.spawnCount .. " recorded spawn points nearby", .6, .94, 1)
+        end
         local hint = self.elevationHint or self.point.floorHint
         if hint and hint ~= self.point.detail then GameTooltip:AddLine(hint, 0.84, 0.88, 0.94, true) end
         GameTooltip:Show()
@@ -661,12 +664,74 @@ local function NearerInterest(a, b)
         < (b.point.questID or b.point.nodeKey or b.point.serviceKey)
 end
 
-function Overlay.StyleQuestIcon(icon)
+Overlay.ObjectiveIcons = {
+    fight = { fallback = "Interface\\Minimap\\Minimap-blip" },
+    loot = { fallback = "Interface\\Icons\\INV_Misc_Bag_10" },
+}
+
+function Overlay.StyleQuestIcon(icon, kind)
+    local style = Overlay.ObjectiveIcons[kind]
+    if style then
+        icon:SetTexture(style.fallback)
+        return
+    end
     local atlas = "Quest-In-Progress-Icon-yellow"
     if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(atlas) then
         icon:SetAtlas(atlas, false)
     else
         icon:SetTexture("Interface\\Icons\\INV_Misc_Map_01")
+    end
+end
+
+-- Bound each group by both screen distance and yards from a fixed seed.
+-- Don't chain adjacent sites across a whole zone or count a game POI as a spawn.
+function Overlay.ClusterSites(list, size)
+    local reach = math.max(18, size * 1.6)
+    local grid = {}
+    for _, site in ipairs(list) do
+        local point = site.point
+        site.spawnCount, site.clustered = 1, false
+        if point.questLocation and point.npcID and not point.native then
+            local cell = math.floor(site.x / reach) * 100000 + math.floor(site.y / reach)
+            local nearest, limit = nil, reach * reach
+            for dx = -1, 1 do
+                for dy = -1, 1 do
+                    local bucket = grid[cell + dx * 100000 + dy]
+                    for _, seed in ipairs(bucket or EMPTY) do
+                        if seed.point.npcID == point.npcID and seed.point.questID == point.questID then
+                            local distance = DistanceSquared(site, seed)
+                            if distance < limit and addon.Router.Distance(point, seed.point) <= 160 then
+                                nearest, limit = seed, distance
+                            end
+                        end
+                    end
+                end
+            end
+            if nearest then
+                site.clustered = true
+                nearest.spawnCount = nearest.spawnCount + 1
+                nearest.sumX, nearest.sumY = nearest.sumX + site.x, nearest.sumY + site.y
+                nearest.members[#nearest.members+1] = site
+            else
+                local bucket = grid[cell] or {}
+                grid[cell], bucket[#bucket+1] = bucket, site
+                site.sumX, site.sumY, site.members = site.x, site.y, {site}
+            end
+        end
+    end
+    -- Snap to the sighting nearest the center, keeping the portrait inside
+    -- irregular quest highlights even when the mathematical center is outside.
+    for _, seed in ipairs(list) do
+        if seed.spawnCount > 1 then
+            local center = {x=seed.sumX / seed.spawnCount, y=seed.sumY / seed.spawnCount}
+            local closest, best = seed, DistanceSquared(seed, center)
+            for _, member in ipairs(seed.members) do
+                local d = DistanceSquared(member, center)
+                if d < best then closest, best = member, d end
+            end
+            seed.x, seed.y, seed.point, seed.distance = closest.x, closest.y, closest.point, closest.distance
+        end
+        seed.members = nil
     end
 end
 
@@ -678,7 +743,7 @@ local function FitsQuestIcon(location, size, hw, hh, occupied)
     end
     -- At the exact same site, put the icon beside its route number. Other
     -- crowded sightings stay hidden rather than shifting their coordinates.
-    if blocker.questIDs and DistanceSquared(location, blocker) <= 1 then
+    if blocker.questIDs and (location.spawnCount > 1 or DistanceSquared(location, blocker) <= 1) then
         for _, id in ipairs(blocker.questIDs) do
             if id == location.point.questID then
                 location.x, location.y = Overlay.ItemBadgePosition(blocker.x, blocker.y, hw, hh, size, size)
@@ -688,18 +753,67 @@ local function FitsQuestIcon(location, size, hw, hh, occupied)
     end
 end
 
-local function PaintQuestPin(index, location, size, opacity)
-    local pin = questPins[index]
+function Overlay.QuestPin(pool, index, point, parent, size, count)
+    local pin = pool[index]
     if not pin then
-        pin = CreatePin()
-        questPins[index] = pin
-        Overlay.StyleQuestIcon(pin.serviceIcon)
+        pin = CreatePin(parent)
+        pool[index] = pin
+        if parent then
+            pin:SetFrameLevel(parent:GetFrameLevel() + 1)
+            if pin.EnableMouseClick then pin:EnableMouseClick(false) end
+        end
         pin.serviceIcon:Show()
     end
-    if pin.point ~= location.point and GameTooltip:IsOwned(pin) then GameTooltip:Hide() end
-    pin.point = location.point
+    if pin.point ~= point or pin.spawnCount ~= count then
+        if GameTooltip:IsOwned(pin) then GameTooltip:Hide() end
+        Overlay.StyleQuestIcon(pin.serviceIcon, point.locationKind)
+        pin.serviceIcon:Show()
+        pin.point, pin.spawnCount = point, count
+    end
     pin:SetSize(size, size)
     pin.serviceIcon:SetSize(size, size)
+    addon.MapPortrait(pin, point.npcID, pin.serviceIcon, size)
+    if count and count > 1 then
+        if type(pin.badge) ~= "table" then
+            local badge = CreateFrame("Frame", nil, pin)
+            badge:SetFrameLevel(pin:GetFrameLevel() + 3)
+            badge:SetAllPoints()
+            badge.label = badge:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            badge.label:SetPoint("BOTTOMRIGHT", 5, -3)
+            badge.label:SetTextColor(.65, .96, 1)
+            badge.label:SetShadowOffset(1, -1)
+            local font = badge.label:GetFont()
+            if font then badge.label:SetFont(font, 10, "OUTLINE") end
+            pin.badge = badge
+            pin.halo = pin:CreateTexture(nil, "BACKGROUND")
+            pin.halo:SetTexture("Interface\\Minimap\\Minimap-blip")
+            pin.halo:SetPoint("CENTER")
+        end
+        local strength = math.min(1, math.log(count) / math.log(12))
+        local diameter = size * (1.25 + .7 * strength)
+        pin.halo:SetSize(diameter, diameter)
+        pin.halo:SetVertexColor(1, .58, .06, .18 + .35 * strength)
+        pin.halo:Show()
+        pin.badge.label:SetText("×" .. count)
+        pin.badge:Show()
+    elseif type(pin.badge) == "table" then
+        pin.halo:Hide()
+        pin.badge:Hide()
+    end
+    return pin
+end
+
+function Overlay.PulseQuestPins(alpha)
+    for _, pin in ipairs(questPins) do
+        if type(pin.point) ~= "table" then break end
+        local pulse = pin.point.single and alpha or 1
+        pin.serviceIcon:SetAlpha(pulse)
+        if type(pin.mapPortrait) == "table" then pin.mapPortrait:SetAlpha(pulse) end
+    end
+end
+
+local function PaintQuestPin(index, location, size, opacity)
+    local pin = Overlay.QuestPin(questPins, index, location.point, nil, size, location.spawnCount)
     pin:SetAlpha(opacity / 100)
     pin:ClearAllPoints()
     pin:SetPoint("CENTER", Minimap, "CENTER", location.x, location.y)
@@ -758,6 +872,7 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
         locations[index].point, visible[index] = nil, nil
     end
     if count > 0 then
+        if known and opacity > 0 then Overlay.ClusterSites(visible, size) end
         table.sort(visible, NearerInterest)
         for index = 1, count do
             local location = visible[index]
@@ -772,7 +887,7 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
                     PaintArea(gatheringUsed, mapRadius, reach)
                 end
             elseif location.point.questLocation then
-                if knownUsed < 32 and FitsQuestIcon(location, size, hw, hh, occupied) then
+                if not location.clustered and knownUsed < 32 and FitsQuestIcon(location, size, hw, hh, occupied) then
                     knownUsed = knownUsed + 1
                     PaintQuestPin(knownUsed, location, size, opacity)
                     Overlay.Occupy(occupied, location.x, location.y, size / 2 + 1)

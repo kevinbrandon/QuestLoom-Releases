@@ -305,6 +305,34 @@ do
     assert(planned() == first, "Hand in when already within reach")
 end
 
+-- Raptor Horns and Plainstrider Menace near the player, with a distant
+-- pickup hub and another accepted objective between them in XP order.
+do
+    local function point(x, kind)
+        return {mapID=1, continentID=1, worldX=x, worldY=0, kind=kind or "objective", turnInCount=0, difficultyTier=3}
+    end
+    local first, nearby = point(239), point(-182)
+    local pickup, bounty, thieves = point(-750,"possiblePickup"), point(-1309,"pickup"), point(-322)
+    local function second(floor)
+        local order = {first, pickup, bounty, thieves, nearby}
+        QuestLoomRouter.PairNearbyObjectives(order, point(0), function() return floor end)
+        assert(order[1] == first)
+        return order[2]
+    end
+    assert(second() == nearby and nearby.nearbyPair)
+    assert(second(true) == pickup)
+    nearby.difficultyTier = 4
+    assert(second() == pickup)
+    nearby.difficultyTier, nearby.xpGroup = 3, true
+    assert(second() == pickup)
+    nearby.xpGroup, bounty.turnInCount = nil, 1
+    assert(second() == pickup)
+    bounty.turnInCount = 0
+    QuestLoomRouter.SetTerrain({Plan=function() end, Blocks=function(a,b) return a == first and b == nearby end})
+    assert(second() == pickup)
+    QuestLoomRouter.SetTerrain(nil)
+end
+
 -- Compare several quests together, with objective work and reward collection
 -- modeled as separate visits. The opening resembles the Camp Narache loop.
 do

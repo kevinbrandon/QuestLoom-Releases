@@ -503,3 +503,38 @@ do
     assert(peer.plan.LeaderOptions() and peer.plan.ControlsLocked())
 end
 print("Verified party disconnects, shared ownership, catch-up removal, offline leader fallback and reconnection")
+
+do
+    local host, helper, peer = Client(1), Client(2), Client(3)
+    clients = {host, helper, peer}
+    host.route = {Stop(501, "objective", .3)}
+    helper.route = {Stop(501, "objective", .3), Stop(502, "turnIn", .4)}
+    peer.route = {Stop(503, "objective", .11)}
+    for _, client in ipairs(clients) do SetEnabled(client, true) end
+    Step(2)
+    Step(2)
+    host.plan.SetCustomOrder(host.router.MoveWaypoint(host.plan.Current(), Find(host, 501), Find(host, 503), false))
+    Render(host)
+    assert(host.plan.IsCustom() and host.plan.Current()[1].questID == 501)
+    clients, people[2].offline = {host, peer}, true
+    for _, client in ipairs(clients) do client.event(nil, "UNIT_CONNECTION"); Render(client) end
+    Step(2)
+    CheckOrder(host, peer)
+    assert(not Find(host, 502) and host.plan.Current()[1].questID == 501 and #Find(host, 501).partyMemberDetails == 1,
+        "Custom order drops disconnected owners but preserves a shared step for the remaining player")
+    host.route, peer.route = {Stop(501, "turnIn", .3)}, {Stop(504, "objective", .1)}
+    Render(host)
+    Render(peer)
+    Step(2)
+    Step(2)
+    CheckOrder(host, peer)
+    assert(not host.plan.IsCustom() and host.plan.Current()[1].questID == 504,
+        "New party steps return to automatic order after all ranked steps leave")
+    host.plan.SetCustomOrder(host.router.MoveWaypoint(host.plan.Current(), Find(host, 501), Find(host, 504), false))
+    Render(host)
+    people[3].offline = true
+    host.event(nil, "UNIT_CONNECTION")
+    Render(host)
+    assert(not host.plan.Current() and not host.plan.IsCustom(), "No stale custom party order after the last disconnect")
+    people[2].offline, people[3].offline = nil, nil
+end

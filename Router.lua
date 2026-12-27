@@ -607,12 +607,30 @@ local XP_LOOKAHEAD_QUESTS, XP_DELAY_WEIGHT, MIN_XP_ROUTE_GAIN = 5, 0.5, 5
 
 -- Use quest IDs across moves and zone changes. A hub is one waypoint even
 -- when it has several rows. Each quest keeps its place if the hub splits.
-local function WaypointKeys(stop)
-    if stop.owners then
-        return {table.concat({"party", stop.questID, stop.kind, stop.owners}, ":")}
-    end
+local function WaypointKeys(stop, priorities)
+    if stop.kind == "bank" then return {"bank:personal"} end
     local keys = {}
-    for i, id in ipairs(stop.questIDs) do keys[i] = "quest:" .. id end
+    if stop.owners then
+        -- A shared step retains its rank for each remaining owner when someone disconnects.
+        local bit = 1
+        while bit <= stop.owners do
+            if math.floor(stop.owners / bit) % 2 == 1 then
+                keys[#keys + 1] = table.concat({"party", stop.questID, stop.kind, bit}, ":")
+            end
+            bit = bit * 2
+        end
+        return keys
+    end
+    for i, id in ipairs(stop.questIDs) do
+        local key = "quest:" .. id
+        -- A merged hub may contain both hand-ins and pickups. Use each quest's
+        -- own stage so a new objective never inherits a finished pickup's rank.
+        if priorities then
+            local candidate = priorities[id]
+            key = key .. ":" .. (candidate and candidate.kind or "pickup")
+        end
+        keys[i] = key
+    end
     if #keys == 0 then
         local key = stop.nodeKey or stop.bookID or stop.vendorGiver
             or (stop.gearItems and stop.gearItems[1] and stop.gearItems[1].key) or stop.label
@@ -630,7 +648,7 @@ function QuestLoomRouter.SameWaypoint(a, b)
     return true
 end
 
-function QuestLoomRouter.MoveWaypoint(stops, source, target, after)
+function QuestLoomRouter.MoveWaypoint(stops, source, target, after, priorities)
     if not source or not target or source == target then return end
     local order, from, to = {}
     for _, stop in ipairs(stops) do
@@ -645,20 +663,46 @@ function QuestLoomRouter.MoveWaypoint(stops, source, target, after)
     table.insert(order, to, source)
     local ranks = {}
     for i, stop in ipairs(order) do
-        for _, key in ipairs(WaypointKeys(stop)) do ranks[key] = i end
+        for _, key in ipairs(WaypointKeys(stop, priorities)) do ranks[key] = i end
     end
     return ranks
 end
 
-function QuestLoomRouter.ApplyCustomOrder(stops, ranks)
+-- Only the original steps keep Custom active. Do this once for the entire
+-- itinerary, before a party plan is split into prerequisite waves.
+function QuestLoomRouter.RemainingCustomOrder(stops, ranks, priorities, skipped, skippedPickups)
+    local remaining = {}
+    for _, stop in ipairs(stops) do
+        for _, key in ipairs(WaypointKeys(stop, priorities)) do
+            local rank = ranks[key]
+            if not rank and priorities then
+                -- Migrate older per-character orders that stored only the quest ID.
+                local legacy = key:match("^(quest:%d+):")
+                rank = legacy and ranks[legacy]
+            end
+            if type(rank) == "number" then remaining[key] = rank end
+        end
+    end
+    if not next(remaining) then return end
+    -- Restore a temporarily hidden quest in its original place on Recalculate.
+    if skipped and (next(skipped) or next(skippedPickups)) then
+        for key, rank in pairs(ranks) do
+            local id = type(key) == "string" and tonumber(key:match("^quest:(%d+)"))
+            if id and (skipped[id] or skippedPickups[id]) then remaining[key] = rank end
+        end
+    end
+    return remaining
+end
+
+function QuestLoomRouter.ApplyCustomOrder(stops, ranks, priorities)
     local rank, previous = {}, {}
     for i, stop in ipairs(stops) do
         local best = math.huge
-        for _, key in ipairs(WaypointKeys(stop)) do
+        for _, key in ipairs(WaypointKeys(stop, priorities)) do
             if type(ranks[key]) == "number" then best = math.min(best, ranks[key]) end
         end
         rank[stop], previous[stop] = stop.manualNext and 0 or best, i
-        stop.customOrder = true
+        stop.customOrder = best < math.huge or nil
     end
     -- Unseen waypoints follow the user's list in their automatic order.
     table.sort(stops, function(a, b)
@@ -678,7 +722,7 @@ function QuestLoomRouter.StopReason(stop, sort, completionist)
     if stop.kind == "vendor" then
         return stop.vendorFree == 0 and "Bags full · sell items" or ("Bags may fill · " .. stop.vendorFree .. " free")
     end
-    if stop.kind == "trainer" then return stop.detail end
+    if stop.kind == "trainer" or stop.kind == "bank" then return stop.detail end
     if stop.kind == "book" then return stop.mapName .. " · " .. stop.detail end
     if stop.kind == "gear" then
         local count = #stop.gearItems
@@ -696,6 +740,7 @@ function QuestLoomRouter.StopReason(stop, sort, completionist)
             or "Earlier XP across upcoming quests"
     end
     if stop.onWaySaving then return "Objective on the way · avoids backtracking" end
+    if stop.nearbyPair then return "Nearby objective before leaving the area" end
     if stop.recentFollowUp then
         return stop.pickupCount == stop.possiblePickupCount and "Possible pickup near your turn-in"
             or "Pick up quests near your turn-in"
@@ -760,9 +805,9 @@ function QuestLoomRouter.PersonalStopStart(route, start)
     return protectFirst and 2 or 1
 end
 
-function QuestLoomRouter.PersonalStopCost(route, start, stop, first, distance)
+function QuestLoomRouter.PersonalStopCost(route, start, stop, first, distance, last)
     local index, best = #route + 1, math.huge
-    for i = first, #route + 1 do
+    for i = first, last or #route + 1 do
         local from = i == 1 and start or QuestLoomRouter.Exit(route[i-1])
         local to = route[i]
         local cost = distance(from, stop)
@@ -784,6 +829,53 @@ local function AccessibleJourney(from, to)
 end
 
 QuestLoomRouter.AccessibleJourney = AccessibleJourney
+
+-- Compare the first two legs after inserting pickups. Keep the first
+-- objective fixed and avoid leaving the area just to walk back to it.
+function QuestLoomRouter.PairNearbyObjectives(route, player, differentFloors)
+    local first, second = route[1], route[2]
+    if #route < 3 or first.kind ~= "objective" or first.fieldStep or first.xpGroup
+        or first.mapID ~= player.mapID or Distance(player, first) > 400
+        or first.turnInCount > 0 or first.difficultyTier ~= difficultyTiers.normal then return end
+    local origin = QuestLoomRouter.Exit(first)
+    if Distance(origin, second) <= 500 then return end
+    local direct = AccessibleJourney(origin, second)
+    if not direct then return end
+    local function LocalTravel(i)
+        local stop = route[i]
+        if stop.kind ~= "objective" or stop.mapID ~= first.mapID or stop.xpGroup
+            or stop.difficultyTier ~= first.difficultyTier or differentFloors(first, stop)
+            or Distance(player, stop) > 400 or Distance(first, stop) > 500 then return end
+        local travel = AccessibleJourney(origin, stop)
+        if not travel or travel > 90 or travel + 15 >= direct then return end
+        -- Compare both changed gaps, including where a farming sweep ends.
+        local previous, tail = QuestLoomRouter.Exit(route[i-1]), route[i+1]
+        local exit = QuestLoomRouter.Exit(stop)
+        local onward, old = AccessibleJourney(exit, second), AccessibleJourney(previous, stop)
+        if not onward or not old then return end
+        local extra = travel + onward - direct - old
+        if tail then
+            local bypass, original = AccessibleJourney(previous, tail), AccessibleJourney(exit, tail)
+            if not bypass or not original then return end
+            extra = extra + bypass - original
+        end
+        if extra <= 15 then return travel end
+    end
+    local best, at
+    for index = 2, #route do
+        local stop = route[index]
+        if stop.turnInCount > 0 or stop.fieldStep or stop.sharedPickupTargets
+            or stop.manualNext or stop.taxiContinuation then break end
+        if index > 2 then
+            local travel = LocalTravel(index)
+            if travel and (not best or travel < best) then best, at = travel, index end
+        end
+    end
+    if at then
+        table.insert(route, 2, table.remove(route, at))
+        route[2].nearbyPair = true
+    end
+end
 
 -- Compare moving one accepted objective to the front with leaving it in its
 -- current slot. Only three directed legs change. Work at each stop cancels.

@@ -278,6 +278,39 @@ local function ObserveShares()
     end)
 end
 
+local function Present(id, remaining)
+    presented = id
+    ObserveShares()
+    local title = C_QuestLog.GetTitleForQuestID and C_QuestLog.GetTitleForQuestID(id)
+    if not Readable(title) or type(title) ~= "string" then title = "Quest " .. id end
+    if addon.OpenQuestActions(id) then
+        local suffix = remaining and (" (" .. remaining .. " remaining)") or ""
+        print("QuestLoom: Click Share for " .. title .. suffix .. ".")
+    else
+        print("QuestLoom: Select " .. title .. " in the quest log and use Share.")
+    end
+    return id
+end
+
+function Share.CanOpenSingle(id)
+    if not InParty() then return false, "Join a party to share quests." end
+    if InCombatLockdown() then return false, "Shift-click the quest again after combat." end
+    if not CanShare(id) then return false, "This quest can't be shared." end
+    if C_QuestLog.IsOnQuest then
+        local active = C_QuestLog.IsOnQuest(id)
+        if not Readable(active) or not active then return false, "Quest unavailable in your log." end
+    end
+    return true
+end
+
+function Share.OpenSingle(id)
+    local allowed, reason = Share.CanOpenSingle(id)
+    if not allowed then print("QuestLoom: " .. reason); return end
+    -- A specific request bypasses queue filters and pauses any automatic advancement.
+    batch = false
+    return Present(id)
+end
+
 function Share.OpenNext()
     if not InParty() then Share.Clear(); print("QuestLoom: Join a party to share quests."); return end
     if InCombatLockdown() then print("QuestLoom: Resume sharing after combat with /ql share."); return end
@@ -287,22 +320,13 @@ function Share.OpenNext()
         if CanShare(quest.id) and Matches(quest.id, quest.header) and missing(quest.id) then break end
         table.remove(pending, 1)
     end
-    presented = pending[1] and pending[1].id
-    if not presented then
-        batch = false
+    if not pending[1] then
+        presented, batch = nil, false
         local scope = filters.all and "" or " matching the share filter"
         print("QuestLoom: No queued quest" .. scope .. " is confirmed missing for an online party member.")
         return
     end
-    ObserveShares()
-    local title = C_QuestLog.GetTitleForQuestID and C_QuestLog.GetTitleForQuestID(presented)
-    if not Readable(title) or type(title) ~= "string" then title = "Quest " .. presented end
-    if addon.OpenQuestActions(presented) then
-        print("QuestLoom: Click Share for " .. title .. " (" .. #pending .. " remaining).")
-    else
-        print("QuestLoom: Select " .. title .. " in the quest log and use Share.")
-    end
-    return presented
+    return Present(pending[1].id, #pending)
 end
 
 function Share.StartAll()

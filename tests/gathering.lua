@@ -330,7 +330,7 @@ do
     assert(#inventory(20) == 0 and not gathering.HasBankScan())
     assert(#inventory(19) == 1, "count bags alone before the first bank scan")
     gathering.Configure({})
-    assert(filteredNames(182, 300) == "", "defaults are per character")
+    assert(filteredNames(182, 300) == "", "a fresh account has no minimums")
     gathering.Configure(options)
     assert(filteredNames(182, 300) == "Peacebloom", "saved minimum survives reload")
     gathering.SetMinimum(2447, 0)

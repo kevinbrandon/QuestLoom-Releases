@@ -159,7 +159,7 @@ local login, loot = Find("CheckButton", "Show guild overview at login"),
 assert(not login.checked and loot.checked)
 login:Click()
 loot:Click()
-assert(login.checked and not loot.checked and guildSettings.loginSummary and saved.guildLootTooltips == false and lootRefreshes == 1)
+assert(login.checked and not loot.checked and saved.guildLoginSummary and saved.guildLootTooltips == false and lootRefreshes == 1)
 loot:Click()
 assert(loot.checked and saved.guildLootTooltips and lootRefreshes == 2)
 for label, mode in pairs({ ["Guild overview"] = "overview",

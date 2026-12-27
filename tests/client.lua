@@ -13,6 +13,44 @@ end
 assert(manifest[#manifest] == "QuestLoom.lua")
 for i=1,#manifest-1 do assert(loadfile(manifest[i]))("QuestLoom", QL) end
 assert(not rawget(_G, "QuestLoomRouter"), "the router must use the addon namespace, not _G")
+do
+    local storage, account = QL.CharacterStorage, {}
+    local main = { options = {
+        partyQuestSort = "xp", gatheringPins = false, questDifficulty = "yellow",
+        windowPositions = { bank = { x = 123 } }, trackerSavedThemes = { dusk = { name = "Dusk" } },
+        guildFinderGuild = "Main guild", guildProfiles = { main = {} },
+        customRoute = { first = 1 }, objectiveZones = { [547] = 1424 }, preferGameWaypoints = {},
+    } }
+    local alt = { options = {
+        partyQuestSort = "route", gatheringPins = true, questDifficulty = "green",
+        trackerSavedThemes = { dusk = { name = "Alt dusk" }, dawn = { name = "Dawn" } },
+        guildFinderGuild = "Alt guild", routePaused = true,
+    } }
+    local function login(character)
+        -- SavedVariables persist the table entries without their metatable.
+        if character.options then setmetatable(character.options, nil) end
+        storage.Init(account)
+        storage.BindOptions(character)
+        return character.options
+    end
+    local a = login(main)
+    assert(account.options.partyQuestSort == "xp" and rawget(a, "partyQuestSort") == nil)
+    assert(not account.options.guildProfiles and not account.options.customRoute and not account.options.objectiveZones)
+    a.questDifficulty, a.trackerQuestPadding = nil, 0
+    local b = login(alt)
+    assert(b.partyQuestSort == "xp" and b.gatheringPins == false and b.questDifficulty == nil and b.trackerQuestPadding == 0)
+    assert(b.trackerSavedThemes.dusk.name == "Dusk" and b.trackerSavedThemes.dawn.name == "Dawn")
+    assert(b.guildFinderGuild == "Alt guild" and not b.guildProfiles and not b.customRoute and not b.objectiveZones)
+    b.customRoute, b.guildFinderBattleTag = { second = 1 }, true
+    b.windowPositions.bank.x, b.partyQuestSort = 456, "distance"
+    b.trackerSavedThemes.dawn = nil
+    a = login(main)
+    assert(a.partyQuestSort == "distance" and a.windowPositions.bank.x == 456)
+    assert(a.customRoute.first == 1 and a.guildProfiles.main and not a.guildFinderBattleTag and not a.routePaused)
+    assert(login(alt).trackerSavedThemes.dawn == nil and not account.options.guildFinderBattleTag)
+    local fresh = login({})
+    assert(fresh.trackerQuestPadding == 0 and fresh.gatheringPins == false and not fresh.guildFinderGuild)
+end
 C_Map, C_QuestLog, C_Timer = {}, {}, {}
 local taxiHooks = {}
 _G.TakeTaxiNode = function() error("The addon must never board a taxi") end
@@ -71,7 +109,7 @@ C_Texture={GetAtlasInfo=function(name)
 end}
 GetCVar=function() return "0" end
 GameTooltip={IsOwned=function() return false end}
-CreateFrame=function(_,_,parent)
+CreateFrame=function(kind,_,parent)
     local f=widget({parent=parent, registered={},
         CreateLine=function() return widget({}) end,
         SetClampedToScreen=function(self, enabled) self.clamped=enabled end,
@@ -90,12 +128,14 @@ CreateFrame=function(_,_,parent)
         end,
         SetScale=function(self,scale) self.scale=scale end,
         SetFrameLevel=function(self,level) self.level=level end,
+        GetFrameLevel=function(self) return rawget(self,"level") or 1 end,
         SetFrameStrata=function(self,strata) self.strata=strata end,
         SetSize=function(self,w,h) self.width,self.height=w,h end,
         SetAlpha=function(self,alpha) self.alpha=alpha end,
         GetParent=function(self) return self.parent end, SetParent=function(self,value) self.parent=value end,
         CreateTexture=function()
             return widget({SetShown=function(self, shown) self.visible=shown end,
+                Show=function(self) self.visible=true end, Hide=function(self) self.visible=false end,
                 SetAtlas=function(self, name, nativeSize) self.atlas, self.nativeSize=name,nativeSize end,
                 SetTexture=function(self, path) self.path=path end,
                 SetAlpha=function(self, alpha) self.alpha=alpha end,
@@ -109,6 +149,18 @@ CreateFrame=function(_,_,parent)
                 SetTextColor=function(self, r, g, b) self.color={r,g,b} end,
                 SetPoint=function(self, side, anchor, relative, x, y) self.point={side,anchor,relative,x,y} end})
         end})
+    if kind == "PlayerModel" then
+        function f:SetCreature(id) self.creature = id end
+        function f:GetModelFileID() return self.creature + 100 end
+        function f:SetPortraitZoom(zoom) self.zoom = zoom end
+    elseif kind == "QuestPOIFrame" then
+        function f:SetMapID(id) self.areaMap = id end
+        function f:DrawNone() self.areaQuest = nil end
+        function f:DrawBlob(id, draw) if draw then self.areaQuest = id end end
+        function f:UpdateMouseOverTooltip(x, y)
+            if QL.areaHit then return QL.areaHit(self.areaMap, self.areaQuest, x, y) end
+        end
+    end
     TerrainFrames[#TerrainFrames+1]=f
     return f
 end
@@ -151,9 +203,19 @@ function TrailStats()
     return bridgeDot,miniBridgeDot,miniPins,worldPins
 end
 assert(loadfile(manifest[#manifest]))("QuestLoom", QL)
+local inventoryChanged
+do
+    local init = QL.QuestItems.Init
+    QL.QuestItems.Init = function(storage, callback)
+        inventoryChanged = callback
+        init(storage, callback)
+    end
+end
 TerrainFrames[#TerrainFrames]:OnEvent("ADDON_LOADED","QuestLoom")
 flush(Timers)
 assert(QuestLoomDB.options.gatheringTypes == nil and QuestLoomDB.options.gatheringDetours)
+assert(QL.CharacterStorage.Account().options.partyQuestSort == "xp" and QL.CharacterStorage.Account().options.minimapInterests == false)
+assert(QuestLoomDB.options.objectiveZones and not QL.CharacterStorage.Account().options.objectiveZones)
 do
     assert(QuestLoomDB.options.transitTimers)
     local report, kind = QL.Transit.Report
@@ -175,28 +237,36 @@ local bridgeDot, miniBridgeDot, miniPins, worldPins=TrailStats()
 assert(bridgeDot and miniBridgeDot and miniPins==1 and worldPins==1)
 do
     local shown = WorldMapFrame.IsShown
-    local preview = {art={id=map}, GetWidth=function() return 300 end, GetHeight=function() return 200 end,
+    local preview = {art={id=map}, stopLimit=2, GetWidth=function() return 300 end, GetHeight=function() return 200 end,
         GetFrameLevel=function() return 15 end, IsVisible=function() return true end}
     preview.player = CreateFrame("Frame", nil, preview)
     preview.player.icon = preview.player:CreateTexture()
     QL.Tracker.routeMap = preview
     TerrainFrames[1]:OnUpdate(.2)
     assert(preview.player.visible and select(4, TrailStats()) == 1)
-    for _, f in ipairs(TerrainFrames) do
-        if f.parent == preview and f.visible then assert(f == preview.player) end
-    end
-    QL.Tracker.expanded = {[547]=true}
-    TerrainFrames[1]:OnUpdate(.2)
     local marker, dot
     for _, f in ipairs(TerrainFrames) do
         if f.parent == preview and f.visible then
             if f.stop == bridgeStop then marker = f
-            elseif f.level == 16 then dot = f end
+            elseif f.level == 16 then dot = dot or f end
         end
     end
     assert(marker and marker.level == 17 and marker.number.text == "1" and dot)
     assert(math.abs(marker.x * marker.scale - bridgeStop.x * 300) < .01)
     assert(preview.player.visible and preview.player.x == position.x * 300)
+    preview.art.id = 1415
+    preview.Project = function(_, point) return .25 + point.x / 4, .5 + point.y / 4 end
+    QL.Tracker.RedrawRouteMap(preview)
+    assert(math.abs(marker.x * marker.scale - (.25 + bridgeStop.x / 4) * 300) < .01)
+    assert(preview.player.x == (.25 + position.x / 4) * 300 and dot.visible)
+    preview.art.id, preview.Project = map, nil
+    local oldWidth, oldHeight, oldScale = preview.GetWidth, preview.GetHeight, marker.scale
+    preview.GetWidth, preview.GetHeight = function() return 900 end, function() return 600 end
+    QL.Tracker.RedrawRouteMap(preview)
+    assert(marker.scale == oldScale and math.abs(marker.x * marker.scale - bridgeStop.x * 900) < .01)
+    assert(preview.player.x == position.x * 900 and preview.player.y == -position.y * 600)
+    assert(dot.visible and dot.relative == preview and select(4, TrailStats()) == 1)
+    preview.GetWidth, preview.GetHeight = oldWidth, oldHeight
     TerrainRoute[2] = bridgeStop
     TerrainFrames[1]:OnUpdate(.2)
     local second
@@ -210,7 +280,7 @@ do
     TerrainRoute[2] = shared
     QL.Tracker.expanded = {[548]=true}
     TerrainFrames[1]:OnUpdate(.2)
-    assert(not marker.visible and not dot.visible and second.visible and second.number.text == "2")
+    assert(marker.visible and dot.visible and second.visible and second.number.text == "2")
     assert(select(4, TrailStats()) == 2, "Folding rows must leave world map stops alone")
     local tooltip, lines = GameTooltip, {}
     GameTooltip = {SetOwner=none, Show=none, SetText=function(_, text) lines[1] = text end,
@@ -220,7 +290,26 @@ do
     GameTooltip = tooltip
     QL.Tracker.expanded = nil
     TerrainFrames[1]:OnUpdate(.2)
-    assert(not marker.visible and not dot.visible and not second.visible and preview.player.visible)
+    assert(marker.visible and dot.visible and second.visible and preview.player.visible)
+    local function previewDots(limit)
+        preview.stopLimit = limit
+        QL.Tracker.RedrawRouteMap(preview)
+        local count = 0
+        for _, frame in ipairs(TerrainFrames) do
+            if frame.parent == preview and frame.visible and frame.level == 16 then count = count + 1 end
+        end
+        return count
+    end
+    shared.x = .12
+    local oldLimit = QuestLoomDB.options.routeTrailLegs
+    QuestLoomDB.options.routeTrailLegs = 0
+    local firstDots = previewDots(1)
+    assert(firstDots > 0 and marker.visible and not second.visible)
+    assert(previewDots("all") > firstDots and second.visible)
+    assert(previewDots(1) == firstDots and not second.visible and select(4, TrailStats()) == 2)
+    assert(previewDots(0) == 0 and not marker.visible and not second.visible and preview.player.visible)
+    preview.stopLimit = 2
+    QuestLoomDB.options.routeTrailLegs = oldLimit
     QL.Tracker.expanded = {[547]=true}
     TerrainRoute[2] = nil
     WorldMapFrame.IsShown = function() return false end
@@ -265,6 +354,12 @@ do
     flush(Timers)
     GetInventoryItemID, C_Item = inventoryID, api
     assert(#TerrainRoute==2 and #TerrainRoute[1].gearItems==1 and TerrainRoute[1].gearItems[1].id==2)
+    TerrainActions.skip(TerrainRoute[1])
+    flush(Timers)
+    assert(#TerrainRoute == 1 and #QL.GearRoute.List() == 1)
+    TerrainActions.rebuild()
+    flush(Timers)
+    assert(#TerrainRoute == 2 and TerrainRoute[1].kind == "gear")
     TerrainActions.skip()
     flush(Timers)
     assert(#TerrainRoute==1 and TerrainRoute[1].questID==547 and #QL.GearRoute.List()==0)
@@ -760,6 +855,57 @@ do
     assert(Pins()[1]==site)
     assert(site.point.detail:find("Riptear") and site.point.label=="Rear Guard Patrol")
     assert(site.width==14 and site.alpha==.85 and math.abs(site.x + 4.2)<.01)
+    assert(site.point.single and site.mapPortrait.stopPortrait.creature == 1 and site.mapPortrait.portraitReady)
+    local alpha = site.mapPortrait.alpha
+    time = time + .2
+    assert(Pins()[1] == site and alpha ~= site.mapPortrait.alpha, "Single site pulses on a cached minimap")
+    do
+        local preview = {art={id=1420}, stopLimit=1, GetWidth=function() return 600 end,
+            GetHeight=function() return 400 end, GetFrameLevel=function() return 15 end}
+        preview.player = CreateFrame("Frame", nil, preview)
+        preview.player.icon = preview.player:CreateTexture()
+        QL.Tracker.routeMap = preview
+        QL.Tracker.RedrawRouteMap(preview)
+        local headerSite = preview.sitePins[1]
+        assert(headerSite.visible and headerSite.point == site.point and headerSite.mapPortrait.stopPortrait.creature == 1)
+        assert(math.abs(headerSite.x - oldX * 600) < .01)
+        settings.questIconSize, settings.questIconOpacity = 19, 32
+        QL.Tracker.RedrawRouteMap(preview)
+        assert(headerSite.width == 19 and headerSite.alpha == .32, "Repaint cached spawn icons on slider changes")
+        settings.questIconOpacity = 0
+        QL.Tracker.RedrawRouteMap(preview)
+        assert(not headerSite.visible)
+        settings.questIconSize, settings.questIconOpacity = 14, 85
+        QL.Tracker.RedrawRouteMap(preview)
+        assert(headerSite.visible and headerSite.width == 14 and headerSite.alpha == .85)
+        local function Project(p) return p.x, p.y end
+        local sites = {}
+        for _, x in ipairs({.50,.51,.52,.69,.70}) do
+            sites[#sites+1] = {x=x, y=.5, worldX=x*4200, worldY=120, continentID=1, mapID=1420,
+                questID=99156, questLocation=true, npcID=23, locationKind="fight"}
+        end
+        QL.DrawTrackerSites(preview, sites, Project, 14, 85)
+        assert(headerSite.point == sites[2] and headerSite.mapPortrait.stopPortrait.creature == 23)
+        assert(headerSite.spawnCount == 3 and headerSite.badge.label.text == "×3")
+        assert(preview.sitePins[2].spawnCount == 2 and headerSite.halo.width > preview.sitePins[2].halo.width)
+        assert(not preview.sitePins[3] or not preview.sitePins[3].visible)
+        preview.GetWidth = function() return 3600 end
+        QL.DrawTrackerSites(preview, sites, Project, 14, 85)
+        assert(preview.sitePins[5].visible and headerSite.spawnCount == 1 and not headerSite.badge.visible
+            and not headerSite.halo.visible, "Zooming separates camps and clears old badges on pooled pins")
+        preview.GetWidth = function() return 600 end
+        local compact = {}
+        for i, p in ipairs(sites) do compact[i] = {point=p, x=i, y=0} end
+        sites[1].npcID = 25
+        QL.MinimapOverlay.ClusterSites(compact, 14)
+        assert(compact[1].spawnCount == 1 and compact[2].spawnCount == 2 and compact[4].spawnCount == 2,
+            "Group only the same creature in one camp, even at continent scale")
+        QL.Tracker.expanded = nil
+        QL.Tracker.RedrawRouteMap(preview)
+        assert(not headerSite.visible)
+        QL.Tracker.expanded = previous
+        QL.Tracker.routeMap = nil
+    end
     settings.questIconSize, settings.questIconOpacity = 20, 35
     assert(Pins()[1]==site and site.width==20 and site.serviceIcon.width==20 and site.alpha==.35)
     settings.questIconOpacity = 0
@@ -771,7 +917,35 @@ do
     assert(#beside==1 and beside[1].point.detail=="Game quest marker")
     local markerX = (gameX-position.x) * 4200 * 100 / radius()
     assert(math.abs(beside[1].x-markerX)>20, "A selected location at its own numbered stop fits beside the number")
-    C_Minimap.GetViewRadius = function() return 100 end
+    do
+        QL.areaHit = function(zone, id, x, y)
+            if zone == 1420 and id == 99156 and x == gameX and y == gameY then return id end
+        end
+        events:OnEvent("QUEST_POI_UPDATE")
+        local clipped = Pins()
+        assert(#clipped == 1 and clipped[1].point.native and clipped[1].point.single,
+            "Only the live game pin remains when the quest area excludes every sighting")
+        C_Minimap.GetViewRadius = function() return 100 end
+        assert(#Pins() == 0, "The nearby historical spawn outside the quest area stays hidden")
+        QL.areaHit = nil
+        events:OnEvent("QUEST_POI_UPDATE")
+        assert(#Pins() == 1, "Refresh spawns when the quest area changes")
+    end
+    do
+        local original = QL.QuestieLocations.GetObjectives
+        QL.QuestieLocations.GetObjectives = function(_, zone)
+            return {{mapID=zone, x=oldX, y=oldY, name="Wolf", npcID=34, locationKind="fight"},
+                {mapID=zone, x=oldX-.002, y=oldY, name="Wolf", npcID=34, locationKind="fight"},
+                {mapID=zone, x=oldX+.017, y=oldY, name="Bundle", locationKind="loot"}}
+        end
+        QL.Tracker.expanded = {[99156]=true}
+        local group = Pins()
+        assert(#group == 2 and group[1].serviceIcon.alpha == 1 and group[2].serviceIcon.alpha == 1,
+            "Multiple sites stay steady when a pulsing pin is reused")
+        assert(group[2].serviceIcon.path:find("INV_Misc_Bag"))
+        assert(group[1].spawnCount == 2 and group[1].mapPortrait.stopPortrait.creature == 34)
+        QL.QuestieLocations.GetObjectives = original
+    end
     local native, complete = C_QuestLog.GetQuestsOnMap, C_QuestLog.IsComplete
     C_QuestLog.GetQuestsOnMap = function()
         return {{questID=99157, x=.766, y=.50}, {questID=99157, x=.7661, y=.50},
@@ -982,6 +1156,11 @@ C_Map.GetMapPosFromWorldPos = function(continent, p, id)
     local x, y = (4000 - wy - bounds[1]) / bounds[3], (wx - bounds[2]) / bounds[4]
     if x >= 0 and x <= 1 and y >= 0 and y <= 1 then return id, vector(x, y) end
 end
+do
+    local l, r, t, b = QL.Tracker.ParentBounds(1458, 1420)
+    assert(math.abs(l - .6) < .001 and math.abs(r - 1) < .001 and math.abs(t - .3) < .001 and math.abs(b - .7) < .001)
+    assert(not QL.Tracker.ParentBounds(91003, 1420))
+end
 local waypoints = {
     { 1420, .45, .50 }, { 1458, .70, .50 }, { 1421, .42, .50 }, { 1420, .40, .32 },
 }
@@ -1061,6 +1240,92 @@ do
     UnitClass, UnitLevel, UnitGUID = oldClass, oldLevel, oldGUID
 end
 print("Verified class trainer detours, async data, even levels, skipping and visits")
+do
+    local options, locations = QuestLoomDB.options, QL.QuestieLocations
+    local getInventory, service = QL.QuestItems.Get, locations.GetTownService
+    local state = {bagsKnown=true, pickups={}, bankQuests={}}
+    QL.QuestItems.Get = function() return state end
+    local ready, sites
+    locations.GetTownService = function(kind, maps, callback)
+        if kind ~= "BANKER" then return service(kind, maps, callback) end
+        assert(not maps)
+        ready = callback
+        return sites
+    end
+    local function visit()
+        local result
+        for i, entry in ipairs(TerrainRoute) do
+            if entry.kind == "bank" then assert(not result) result = i end
+        end
+        return result
+    end
+    local function changed()
+        inventoryChanged(state)
+        flush(Timers)
+    end
+    rebuild()
+    assert(options.bankRouting and not visit() and not ready)
+    local id = TerrainRoute[1].questIDs[1]
+    local item = {id=777, name="Stored hides", pickup=4, quests={[id]={required=6,collect=6}}, bags=2,bank=8}
+    state.pickups, state.bankQuests = {item}, {[id]={items={{item=item,count=4}}}}
+    changed()
+    assert(ready and not visit())
+    sites = {
+        {name="Remote banker",mapID=91003,x=.5,y=.5,npcID=101},
+        {name="Far banker",mapID=1421,x=.9,y=.95,npcID=102},
+        {name="Local banker",mapID=1420,x=.32,y=.50,npcID=103},
+    }
+    ready()
+    flush(Timers)
+    assert(visit() == 1 and TerrainRoute[1].npcID == 103 and TerrainRoute[2].questIDs[1] == id)
+    assert(TerrainRoute[1].detail == "Withdraw 4 × Stored hides" and #TerrainRoute[1].questIDs == 0)
+    TerrainActions.skip()
+    flush(Timers)
+    changed()
+    assert(not visit() and not QuestLoomDB.skipped[id])
+    TerrainActions.rebuild()
+    flush(Timers)
+    assert(visit() == 1)
+    item.pickup, item.bags = 2, 4
+    changed()
+    assert(TerrainRoute[1].detail == "Withdraw 2 × Stored hides")
+    options.bankRouting = false
+    TerrainActions.sortChanged()
+    assert(not visit())
+    options.bankRouting = true
+    TerrainActions.sortChanged()
+    assert(visit())
+    state.pickups, state.bankQuests = {}, {}
+    changed()
+    assert(not visit() and TerrainRoute[1].questIDs[1] == id)
+    -- A delivery can lack a mapped objective. Remember the bank on a visit
+    -- and combine its withdrawals even without the service database.
+    local panel, oldGuid, oldName = QL.BankWindow.GetPersonalPanel, UnitGUID, UnitName
+    QL.BankWindow.GetPersonalPanel = function() return {} end
+    UnitGUID = function() return "Creature-0-1-2-3-104-0000" end
+    UnitName = function() return "Remembered banker" end
+    local db = {options={bankRouting=true}, skipped={[91999]=true}}
+    local function project(m,x,y) return {mapID=m,x=x,y=y} end
+    local start = project(1420,.3,.5)
+    local second = {id=778,name="Orb",pickup=1,quests={[id]={required=1,collect=0}},bags=0,bank=2}
+    item.quests[91999] = {required=4,collect=4}
+    item.pickup = 6
+    state.pickups, state.bankQuests, state.bankLive = {item,second}, {[id]={},[91999]={}}, true
+    sites = {}
+    QL.BankRoute.InventoryChanged(state, db, function() return start end)
+    QL.BankWindow.GetPersonalPanel, UnitGUID, UnitName = panel, oldGuid, oldName
+    local solo = {}
+    QL.BankRoute.Insert(solo, start, db, project)
+    assert(#solo == 1 and solo[1].npcID == 104 and solo[1].detail == "Withdraw 2 × Stored hides\nWithdraw 1 × Orb")
+    db.skipped[id] = true
+    local skippedRoute = {}
+    QL.BankRoute.Insert(skippedRoute, start, db, project)
+    assert(#skippedRoute == 0)
+    state.pickups, state.bankQuests, state.bankLive = {}, {}, false
+    changed()
+    QL.QuestItems.Get, locations.GetTownService = getInventory, service
+end
+print("Verified one personal bank stop, service lookup, skipping, updated withdrawals and removal")
 do
     local originalPoints, originalComplete = waypoints, C_QuestLog.IsComplete
     waypoints = {{1420, .95, .5}, {1420, .40, .5}, {1420, .55, .5}}
@@ -1329,7 +1594,34 @@ QuestLoomDB.options.routeTrailLegs = 0
 cityDots, cityPins = WorldTrailOn(1458)
 assert(#cityDots == 0 and cityPins[2], "No trail doesn't hide numbered pins")
 C_QuestLog.IsComplete = function() return false end
-rebuild()
+do
+    local original = C_QuestLog.GetQuestObjectives
+    local rows = {{type="monster", finished=false}, {type="object", finished=true}}
+    C_QuestLog.GetQuestObjectives = function() return rows end
+    rebuild()
+    WorldTrailOn(1458)
+    assert(cityPin.worldQuestIcon.atlas == "Quest-In-Progress-Icon-yellow", "No guess for an unknown enemy")
+    local lookup = QL.QuestieLocations.QuestNPC
+    QL.QuestieLocations.QuestNPC = function() return 33 end
+    rebuild()
+    WorldTrailOn(1458)
+    assert(cityPin.mapPortrait.stopPortrait.creature == 33 and cityPin.mapPortrait.portraitReady)
+    QL.QuestieLocations.QuestNPC = lookup
+    QuestLoomDB.options.questIconSize, QuestLoomDB.options.questIconOpacity = 28, 22
+    WorldTrailOn(1458)
+    assert(cityPin.mapPortrait.width == 28 and cityPin.mapPortrait.alpha == .22)
+    QuestLoomDB.options.questIconOpacity = 0
+    WorldTrailOn(1458)
+    assert(not cityPin.worldQuestIcon.visible and cityPin.visible and cityPin.number.text == "2")
+    QuestLoomDB.options.questIconSize, QuestLoomDB.options.questIconOpacity = 14, 85
+    rows[1].finished, rows[2].finished = true, false
+    rebuild()
+    WorldTrailOn(1458)
+    assert(cityPin.worldQuestIcon.path:find("INV_Misc_Bag") and not cityPin.mapPortrait.visible)
+    rows[1].finished = false
+    rebuild()
+    C_QuestLog.GetQuestObjectives = original
+end
 cityDots, cityPins = WorldTrailOn(1458)
 assert(#cityDots == 0 and cityPins[2] and cityPins[2].number.text == "2")
 assert(cityPin.worldQuestIcon.visible and cityPin.worldQuestIcon.atlas == "Quest-In-Progress-Icon-yellow"
@@ -2313,6 +2605,25 @@ do
     TerrainActions.sortChanged()
     assert(TerrainRoute[1].questID == 92602 and TerrainRoute[1].estimate.rate > TerrainRoute[2].estimate.rate,
         "Quick objectives can beat a ready delivery when they pay out faster")
+    TerrainActions.moveWaypoint(TerrainRoute[2], TerrainRoute[1], false)
+    assert(QuestLoomDB.options.customRoute and TerrainRoute[1].questID == 92601)
+    TerrainActions.skip(TerrainRoute[2], 92602)
+    flush(Timers)
+    assert(TerrainActions.isSkipped(92602) and #TerrainRoute == 1 and TerrainRoute[1].questID == 92601)
+    TerrainActions.rebuild()
+    flush(Timers)
+    assert(not TerrainActions.isSkipped(92602) and #TerrainRoute == 2)
+    ids = {92602}
+    C_QuestLog.IsOnQuest = function(id) return id == 92602 end
+    events:OnEvent("QUEST_TURNED_IN", 92601)
+    flush(Timers)
+    assert(QuestLoomDB.options.customRoute and TerrainRoute[1].customOrder)
+    C_QuestLog.IsComplete = function() return true end
+    events:OnEvent("QUEST_LOG_UPDATE")
+    flush(Timers)
+    assert(not QuestLoomDB.options.customRoute and QuestLoomDB.options.partyQuestSort == "xp"
+        and TerrainRoute[1].kind == "turnIn" and not TerrainRoute[1].customOrder,
+        "The last ordered objective is done. Its hand-in uses the previous XP sort")
 end
 print("Verified waypoint-based Nearest first, pickups after a hub hand-in, and work-aware Completionist ordering")
 

@@ -71,6 +71,30 @@ share.OnEvent("GROUP_ROSTER_UPDATE")
 assert(share.Count()==0)
 io.write("Verified missing-only batch, genuine native Share clicks, interruption and gamepad handoff\n")
 
+do
+    InputUtil = nil
+    assert(not share.OpenSingle(101))
+    party, raid = true, true
+    assert(not share.OpenSingle(101))
+    raid, combat = false, true
+    assert(not share.OpenSingle(101))
+    combat = false
+    assert(not share.OpenSingle(104))
+    C_QuestLog.IsOnQuest = function(id) return id ~= 101 end
+    assert(not share.OpenSingle(101), "A stale row cannot share a removed quest")
+    C_QuestLog.IsOnQuest = nil
+    assert(share.StartAll() == 102 and share.Count() == 2)
+    onNativeClick(1)
+    assert(share.OpenSingle(103) == 103, "Manual sharing works without a confirmed missing member")
+    table.remove(deferred, 1)()
+    assert(QuestLogPopupDetailFrame.questID == 103 and share.Count() == 1, "Manual choice pauses the batch")
+    onNativeClick(3)
+    assert(share.Count() == 1 and #deferred == 0)
+    assert(share.OpenSingle(101) == 101 and share.Count() == 1)
+    onNativeClick(2)
+    assert(share.Count() == 0 and #deferred == 0, "Only the actual Share click consumes a queued quest")
+end
+
 -- Exercise both matchers with real location code and native log/map data, including a collapsed header.
 party, InputUtil = true, nil
 assert(loadfile("QuestieLocations.lua"))("QuestLoom", addon)
@@ -103,6 +127,8 @@ end
 local regions = share.Regions()
 assert(#regions==2 and regions[1].id==22 and regions[2].id==21 and indexBuilds==1)
 assert(share.StartAll()==101 and share.Count()==2, "Default follows the player's parent zone")
+assert(share.OpenSingle(102)==102 and share.Count()==2, "Shift-click bypasses the region filter for one quest")
+assert(share.OpenNext()==101, "The original queue remains available")
 playerMap = 22
 share.OnEvent("ZONE_CHANGED_NEW_AREA")
 assert(share.Count()==0 and not QuestLogPopupDetailFrame:IsShown(), "Drop old-zone offers when travelling")
