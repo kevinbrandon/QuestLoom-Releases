@@ -130,7 +130,7 @@ guides.shapersterrace = Guide("58–60", "Un'Goro Crater", 1449, 48, 6,
 
 -- Use the client's own art and crop partial tiles at the right/bottom.
 -- The same small texture pool serves every page, even while loot arrives.
-local function MapArt(id)
+function addon.MapArt(id)
     local layers = C_Map.GetMapArtLayers(id)
     local layer = layers and layers[1]
     if not layer then return end
@@ -143,6 +143,24 @@ local function MapArt(id)
     return {id=id, files=files, cols=cols, rows=rows, w=w, h=h, tw=tw, th=th}
 end
 
+function addon.DrawMapTiles(map, tiles, art, scale)
+    map:SetSize(art.w * scale, art.h * scale)
+    for index = 1, art.cols * art.rows do
+        local tile = tiles[index] or map:CreateTexture(nil, "BACKGROUND")
+        tiles[index] = tile
+        local x = ((index - 1) % art.cols) * art.tw
+        local y = math.floor((index - 1) / art.cols) * art.th
+        local w, h = math.min(art.tw, art.w - x), math.min(art.th, art.h - y)
+        tile:ClearAllPoints()
+        tile:SetPoint("TOPLEFT", map, "TOPLEFT", x * scale, -y * scale)
+        tile:SetSize(w * scale, h * scale)
+        tile:SetTexture(art.files[index])
+        tile:SetTexCoord(0, w / art.tw, 0, h / art.th)
+        tile:Show()
+    end
+    for i = art.cols * art.rows + 1, #tiles do tiles[i]:Hide() end
+end
+
 function addon.CreateDungeonMap(parent, width)
     local map = CreateFrame("Button", nil, parent)
     local pin = map:CreateTexture(nil, "OVERLAY")
@@ -151,24 +169,10 @@ function addon.CreateDungeonMap(parent, width)
     local tiles, pages, selected, page, currentMap = {}, {}
     local function ShowPage()
         local art = pages[page]
-        for _, tile in ipairs(tiles) do tile:Hide() end
         pin:Hide()
         if not art then map:Hide() return end
         local scale = math.min(width / art.w, math.max(200, width * .67) / art.h)
-        map:SetSize(art.w * scale, art.h * scale)
-        for index = 1, art.cols * art.rows do
-            local tile = tiles[index] or map:CreateTexture(nil, "BACKGROUND")
-            tiles[index] = tile
-            local x = ((index - 1) % art.cols) * art.tw
-            local y = math.floor((index - 1) / art.cols) * art.th
-            local w, h = math.min(art.tw, art.w - x), math.min(art.th, art.h - y)
-            tile:ClearAllPoints()
-            tile:SetPoint("TOPLEFT", map, "TOPLEFT", x * scale, -y * scale)
-            tile:SetSize(w * scale, h * scale)
-            tile:SetTexture(art.files[index])
-            tile:SetTexCoord(0, w / art.tw, 0, h / art.th)
-            tile:Show()
-        end
+        addon.DrawMapTiles(map, tiles, art, scale)
         if art.id == selected.mapID then
             pin:ClearAllPoints()
             pin:SetPoint("CENTER", map, "TOPLEFT", selected.x * art.w * scale / 100, -selected.y * art.h * scale / 100)
@@ -183,7 +187,7 @@ function addon.CreateDungeonMap(parent, width)
             currentMap = playerMap
             selected, pages, page = guide, {}, 1
             local function Add(id)
-                local ok, art = pcall(MapArt, id)
+                local ok, art = pcall(addon.MapArt, id)
                 if ok and art then pages[#pages + 1] = art end
             end
             Add(guide.mapID)

@@ -309,7 +309,7 @@ function PartyProgress.SharedCounts(stops)
 end
 
 function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onlyQuests, waypointDistances,
-    nearbyRange, dungeonFocus, sharedWith, requireAll, completionist, currentQuestID, ceiling)
+    nearbyRange, dungeonFocus, sharedWith, requireAll, completionist, currentQuestID, ceiling, regional)
     local members, names = CurrentParty()
     local selected = {}
     if sharedWith then
@@ -326,7 +326,7 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
         return count > 0 and (not requireAll or count == #selected)
     end
     local candidates, known, watched = ActiveQuests(), {}, {}
-    for _, quest in ipairs(candidates) do known[quest.id] = true end
+    for _, quest in ipairs(candidates) do known[quest.id] = quest end
     local watchCount = C_QuestLog.GetNumQuestWatches()
     if IsReadable(watchCount) and type(watchCount) == "number" then
         for index = 1, watchCount do
@@ -334,25 +334,29 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
             if IsReadable(id) and type(id) == "number" and id > 0 then
                 watched[id] = true
                 if not known[id] then
-                    local logIndex = C_QuestLog.GetLogIndexForQuestID(id)
+                    local logIndex = C_QuestLog.GetLogIndexForQuestID and C_QuestLog.GetLogIndexForQuestID(id)
                     local info = IsReadable(logIndex) and type(logIndex) == "number" and logIndex > 0
                         and C_QuestLog.GetInfo(logIndex)
                     if info and (not IsReadable(info.questID) or info.questID ~= id) then info = nil end
                     candidates[#candidates + 1] = QuestEntry(id, info, info and logIndex or math.huge)
-                    known[id] = true
+                    known[id] = candidates[#candidates]
                 end
             end
         end
     end
-    -- Both focused views can include unwatched quests in collapsed log categories.
+    -- Include unwatched quests in collapsed log categories for location and party filters.
     local extra = onlyQuests
-    if (nearbyOnly or dungeonFocus or #selected > 0) and not extra then
+    if (regional or nearbyOnly or dungeonFocus or #selected > 0) and not extra then
         local items = addon.QuestItems
         extra = items and items.GetActiveQuests and items.GetActiveQuests()
     end
     if extra then
         for id, entry in pairs(extra) do
-            if not known[id] then
+            if known[id] then
+                -- A watch can supply the ID of a quest under a collapsed heading.
+                -- Restore the saved heading so the area filter can still locate it.
+                known[id].header = known[id].header or entry.header
+            else
                 local info = entry.index and C_QuestLog.GetInfo(entry.index)
                 if not info or not IsReadable(info.questID) or info.questID ~= id then info = nil end
                 if not info or (IsReadable(info.isHidden) and not info.isHidden) then
@@ -373,7 +377,7 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
         local inScope = not dungeonFocus or routePositions[quest.id]
             or addon.QuestieLocations.MatchesDungeon(dungeonFocus, quest.id, quest.header)
         if inScope and ((onlyQuests and onlyQuests[quest.id])
-            or (not onlyQuests and (dungeonFocus or nearbyOnly or watched[quest.id] or #members > 0))) then
+            or (not onlyQuests and (regional or dungeonFocus or nearbyOnly or watched[quest.id] or #members > 0))) then
             local priority = priorities[quest.id]
             if priority and priority.difficultyTier then
                 quest.difficulty, quest.level, quest.difficultyTier = priority.difficulty, priority.level, priority.difficultyTier
@@ -395,14 +399,14 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
                 if useDungeonContext and not quest.distanceSq then
                     quest.dungeonContext = DungeonQuestWithoutDistance(quest, instanceName)
                 end
-                if not nearbyOnly or quest.dungeonContext
+                if regional or not nearbyOnly or quest.dungeonContext
                     or (quest.distanceSq and quest.distanceSq <= rangeSq) then
                     local statuses
                     quest.partyLines, quest.sharedCount, quest.sharedMembers, statuses =
                         MemberProgress(quest.id, members, names, true)
                     if quest.id == currentQuestID then currentParty = statuses end
                     if Matches(quest.sharedMembers)
-                        and (onlyQuests or dungeonFocus or nearbyOnly or watched[quest.id] or quest.sharedCount > 0) then
+                        and (onlyQuests or regional or dungeonFocus or nearbyOnly or watched[quest.id] or quest.sharedCount > 0) then
                         quests[#quests + 1] = quest
                     end
                     if sort == "teammates" and priority then quest.sharedCount = priority.sharedCount end
@@ -431,7 +435,7 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
         return QuestLoomRouter.QuestLess(a, b, sort)
     end)
     if currentQuestID and not currentParty and #members > 0 then
-        -- The pinned quest stays visible when a list filter excludes its row.
+        -- Keep progress available in the route tooltip when a list filter excludes the row.
         local _, _, _, statuses = MemberProgress(currentQuestID, members, names, true)
         currentParty = statuses
     end

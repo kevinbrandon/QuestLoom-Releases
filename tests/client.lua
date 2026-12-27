@@ -173,6 +173,67 @@ local longSeconds=bridgeStop.estimate.seconds
 TerrainFrames[1]:OnUpdate(.2)
 local bridgeDot, miniBridgeDot, miniPins, worldPins=TrailStats()
 assert(bridgeDot and miniBridgeDot and miniPins==1 and worldPins==1)
+do
+    local shown = WorldMapFrame.IsShown
+    local preview = {art={id=map}, GetWidth=function() return 300 end, GetHeight=function() return 200 end,
+        GetFrameLevel=function() return 15 end, IsVisible=function() return true end}
+    preview.player = CreateFrame("Frame", nil, preview)
+    preview.player.icon = preview.player:CreateTexture()
+    QL.Tracker.routeMap = preview
+    TerrainFrames[1]:OnUpdate(.2)
+    assert(preview.player.visible and select(4, TrailStats()) == 1)
+    for _, f in ipairs(TerrainFrames) do
+        if f.parent == preview and f.visible then assert(f == preview.player) end
+    end
+    QL.Tracker.expanded = {[547]=true}
+    TerrainFrames[1]:OnUpdate(.2)
+    local marker, dot
+    for _, f in ipairs(TerrainFrames) do
+        if f.parent == preview and f.visible then
+            if f.stop == bridgeStop then marker = f
+            elseif f.level == 16 then dot = f end
+        end
+    end
+    assert(marker and marker.level == 17 and marker.number.text == "1" and dot)
+    assert(math.abs(marker.x * marker.scale - bridgeStop.x * 300) < .01)
+    assert(preview.player.visible and preview.player.x == position.x * 300)
+    TerrainRoute[2] = bridgeStop
+    TerrainFrames[1]:OnUpdate(.2)
+    local second
+    for _, f in ipairs(TerrainFrames) do
+        if f.parent == preview and f.visible and f.index == 2 then second = f end
+    end
+    assert(second and math.abs(second.y - marker.y) * marker.scale >= 14)
+    local shared = {}
+    for key, value in pairs(bridgeStop) do shared[key] = value end
+    shared.questIDs, shared.questNames = {547, 548}, {"Closed quest", "Expanded quest"}
+    TerrainRoute[2] = shared
+    QL.Tracker.expanded = {[548]=true}
+    TerrainFrames[1]:OnUpdate(.2)
+    assert(not marker.visible and not dot.visible and second.visible and second.number.text == "2")
+    assert(select(4, TrailStats()) == 2, "Folding rows must leave world map stops alone")
+    local tooltip, lines = GameTooltip, {}
+    GameTooltip = {SetOwner=none, Show=none, SetText=function(_, text) lines[1] = text end,
+        AddLine=function(_, line) lines[#lines+1] = line end}
+    second:OnEnter()
+    assert(lines[1] == "Expanded quest" and lines[2] == "Stop 2" and #lines == 2)
+    GameTooltip = tooltip
+    QL.Tracker.expanded = nil
+    TerrainFrames[1]:OnUpdate(.2)
+    assert(not marker.visible and not dot.visible and not second.visible and preview.player.visible)
+    QL.Tracker.expanded = {[547]=true}
+    TerrainRoute[2] = nil
+    WorldMapFrame.IsShown = function() return false end
+    TerrainFrames[1]:OnUpdate(.2)
+    assert(marker.visible and dot.visible and select(4, TrailStats()) == 0)
+    preview.art.id = 999
+    TerrainFrames[1]:OnUpdate(.2)
+    assert(not marker.visible and not preview.player.visible)
+    preview.art.id, preview.IsVisible = map, function() return false end
+    TerrainFrames[1]:OnUpdate(.2)
+    assert(not marker.visible, "A folded tracker should skip the preview redraw")
+    QL.Tracker.routeMap, QL.Tracker.expanded, WorldMapFrame.IsShown = nil, nil, shown
+end
 Walk(8) Walk(8) Walk(8) Walk(8)
 assert(QuestLoomDB.terrainPaths.zones[1424] and #QuestLoomDB.terrainPaths.zones[1424].order>0)
 QuestLoomDB.options.terrainRouting=false
@@ -935,6 +996,72 @@ QuestLoomDB.options.gatheringDetours = false
 QuestLoomDB.options.terrainRouting = false
 QuestLoomDB.options.routeTrailLegs = 2
 do
+    local locations, options = QL.QuestieLocations, QuestLoomDB.options
+    local oldClass, oldLevel, oldGUID = UnitClass, UnitLevel, UnitGUID
+    local oldService, oldSpecialty = locations.GetTownService, locations.CreatureSpecialty
+    local level, visits, ready, npc = 13, 0
+    UnitClass = function() return "Mage", "MAGE" end
+    UnitLevel = function() return level end
+    UnitGUID = function(unit) if unit == "npc" and npc then return "Creature-0-1-2-3-" .. npc .. "-0000" end end
+    local sites = {}
+    for i, title in ipairs({"Mining Trainer", "Priest Trainer", "Mage Trainer", "Mage Trainer"}) do
+        sites[i] = {mapID=1420, x=.30+i*.01, y=i==3 and .95 or .50, name="Trainer "..i, specialty=title, npcID=i}
+    end
+    locations.CreatureSpecialty = function(id) return sites[id].specialty end
+    locations.GetTownService = function(kind, maps, callback)
+        if kind ~= "TRAINER" then return oldService(kind, maps, callback) end
+        assert(maps[1420])
+        visits = visits + 1
+        if not ready then ready = callback return end
+        return sites
+    end
+    local function trainer()
+        local match
+        for _, entry in ipairs(TerrainRoute) do
+            if entry.kind == "trainer" then assert(not match) match = entry end
+        end
+        return match
+    end
+    local function ding(value)
+        level = value
+        events:OnEvent("PLAYER_LEVEL_UP", value)
+        flush(Timers)
+    end
+    rebuild()
+    assert(options.classTrainerRouting and not trainer() and visits == 0)
+    ding(14)
+    assert(ready and not trainer())
+    ready()
+    flush(Timers)
+    assert(trainer() == TerrainRoute[1] and trainer().npcID == 4)
+    TerrainActions.skip()
+    flush(Timers)
+    assert(not trainer())
+    TerrainActions.rebuild()
+    flush(Timers)
+    assert(trainer())
+    ding(15)
+    assert(not trainer())
+    ding(16)
+    npc = 1
+    events:OnEvent("TRAINER_SHOW")
+    flush(Timers)
+    assert(trainer() and not QuestLoomDB.lastClassTrainerLevel)
+    npc = 3
+    events:OnEvent("TRAINER_SHOW")
+    flush(Timers)
+    assert(not trainer() and QuestLoomDB.lastClassTrainerLevel == 16)
+    ding(18)
+    assert(trainer())
+    options.classTrainerRouting = false
+    rebuild()
+    assert(not trainer())
+    options.classTrainerRouting, QuestLoomDB.lastClassTrainerLevel = true, nil
+    locations.GetTownService, locations.CreatureSpecialty = oldService, oldSpecialty
+    UnitClass, UnitLevel, UnitGUID = oldClass, oldLevel, oldGUID
+end
+print("Verified class trainer detours, async data, even levels, skipping and visits")
+do
     local originalPoints, originalComplete = waypoints, C_QuestLog.IsComplete
     waypoints = {{1420, .95, .5}, {1420, .40, .5}, {1420, .55, .5}}
     C_QuestLog.IsComplete = function() return true end
@@ -1042,6 +1169,7 @@ do
     rebuild()
     local first = TerrainRoute[1]
     assert(first.spawnPlan and #first.spawnPlan.searchArea == 4 and #first.spawnPlan.path > 0)
+    assert(first.npcID == 1 and first.spawnPlan.npcID == first.npcID, "Use the farming enemy for item objectives")
     for _, dot in ipairs(CheckTrail(false)) do
         assert(math.abs(dot.y) < .01 and dot.x <= (first.x - .5) * 800, "Stop at the approach, before the sweep")
     end
@@ -1772,6 +1900,11 @@ do
     assert(math.abs(TerrainDistance - 143) < 1)
     update(nil, .2)
     assert(not HearthPin(canvas) and not HearthPin(Minimap))
+    TerrainActions.moveWaypoint(TerrainRoute[3], TerrainRoute[1], false)
+    assert(TerrainRoute[1].questID == 92701 and hearthHint.index == 1,
+        "Hearth advice must never reorder a custom itinerary")
+    options.customRoute = nil
+    TerrainActions.sortChanged()
     TerrainActions.makeNext(92701, true)
     assert(TerrainRoute[1].manualNext and hearthHint.index == 1)
     TerrainActions.makeNext(92701, false)
@@ -2315,6 +2448,48 @@ do
         assert(all > ContinentDots(), "All legs draws walking dots past the first numbered stop")
         opts.routeTrailLegs = "all"
     end
+    local oldEnum, oldLevel = Enum, UnitLevel
+    Enum, UnitLevel = {UIMapType={Zone=3}}, function() return 30 end
+    entries[2].level = 30
+    LibQuestieDB.Quest.GetAllIds = function() return {} end
+    LibQuestieDB.Quest.objectives = function(id)
+        if id == hunt then return { [5]={{{91,94},91,"Ridge Hunter"}} } end
+    end
+    LibQuestieDB.Npc.spawns = function(id)
+        if id == 91 then return {[1]={{26,50}}} end
+        return {[2]={{60,50}}}
+    end
+    LibQuestieDB.Npc.minLevel = function(id) return id == 91 and 34 or 29 end
+    LibQuestieDB.Npc.maxLevel = LibQuestieDB.Npc.minLevel
+    assert(loadfile("QuestieLocations.lua"))("QuestLoom", QL)
+    opts.partyQuestSort = "route"
+    rebuild()
+    local function huntStop()
+        for _, entry in ipairs(TerrainRoute) do if entry.questID == hunt then return entry end end
+    end
+    local choice = TerrainActions.inspectQuest(hunt)
+    assert(#choice.zones==2 and huntStop().mapID==otherZone, "Prefer a safer alternative to a close orange enemy")
+    local a, b = TerrainRoute[1], TerrainRoute[2]
+    TerrainActions.moveWaypoint(b, a, false)
+    local function checkCustom()
+        assert(opts.customRoute and TerrainRoute[1].questID == b.questID and TerrainRoute[2].questID == a.questID,
+            "Reorder the route and keep it through recalculations")
+    end
+    checkCustom()
+    TerrainActions.selectZone(hunt, 1421)
+    assert(huntStop().mapID==1421 and opts.objectiveZones[hunt]==1421, "Selecting a zone rebuilds immediately")
+    checkCustom()
+    rebuild()
+    checkCustom()
+    opts.customRoute = nil
+    assert(huntStop().mapID==1421)
+    opts.questDifficulty="yellow"
+    rebuild()
+    assert(huntStop().mapID==otherZone and TerrainActions.inspectQuest(hunt).zones[2].blocked)
+    opts.questDifficulty=nil
+    TerrainActions.selectZone(hunt, false)
+    assert(huntStop().mapID==otherZone and not opts.objectiveZones[hunt])
+    Enum, UnitLevel = oldEnum, oldLevel
 end
 print("Verified remote quest objectives and collapsed log entries extend the numbered trail in both route and distance order")
 
@@ -2894,6 +3069,17 @@ do
     assert(not HearthPin(canvas) and not HearthPin(Minimap), "Bind advice works with travel hearth hints off")
     assert(world.travelText.text=="Bind here" and math.abs(world.x - inn.x * 800) < .01)
     assert(world.y > -inn.y * 540, "Leave room for the nearby numbered quest")
+    local originalSize, originalOpacity = options.questIconSize, options.questIconOpacity
+    options.questIconSize, options.questIconOpacity = 9, 4
+    WorldTrailOn(1421)
+    assert(mini.width * mini.scale == 9 and mini.alpha == .04 and world.width == 16)
+    mini:OnEnter()
+    options.questIconOpacity = 0
+    WorldTrailOn(1421)
+    assert(not BindPin(Minimap) and not GameTooltip.owner and BindPin(canvas) == world)
+    options.questIconSize, options.questIconOpacity = originalSize, originalOpacity
+    WorldTrailOn(1421)
+    assert(BindPin(Minimap) == mini and mini.width * mini.scale == originalSize and mini.alpha == originalOpacity / 100)
     mini:OnEnter()
     local reason = table.concat(GameTooltip.lines, "\n")
     assert(GameTooltip.title=="Bind at Route Inn" and reason:find("Bind on the way to stop 1", 1, true)
@@ -2907,7 +3093,7 @@ do
     alpha = mini.glow.alpha
     position.x, time = .55, time + .4
     WorldTrailOn(1458)
-    assert(not BindPin(canvas) and mini.visible and mini.x >= -89.01 and mini.x < -60,
+    assert(not BindPin(canvas) and mini.visible and mini.x * mini.scale >= -89.01 and mini.x * mini.scale < -60,
         "Keep the marker on the inn's side of the minimap even when it is out of range")
     assert(mini.glow.alpha ~= alpha and GameTooltip.owner==mini and innReads==calls, "Animate without recomputing the route")
 

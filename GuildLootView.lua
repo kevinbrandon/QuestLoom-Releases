@@ -5,6 +5,7 @@ local ui, gear, present = addon.GuildWorkspace, addon.GuildGear, addon.GuildPres
 local settings, tooltipRows, tooltipJob, registered
 local tooltipCache, tooltipKeys = {}, {}
 local MAX_RECIPE_NAMES = 5
+local waypointMatches, waypointRefresh = {}
 local labels = { clear = "Clear score upgrade", possible = "Possible upgrade", none = "No score gain", review = "Needs review" }
 local Plain = ui.Plain
 
@@ -348,8 +349,11 @@ function View.GearOpportunity(profile, dungeon)
 end
 
 function View.UpdateRoster()
-    -- Build the profile list lazily, only when hovering transferable gear or recipes.
+    -- Recompute only if the tracker has displayed an open recipe waypoint.
     tooltipCache, tooltipKeys, tooltipJob, tooltipRows = {}, {}, nil, nil
+    local refresh = waypointRefresh
+    waypointMatches, waypointRefresh = {}, nil
+    if refresh then refresh() end
 end
 
 View.RosterChanged = View.UpdateRoster
@@ -407,6 +411,66 @@ local function AddSuggestion(tooltip, result)
     if result.at then tooltip:AddLine("Gear scan · " .. present.Age(result.at), .7, .8, .9, true) end
 end
 
+local function SuggestionRows()
+    if not tooltipRows then
+        local gearRows, crafters = {}, {}
+        for _, row in ipairs(addon.GuildFinder.Profiles("")) do
+            if row.snapshot or (row.detail and row.detail.gear and row.detail.gear.live) then
+                gearRows[#gearRows+1] = row
+            end
+            if row.skillRanks or row.rosterRanks or (row.snapshot and row.snapshot.professions) then
+                crafters[#crafters+1] = row
+            end
+        end
+        tooltipRows = { gear=gearRows, crafters=crafters }
+    end
+    return tooltipRows
+end
+
+-- Vendor suggestions use the same eligibility and ranking as Guild Info.
+-- Keep these jobs independent of mouseover changes and out of route ranking.
+function View.WaypointLearners(id, refresh)
+    if not id or not addon.GuildFinder.GuildScope() then return end
+    local cache = waypointMatches
+    waypointRefresh = refresh
+    if cache[id] ~= nil then return cache[id] or nil end
+    cache[id] = false
+    local cursor, matches, recipe = 1, {}
+    local function Continue()
+        if cache ~= waypointMatches then return end
+        if not recipe then
+            local _, _, state, item = gear.Read("item:" .. id, false, true)
+            if state ~= "Recipe" or gear.Transfer(item) ~= "transferable" then return end
+            recipe = addon.GuildCrafting.RecipeItem(item)
+            if not recipe then return end
+        end
+        local people = SuggestionRows().crafters
+        if cache ~= waypointMatches then return end
+        for i = cursor, math.min(#people, cursor + 7) do
+            local person = people[i]
+            if not person.alt and person.partyAccount ~= "local" then
+                matches[#matches+1] = addon.GuildCrafting.RecipeLearner(recipe, person)
+            end
+        end
+        cursor = cursor + 8
+        if cursor <= #people then C_Timer.After(0, Continue) return end
+        if #matches == 0 then return end
+        addon.GuildCrafting.SortLearners(matches)
+        local learners, seen = {}, {}
+        for _, match in ipairs(matches) do
+            local name = match.row.name
+            if name and not seen[name] then
+                seen[name] = true
+                learners[#learners + 1] = { name = name, scanned = match.scanned }
+                if #learners == 3 then break end
+            end
+        end
+        cache[id] = learners
+        refresh()
+    end
+    C_Timer.After(0, Continue)
+end
+
 local function ScanTooltip(tooltip, data, ref, bound, key)
     if not (C_Timer and C_Timer.After) then return end
     if tooltipJob and tooltipJob.key == key then tooltipJob.data = data return end
@@ -423,21 +487,9 @@ local function ScanTooltip(tooltip, data, ref, bound, key)
     local function Continue()
         if tooltipJob ~= job then return end
         if not tooltip:IsShown() or (tooltip.IsForbidden and tooltip:IsForbidden()) then tooltipJob = nil return end
-        if not tooltipRows then
-            local profiles = addon.GuildFinder.Profiles("")
-            if tooltipJob ~= job then return end
-            local gearRows, crafters = {}, {}
-            for _, row in ipairs(profiles) do
-                if row.snapshot or (row.detail and row.detail.gear and row.detail.gear.live) then
-                    gearRows[#gearRows+1] = row
-                end
-                if row.skillRanks or row.rosterRanks or (row.snapshot and row.snapshot.professions) then
-                    crafters[#crafters+1] = row
-                end
-            end
-            tooltipRows = { gear=gearRows, crafters=crafters }
-        end
-        local candidates = recipe and tooltipRows.crafters or tooltipRows.gear
+        local rows = SuggestionRows()
+        if tooltipJob ~= job then return end
+        local candidates = recipe and rows.crafters or rows.gear
         for i = cursor, math.min(#candidates, cursor + 7) do
             local row = candidates[i]
             if recipe then

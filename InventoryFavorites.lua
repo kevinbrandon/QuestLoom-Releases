@@ -4,7 +4,8 @@ local Favorites = {}
 addon.InventoryFavorites = Favorites
 
 local favorites, events, queued, stopping, cleanup
-local markers, pickupGuards, saleGuards = {}, {}, {}
+local markers, saleGuards = {}, {}
+local drag
 local CLEANUP_TIMEOUT, CLEANUP_SETTLE_TIME = 2, .15
 local DELETE_DIALOGS = {
     DELETE_ITEM = true, DELETE_QUEST_ITEM = true,
@@ -119,17 +120,21 @@ local function ReadStacks(keys)
     return groups
 end
 
+local function StackKeyForFavorite(guid)
+    local bag, slot, location = CarriedSlot(guid)
+    if not bag then return end
+    local info = Call(C_Container.GetContainerItemInfo, bag, slot)
+    local key = StackKey(info)
+    if key and (info.stackCount > 1 or (Call(C_Item.GetItemMaxStackSize, location) or 0) > 1) then
+        return key
+    end
+end
+
 local function ReadFavoriteStacks()
     local keys = {}
     for guid in pairs(favorites) do
-        local bag, slot, location = CarriedSlot(guid)
-        if bag then
-            local info = Call(C_Container.GetContainerItemInfo, bag, slot)
-            local key = StackKey(info)
-            if key and (info.stackCount > 1 or (Call(C_Item.GetItemMaxStackSize, location) or 0) > 1) then
-                keys[key] = true
-            end
-        end
+        local key = StackKeyForFavorite(guid)
+        if key then keys[key] = true end
     end
     return ReadStacks(keys)
 end
@@ -305,24 +310,6 @@ local function MakeGuard(button, onClick)
     return guard
 end
 
-local function MakePickupGuard(button)
-    -- The pass-through mode is set once on our own frame. Changing it in
-    -- combat is restricted, even when Blizzard creates new bag buttons there.
-    if not button.SetPassThroughButtons or (InCombatLockdown and InCombatLockdown()) then return end
-    local guard = MakeGuard(button, OnFavoriteClick)
-    guard:SetPassThroughButtons("RightButton")
-    guard:SetScript("OnClick", function(_, mouseButton)
-        if mouseButton == "LeftButton" and _G.IsModifiedClick
-            and (_G.IsModifiedClick("CHATLINK") or _G.IsModifiedClick("DRESSUP")) then
-            local link = Call(C_Container.GetContainerItemLink, button:GetBagID(), button:GetID())
-            if type(link) == "string" and Call(_G.HandleModifiedItemClick, link) then return end
-        end
-        OnFavoriteClick()
-    end)
-    pickupGuards[button] = guard
-    return guard
-end
-
 local function CouldContainFavorite(guid, bag, slot)
     if not (cleanup and guid and next(cleanup.stacks)) then return false end
     local info = Call(C_Container.GetContainerItemInfo, bag, slot)
@@ -330,7 +317,7 @@ local function CouldContainFavorite(guid, bag, slot)
     return group and info.stackCount > (group[guid] or 0)
 end
 
-local function RefreshContainer(container, alt, blockRightClick, seen)
+local function RefreshContainer(container, alt, selling, seen)
     if not Visible(container) then return end
     local items, count = BankWindow.BagSlots(container)
     if not items then return end
@@ -351,15 +338,15 @@ local function RefreshContainer(container, alt, blockRightClick, seen)
                 marker.guid = nil
                 marker:Hide()
             end
-            local protect = marked or CouldContainFavorite(guid, bag, slot)
-            local pickup = pickupGuards[button] or (protect and MakePickupGuard(button))
+            -- Leave pickup, drag, drop and modified clicks on Blizzard's bag
+            -- button. Only cover it where an item could be sold or posted.
+            local protect = selling and (marked or CouldContainFavorite(guid, bag, slot))
             local sale = saleGuards[button]
-            if protect and blockRightClick and not sale then
+            if protect and not sale then
                 sale = MakeGuard(button, OnFavoriteClick)
                 saleGuards[button] = sale
             end
-            if pickup then pickup:SetShown(not not (protect and not blockRightClick)) end
-            if sale then sale:SetShown(not not (protect and blockRightClick)) end
+            if sale then sale:SetShown(not not protect) end
             seen[button] = true
         end
     end
@@ -368,15 +355,15 @@ end
 Refresh = function()
     if stopping or BankWindow.IsOpening() then return end
     local alt, atMerchant = AltDown(), Visible(_G.MerchantFrame)
-    local blockRightClick = atMerchant or AuctionHouseVisible()
-    if blockRightClick and next(favorites) and IsFavorite(CursorGUID()) then
+    local selling = atMerchant or AuctionHouseVisible()
+    if selling and next(favorites) and IsFavorite(CursorGUID()) then
         Call(_G.ClearCursor)
         ReportBlockedSale(PROTECTED)
     end
     local hasJunk = atMerchant and (HasFavoriteJunk() or (cleanup and cleanup.hasJunk))
     local seen = {}
     if alt or next(favorites) then
-        BankWindow.ForEachBag(RefreshContainer, alt, blockRightClick, seen)
+        BankWindow.ForEachBag(RefreshContainer, alt, selling, seen)
     end
     for button, marker in pairs(markers) do
         if not seen[button] then
@@ -385,9 +372,6 @@ Refresh = function()
         end
     end
     local sellJunk = _G.MerchantSellAllJunkButton
-    for button, guard in pairs(pickupGuards) do
-        if not seen[button] then guard:Hide() end
-    end
     for button, guard in pairs(saleGuards) do
         if button ~= sellJunk and not seen[button] then guard:Hide() end
     end
@@ -418,6 +402,7 @@ local function FinishCleanup()
     KeepMergedFavorites(stacks)
     Refresh()
     if not stopping and addon.BagAuctionHighlights then addon.BagAuctionHighlights.FavoritesChanged() end
+    if not stopping and addon.QuestItems then addon.QuestItems.BagMarksChanged() end
     if not stopping and addon.LootSpace then addon.LootSpace.Queue() end
 end
 
@@ -428,14 +413,42 @@ end
 
 local function BeforeCleanup()
     if stopping or not next(favorites) then return end
-    if not cleanup then
-        cleanup = { stacks = ReadFavoriteStacks() }
-        cleanup.hasJunk = HasFavoriteJunk()
+    -- A manual drop may still be settling. Preserve its original counts and
+    -- include the other materials that Clean Up Bags can merge.
+    cleanup = cleanup or { stacks = {} }
+    for key, group in pairs(ReadFavoriteStacks()) do
+        cleanup.stacks[key] = cleanup.stacks[key] or group
     end
+    cleanup.hasJunk = cleanup.hasJunk or HasFavoriteJunk()
     cleanup.changed = nil
-    -- Remember the original stacks so ordinary sorting can carry over their favorites.
     FinishCleanupAfter(CLEANUP_TIMEOUT)
     Refresh()
+end
+
+local function CursorChanged()
+    if BankWindow.IsOpening() or not next(favorites) then return end
+    local guid = CursorGUID()
+    if drag and drag.guid ~= guid then
+        -- A drop may consume the original GUID. Reuse the sort reconciliation
+        -- after the bag events settle, even if the cursor was held for a while.
+        cleanup = cleanup or { stacks = {} }
+        cleanup.stacks[drag.key] = cleanup.stacks[drag.key] or drag.before
+        cleanup.hasJunk = cleanup.hasJunk or drag.hasJunk
+        drag = nil
+        FinishCleanupAfter(CLEANUP_SETTLE_TIME)
+    end
+    if not IsFavorite(guid) then return end
+    if Visible(_G.MerchantFrame) or AuctionHouseVisible() then
+        Queue()
+    elseif not drag and C_Timer.NewTimer then
+        local key = StackKeyForFavorite(guid)
+        if key then
+            local before = ReadStacks({ [key] = true })[key]
+            if before and before[guid] then
+                drag = { guid = guid, key = key, before = before, hasJunk = HasFavoriteJunk() }
+            end
+        end
+    end
 end
 
 function Favorites.Init(saved)
@@ -458,14 +471,13 @@ function Favorites.Init(saved)
         elseif event == "MODIFIER_STATE_CHANGED" then
             if key == "LALT" or key == "RALT" then Refresh() end
         elseif event == "CURSOR_UPDATE" then
-            if next(favorites) and not BankWindow.IsOpening() and (Visible(_G.MerchantFrame) or AuctionHouseVisible())
-                and IsFavorite(CursorGUID()) then Queue() end
+            CursorChanged()
         elseif event == "BAG_UPDATE" then
             if cleanup and IsBagSlot(key, 1) then
                 cleanup.changed = true
                 FinishCleanupAfter(CLEANUP_TIMEOUT)
-                Queue()
             end
+            if next(favorites) then Queue() end
         elseif event == "BAG_UPDATE_DELAYED" and cleanup and cleanup.changed then
             FinishCleanupAfter(CLEANUP_SETTLE_TIME)
         elseif event ~= "ITEM_LOCK_CHANGED" or next(favorites) then

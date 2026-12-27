@@ -10,6 +10,9 @@ local STOCK_AGE, SITE_RADIUS = 300, 55
 local NEARBY_RECIPE_SECONDS, DEPARTURE_YARDS = 30, 200
 local settings, merchants, project, playerPosition, rerank
 local skipped, itemBindings, waiting
+local requiredRanks, retryRankAt = {}, {}
+local alertSites = EMPTY
+local ALERT_DISTANCES = { 50, 100, 150, 250, 500, 1000, 1500, 2000, 3000, 5000 }
 local merchantOpen, merchantScan, pendingMerchantItems
 
 local function Now()
@@ -98,7 +101,8 @@ local function SelectedTargets()
                             names[knowledge.RecipeName(recipe.name)], spells[spell] = true, true
                         end
                     end
-                    target.skills[id] = { names = names, spells = spells, scanned = skill.scannedAt ~= nil, cap = skill.cap }
+                    target.skills[id] = { names = names, spells = spells, scanned = skill.scannedAt ~= nil,
+                        cap = skill.cap, rank = skill.rank }
                 end
             end
             if next(target.skills) then
@@ -108,6 +112,13 @@ local function SelectedTargets()
         end
     end
     return targets
+end
+
+local function RequestItem(id)
+    if not waiting[id] and C_Item and C_Item.RequestLoadItemDataByID then
+        waiting[id] = true
+        C_Item.RequestLoadItemDataByID(id)
+    end
 end
 
 -- The item catalog need not include bind data. Wait for the game to verify
@@ -120,13 +131,27 @@ local function CanTransfer(id)
         itemBindings[id] = bind == 0 or bind == 2 or bind == 3
         return itemBindings[id]
     end
-    if not waiting[id] then
-        waiting[id] = true
-        if C_Item and C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(id) end
-    end
+    RequestItem(id)
 end
 
-local function MissingCopies(item, targets, carried)
+-- A catalog entry identifies the profession but usually lacks the required rank.
+-- Cache confirmed requirements for this session and retry incomplete tooltips.
+local function WithinRange(item, skill, now)
+    local range = settings.recipeSkillRange
+    if not range then return true end
+    if not Valid(skill.rank, "number") or skill.rank <= 0 then return false end
+    local id = item.id
+    if not requiredRanks[id] and now >= (retryRankAt[id] or 0) then
+        requiredRanks[id] = knowledge.RecipeRequirement(id, item.skill)
+        if not requiredRanks[id] then
+            retryRankAt[id] = now + 30
+            RequestItem(id)
+        end
+    end
+    return requiredRanks[id] and requiredRanks[id] <= skill.rank + range
+end
+
+local function MissingCopies(item, targets, carried, now)
     local localized = C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(item.id)
     local name = Valid(localized, "string") and localized ~= "" and localized or item.name
     local short = knowledge.ShortRecipeName(name)
@@ -141,7 +166,7 @@ local function MissingCopies(item, targets, carried)
             if canPlan and not known then
                 local stock = target.owned[item.id]
                 if target.current and stock and stock.bound == 0 then reserve = 1 end
-                if not stock then
+                if not stock and WithinRange(item, skill, now) then
                     if target.current then
                         offeredTo[#offeredTo + 1] = target.name
                     elseif CanTransfer(item.id) then
@@ -178,11 +203,11 @@ local function NeedsAt(site, targets, carried, gold, now, missing, buyer, observ
             and (not supplyIsRecent or (recipe.stock ~= 0 and (recipe.purchasable ~= false or standingChanged))) then
             local needs = missing[recipe.id]
             if not needs then
-                needs = MissingCopies(recipe, targets, carried)
+                needs = MissingCopies(recipe, targets, carried, now)
                 missing[recipe.id] = needs
             end
             if #needs > 0 then
-                offers[#offers + 1] = { name = recipe.name, recipients = needs, price = recipe.price, extended = recipe.extended,
+                offers[#offers + 1] = { id = recipe.id, name = recipe.name, recipients = needs, price = recipe.price, extended = recipe.extended,
                     stock = supplyIsRecent and recipe.stock or nil, quantity = recipe.quantity }
             end
         end
@@ -308,7 +333,35 @@ local function InsertStop(route, index, point, seconds)
     table.insert(route, index, point)
 end
 
+-- Recheck distance on display ticks without rescanning inventory or tooltips.
+function Recipes.Nearby(player)
+    if not player or not settings then return 0 end
+    local seen, count, nearest, yards = {}, 0
+    for _, site in ipairs(alertSites) do
+        if SameSpace(player, site) then
+            local distance = router.Distance(player, site)
+            if distance <= settings.recipeAlertDistance then
+                if not yards or distance < yards then nearest, yards = site.label, distance end
+                for _, offer in ipairs(site.recipeItems) do
+                    if not seen[offer.id] then
+                        seen[offer.id] = true
+                        count = count + 1
+                    end
+                end
+            end
+        end
+    end
+    return count, nearest, yards and math.floor(yards + .5)
+end
+
+function Recipes.ToggleWaypoints()
+    if addon.PartyPlan and addon.PartyPlan.ControlsLocked() then return end
+    settings.recipeWaypoints = settings.recipeWaypoints == false
+    rerank()
+end
+
 function Recipes.Insert(route, player, protectFirst)
+    alertSites = EMPTY
     if not (Recipes.Enabled() and player and player.continentID) then return end
     local current = storage.Current()
     if not current then return end
@@ -320,9 +373,9 @@ function Recipes.Insert(route, player, protectFirst)
     for i = 1, #route do
         if route[i].kind == "vendor" then cleanup = i break end
     end
-    if free == 0 and not cleanup then return end
     local sites = CandidateSites(player, route, targets, Owned(current))
-    if #sites == 0 then return end
+    alertSites = sites
+    if #sites == 0 or settings.recipeWaypoints == false or (free == 0 and not cleanup) then return end
     local buyBeforeLeaving = CanBuyBeforeLeaving(player, route[1])
     if cleanup then
         for _, site in ipairs(sites) do
@@ -461,14 +514,96 @@ function Recipes.ResetSkip()
     skipped = {}
 end
 
+local function SetRange(range)
+    if addon.PartyPlan and addon.PartyPlan.ControlsLocked() then return end
+    if settings.recipeSkillRange == range then return end
+    settings.recipeSkillRange = range
+    rerank()
+    if addon.SettingsPanel then addon.SettingsPanel.RefreshTab("Professions") end
+end
+
+local function RangeLabel(range)
+    if not range then return "Always notify" end
+    if range == 0 then return "Learnable now" end
+    return "Within " .. range .. (range == 1 and " skill point" or " skill points")
+end
+
+local function RangeEditor(parent)
+    local frame = CreateFrame("Frame", nil, parent)
+    frame:SetSize(450, 62)
+    local field = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
+    field:SetPoint("TOPLEFT", 6, -3)
+    field:SetSize(48, 22)
+    field:SetAutoFocus(false)
+    field:SetNumeric(true)
+    field:SetMaxLetters(3)
+    local function ShowRange()
+        field:SetText(tostring(settings.recipeSkillRange or ""))
+        field:ClearFocus()
+    end
+    local function Apply()
+        local range = tonumber(field:GetText())
+        if range then SetRange(range) end
+        ShowRange()
+    end
+    local function Action(label, x, width, click)
+        local button = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+        button:SetPoint("TOPLEFT", x, -2)
+        button:SetSize(width, 24)
+        button:SetText(label)
+        button:SetScript("OnClick", click)
+        return button
+    end
+    local apply = Action("Set skill range", 62, 140, Apply)
+    local always = Action("Always notify", 208, 140, function() SetRange(nil) ShowRange() end)
+    local hint = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    hint:SetPoint("TOPLEFT", 2, -32)
+    hint:SetText("Enter profession skill points ahead. Use 0 for learnable now. A limit hides unknown ranks.")
+    field:SetScript("OnEnterPressed", Apply)
+    field:SetScript("OnEscapePressed", ShowRange)
+    frame:SetScript("OnHide", function() field:ClearFocus() end)
+    frame:SetScript("OnShow", function()
+        local enabled = not addon.PartyPlan or addon.PartyPlan.CanEdit()
+        field:SetEnabled(enabled)
+        apply:SetEnabled(enabled)
+        always:SetEnabled(enabled and settings.recipeSkillRange ~= nil)
+        ShowRange()
+    end)
+    frame:Hide()
+    return frame
+end
+
 function Recipes.Describe(menu, inConfig)
     if not settings then return end
     local category = menu:CreateButton("Professions")
     local choices = {}
     for _, id in pairs(knowledge.RecipeSkills) do choices[#choices + 1] = { id = id, label = knowledge.SkillLabel(id) } end
     table.sort(choices, function(a, b) return a.label < b.label end)
-    category:CreateTitle("Buy recipes for these professions")
     local plan = addon.PartyPlan
+    local label = "Recipe alerts · " .. RangeLabel(settings.recipeSkillRange)
+    if inConfig then
+        category:CreateTitle(label)
+        category:CreatePanel("Recipe skill range", RangeEditor)
+    else
+        local alerts = category:CreateButton(label)
+        for _, range in ipairs({ false, 0, 5, 10, 15, 25, 50, 75, 100 }) do
+            local choice = alerts:CreateRadio(RangeLabel(range), function()
+                return settings.recipeSkillRange == (range or nil)
+            end, function() SetRange(range or nil) end)
+            if plan then choice:SetEnabled(plan.CanEdit) end
+        end
+        alerts:CreateButton("Custom range…", function() addon.SettingsPanel.Open("Professions") end)
+    end
+    local distanceMenu = category:CreateButton("Notification range · " .. settings.recipeAlertDistance .. " yd")
+    for _, yards in ipairs(ALERT_DISTANCES) do
+        distanceMenu:CreateRadio(yards .. " yd", function() return settings.recipeAlertDistance == yards end,
+            function()
+                settings.recipeAlertDistance = yards
+                if addon.Tracker then addon.Tracker.UpdateRecipeAlert() end
+                if addon.SettingsPanel then addon.SettingsPanel.RefreshTab("Professions") end
+            end)
+    end
+    category:CreateTitle("Buy recipes for these professions")
     for _, row in ipairs(choices) do
         local choice = category:CreateCheckbox(row.label, function(id) return SelectedProfessions()[id] == true end,
             function(id)
@@ -500,7 +635,7 @@ function Recipes.Describe(menu, inConfig)
     if inConfig then category:CreateTitle("Open each character's professions once to record their recipes.") end
     if category.SetScrollMode then
         local height = math.min(420, UIParent:GetHeight() * .72)
-        if (#choices + count + 4) * 24 > height then category:SetScrollMode(height) end
+        if (#choices + count + 6) * 24 > height then category:SetScrollMode(height) end
     end
 end
 
@@ -508,8 +643,20 @@ function Recipes.Init(saved, options, mapPosition, position, changed)
     if type(saved.recipeMerchants) ~= "table" then saved.recipeMerchants = {} end
     if type(options.recipeProfessions) ~= "table" then options.recipeProfessions = {} end
     if type(options.recipeCharacters) ~= "table" then options.recipeCharacters = {} end
+    local distance = options.recipeAlertDistance
+    options.recipeAlertDistance = 250
+    for _, yards in ipairs(ALERT_DISTANCES) do
+        if distance == yards then options.recipeAlertDistance = yards break end
+    end
+    options.recipeWaypoints = options.recipeWaypoints ~= false
+    alertSites = EMPTY
+    local range = options.recipeSkillRange
+    if not (Valid(range, "number") and range >= 0 and range <= 999 and range == math.floor(range)) then
+        options.recipeSkillRange = nil
+    end
     settings, merchants, project, playerPosition, rerank = options, saved.recipeMerchants, mapPosition, position, changed
     skipped, itemBindings, waiting = {}, {}, {}
+    requiredRanks, retryRankAt = {}, {}
     merchantOpen, merchantScan, pendingMerchantItems = nil, nil, {}
     Recipes.EnableLearnedProfessions(storage.Current())
     storage.Listen(function(kind)
@@ -536,6 +683,7 @@ function Recipes.Init(saved, options, mapPosition, position, changed)
             if Valid(id, "number") then
                 if waiting[id] == true then
                     waiting[id] = "received"
+                    retryRankAt[id] = nil
                     if Recipes.Enabled() then rerank() end
                 end
                 if pendingMerchantItems[id] and success ~= false then QueueMerchantScan() end

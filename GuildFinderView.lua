@@ -292,8 +292,8 @@ local function Characters(state)
     if own then own.localView = true end
     controls[#controls+1] = {filter=true,selected=state.fresh,label="Hide stale",action=function() state.fresh = not state.fresh end}
     local profiles = finder.Profiles(terms)
-    local displayedOwner, found
-    local function Add(row, alt)
+    local found
+    local function Add(row, alt, destination)
         local key = alt and alt.key or row.identity or row.key or row.name
         local selected = key == state.selected
         local function Choose() Select(state, key) end
@@ -306,11 +306,6 @@ local function Characters(state)
                 (row.shareStatus or "Live profile off") .. " · " .. (row.zone or "Location unknown"),
                 Choose, { selfPortrait = true, selected = selected })
         else
-            local owner = row.ownerAlias or row.tag
-            if owner and owner ~= displayedOwner then
-                rows[#rows + 1] = { key = "owner:" .. key, title = owner, color = { .72, .84, 1 } }
-            end
-            displayedOwner = owner
             local class, color = present.Class(row.classID)
             local description = ("Level %s %s · %s · %s"):format(Label(row.level), class, row.zone or "Location unknown", present.Presence(row))
             result = present.Result(key, row.name, description, Choose, {
@@ -321,13 +316,17 @@ local function Characters(state)
         result.meter, result.right = meter, label or result.right or age
         result.hint = alt and "Your character" or row.live and "Shared live profile" or row.snapshot and row.snapshot.source or "Roster only"
         if label then result.hint = result.hint .. " · " .. xpText .. " · " .. age end
-        rows[#rows + 1] = result
+        destination = destination or rows
+        destination[#destination + 1] = result
         found = true
         if selected then detail = CharacterDetail(row, alt, alts, terms == "" and profiles or nil) end
     end
     if (own or current) and (not state.mine or not state.status or state.status == "online" or state.status == "owner") then
         Add(own, current)
     end
+    -- Group the filtered rows in first-seen order without changing the shared
+    -- profiles or using a display name to grant access to personal data.
+    local groups, owners, other = {}, {}, {}
     for _, row in ipairs(profiles) do
         -- Only an exact, unambiguous character ID can unlock personal data.
         local alt = not row.ambiguous and byKey[row.identity] or nil
@@ -337,7 +336,30 @@ local function Characters(state)
         if (not alt or not alt.listed and not alt.current) and (not state.mine or alt) and fresh and (not mode or mode == "online" and row.availableNow
             or mode == "offline" and not row.availableNow or mode == "owner" and ownerOnline
             or mode == "alts" and not row.availableNow and (row.alt or row.ownerID or row.availableThrough)) then
-            Add(row, alt)
+            local owner = row.tag or row.ownerAlias
+            local group = state.mine and rows or other
+            if owner and not state.mine then
+                local key = row.tag and "tag:" .. row.tag:lower() or "alias:" .. (row.ownerID or owner)
+                group = owners[key]
+                if not group then
+                    group = { key = "owner:" .. key, title = owner }
+                    groups[#groups + 1], owners[key] = group, group
+                end
+            end
+            Add(row, alt, group)
+        end
+    end
+    if #other > 0 then
+        if #groups > 0 then other.key, other.title = "section:other", "Other characters" end
+        groups[#groups + 1] = other
+    end
+    for _, group in ipairs(groups) do
+        if group.title then
+            rows[#rows + 1] = { key = group.key, title = group.title, color = { .72, .84, 1 }, indent = 8, compact = true }
+        end
+        for _, entry in ipairs(group) do
+            if group.title then entry.indent = 24 end
+            rows[#rows + 1] = entry
         end
     end
     if state.mine and (not state.status or state.status == "offline" or state.status == "alts") then

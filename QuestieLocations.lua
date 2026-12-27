@@ -1562,6 +1562,47 @@ local function ObjectiveGroups(objectives)
     return groups
 end
 
+-- A native pin or shared party step can lack an NPC ID. Only infer an
+-- actor if the current action has a single unambiguous creature source.
+function Locations.QuestNPC(id, action)
+    if not id or not LoadProvider() then return end
+    local db, sources = provider.Quest
+    if action == "pickup" or action == "turnIn" then
+        local lookup = action == "pickup" and db.startedBy or action == "turnIn" and db.finishedBy
+        sources = lookup and lookup(id)
+    elseif action == "objective" and db.objectives then
+        local native = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
+        if not Readable(native) or type(native) ~= "table" then return end
+        local pending = 0
+        for _, row in ipairs(native) do
+            if not Readable(row.finished) then return end
+            if not row.finished then pending = pending + 1 end
+        end
+        if pending ~= 1 then return end
+        local objectives = db.objectives(id)
+        if not objectives then return end
+        for kind, groups in ipairs(ObjectiveGroups(objectives)) do
+            for _, group in ipairs(groups) do
+                local _, matched = ObjectiveStatus(native, objectiveTypes[kind], group, #groups == 1)
+                if matched then
+                    if sources then return end
+                    sources = group.sources
+                end
+            end
+        end
+    end
+    if not sources or (sources[2] and next(sources[2])) or (sources[3] and next(sources[3])) then return end
+    if sources[1] and #sources[1] == 1 then return sources[1][1] end
+end
+
+function Locations.CreatureName(id)
+    if id and LoadProvider() and provider.Npc and provider.Npc.name then return provider.Npc.name(id) end
+end
+
+function Locations.CreatureSpecialty(id)
+    if id and LoadProvider() and provider.Npc and provider.Npc.subName then return provider.Npc.subName(id) end
+end
+
 local lootRankOrder = {[3] = 1, [2] = 2, [4] = 3, [1] = 4}
 local function SortLootUnits(units)
     table.sort(units, function(a, b)
@@ -1928,7 +1969,7 @@ function Locations.FindObjectiveWaypoint(id, start, makePosition, cache, project
             end
         end
     end
-    return best and { mapID = best.mapID, x = best.x, y = best.y, label = bestLabel }
+    return best and { mapID = best.mapID, x = best.x, y = best.y, label = bestLabel, npcID = best.npcID }
 end
 
 -- Compare travel for up to two known successors in a chain. Only trace an
@@ -2126,7 +2167,7 @@ local function MobInfo(npcID, cache)
     if not npcID then return end
     if cache[npcID] ~= nil then return cache[npcID] end
     local npc = provider.Npc
-    local minimum, maximum = npc.minLevel(npcID), npc.maxLevel(npcID)
+    local minimum, maximum = npc.minLevel and npc.minLevel(npcID), npc.maxLevel and npc.maxLevel(npcID)
     minimum = type(minimum) == "number" and minimum > 0 and minimum or nil
     maximum = type(maximum) == "number" and maximum > 0 and maximum or nil
     local name = npc.name(npcID)
@@ -2142,6 +2183,103 @@ local function MobInfo(npcID, cache)
     return mob
 end
 
+local function BetterZone(a, b)
+    if a.blocked ~= b.blocked then return not a.blocked end
+    if a.remote ~= b.remote then return not a.remote end
+    if a.risk ~= b.risk then return a.risk < b.risk end
+    if a.seconds ~= b.seconds then return a.seconds < b.seconds end
+    if a.mapID ~= b.mapID then return a.mapID < b.mapID end
+    return a.point.giver < b.point.giver
+end
+
+-- Compare only sources that advance the same live objective. Different stages
+-- in different zones are not interchangeable. Project sites only after finding
+-- at least two zones, and keep just the best source per zone.
+function Locations.ObjectiveZones(id, start, project, pass, player, band, ceiling, preferred)
+    if not player.level or not LoadProvider() or not provider.Quest.objectives then return end
+    local objectives = provider.Quest.objectives(id)
+    if not objectives then return end
+    local native = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
+    if not Readable(native) or type(native) ~= "table" then return end
+    local faction = UnitFactionGroup and UnitFactionGroup("player")
+    if not Readable(faction) then faction = nil end
+    local router, mobs, zones, names = QuestLoomRouter, {}, {}, {}
+    local function Compare(group, kind, row)
+        local sites = EntityLocations(group.sources, pass.sources, nil, pass)
+        local first, multiple
+        for _, site in ipairs(sites) do
+            if first and first ~= site.mapID then multiple = true break end
+            first = site.mapID
+        end
+        if not multiple then return end
+        local have, need = router.ObjectiveProgress(native[row])
+        local remaining = have and need and math.max(1, need - have) or 1
+        local sources, maps = {}, {}
+        for _, site in ipairs(sites) do
+            local map, npc = site.mapID, site.npcID
+            if names[map] == nil then
+                local _, name = Locations.RegionMap(map)
+                names[map] = name or false
+            end
+            local allied = site.faction and site.faction ~= "AH" and GiverMatchesFaction(site, faction)
+            if names[map] and not allied then
+                local key = site.giver .. "/" .. map
+                local source = sources[key]
+                if not source then
+                    local mob = MobInfo(npc, mobs)
+                    local level = mob and mob.maxLevel
+                    local delta = level and level - player.level or 0
+                    local difficulty = level and router.LevelDifficulty(level, player)
+                    if not difficulty and delta < -2 then difficulty = "green" end
+                    local ranked = mob and mob.rank and mob.rank ~= 0
+                    local blocked = ceiling and npc and not router.WithinDifficulty(difficulty, ceiling) or false
+                    local chance = kind == 3 and npc and DropChance(group.id, npc)
+                    local kills = remaining / (chance and chance > 0 and chance or (kind == 3 and npc and .25 or 1))
+                    local combat = npc and math.max(8, 16 + math.max(-5, delta) + 4 * math.max(0, delta)) or 0
+                    -- Prefer ordinary, level-appropriate enemies over risky shortcuts.
+                    local risk = ranked and 4 or npc and not level and 3 or delta >= 5 and 3
+                        or delta >= 3 and 2 or (band == "orange" or band == "red") and delta > 0 and 1 or 0
+                    source = { mapID = map, name = names[map], row = row, npcID = npc,
+                        label = mob and mob.label or group.name, ranked = ranked, blocked = blocked,
+                        risk = risk, work = kills * combat, chance = chance or nil }
+                    sources[key] = source
+                end
+                local at = source.chance ~= 0 and ObjectivePosition(site, project, pass)
+                local yards = at and router.Distance(start, at)
+                if yards and (not source.distance or yards < source.distance) then
+                    source.point, source.distance = site, yards
+                    source.remote = map ~= start.mapID and (not at.continentID or at.continentID ~= start.continentID
+                        or not at.worldX or not start.worldX)
+                    source.seconds = source.work + yards * 1.25 / 7
+                    maps[map] = true
+                end
+            end
+        end
+        local map = next(maps)
+        if not map or not next(maps, map) then return end
+        for _, source in pairs(sources) do
+            local old = zones[source.mapID]
+            if source.point and (not old or BetterZone(source, old)) then
+                zones[source.mapID] = source
+            end
+        end
+    end
+    for kind, groups in ipairs(ObjectiveGroups(objectives)) do
+        for _, group in ipairs(groups) do
+            local _, matched, row = ObjectiveStatus(native, objectiveTypes[kind], group, #groups == 1)
+            if matched then Compare(group, kind, row) end
+        end
+    end
+    if not next(zones) then return end
+    local choices = {}
+    for _, zone in pairs(zones) do choices[#choices + 1] = zone end
+    table.sort(choices, BetterZone)
+    local chosen = zones[preferred]
+    if not chosen or chosen.blocked then chosen = choices[1] end
+    if chosen.blocked then return choices end
+    return choices, chosen
+end
+
 function Locations.GetObjectives(questID, mapID, wantSpawns, objectivePass)
     if not LoadProvider() then return EMPTY end
     local objectives = provider.Quest.objectives(questID)
@@ -2149,7 +2287,11 @@ function Locations.GetObjectives(questID, mapID, wantSpawns, objectivePass)
     local native = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(questID) or EMPTY
     if (issecretvalue and issecretvalue(native)) or type(native) ~= "table" then native = EMPTY end
 
-    local points, cache, mobs = {}, objectivePass and objectivePass.localSources or {}, {}
+    local points, cache, mobs = {}, {}, {}
+    if objectivePass then
+        cache = objectivePass.localSources[mapID] or {}
+        objectivePass.localSources[mapID] = cache
+    end
     local faction = wantSpawns and UnitFactionGroup("player")
     if issecretvalue and issecretvalue(faction) then faction = nil end
     local groups = ObjectiveGroups(objectives)
@@ -2187,7 +2329,7 @@ function Locations.GetObjectives(questID, mapID, wantSpawns, objectivePass)
                                 label = mob.label, level = math.floor((mob.minLevel + mob.maxLevel) / 2 + 0.5),
                                 credit = chance or 0.25, item = kind == 3, assumed = not chance }
                         end
-                        points[#points + 1] = { mapID = mapID, x = point.x, y = point.y, name = group.name,
+                        points[#points + 1] = { mapID = mapID, x = point.x, y = point.y, name = group.name, npcID = point.npcID,
                             sourcePoint = objectivePass and point or nil,
                             mob = mob, routeEligible = routeEligible, spawn = spawn }
                     end

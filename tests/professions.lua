@@ -138,6 +138,60 @@ flush()
 assert(catalogReads == 1 and updates > 0)
 local route = plan()
 assert(route[1].kind == "recipe" and route[1].label == "Bay Cook" and #route[1].recipeItems == 2)
+do
+    local menu, choices = {}, {}
+    function menu:CreateButton() return self end
+    function menu.CreateTitle() end
+    function menu.CreateDivider() end
+    function menu.CreateCheckbox() end
+    function menu.CreateRadio(_, label, checked, toggle)
+        choices[label] = { selected=checked, click=toggle }
+    end
+    addon.CharacterInventoryView = {}
+    recipes.Describe(menu, false)
+    local count, nearest, yards = recipes.Nearby(player)
+    assert(choices["Always notify"].selected() and choices["250 yd"].selected())
+    assert(count == 2 and nearest == "Bay Cook" and yards == 140)
+    choices["100 yd"].click()
+    assert(recipes.Nearby(player) == 0 and recipes.Nearby(point(10, .24, .2)) == 2)
+    choices["250 yd"].click()
+    local before = updates
+    recipes.ToggleWaypoints()
+    assert(updates > before and plan()[1] == objective and recipes.Nearby(player) == 2)
+    assert(options.recipeProfessions[185] and not options.recipeWaypoints)
+    recipes.ToggleWaypoints()
+    assert(plan()[1].kind == "recipe")
+    local loaded, requests = false, 0
+    C_TooltipInfo = { GetItemByID = function(id)
+        if id == 102 and loaded then
+            return {lines={{leftText="Requires Level 15"}, {leftText="Requires Cooking (27)"}}}
+        end
+        if id == 103 then return {lines={{leftText="Requires Alchemy (5)"}}} end
+    end }
+    C_Item.RequestLoadItemDataByID = function() requests = requests + 1 end
+    choices["Within 5 skill points"].click()
+    assert(plan()[1] == objective and recipes.Nearby(player) == 0 and requests == 2)
+    loaded = true
+    fire("ITEM_DATA_LOAD_RESULT", 102, true)
+    local items = plan()[1].recipeItems
+    assert(#items == 1 and items[1].id == 102 and requests == 2, "Include exact skill threshold after async lookup")
+    choices["Learnable now"].click()
+    assert(plan()[1] == objective and options.recipeSkillRange == 0)
+    current.professions[185].rank = 27
+    assert(plan()[1].recipeItems[1].id == 102)
+    current.professions[185].rank = 22
+    options.recipeCharacters.alt = true
+    choices["Within 10 skill points"].click()
+    assert(#plan()[1].recipeItems[1].recipients == 1, "Compare each recipient's own rank")
+    choices["Within 15 skill points"].click()
+    assert(#plan()[1].recipeItems[1].recipients == 2)
+    options.recipeCharacters.alt = nil
+    choices["Always notify"].click()
+    assert(#plan()[1].recipeItems == 2 and options.recipeSkillRange == nil)
+    recipes.Insert({}, nil)
+    assert(recipes.Nearby(player) == 0, "Clear old alerts when routing is unavailable")
+    C_TooltipInfo, C_Item.RequestLoadItemDataByID = nil, nil
+end
 current.professions[164] = {name="Blacksmithing",rank=72,cap=150,scannedAt=now}
 options.recipeProfessions[185], options.recipeProfessions[164] = false, true
 assert(plan()[1] == objective, "Do not suggest Nightclaw plans below Friendly")
@@ -192,6 +246,11 @@ fire("MERCHANT_UPDATE")
 assert(plan()[1] == objective, "Use the buyer's money for observed prices")
 wallet = 500
 assert(plan()[1].recipeItems[1].price == 120)
+options.recipeSkillRange = 11
+assert(plan()[1] == objective and recipes.Nearby(player) == 0)
+options.recipeSkillRange = 12
+assert(plan()[1].recipeItems[1].price == 120, "A visited vendor uses the same inclusive cutoff")
+options.recipeSkillRange = nil
 local offer = assert(recipes.KnownOffers("Red Tea")[1])
 assert(offer.name == "Bay Cook" and offer.item == 102 and offer.price == 120 and offer.at == now)
 assert(#recipes.KnownOffers("Smuggler's Salt") == 0, "Only observed offers from an eligible vendor are shown")
@@ -226,6 +285,8 @@ local menu, checks, refreshes = {}, {}, 0
 function menu:CreateButton() return self end
 function menu.CreateTitle() end
 function menu.CreateDivider() end
+function menu.CreatePanel() end
+function menu.CreateRadio() end
 function menu.CreateCheckbox(_, _, checked, toggle, id)
     if type(id) == "number" then
         checks[id] = {checked=function() return checked(id) end, toggle=function() toggle(id) end}

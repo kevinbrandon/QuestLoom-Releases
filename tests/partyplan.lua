@@ -91,6 +91,7 @@ local function Client(index, prerequisites)
         setfenv(assert(loadfile(file)), env)("QuestLoom", addon)
     end
     client.plan = addon.PartyPlan
+    client.router = addon.Router
     client.locations = addon.QuestieLocations
     addon.ShowCopyableReport = function(title, report, onClear)
         client.reportTitle, client.report, client.clear = title, report, onClear
@@ -156,6 +157,8 @@ clients = { alpha, beta, gamma }
 alpha.route = { Stop(101, "objective", .18), Stop(102, "turnIn", .36), Stop(109, "possiblePickup", .13) }
 beta.route = { Stop(101, "objective", .183), Stop(103, "objective", .24), Stop(108, "turnIn", .14, 900) }
 gamma.route = { Stop(104, "pickup", .28) }
+alpha.route[1].npcID, beta.route[1].npcID = 555, 556
+alpha.route[2].turnInGiver = "1:123"
 alpha.options.partyQuestSort, alpha.options.partyNearbyOnly, alpha.options.partyNearbyRange = "xp", true, 2000
 alpha.options.stickToRoads, alpha.options.terrainRouting, alpha.options.routeTrailLegs = true, false, "all"
 alpha.options.vendorRouting, alpha.options.gatheringDetours, alpha.options.includeDungeonQuests = true, true, false
@@ -176,6 +179,8 @@ assert(#shared == 2 and shared[1][2]:sub(1, 1) == "P" and shared[2][2]:sub(1, 1)
 CheckOrder(alpha, beta)
 CheckOrder(beta, gamma)
 assert(#alpha.plan.Current() == 4)
+assert(Find(alpha, 101).npcID == 555 and Find(alpha, 102).turnInGiver == "1:123")
+assert(not Find(beta, 101).npcID, "Do not reuse a farming enemy from a different party waypoint")
 assert(Find(alpha, 101).partyMembers == "Adel River, Bela Vale" and not Find(alpha, 101).partyColor)
 assert(Find(alpha, 103).partyMembers == "Bela Vale" and Find(alpha, 103).partyColor)
 local contributors = Find(alpha, 101).partyMemberDetails
@@ -360,6 +365,15 @@ do
         "Admit the linked stages and put catch-up ahead of the previously pinned objective")
     assert(ahead.plan.Current()[#ahead.plan.Current()].questID == 98298,
         "The later Arugal's Folly stage waits behind the party's available work")
+    local stops = ahead.plan.Current()
+    ahead.plan.SetCustomOrder(ahead.router.MoveWaypoint(stops, Find(ahead, 98298), stops[1], false))
+    Render(ahead)
+    Step(2)
+    CheckOrder(ahead, behind)
+    assert(ahead.plan.Current()[1].questID == 424 and ahead.plan.Current()[2].questID == 98298,
+        "Share the custom order with the party while preserving mandatory prerequisites")
+    ahead.plan.SetCustomOrder(nil)
+    Render(ahead)
 
     behind.route[8] = Stop(424, "turnIn", .12)
     Render(behind)

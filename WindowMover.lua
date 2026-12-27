@@ -130,17 +130,27 @@ local function ApplyFont(label, font)
     label:SetFont(font.path, font.size * Layout.scale, font.flags)
 end
 
-function Layout.Font(label, template)
+function Layout.Font(label, template, path, percent)
     local font = fonts[template]
     if not font then
         local source = _G[template] or label
         if not source.GetFont or not label.SetFont then return end
-        local path, size, flags = source:GetFont()
-        if not path or not Number(size) then return end
-        font = { path = path, size = size, flags = flags }
+        local original, size, flags = source:GetFont()
+        if not original or not Number(size) then return end
+        font = { path = original, size = size, flags = flags }
         fonts[template] = font
     end
-    if Layout.scale ~= 1 or labels[label] then ApplyFont(label, font) end
+    if path or (percent and percent ~= 100) then
+        local size = font.size * (percent or 100) / 100
+        local custom = { path = path or font.path, size = size, flags = font.flags }
+        if not label:SetFont(custom.path, size * Layout.scale, custom.flags) and path then
+            custom.path = font.path
+            ApplyFont(label, custom)
+        end
+        font = custom
+    elseif Layout.scale ~= 1 or labels[label] then
+        ApplyFont(label, font)
+    end
     labels[label] = font
 end
 

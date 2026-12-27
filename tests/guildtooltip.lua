@@ -190,6 +190,24 @@ Tick()
 assert(lines[1] == "Guild recipe matches · Leatherworking 75+" and #lines == 5)
 assert(lines[2] == "Fern · 75 · Not on scan" and lines[3] == "Live · 90 · Ask first")
 assert(lines[4] == "Taylor · 81 · Ask first" and lines[5] == "Partial · 80 · Ask first")
+do
+    local redraws, before = 0, scans
+    local function redraw() redraws = redraws + 1 end
+    C_TooltipInfo = {GetItemByID = function(id)
+        assert(id == 2409)
+        return {lines={{leftText=requirement}}}
+    end}
+    assert(not view.WaypointLearners(2409, redraw))
+    assert(not view.WaypointLearners(2409, redraw) and #timers == 1)
+    Tick()
+    assert(redraws == 0 and #timers == 1)
+    Tick()
+    local learners = view.WaypointLearners(2409, redraw)
+    assert(redraws == 1 and scans == before and #learners == 3)
+    assert(learners[1].name == "Fern" and learners[1].scanned)
+    assert(learners[2].name == "Live" and not learners[2].scanned and learners[3].name == "Taylor")
+    assert(view.WaypointLearners(2409, redraw) == learners and #timers == 0)
+end
 PatternHover(requirement)
 assert(#lines == 5 and #timers == 0)
 copy.isBound = true
@@ -197,6 +215,9 @@ PatternHover(requirement)
 assert(#lines == 0 and #timers == 0)
 copy.isBound, bind = false, 1
 view.RosterChanged()
+assert(not view.WaypointLearners(2409, function() end))
+Tick()
+assert(not view.WaypointLearners(2409, function() end) and #timers == 0, "No guild suggestions for a bound recipe")
 PatternHover(requirement)
 assert(#lines == 0 and #timers == 0)
 bind, taught = 0, 999
@@ -219,3 +240,17 @@ options.guildLootTooltips = false
 PatternHover(requirement)
 assert(#lines == 0 and #timers == 0)
 print("Verified guild recipe matches, skill gating, knowledge, incomplete scans, binding, caching and hover changes")
+do
+    local function refresh() end
+    view.RosterChanged()
+    view.WaypointLearners(2409, refresh)
+    roster = {eligible, Crafter("My alt", 100), Crafter("New tailor", 76)}
+    roster[2].alt = true
+    view.RosterChanged()
+    Tick()
+    assert(not view.WaypointLearners(2409, refresh))
+    Tick()
+    local learners = view.WaypointLearners(2409, refresh)
+    assert(#learners == 1 and learners[1].name == "New tailor", "Skip local alts, old matches and known spells")
+end
+print("Verified vendor waypoint guild suggestions, ranking, three-name limit and roster invalidation")

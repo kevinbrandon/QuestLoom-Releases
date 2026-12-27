@@ -82,6 +82,10 @@ function QuestLoomRouter.QuestDifficulty(id, suggested, player)
         local band = relative and difficultyBands[relative + 1]
         if band then return band, level end
     end
+    return QuestLoomRouter.LevelDifficulty(level, player)
+end
+
+function QuestLoomRouter.LevelDifficulty(level, player)
     if not level or not player.level or player.level == 0 then return nil, level end
     local delta = level - player.level
     if delta >= 5 then return "red", level end
@@ -511,7 +515,7 @@ local function ModelSweep(seed, points, requirements, level, partySize, atMax, l
     if #firstPass > 1 then bends[#bends + 1] = firstPass[#firstPass] end
     if current ~= firstPass[#firstPass] then bends[#bends + 1] = current end
     for index in pairs(requirements) do covered[index] = true end
-    return { entry = seed.at, exit = current, path = bends, label = seed.source.label,
+    return { entry = seed.at, exit = current, path = bends, label = seed.source.label, npcID = seed.source.npcID,
         locations = #firstPass, passes = passes, kills = kills, firstDrops = firstDrops, assumedDrops = assumedDrops,
         killXP = math.floor(killXP + 0.5), seconds = seconds, covered = covered }, nearby
 end
@@ -601,9 +605,72 @@ end
 local NEARBY_TURN_IN_YARDS = 30
 local XP_LOOKAHEAD_QUESTS, XP_DELAY_WEIGHT, MIN_XP_ROUTE_GAIN = 5, 0.5, 5
 
+-- Use quest IDs across moves and zone changes. A hub is one waypoint even
+-- when it has several rows. Each quest keeps its place if the hub splits.
+local function WaypointKeys(stop)
+    if stop.owners then
+        return {table.concat({"party", stop.questID, stop.kind, stop.owners}, ":")}
+    end
+    local keys = {}
+    for i, id in ipairs(stop.questIDs) do keys[i] = "quest:" .. id end
+    if #keys == 0 then
+        local key = stop.nodeKey or stop.bookID or stop.vendorGiver
+            or (stop.gearItems and stop.gearItems[1] and stop.gearItems[1].key) or stop.label
+        keys[1] = (stop.kind or "task") .. ":" .. key
+    end
+    return keys
+end
+
+function QuestLoomRouter.SameWaypoint(a, b)
+    if a == b then return true end
+    if not a or not b or a.kind ~= b.kind then return false end
+    local left, right = WaypointKeys(a), WaypointKeys(b)
+    if #left ~= #right then return false end
+    for i, key in ipairs(left) do if right[i] ~= key then return false end end
+    return true
+end
+
+function QuestLoomRouter.MoveWaypoint(stops, source, target, after)
+    if not source or not target or source == target then return end
+    local order, from, to = {}
+    for _, stop in ipairs(stops) do
+        if stop == source then
+            from = #order + 1
+        else
+            order[#order + 1] = stop
+            if stop == target then to = #order + (after and 1 or 0) end
+        end
+    end
+    if not from or not to or from == to then return end
+    table.insert(order, to, source)
+    local ranks = {}
+    for i, stop in ipairs(order) do
+        for _, key in ipairs(WaypointKeys(stop)) do ranks[key] = i end
+    end
+    return ranks
+end
+
+function QuestLoomRouter.ApplyCustomOrder(stops, ranks)
+    local rank, previous = {}, {}
+    for i, stop in ipairs(stops) do
+        local best = math.huge
+        for _, key in ipairs(WaypointKeys(stop)) do
+            if type(ranks[key]) == "number" then best = math.min(best, ranks[key]) end
+        end
+        rank[stop], previous[stop] = stop.manualNext and 0 or best, i
+        stop.customOrder = true
+    end
+    -- Unseen waypoints follow the user's list in their automatic order.
+    table.sort(stops, function(a, b)
+        if rank[a] ~= rank[b] then return rank[a] < rank[b] end
+        return previous[a] < previous[b]
+    end)
+end
+
 function QuestLoomRouter.StopReason(stop, sort, completionist)
     if stop.approachHint then return stop.approachHint end
     if stop.manualNext then return "Chosen as next stop" end
+    if stop.customOrder and #stop.questIDs > 0 and not stop.fieldStep then return "Custom route" end
     if stop.taxiContinuation then return "Continue toward the quest you flew here for" end
     if stop.beforeHearth then return "Nearby quest before leaving" end
     if QuestLoomRouter.UrgentTurnIn(stop) then return "Turn in before this quest goes grey" end
@@ -611,6 +678,7 @@ function QuestLoomRouter.StopReason(stop, sort, completionist)
     if stop.kind == "vendor" then
         return stop.vendorFree == 0 and "Bags full · sell items" or ("Bags may fill · " .. stop.vendorFree .. " free")
     end
+    if stop.kind == "trainer" then return stop.detail end
     if stop.kind == "book" then return stop.mapName .. " · " .. stop.detail end
     if stop.kind == "gear" then
         local count = #stop.gearItems
@@ -692,7 +760,7 @@ function QuestLoomRouter.PersonalStopStart(route, start)
     return protectFirst and 2 or 1
 end
 
-function QuestLoomRouter.InsertPersonalStop(route, start, stop, first, distance)
+function QuestLoomRouter.PersonalStopCost(route, start, stop, first, distance)
     local index, best = #route + 1, math.huge
     for i = first, #route + 1 do
         local from = i == 1 and start or QuestLoomRouter.Exit(route[i-1])
@@ -701,6 +769,11 @@ function QuestLoomRouter.InsertPersonalStop(route, start, stop, first, distance)
         if to then cost = cost + distance(stop, to) - distance(from, to) end
         if cost < best then index, best = i, cost end
     end
+    return best, index
+end
+
+function QuestLoomRouter.InsertPersonalStop(route, start, stop, first, distance)
+    local _, index = QuestLoomRouter.PersonalStopCost(route, start, stop, first, distance)
     table.insert(route, index, stop)
 end
 

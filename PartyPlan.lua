@@ -20,6 +20,7 @@ local EMPTY = {}
 local options, project, refresh, registered
 local active, roster, lastRosterCheck, sendFailure
 local offers, received, localOffer, localStages, ordered, orderKey, published, current
+local customOrder
 local skipped, requested, difficultyPending = {}, {}, {}
 local lastSent, sentAt, nextSend
 local sharedSettings, settingsSent, settingsSentAt, nextSettingsSend
@@ -344,6 +345,7 @@ local function ReadRoster()
 end
 
 local function Reset()
+    customOrder = nil
     offers, skipped, requested, difficultyPending = {}, {}, {}, {}
     received, localOffer, localStages, ordered, orderKey, published, current = nil, nil, nil, nil, nil, nil, nil
     lastSent, sentAt, nextSend, sendFailure = nil, nil, 0, nil
@@ -592,14 +594,14 @@ local function BuildOrder(start, own, manual, revision, context)
         local wave, best = {}, math.huge
         for _, stop in ipairs(selected) do
             if not placed[stop] and ParentsIncluded(waiting[stop], placed) then
-                local priority = catchUp[stop] and 1 or waiting[stop] and 3 or 2
+                local priority = customOrder and 1 or catchUp[stop] and 1 or waiting[stop] and 3 or 2
                 if priority < best then wave, best = {}, priority end
                 if priority == best then wave[#wave + 1] = stop end
             end
         end
         if #wave == 0 then break end
         -- Keep the current target if it still belongs in the earliest group.
-        if #route == 0 and previous then
+        if not customOrder and #route == 0 and previous then
             for index, stop in ipairs(wave) do
                 if NearbySameStep(stop, previous) then
                     route[1], placed[stop] = table.remove(wave, index), true
@@ -607,8 +609,14 @@ local function BuildOrder(start, own, manual, revision, context)
                 end
             end
         end
-        for _, stop in ipairs(router.Optimize(wave, route[#route] or start, router.RouteDistance)) do
-            route[#route + 1], placed[stop] = stop, true
+        if customOrder then
+            -- Recheck prerequisites after each step, even in a hand-ordered plan.
+            router.ApplyCustomOrder(wave, customOrder)
+            route[#route + 1], placed[wave[1]] = wave[1], true
+        else
+            for _, stop in ipairs(router.Optimize(wave, route[#route] or start, router.RouteDistance)) do
+                route[#route + 1], placed[stop] = stop, true
+            end
         end
     end
     return route
@@ -646,6 +654,13 @@ local function DisplayPlan(rows, localStops)
         stop.partyColor = #members == 1 and members[1].color or nil
         local localStop = localStops[StepKey(row)]
         stop.partyForYou = localStop ~= nil and Includes(row.owners, roster.player.bit)
+        -- Party packets carry coordinates, not creature IDs. Reuse our
+        -- target only when this is the same site at the transmitted precision.
+        if stop.partyForYou and localStop.mapID == row.mapID
+            and math.floor(localStop.x * MAP_SCALE + .5) / MAP_SCALE == row.x
+            and math.floor(localStop.y * MAP_SCALE + .5) / MAP_SCALE == row.y then
+            stop.npcID, stop.turnInGiver = localStop.npcID, localStop.turnInGiver
+        end
         stop.title = QuestTitle(stop.questID, localStop, pending)
         local verb = row.kind == "turnIn" and "Turn in " or row.kind == "pickup" and "Pick up " or ""
         stop.label, stop.questNames = verb .. stop.title, { stop.title }
@@ -713,6 +728,14 @@ end
 
 function PartyPlan.Current()
     return current
+end
+
+function PartyPlan.IsCustom()
+    return customOrder ~= nil
+end
+
+function PartyPlan.SetCustomOrder(ranks)
+    customOrder, orderKey = ranks, nil
 end
 
 function PartyPlan.CanSkip()

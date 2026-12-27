@@ -22,9 +22,6 @@ local FOOTER = 15
 local MIN_WIDTH, MIN_HEIGHT = 268, LIST_OFFSET + 64
 local QUEST_TITLE_INSET, QUEST_DETAIL_INSET = 24, 42
 local QUEST_USE_ICON_SIZE, QUEST_RIGHT_INSET = 32, 4
-local WIDE_SORT_WIDTH, COMPACT_SORT_WIDTH, WIDE_CONTROLS_MIN = 146, 100, 345
-local SORT_AREA_GAP = 10 -- The native dropdown artwork extends beyond the button's right edge.
-local XP_CONTROL_GAP = 10
 local NEARBY_RANGES = { 250, 500, 750, 1000, 1500, 2000, 3000, 5000 }
 local DEFAULT_NEARBY_RANGE = 1000
 local DETAIL_RANGES_METERS, DEFAULT_DETAIL_RANGE_METERS = { 25, 50, 75, 100, 150, 200, 300, 500, 0 }, 100
@@ -38,9 +35,11 @@ local THEME_NAME_LENGTH, THEME_NAME_BYTES = 24, 96
 local COLOR_ROLES = {
     { "background", "Background" }, { "accent", "Accent and next stop" },
     { "quest", "Quest titles" }, { "text", "Main text" }, { "detail", "Secondary text" },
+    { "levelLine", "Show estimated level-up line" },
     { "complete", "Completed objectives" }, { "pickup", "Pickup notices" }, { "possible", "Possible pickups" },
 }
 local DEFAULT_PALETTE = {
+    levelLine = { 0.10, 0.55, 1 },
     accent = { 1, 206 / 255, 56 / 255 }, quest = { 1, 0.84, 0.50 }, text = { 0.93, 0.95, 0.94 },
     detail = { 0.71, 0.82, 0.80 }, complete = { 0, 227 / 255, 5 / 255 },
     pickup = { 1, 0.78, 0.42 }, possible = { 0.85, 0.72, 1 },
@@ -48,11 +47,13 @@ local DEFAULT_PALETTE = {
 local THEMES = {
     { name = "QuestLoom", background = DEFAULT_BACKGROUND, palette = DEFAULT_PALETTE },
     { name = "Hearthlight", background = { r = 0.12, g = 0.075, b = 0.055, opacity = 73 }, palette = {
+        levelLine = DEFAULT_PALETTE.levelLine,
         accent = { 1, 0.71, 0.47 }, quest = { 1, 0.88, 0.66 }, text = { 0.99, 0.95, 0.88 },
         detail = { 0.82, 0.75, 0.68 }, complete = { 0.67, 0.88, 0.66 },
         pickup = { 1, 0.79, 0.43 }, possible = { 0.75, 0.81, 1 },
     } },
     { name = "Moonlit", background = { r = 0.055, g = 0.065, b = 0.14, opacity = 76 }, palette = {
+        levelLine = DEFAULT_PALETTE.levelLine,
         accent = { 0.68, 0.83, 1 }, quest = { 0.88, 0.82, 1 }, text = { 0.93, 0.95, 1 },
         detail = { 0.68, 0.75, 0.88 }, complete = { 0.56, 0.91, 0.83 },
         pickup = { 1, 0.79, 0.52 }, possible = { 0.91, 0.68, 0.95 },
@@ -226,7 +227,36 @@ function Tracker.CanChangeRoute()
 end
 
 function Tracker.PartyAreas()
+    if not options.trackerAllAreas and not next(selectedLocations) and panel and panel.currentArea
+        and not GetDungeonFocus() then return { [panel.currentArea] = true } end
     return selectedLocations
+end
+
+function Tracker.LiveArea()
+    local locations = addon.QuestieLocations
+    if not locations then return end
+    if IsInInstance and IsInInstance() then
+        if locations.CurrentDungeon then return locations.CurrentDungeon() end
+        return
+    end
+    if C_Map and C_Map.GetBestMapForUnit and locations.RegionMap then
+        return locations.RegionMap(C_Map.GetBestMapForUnit("player"))
+    end
+end
+
+function Tracker.UpdateArea()
+    local area = Tracker.LiveArea()
+    if area == panel.currentArea then return end
+    panel.currentArea, panel.watchDirty = area, true
+    if area and selectedLocations[area] then
+        selectedLocations, options.trackerAllAreas = {}, false
+        panel.scroll:SetVerticalScroll(0)
+    end
+end
+
+function Tracker.Previewing()
+    return not bankOnly and not GetDungeonFocus() and not Tracker.RouteOptions().areas
+        and next(selectedLocations) ~= nil and panel.currentArea ~= nil
 end
 
 function Tracker.RouteControl(item)
@@ -240,7 +270,7 @@ end
 
 local function EnterQuestRow(row)
     local id = row.header.questID
-    if not id or row.header.partyOnly or layoutGesture or not IsMouseOverQuestRow(row) then return end
+    if not id or row.header.partyOnly or layoutGesture or panel.dragging or not IsMouseOverQuestRow(row) then return end
     local previous = panel.questHover
     if previous and previous.row == row and previous.questID == id then return end
     panel.questHover = { row = row, questID = id }
@@ -263,7 +293,7 @@ UpdateIdleFade = function(self, elapsed)
         if not next(self.readyPulses) then SyncIdleUpdates() end
     end
     local hover = self.questHover
-    if hover and (hover.row.header.questID ~= hover.questID or not IsMouseOverQuestRow(hover.row)) then
+    if hover and not self.dragging and (hover.row.header.questID ~= hover.questID or not IsMouseOverQuestRow(hover.row)) then
         self.questHover = nil
         if hover.row.previewExpanded then QueueRefresh() end
         SyncIdleUpdates()
@@ -399,10 +429,57 @@ local function CurrentTheme()
 end
 
 local TrackerText = { min = 80, max = 150, step = 5 }
+TrackerText.roles = {
+    { "header", "Header / footer" }, { "focus", "Route controls" }, { "zone", "Zone headings" },
+    { "quest", "Quest titles" }, { "objective", "Objectives" }, { "detail", "Details" },
+    { "party", "Party progress" }, { "transit", "Transport timers" },
+}
+TrackerText.faces = {
+    { "Default" }, { "Friz Quadrata", "Fonts\\FRIZQT__.TTF" }, { "Arial Narrow", "Fonts\\ARIALN.TTF" },
+    { "Morpheus", "Fonts\\MORPHEUS.TTF" }, { "Skurri", "Fonts\\skurri.ttf" },
+}
+
+function TrackerText.Face(name)
+    for _, face in ipairs(TrackerText.faces) do
+        if name == face[1] then return face end
+    end
+    return TrackerText.faces[1]
+end
 
 function TrackerText.Normalize(value)
     local percent = BackgroundValue(value, TrackerText.max, 100)
     return math.max(TrackerText.min, math.floor(percent / TrackerText.step + 0.5) * TrackerText.step)
+end
+
+function TrackerText.Load(saved)
+    options.trackerFonts = {}
+    for _, role in ipairs(TrackerText.roles) do
+        local style = type(saved) == "table" and saved[role[1]]
+        if type(style) ~= "table" then style = {} end
+        options.trackerFonts[role[1]] = {
+            face = TrackerText.Face(style.face)[1], size = TrackerText.Normalize(style.size),
+        }
+    end
+end
+
+function TrackerText.Apply(label, template, role)
+    local style = options.trackerFonts[role]
+    addon.WindowLayout.Font(label, template, TrackerText.Face(style.face)[2], style.size)
+end
+
+function TrackerText.Style(label, template, role)
+    panel.fontGroups[role][label] = template
+    TrackerText.Apply(label, template, role)
+end
+
+function TrackerText.Refresh(role)
+    for key, labels in pairs(panel.fontGroups) do
+        if not role or key == role then
+            for label, template in pairs(labels) do TrackerText.Apply(label, template, key) end
+        end
+    end
+    if not role or role == "header" then Tracker.LayoutHeader() end
+    QueueRefresh()
 end
 
 local function ApplyAppearance(refreshRows)
@@ -410,14 +487,9 @@ local function ApplyAppearance(refreshRows)
     panel:SetBackdropColor(bg.r, bg.g, bg.b, bg.opacity / 100)
     if refreshRows then
         for widget, role in pairs(panel.themedText) do TextColor(widget, role) end
-        if panel.accent then TextureColor(panel.accent, "accent", 1) end
         if panel.roadButton then TextureColor(panel.roadButton.selectedWash, "accent", .24) end
-        TextureColor(panel.focusWash, "accent", .09)
         if panel.divider then TextureColor(panel.divider, "detail", 0.24) end
         if panel.abandonedDivider then TextureColor(panel.abandonedDivider, "detail", 0.24) end
-        if panel.nextLabel and not panel.nextStopColor then
-            QuestTitleColor(panel.nextLabel, panel.focusDifficulty, "accent")
-        end
         QueueRefresh()
     end
     if appearancePanel then
@@ -428,6 +500,7 @@ local function ApplyAppearance(refreshRows)
         appearancePanel.themeButton:SetText(theme and theme.name or "Custom")
         appearancePanel.opacityValue:SetText(bg.opacity == 0 and "0% · Transparent" or (bg.opacity .. "%"))
         if appearancePanel.slider:GetValue() ~= bg.opacity then appearancePanel.slider:SetValue(bg.opacity) end
+        appearancePanel.UpdateLayoutControls()
         appearancePanel.textSizeValue:SetText(options.trackerTextSize .. "%")
         if appearancePanel.textSizeSlider:GetValue() ~= options.trackerTextSize then
             appearancePanel.textSizeSlider:SetValue(options.trackerTextSize)
@@ -487,15 +560,9 @@ local function YardLabel(range)
     return (BreakUpLargeNumbers or tostring)(range) .. " yd"
 end
 
-local function UpdateNearbyControl()
-    local focused = bankOnly or GetDungeonFocus()
-    local routing = Tracker.RouteOptions()
-    local locked = not Tracker.CanChangeRoute()
-    panel.nearby:SetChecked((locked or not focused) and routing.partyNearbyOnly == true)
-    panel.nearby.tooltip = "Show active quests within " .. YardLabel(routing.partyNearbyRange)
-        .. ". Change the range under Options."
-    if locked then panel.nearby.tooltip = "Leader's nearby range · " .. YardLabel(routing.partyNearbyRange)
-    elseif focused then panel.nearby.tooltip = "Switch to Nearby quests." end
+local function NearbyChecked()
+    local focused = bankOnly or GetDungeonFocus() or Tracker.Previewing()
+    return (not Tracker.CanChangeRoute() or not focused) and Tracker.RouteOptions().partyNearbyOnly == true
 end
 
 local function NewText(parent, template)
@@ -505,9 +572,9 @@ local function NewText(parent, template)
     return label
 end
 
-function TrackerText.New(parent, template)
+function TrackerText.New(parent, template, role)
     local label = NewText(parent, template)
-    addon.WindowLayout.Font(label, template)
+    if role then TrackerText.Style(label, template, role) else addon.WindowLayout.Font(label, template) end
     return label
 end
 
@@ -594,26 +661,71 @@ local function ToggleRoadPreference(actions)
     actions.terrainChanged()
 end
 
+-- The preview follows the tracker's region, independently of the full map.
+function Tracker.LayoutRouteMap(bottom)
+    if panel.summaryFolded or options.trackerCollapsed then return bottom end
+    local selected = Tracker.RouteOptions().areas or selectedLocations
+    local area = next(selected)
+    local id = type(area) == "number" and not next(selected, area) and area or panel.currentArea
+    if type(id) ~= "number" then
+        id = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+    end
+    local map = Tracker.routeMap
+    local art = map and map.art
+    if not Readable(id) or type(id) ~= "number" then
+        art = nil
+    elseif not art or art.id ~= id then
+        local ok, result = pcall(addon.MapArt, id)
+        art = ok and result
+    end
+    if not art then
+        if map then map:Hide() end
+        return bottom
+    end
+    if not map then
+        map = CreateFrame("Button", nil, panel.summary)
+        Tracker.routeMap = map
+        map.tiles = {}
+        map:SetClipsChildren(true)
+        map:SetScript("OnClick", function(self)
+            if _G.OpenWorldMap then _G.OpenWorldMap(self.art.id) end
+        end)
+        local player = CreateFrame("Frame", nil, map)
+        map.player = player
+        player:SetFrameLevel(map:GetFrameLevel() + 3)
+        player:SetSize(16, 16)
+        player.icon = player:CreateTexture(nil, "OVERLAY")
+        player.icon:SetAllPoints()
+        player.icon:SetTexture("Interface\\Minimap\\MinimapArrow")
+        player:Hide()
+    end
+    local maxHeight = math.min(220, UIParent:GetHeight() * .25)
+    if options.trackerHeight then
+        maxHeight = math.min(maxHeight, math.max(80, options.trackerHeight - TITLE_HEIGHT - FOOTER - bottom - 90))
+    end
+    local scale = math.min((panel:GetWidth() - 24) / art.w, maxHeight / art.h)
+    if map.art ~= art or map.tileScale ~= scale then
+        map.art, map.tileScale = art, scale
+        addon.DrawMapTiles(map, map.tiles, art, scale)
+    end
+    map:SetPoint("TOP", panel.summary, "TOP", 0, -bottom - 4)
+    map:Show()
+    return bottom + 4 + math.ceil(map:GetHeight())
+end
+
 local function UpdateHeaderLayout()
     local titleInset = panel.roadButton and (65 + panel.roadButton:GetWidth()) or 62
-    panel.focusKind:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -titleInset, -3)
-    local titleTop = panel.focusKind:IsShown() and math.max(19, math.ceil(panel.focusKind:GetStringHeight()) + 6) or 4
-    panel.nextLabel:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 12, -titleTop)
-    panel.nextLabel:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -titleInset, -titleTop)
-    local bottom = titleTop + math.max(16, math.ceil(panel.nextLabel:GetStringHeight()))
-    panel.routeDetail:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 12, -bottom - 2)
-    panel.routeDetail:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -12, -bottom - 2)
+    panel.routeLabel:SetPoint("TOPLEFT", panel.summary, "TOPLEFT", 12, -5)
+    panel.routeLabel:SetPoint("TOPRIGHT", panel.summary, "TOPRIGHT", -titleInset, -5)
+    local bottom = math.max(25, math.ceil(panel.routeLabel:GetStringHeight()) + 8)
+    panel.routeDetail:SetPoint("TOPLEFT", panel.summary, "TOPLEFT", 12, -bottom - 2)
+    panel.routeDetail:SetPoint("TOPRIGHT", panel.summary, "TOPRIGHT", -12, -bottom - 2)
     panel.detailHeight = panel.routeDetail:GetStringHeight()
-    if panel.routeDetail:GetText() ~= "" then bottom = bottom + 2 + math.ceil(panel.detailHeight) end
-    if panel.partyProgress:IsShown() then
-        panel.partyProgress:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 12, -bottom - 4)
-        panel.partyProgress:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -12, -bottom - 4)
-        bottom = bottom + 4 + math.ceil(panel.partyProgress:GetStringHeight())
-    end
+    if panel.routeDetail:IsShown() then bottom = bottom + 2 + math.ceil(panel.detailHeight) end
     for i = 1, panel.transitCount or 0 do
         local row = panel.transitRows[i]
-        row:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 12, -bottom - 3)
-        row:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -12, -bottom - 3)
+        row:SetPoint("TOPLEFT", panel.summary, "TOPLEFT", 12, -bottom - 3)
+        row:SetPoint("TOPRIGHT", panel.summary, "TOPRIGHT", -12, -bottom - 3)
         local line = math.max(15, math.ceil(math.max(row.label:GetStringHeight(), row.interval:GetStringHeight())) + 3)
         row.timer:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -line)
         row.timer:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, -line)
@@ -621,28 +733,12 @@ local function UpdateHeaderLayout()
         row:SetHeight(line + math.max(16, math.ceil(row.timerHeight) + 4))
         bottom = bottom + row:GetHeight() + 3
     end
-    panel.focusWash:SetHeight(bottom + 4)
-    local meter, xpHeight = panel.xpMeter, 0
-    if meter then
-        meter:SetShown(Tracker.RouteOptions().partyQuestSort == "xp")
-        meter:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 12, -bottom - 7)
-        meter:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -12, -bottom - 7)
-        if meter:IsShown() then
-            meter.rateHeight, meter.levelHeight = meter.label:GetStringHeight(), meter.levelLabel:GetStringHeight()
-            local line = math.max(15, math.ceil(meter.rateHeight) + 3)
-            meter.levelLabel:SetPoint("TOPLEFT", meter, "TOPLEFT", 0, -line)
-            meter.levelLabel:SetPoint("TOPRIGHT", meter, "TOPRIGHT", 0, -line)
-            xpHeight = line + math.max(16, math.ceil(meter.levelHeight) + 4)
-            meter:SetHeight(xpHeight - 2)
-        end
+    local height = Tracker.LayoutRouteMap(bottom) + 12
+    if panel.summaryHeight ~= height then
+        panel.summaryHeight = height
+        panel.summary:SetHeight(height)
+        Tracker.LayoutSections()
     end
-    local xpGap = xpHeight > 0 and XP_CONTROL_GAP or 0
-    local shift = bottom + 7 + xpHeight + xpGap - 47
-    if panel.listShift == shift then return end
-    panel.listShift = shift
-    panel.listControls:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 0, -shift)
-    panel.listControls:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", 0, -shift)
-    panel.scroll:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 10, TITLE_HEIGHT - LIST_OFFSET - shift)
 end
 
 local function SetBodyHeight(height)
@@ -810,7 +906,7 @@ end
 
 function ItemRows.CreateInventoryLine(row)
     local line = CreateFrame("Frame", nil, row)
-    line.label = TrackerText.New(line, "GameFontHighlightSmall")
+    line.label = TrackerText.New(line, "GameFontHighlightSmall", "detail")
     line.label:SetPoint("TOPLEFT")
     line.label:SetPoint("TOPRIGHT")
     ItemRows.AttachTooltip(line)
@@ -997,13 +1093,144 @@ end
 
 local RouteRows = {}
 
+function RouteRows.Custom()
+    if panel.hasPartyRoute then return addon.PartyPlan and addon.PartyPlan.IsCustom and addon.PartyPlan.IsCustom() end
+    return Tracker.RouteOptions().customRoute ~= nil
+end
+
+function RouteRows.ClearCustom()
+    if panel.hasPartyRoute then
+        addon.PartyPlan.SetCustomOrder(nil)
+    else
+        options.customRoute = nil
+    end
+end
+
+function RouteRows.Draggable(row)
+    return row.waypoint and not bankOnly and panel.moveWaypoint and Tracker.CanChangeRoute()
+        and (not panel.hasPartyRoute or row.waypoint.partyMembers)
+end
+
+function RouteRows.DragTarget(button, elapsed)
+    local line, scroll = panel.dropLine, panel.scroll
+    line:Hide()
+    if not scroll:IsMouseOver() then return end
+    local _, y = GetCursorPosition()
+    y = y / scroll:GetEffectiveScale()
+    if elapsed then
+        local dy = y > scroll:GetTop() - 14 and -1 or y < scroll:GetBottom() + 14 and 1 or 0
+        if dy ~= 0 then
+            local limit = panel.content:GetHeight() - scroll:GetHeight()
+            scroll:SetVerticalScroll(math.max(0, math.min(limit, scroll:GetVerticalScroll() + dy * elapsed * 210)))
+        end
+    end
+    local function Find(rows)
+        for i, row in ipairs(rows) do
+            if row:IsShown() and row:IsMouseOver() and RouteRows.Draggable(row) and row.waypoint ~= button.dragSource then
+                local after = y < row:GetTop() - row:GetHeight() / 2
+                local edge = after and "BOTTOM" or "TOP"
+                local step = after and 1 or -1
+                local boundary, cursor = row, i + step
+                while rows[cursor] and rows[cursor]:IsShown() and rows[cursor].waypoint == row.waypoint do
+                    boundary, cursor = rows[cursor], cursor + step
+                end
+                line:ClearAllPoints()
+                line:SetPoint("LEFT", boundary, edge .. "LEFT")
+                line:SetPoint("RIGHT", boundary, edge .. "RIGHT")
+                line:Show()
+                return row.waypoint, after
+            end
+        end
+    end
+    local target, after = Find(panel.rows)
+    if target then return target, after end
+    return Find(panel.taskRows)
+end
+
+function RouteRows.EnableDrag(button, row)
+    button:RegisterForDrag("LeftButton")
+    button:SetScript("OnMouseDown", function(self) self.dragged = nil end)
+    button:SetScript("OnDragStart", function(self)
+        if not RouteRows.Draggable(row) then return end
+        HideTooltip(self)
+        panel.dragging, self.dragged, self.dragSource = self, true, row.waypoint
+        if not panel.dropLine then
+            panel.dropLine = panel.content:CreateTexture(nil, "OVERLAY")
+            panel.dropLine:SetHeight(2)
+            panel.dropLine:Hide()
+        end
+        TextureColor(panel.dropLine, "accent", 1)
+        row:SetAlpha(.5)
+        self:SetScript("OnUpdate", RouteRows.DragTarget)
+    end)
+    local function Finish(self)
+        if panel.dragging ~= self then return end
+        panel.dragging, self.dragSource = nil, nil
+        self:SetScript("OnUpdate", nil)
+        row:SetAlpha(1)
+        panel.dropLine:Hide()
+    end
+    button.cancelDrag = Finish
+    button:HookScript("OnHide", Finish)
+    button:SetScript("OnDragStop", function(self)
+        if panel.dragging ~= self then return end
+        local source = self.dragSource
+        local target, after = RouteRows.DragTarget(self)
+        Finish(self)
+        if target and source == row.waypoint then panel.moveWaypoint(source, target, after) end
+    end)
+    button:HookScript("OnEnter", function(self)
+        if panel.dragging then HideTooltip(self)
+        elseif RouteRows.Draggable(row) then
+            GameTooltip:AddLine("Drag to reorder waypoints · Custom route", .72, .80, .80, true)
+            GameTooltip:Show()
+        end
+    end)
+end
+
+function RouteRows.HideUnused(rows, used)
+    for i = used + 1, #rows do
+        local row = rows[i]
+        if row.portraitID then RouteRows.UpdatePortrait(row, nil) end
+        row:Hide()
+    end
+end
+
+function RouteRows.RefreshPortraits(unit)
+    for _, rows in ipairs({panel.rows, panel.taskRows}) do
+        for _, row in ipairs(rows) do
+            if row.portraitID and (not unit or row.portraitUnit == unit) then
+                RouteRows.UpdatePortrait(row, row.portraitID, unit ~= nil)
+            end
+        end
+    end
+end
+
 function RouteRows.Decorate(row)
     row.focusWash = row:CreateTexture(nil, "BACKGROUND")
     row.focusWash:SetAllPoints(row)
     row.focusWash:Hide()
     row.rule = row:CreateTexture(nil, "ARTWORK")
     row.rule:SetPoint("TOPLEFT")
+    row.rule:SetPoint("BOTTOMLEFT")
     row.rule:SetWidth(2)
+end
+
+-- Model space belongs to the open details, never to the title or a hover preview.
+function RouteRows.LayoutPortrait(row, expanded, questID, top)
+    local id = expanded and RouteRows.StopCreature(row.waypoint, questID) or nil
+    RouteRows.UpdatePortrait(row, id)
+    if not row.portraitReady then return 0, 0 end
+    local model = row.stopPortrait
+    model:SetPoint("TOPLEFT", row, "TOPLEFT", QUEST_TITLE_INSET, -top)
+    return model:GetWidth() + 6, top + model:GetHeight()
+end
+
+function RouteRows.TitleHeight(row, label)
+    local height = math.max(1, label:GetStringHeight())
+    local size = math.min(16, height)
+    row.disclosure:SetSize(size, size)
+    return height
 end
 
 function RouteRows.Accent(row, current, color)
@@ -1065,14 +1292,14 @@ local function CreateQuestRow()
     row.disclosure:SetSize(16, 16)
     row.disclosure:SetPoint("TOPLEFT", 6, 0)
     row.disclosure:HookScript("OnEnter", function() EnterQuestRow(row) end)
-    row.header.label = TrackerText.New(row.header, "GameFontNormal")
+    row.header.label = TrackerText.New(row.header, "GameFontNormal", "quest")
     row.header.label:SetPoint("TOPLEFT")
     row.header.label:SetPoint("TOPRIGHT")
-    row.header.party = TrackerText.New(row.header, "GameFontHighlightSmall")
+    row.header.party = TrackerText.New(row.header, "GameFontHighlightSmall", "party")
     row.header.partyChips = {}
     row.header:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     row.header:SetScript("OnClick", function(self, button)
-        if self.partyOnly then return end
+        if self.dragged or self.partyOnly then return end
         if button == "RightButton" then
             if inspectActions and self.questID then Tracker.ShowQuestInspector(self.questID, self.questTitle) end
         elseif not self.pickup and self.questID and QuestMapFrame_OpenToQuestDetails then
@@ -1133,6 +1360,7 @@ local function CreateQuestRow()
     end)
     row.header:SetScript("OnLeave", HideTooltip)
     row.header:SetScript("OnHide", HideTooltip)
+    RouteRows.EnableDrag(row.header, row)
     row.objectives = {}
     row.itemLines = {}
     return row
@@ -1144,7 +1372,7 @@ local function CreatePartyChip(header)
     chip.portrait = chip:CreateTexture(nil, "ARTWORK")
     chip.portrait:SetSize(PARTY_PORTRAIT_SIZE, PARTY_PORTRAIT_SIZE)
     chip.portrait:SetPoint("LEFT")
-    chip.label = TrackerText.New(chip, "GameFontHighlightSmall")
+    chip.label = TrackerText.New(chip, "GameFontHighlightSmall", "party")
     chip.label:SetPoint("LEFT", chip.portrait, "RIGHT", 4, 0)
     chip.label:SetPoint("RIGHT", chip, "RIGHT", 0, 0)
     chip.label:SetWordWrap(false)
@@ -1268,7 +1496,9 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     elseif collapsed and pickup then
         title = title .. "  " .. ColorCode(pickup.kind == "possiblePickup" and "possible" or "pickup") .. PickupAction(pickup) .. "|r"
     end
-    if not (currentObjective and panel.inSearchArea) then
+    if currentObjective and panel.inSearchArea then
+        title = title .. "  " .. ColorCode("detail") .. "In search area|r"
+    else
         title = RouteRows.WithDistance(title, displayDistance, quest.dungeonContext or stopNumber)
     end
     if row.readyPrefix then
@@ -1277,7 +1507,7 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     else
         row.header.label:SetText(title)
     end
-    local headerHeight = math.max(16, row.header.label:GetStringHeight())
+    local headerHeight = RouteRows.TitleHeight(row, row.header.label)
     headerHeight = LayoutParty(row, not collapsed and quest.sharedMembers, headerHeight)
     if partyOnly then
         local owners = row.header.party
@@ -1296,12 +1526,20 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     RouteRows.Accent(row, current, partyColor)
     QuestTitleColor(row.header.label, quest.difficulty, current and "accent" or "quest")
 
-    local used, height = 0, headerHeight + 3
+    local used, height = 0, headerHeight
+    if current and not partyOnly and panel.focusMembers and #panel.focusMembers > 0 then
+        local progress = panel.partyProgress
+        progress:ClearAllPoints()
+        progress:SetPoint("TOPLEFT", row.header, "BOTTOMLEFT", 0, -3)
+        progress:SetPoint("TOPRIGHT", row.header, "BOTTOMRIGHT", 0, -3)
+        panel.hasPartySummary = true
+        height = height + 3 + math.ceil(progress:GetStringHeight())
+    end
+    local portraitWidth, portraitBottom = RouteRows.LayoutPortrait(row, expanded, quest.id, height + 3)
     if collapsed then
         ItemRows.HideUnusedObjectives(row, 0)
         HideUnusedLines(row.itemLines, 0)
         height = math.max(height, iconHeight)
-        row.rule:SetHeight(height)
         row:SetHeight(height)
         return height
     end
@@ -1310,6 +1548,7 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     local entryForObjective = addon.QuestItems and addon.QuestItems.EntryForObjective
     local mergedEntries
     local function AddObjective(text, role, entry)
+        height = height + (used == 0 and 3 or 2)
         if entry then
             if entry.count > 0 then
                 text = text .. "  " .. ColorCode("pickup") .. "· Withdraw " .. entry.count .. "|r"
@@ -1328,17 +1567,21 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
         local font = (pickup or role == "detail") and "GameFontHighlightSmall" or "GameFontHighlight"
         if label.objectiveFont ~= font then
             label:SetFontObject(font)
-            addon.WindowLayout.Font(label, font)
+            TrackerText.Style(label, font, "objective")
             label.objectiveFont = font
         end
         label:ClearAllPoints()
-        label:SetPoint("TOPLEFT", QUEST_DETAIL_INSET, -height)
+        local indent = QUEST_DETAIL_INSET
+        if portraitWidth > 0 then
+            indent = QUEST_TITLE_INSET + portraitWidth + (entry and ItemRows.objectiveIconSize + 4 or 0)
+        end
+        label:SetPoint("TOPLEFT", indent, -height)
         label:SetPoint("TOPRIGHT", -row.detailRightInset, -height)
         label:SetText(text)
         TextColor(label, role or "text")
         label:Show()
         local itemHeight = ItemRows.LayoutObjectiveIcon(row, label, entry, inventory, group and group.title or quest.title)
-        height = height + math.max(label:GetStringHeight(), itemHeight) + 2
+        height = height + math.max(label:GetStringHeight(), itemHeight)
     end
 
     if pickup then
@@ -1377,13 +1620,12 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
             if not mergedEntries or not mergedEntries[entry] then
                 if usedItems == 0 then height = height + 2 end
                 usedItems = usedItems + 1
-                height = ItemRows.LayoutInventory(row, entry, inventory, usedItems, height, QUEST_DETAIL_INSET, group.title)
+                height = ItemRows.LayoutInventory(row, entry, inventory, usedItems, height, QUEST_DETAIL_INSET + portraitWidth, group.title)
             end
         end
     end
     HideUnusedLines(row.itemLines, usedItems)
-    height = math.max(height, iconHeight)
-    row.rule:SetHeight(height)
+    height = math.max(height, iconHeight, portraitBottom)
     row:SetHeight(height)
     return height
 end
@@ -1417,7 +1659,7 @@ local function LayoutAbandoned(inventory, offset, width, partyFiltered)
             usedTitles = usedTitles + 1
             local title, button = section.titles[usedTitles], section.buttons[usedTitles]
             if not title then
-                title = TrackerText.New(section, "GameFontNormalSmall")
+                title = TrackerText.New(section, "GameFontNormalSmall", "quest")
                 button = Button(section, "", 112, function(self)
                     if not Tracker.CanChangeRoute() then return end
                     section.messageID = self.questID
@@ -1469,7 +1711,34 @@ local function LayoutAbandoned(inventory, offset, width, partyFiltered)
 end
 
 function RouteRows.RecipeLine(recipe)
-    return recipe.name .. " · " .. table.concat(recipe.recipients, ", ")
+    local lines = { recipe.name }
+    local loot = addon.GuildLootView
+    local learners = loot and loot.WaypointLearners and loot.WaypointLearners(recipe.id, QueueRefresh)
+    if learners then
+        for _, learner in ipairs(learners) do
+            lines[#lines + 1] = "    • " .. learner.name .. (learner.scanned and "" or " · Ask first")
+        end
+    else
+        -- The purchase may be for a selected personal character even if
+        -- the guild has no relevant profession scans.
+        for i = 1, math.min(3, #recipe.recipients) do
+            lines[#lines + 1] = "    • " .. recipe.recipients[i]
+        end
+    end
+    return table.concat(lines, "\n")
+end
+
+function RouteRows.RecipeIcon(stop)
+    local recipes = stop.recipeItems
+    local icon
+    if recipes[1].id and C_Item and C_Item.GetItemInfoInstant then
+        icon = select(5, C_Item.GetItemInfoInstant(recipes[1].id))
+    end
+    if not Readable(icon) or type(icon) ~= "number" or icon <= 0 then
+        icon = addon.ProfessionRoutes and addon.ProfessionRoutes.WorldMarker.fallback or "Interface\\Icons\\INV_Scroll_03"
+    end
+    -- A zero texture height follows the title font, including at compact sizes.
+    return "|T" .. icon .. ":0|t" .. (#recipes > 1 and (" ×" .. #recipes) or "") .. (stop.recipeSeenAt and "" or "?")
 end
 
 -- A merchant or gathering node has no quest ID. Keep its controls and hover
@@ -1477,11 +1746,10 @@ end
 function RouteRows.CreateTask()
     local row = CreateFrame("Button", nil, panel.content)
     RouteRows.Decorate(row)
-    row.label = TrackerText.New(row, "GameFontNormal")
+    row.label = TrackerText.New(row, "GameFontNormal", "quest")
     row.label:SetPoint("TOPLEFT", QUEST_TITLE_INSET, 0)
     row.label:SetPoint("TOPRIGHT", -QUEST_RIGHT_INSET, 0)
-    row.detail = TrackerText.New(row, "GameFontHighlightSmall")
-    row.detail:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -4)
+    row.detail = TrackerText.New(row, "GameFontHighlightSmall", "objective")
     row.detail:SetPoint("TOPRIGHT", row.label, "BOTTOMRIGHT", 0, -4)
     ThemeText(row.detail, "text")
     row.gearLines = {}
@@ -1493,7 +1761,7 @@ function RouteRows.CreateTask()
     row.disclosure = IconButton(row, "Interface\\Buttons\\UI-PlusButton-UP", "Show task details", Toggle)
     row.disclosure:SetSize(16, 16)
     row.disclosure:SetPoint("TOPLEFT", 6, 0)
-    row:SetScript("OnClick", Toggle)
+    row:SetScript("OnClick", function(self) if not self.dragged then Toggle() end end)
     row:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(self.stop.label)
@@ -1502,6 +1770,7 @@ function RouteRows.CreateTask()
     end)
     row:SetScript("OnLeave", HideTooltip)
     row:SetScript("OnHide", HideTooltip)
+    RouteRows.EnableDrag(row, row)
     return row
 end
 
@@ -1512,7 +1781,7 @@ end
 -- Each drop needs its own hit area, including when a long name wraps.
 function RouteRows.CreateGearLine(row)
     local line = CreateFrame("Button", nil, row)
-    line.label = TrackerText.New(line, "GameFontHighlightSmall")
+    line.label = TrackerText.New(line, "GameFontHighlightSmall", "objective")
     line.label:SetPoint("TOPLEFT")
     line.label:SetPoint("TOPRIGHT")
     ThemeText(line.label, "text")
@@ -1543,18 +1812,18 @@ function RouteRows.LayoutTask(row, entry)
     if style then row.label:SetTextColor(style[1], style[2], style[3])
     else TextColor(row.label, current and "accent" or "quest") end
     local action = stop.kind == "book" and "Library book" or stop.kind == "vendor" and "Sell items"
-        or stop.kind == "gear" and "Farm gear" or style and "Gather" or ""
-    if stop.recipeItems then
-        local count = #stop.recipeItems
-        local buy = (stop.recipeSeenAt and "Buy " or "Check for ") .. count .. (count == 1 and " recipe" or " recipes")
+        or stop.kind == "trainer" and "Train" or stop.kind == "gear" and "Farm gear" or style and "Gather" or ""
+    if stop.recipeItems and #stop.recipeItems > 0 then
+        local buy = RouteRows.RecipeIcon(stop)
         action = action == "" and buy or action .. " · " .. buy
     end
     local title = RouteRows.NumberedTitle(stop.label .. " · " .. action, entry.stopIndex, current)
     row.label:SetText(RouteRows.WithDistance(title, entry.distanceSq, true))
-    local height = math.max(16, row.label:GetStringHeight()) + 3
+    local height = RouteRows.TitleHeight(row, row.label)
     row.disclosure:SetNormalTexture(expanded and "Interface\\Buttons\\UI-MinusButton-UP" or "Interface\\Buttons\\UI-PlusButton-UP")
     row.disclosure.tooltip = expanded and "Hide task details" or "Show task details"
     row.expanded = expanded
+    local portraitWidth, portraitBottom = RouteRows.LayoutPortrait(row, expanded, nil, height + 4)
     local used = 0
     row.detail:SetShown(expanded and stop.kind ~= "gear")
     if expanded and stop.kind == "gear" then
@@ -1565,10 +1834,10 @@ function RouteRows.LayoutTask(row, entry)
             if line.item and line.item.id ~= item.id then HideTooltip(line) end
             line.item = item
             line:ClearAllPoints()
-            line:SetPoint("TOPLEFT", QUEST_TITLE_INSET, -height)
+            line:SetPoint("TOPLEFT", QUEST_TITLE_INSET + portraitWidth, -height)
             line:SetPoint("TOPRIGHT", -QUEST_RIGHT_INSET, -height)
             line.label:SetText(RouteRows.GearLine(item))
-            local size = math.max(12, line.label:GetStringHeight()) + 2
+            local size = line.label:GetStringHeight() + (i < #stop.gearItems and 2 or 0)
             line:SetHeight(size)
             line:Show()
             height = height + size
@@ -1580,11 +1849,12 @@ function RouteRows.LayoutTask(row, entry)
         for _, recipe in ipairs(stop.recipeItems or {}) do
             lines[#lines + 1] = RouteRows.RecipeLine(recipe)
         end
+        row.detail:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", portraitWidth, -4)
         row.detail:SetText(table.concat(lines, "\n"))
         height = height + 4 + row.detail:GetStringHeight()
     end
     HideUnusedLines(row.gearLines, used)
-    row.rule:SetHeight(height)
+    height = math.max(height, portraitBottom)
     row:SetHeight(height)
     return height
 end
@@ -1596,7 +1866,7 @@ function RouteRows.Merge(quests, routePositions, nearbyOnly, focus)
     local extras, known = {}, {}
     for _, quest in ipairs(quests) do known[quest.id] = true end
     for index, stop in ipairs(routeStops) do
-        if stop.kind == "gear" or not focus and (stop.kind == "book" or stop.kind == "vendor" or stop.kind == "recipe" or stop.profession) then
+        if stop.kind == "gear" or not focus and (stop.kind == "book" or stop.kind == "vendor" or stop.kind == "recipe" or stop.kind == "trainer" or stop.profession) then
             local distanceSq = routedDistances and routedDistances[stop]
             if not nearbyOnly or (distanceSq and distanceSq <= rangeSq) then
                 extras[#extras + 1] = { task = stop, stopIndex = index, distanceSq = distanceSq }
@@ -1627,9 +1897,64 @@ function RouteRows.Merge(quests, routePositions, nearbyOnly, focus)
     return merged
 end
 
+function Tracker.QuestArea(id, header, point, index, focus, cache, viewedMap)
+    local stop = routeStops[index]
+    local mapID = stop and stop.mapID or point and point.mapID
+    return addon.QuestieLocations.QuestListLocation(id, header, mapID, focus, cache, viewedMap)
+end
+
+-- The Blizzard checkboxes follow the actual player, including while browsing
+-- another region or with the tracker collapsed. Never use a browsed map here.
+function Tracker.SyncWatches(positions)
+    local area, log, locations = panel.currentArea, C_QuestLog, addon.QuestieLocations
+    if not area or not options.trackerEnabled or InCombatLockdown() then return end
+    panel.watchDirty = nil
+    if not (log.AddQuestWatch and log.RemoveQuestWatch and log.GetNumQuestWatches
+        and log.GetQuestIDForQuestWatchIndex) then return end
+    local active = addon.QuestItems and addon.QuestItems.GetActiveQuests and addon.QuestItems.GetActiveQuests()
+    if not active or not next(active) then return end
+    local count = log.GetNumQuestWatches()
+    if not Readable(count) or type(count) ~= "number" then return end
+    local regionName
+    if type(area) == "number" then
+        local _, name = locations.RegionMap(area)
+        if not name then return end
+        regionName = name
+    end
+    local watched, desired = {}, {}
+    for i = 1, count do
+        local id = log.GetQuestIDForQuestWatchIndex(i)
+        if not Readable(id) or type(id) ~= "number" or id <= 0 then return end
+        watched[id] = true
+    end
+    for id, entry in pairs(active) do
+        local info = entry.index and log.GetInfo(entry.index)
+        if not info or (Readable(info.isHidden) and not info.isHidden) then
+            if type(area) == "string" then
+                local stop = routeStops[positions[id]] or (routePriorities and routePriorities[id])
+                desired[id] = locations.MatchesDungeon(area, id, entry.header, stop and stop.mapID)
+            elseif entry.header then
+                -- Blizzard groups quests by their log heading. A local objective
+                -- or turn-in can belong to an entirely different region.
+                desired[id] = entry.header == regionName
+            else
+                desired[id] = locations.QuestRegionMap(id) == area
+            end
+        end
+    end
+    -- Free slots first. Leave matching watches intact to avoid event loops.
+    for id in pairs(watched) do
+        if active[id] and not desired[id] then pcall(log.RemoveQuestWatch, id) end
+    end
+    for id, match in pairs(desired) do
+        if match and not watched[id] then pcall(log.AddQuestWatch, id) end
+    end
+end
+
 local function GroupQuestLocations(quests, routePositions, focus)
     local locations = addon.QuestieLocations
     local grouped, byKey, spawnCache = {}, {}, {}
+    local runs = not bankOnly and RouteRows.Custom() and {} or nil
     local viewedMaps = locations and locations.ViewedQuestMaps and locations.ViewedQuestMaps() or {}
     for _, quest in ipairs(quests) do
         local key, name
@@ -1637,10 +1962,8 @@ local function GroupQuestLocations(quests, routePositions, focus)
             if locations and locations.RegionMap then key, name = locations.RegionMap(quest.task.mapID) end
             key, name = key or quest.task.mapID, name or quest.task.mapName
         elseif locations and locations.QuestListLocation then
-            local stop = routeStops[routePositions[quest.id]]
             local point = quest.pickup or (routePriorities and routePriorities[quest.id])
-            local mapID = stop and stop.mapID or point and point.mapID
-            key, name = locations.QuestListLocation(quest.id, quest.header, mapID, focus, spawnCache, viewedMaps[quest.id])
+            key, name = Tracker.QuestArea(quest.id, quest.header, point, routePositions[quest.id], focus, spawnCache, viewedMaps[quest.id])
         end
         key, name = key or OTHER_LOCATION, name or "Other quests"
         local group = byKey[key]
@@ -1649,12 +1972,22 @@ local function GroupQuestLocations(quests, routePositions, focus)
             grouped[#grouped + 1], byKey[key] = group, group
         end
         group.quests[#group.quests + 1] = quest
+        -- Keep a single area menu entry, but allow a custom route to return
+        -- to a region without pulling later stops ahead of earlier ones.
+        if runs then
+            local run = runs[#runs]
+            if not run or run.key ~= key then
+                run = { key = key, name = name, quests = {} }
+                runs[#runs + 1] = run
+            end
+            run.quests[#run.quests + 1] = quest
+        end
     end
     local sharedAreas = Tracker.RouteOptions().areas
     local selected, names = sharedAreas or selectedLocations, {}
     for key in pairs(selected) do
         local name = byKey[key] and byKey[key].name
-        if not name and sharedAreas then
+        if not name and (sharedAreas or panel.currentArea or bankOnly or focus) then
             if type(key) == "number" then
                 local _, region
                 if locations and locations.RegionMap then _, region = locations.RegionMap(key) end
@@ -1666,26 +1999,21 @@ local function GroupQuestLocations(quests, routePositions, focus)
         if name then names[#names + 1] = name
         elseif not sharedAreas then selected[key] = nil end
     end
+    local current = not sharedAreas and not options.trackerAllAreas and not next(selected)
+    if bankOnly or focus then selected = {}
+    elseif current and panel.currentArea then selected = { [panel.currentArea] = true } end
     local showLocations = #grouped > 1 or (#grouped == 1 and grouped[1].key ~= OTHER_LOCATION)
-    local button = panel.locationButton
-    button.groups = grouped
-    local count = #names
-    local name = count == 0 and "All areas" or count == 1 and names[1] or count .. " areas"
-    local locked = not Tracker.CanChangeRoute()
-    button:SetText(not locked and panel:GetWidth() < WIDE_CONTROLS_MIN and "Area" or name)
-    table.sort(names)
-    button.tooltip = (locked and "Leader's areas · " or "Filter tracker by area · ")
-        .. name .. (count > 1 and ("\n" .. table.concat(names, ", ")) or "")
-    ThemeButtonText(button, count > 0 and "accent" or "text")
-    button:SetShown(showLocations or locked)
-    return grouped, next(selected) and selected or nil, showLocations
+    panel.areaGroups = grouped
+    panel.areaLabel = current and "Current Region" or #names == 0 and "All areas"
+        or #names == 1 and names[1] or #names .. " areas"
+    return runs or grouped, next(selected) and selected or nil, showLocations
 end
 
 local function LayoutLocationHeader(index, title, offset)
     local header = panel.locationHeaders[index]
     if not header then
         header = CreateFrame("Frame", nil, panel.content)
-        local label = TrackerText.New(header, "GameFontNormal")
+        local label = TrackerText.New(header, "GameFontNormal", "zone")
         label:SetPoint("TOPLEFT", header, "TOPLEFT", 3, -1)
         label:SetPoint("TOPRIGHT", header, "TOPRIGHT", -3, -1)
         ThemeText(label, "accent")
@@ -1716,9 +2044,12 @@ local PARTY_STATES = {
 
 local function UpdatePartySummary(statuses)
     panel.focusMembers = statuses
-    panel.partyProgress:SetShown(statuses ~= nil and #statuses > 0)
-    panel.partyDetails:SetShown(statuses ~= nil and #statuses > 0)
-    if not statuses or #statuses == 0 then return end
+    panel.hasPartySummary = false
+    if not statuses or #statuses == 0 then
+        panel.partyProgress:Hide()
+        panel.partyDetails:Hide()
+        return
+    end
     local you = "You · " .. addon.PartyProgress.PlayerStatus(panel.focusID)
     local party
     if #statuses == 1 then
@@ -1735,43 +2066,62 @@ local function UpdatePartySummary(statuses)
     panel.partyProgress:SetText(you .. "    " .. party)
 end
 
-local function LayoutSortControl()
-    local sort = panel.sortDropdown
-    local compact = panel:GetWidth() < WIDE_CONTROLS_MIN
-    if sort.questLoomCompact == compact then return end
-    -- The frame's measured width can be rounded by UI scale.
-    sort.questLoomCompact = compact
-    sort:SetWidth(compact and COMPACT_SORT_WIDTH or WIDE_SORT_WIDTH)
-    if sort.Update then sort:Update() else sort:GenerateMenu() end
-end
-
 function Tracker.ExpandedQuests()
     if panel and panel:IsShown() and not options.trackerCollapsed then return panel.expandedQuests end
 end
 
+-- Priorities contain the individual accepted quests at merged waypoints.
+-- Credit each quest's projected work and hand-in once, in route order.
+function RouteRows.LevelStop(positions)
+    local remaining = panel.xpState.remaining
+    if not options.trackerLevelLine or bankOnly or not remaining or remaining <= 0 then return end
+    for index, stop in ipairs(routeStops) do
+        if not stop.partyMembers or stop.partyForYou then
+            for _, id in ipairs(stop.questIDs) do
+                local quest = routePriorities and routePriorities[id]
+                if positions[id] == index and quest and (quest.kind == "turnIn" or quest.kind == "objective") then
+                    local reward = quest.estimate and quest.estimate.xp
+                    if not reward then
+                        local kills = quest.spawnPlan and quest.spawnPlan.killXP or 0
+                        reward = (QuestLoomRouter.RewardXP(id) or 0) + kills
+                    end
+                    remaining = remaining - reward
+                    if remaining <= 0 then return index end
+                end
+            end
+        end
+    end
+end
+
 local function Refresh()
-    if not panel or not panel:IsShown() or options.trackerCollapsed then return end
-    for id in pairs(panel.remoteOpen) do panel.remoteOpen[id] = nil end
-    UpdateNearbyControl()
-    LayoutSortControl()
-    local routing = Tracker.RouteOptions()
+    if not panel or not panel:IsShown() then return end
+    Tracker.UpdateArea()
+    if options.trackerCollapsed and not panel.watchDirty then return end
     local routePositions, hasPartyRoute = {}, false
     for index, stop in ipairs(routeStops) do
         for _, id in ipairs(stop.questIDs) do routePositions[id] = routePositions[id] or index end
         if stop.partyMembers then hasPartyRoute = true end
     end
+    panel.hasPartyRoute = hasPartyRoute
+    if panel.watchDirty then Tracker.SyncWatches(routePositions) end
+    if options.trackerCollapsed then return end
+    for id in pairs(panel.remoteOpen) do panel.remoteOpen[id] = nil end
+    local routing = Tracker.RouteOptions()
     local inventory = addon.QuestItems and addon.QuestItems.Get()
     local focus = GetDungeonFocus()
-    local nearbyOnly = not bankOnly and not focus and routing.partyNearbyOnly
+    local regional = not bankOnly and not focus and panel.currentArea ~= nil
+    local preview = Tracker.Previewing()
+    local nearbyOnly = not bankOnly and not focus and not preview and routing.partyNearbyOnly
     local quests, members, statuses = addon.PartyProgress.Collect(routing.partyQuestSort, nearbyOnly,
         routePositions, routePriorities, bankOnly and inventory and inventory.bankQuests or nil,
-        waypointDistances, routing.partyNearbyRange, focus, sharedWith, requireAll, routing.completionist and not bankOnly,
-        panel.focusAccepted and panel.focusID, not bankOnly and routing.questDifficulty or nil)
+        waypointDistances, routing.partyNearbyRange, focus, sharedWith, requireAll,
+        (routing.completionist or RouteRows.Custom()) and not bankOnly,
+        panel.focusAccepted and panel.focusID, not bankOnly and routing.questDifficulty or nil, regional)
     UpdatePartySummary(statuses)
     UpdateHeaderLayout()
     local partyFiltered = #members > 0
     if not partyFiltered and (not hasPartyRoute or bankOnly) then
-        quests = RouteRows.Merge(quests, routePositions, nearbyOnly, focus)
+        quests = RouteRows.Merge(quests, routePositions, nearbyOnly and not regional, focus)
     end
     local groups, areas, showLocations = GroupQuestLocations(quests, routePositions, focus)
     local width = panel:GetWidth() - 38
@@ -1800,7 +2150,13 @@ local function Refresh()
     local top = offset
     local usedRows, usedTasks, usedHeaders = 0, 0, 0
     local expanded, count, changed = {}, 0, false
+    local levelStop = RouteRows.LevelStop(routePositions)
+    local levelY
+    panel.levelLine:Hide()
     local function DrawRow(quest, index, partyStop)
+        if levelY and index ~= levelStop then
+            offset = math.max(offset, levelY + 2)
+        end
         local row
         if quest.task then
             usedTasks = usedTasks + 1
@@ -1811,6 +2167,17 @@ local function Refresh()
             row = panel.rows[usedRows] or CreateQuestRow()
             panel.rows[usedRows] = row
         end
+        local button = row.header or row
+        -- A periodic rerank can rebuild the same stop while the mouse is down.
+        -- Cancel if the recycled row now represents a different waypoint.
+        if panel.dragging == button then
+            if QuestLoomRouter.SameWaypoint(button.dragSource, routeStops[index]) then
+                button.dragSource = routeStops[index]
+            else
+                button:cancelDrag()
+            end
+        end
+        row.waypoint = routeStops[index]
         row:ClearAllPoints()
         row:SetPoint("TOPLEFT", panel.content, "TOPLEFT", 0, -offset)
         row:SetWidth(width)
@@ -1821,10 +2188,51 @@ local function Refresh()
             expanded[quest.id], count = true, count + 1
             if not panel.expandedQuests or not panel.expandedQuests[quest.id] then changed = true end
         end
-        offset = offset + height + 8
+        if levelStop and index == levelStop then
+            -- Keep the divider after the last visible row sharing this waypoint.
+            levelY = offset + height + math.max(0, math.floor((options.trackerQuestPadding - 2) / 2))
+        end
+        offset = offset + height + options.trackerQuestPadding
         row:Show()
     end
     local inItinerary = {}
+    -- The route can start across a map boundary, or the game's distance may
+    -- refer to a different farming site. Keep that stop in Current Region
+    -- without changing Blizzard watches or an explicit region preview.
+    local currentRegion = regional and not partyFiltered and not hasPartyRoute and not routing.areas
+        and not options.trackerAllAreas and not next(selectedLocations)
+    local first = currentRegion and routeStops[1]
+    if first then
+        local active, localRow, current
+        for _, group in ipairs(groups) do
+            if group.key == panel.currentArea then current = current or group end
+            for _, entry in ipairs(group.quests) do
+                if entry.task == first or entry.id and entry.id == panel.focusID then
+                    active, localRow = entry, group.key == panel.currentArea
+                    break
+                end
+            end
+            if active and current then break end
+        end
+        if not active and panel.focusAccepted and panel.focusID then
+            local point = routePriorities and routePriorities[panel.focusID] or first
+            active = {id = panel.focusID, title = point.title or point.label or first.label,
+                level = point.level, difficulty = panel.focusDifficulty}
+        end
+        if active and not localRow then
+            -- Put the exception inside the current heading. The original group
+            -- stays available for previews and is filtered out of this view.
+            if not current then
+                local area = panel.currentArea
+                local info = type(area) == "number" and C_Map.GetMapInfo(area)
+                local name = info and info.name or addon.QuestieLocations.DungeonLabel(area) or tostring(area)
+                current = {key = area, name = name, quests = {}}
+                groups[#groups + 1] = current
+                showLocations = true
+            end
+            table.insert(current.quests, 1, active)
+        end
+    end
     if hasPartyRoute and not bankOnly then
         local personal = {}
         for _, quest in ipairs(quests) do personal[quest.id] = quest end
@@ -1853,10 +2261,13 @@ local function Refresh()
         if not areas or areas[group.key] then
             local headed
             for _, quest in ipairs(group.quests) do
-                if quest.task or not inItinerary[quest.id] then
+                local inRange = first and (quest.task == first or quest.id and quest.id == panel.focusID)
+                    or not nearbyOnly or not regional or quest.dungeonContext
+                    or (quest.distanceSq and quest.distanceSq <= routing.partyNearbyRange ^ 2)
+                if inRange and (quest.task or not inItinerary[quest.id]) then
                     if showLocations and not headed then
                         usedHeaders = usedHeaders + 1
-                        offset = LayoutLocationHeader(usedHeaders, group.name, offset)
+                        offset = LayoutLocationHeader(usedHeaders, preview and ("Preview · " .. group.name) or group.name, offset)
                         headed = true
                     end
                     local index = quest.task and quest.stopIndex or routePositions[quest.id]
@@ -1866,14 +2277,25 @@ local function Refresh()
             end
         end
     end
+    if levelY then
+        local line = panel.levelLine
+        line:SetPoint("TOPLEFT", panel.content, "TOPLEFT", 0, -levelY)
+        line:SetPoint("TOPRIGHT", panel.content, "TOPRIGHT", 0, -levelY)
+        TextureColor(line, "levelLine", 1)
+        line:Show()
+    end
     -- Keep the snapshot stable on redraw so the minimap can reuse spawn coordinates.
     if changed or count ~= panel.expandedCount then
         panel.expandedQuests, panel.expandedCount = count > 0 and expanded or nil, count
     end
     SyncIdleUpdates()
     local displayed = usedRows + usedTasks
-    HideUnusedLines(panel.taskRows, usedTasks)
-    HideUnusedLines(panel.rows, usedRows)
+    if displayed > 0 then offset = offset - options.trackerQuestPadding + 8 end
+    if levelY then offset = math.max(offset, levelY + 4) end
+    panel.partyProgress:SetShown(panel.hasPartySummary)
+    panel.partyDetails:SetShown(panel.hasPartySummary)
+    RouteRows.HideUnused(panel.taskRows, usedTasks)
+    RouteRows.HideUnused(panel.rows, usedRows)
     HideUnusedLines(panel.locationHeaders, usedHeaders)
     panel.empty:SetText(partyLabel and ("No quests confirmed with " .. partyLabel .. " in this view.")
         or bankOnly and "No bank pickups to show." or routing.questDifficulty and "No quests match the current filters."
@@ -1897,14 +2319,14 @@ end
 
 if addon.Profiler then Refresh = addon.Profiler.Wrap("Refresh tracker rows", Refresh) end
 
-local function RefreshPartyFilter()
+local function RefreshList()
     panel.scroll:SetVerticalScroll(0)
     Refresh()
 end
 
 local function ClearPartyFilter()
     sharedWith, requireAll = {}, false
-    RefreshPartyFilter()
+    RefreshList()
 end
 
 local function PartyFilterMenu(menu)
@@ -1917,17 +2339,16 @@ local function PartyFilterMenu(menu)
     local function IsSelected(key) return sharedWith[key] == true end
     local function Toggle(key)
         sharedWith[key] = not sharedWith[key] or nil
-        RefreshPartyFilter()
+        RefreshList()
     end
     for _, member in ipairs(members) do
         local label = counts[member.name] > 1 and member.key or member.name
-        -- The dropdown label continues to show the selected *sort*, not the filters.
         filter:CreateCheckbox(label, IsSelected, Toggle, member.key):SetSelectionIgnored()
     end
     filter:CreateDivider()
     filter:CreateCheckbox("Require all selected", function() return requireAll end, function()
         requireAll = not requireAll
-        RefreshPartyFilter()
+        RefreshList()
     end):SetSelectionIgnored()
     filter:CreateButton("Clear selection", ClearPartyFilter)
 end
@@ -1940,7 +2361,6 @@ local function UpdatePartyRoster()
     end
     if not next(sharedWith) then requireAll = false end
     Tracker.PartySettingsChanged()
-    panel.sortDropdown:GenerateMenu()
 end
 
 QueueRefresh = function(checkReadiness)
@@ -1949,6 +2369,7 @@ QueueRefresh = function(checkReadiness)
     refreshQueued = true
     C_Timer.After(0, function()
         refreshQueued = false
+        if panel.questCountDirty then Tracker.UpdateQuestCount() end
         if panel.questReadinessQueued then
             panel.questReadinessQueued = nil
             ReadyPulse.Observe()
@@ -2044,6 +2465,25 @@ local function RefreshInspector()
         "Why: " .. (info.reason or "Not on the current route"),
     }
     if info.selection then lines[#lines + 1] = info.selection end
+    local zones = info.zones
+    local zoneButton = inspector.zoneButton
+    zoneButton:SetShown(zones ~= nil)
+    inspector.scroll:SetPoint("BOTTOMRIGHT", -28, zones and 76 or 46)
+    if zones then
+        local selection = info.prefer and "Game marker" or "Automatic"
+        lines[#lines + 1] = "\n|cff8ff1d7Objective zones|r"
+        for _, zone in ipairs(zones) do
+            if info.zone == zone.mapID and not zone.blocked then selection = zone.name end
+            local target = (zone.label or "Objective") .. (zone.ranked and " · Ranked" or "")
+            local distance = zone.remote and "Travel required" or string.format("%.0f yd", zone.distance)
+            local drop = zone.chance and string.format(" · %.0f%% drop", zone.chance * 100) or ""
+            lines[#lines + 1] = zone.name .. " · " .. target .. drop .. " · " .. distance
+                .. (zone.blocked and " · Outside difficulty limit" or "")
+        end
+        zoneButton:SetText("Objective zone · " .. selection)
+        zoneButton:SetEnabled(Tracker.CanChangeRoute())
+        zoneButton.details = info
+    end
     lines[#lines + 1] = "\n|cff8ff1d7Other locations|r"
     if info.alternatives and #info.alternatives > 0 then
         for _, value in ipairs(info.alternatives) do lines[#lines + 1] = value end
@@ -2077,6 +2517,24 @@ function Tracker.ShowQuestInspector(questID, title)
         frame.scroll:ClearAllPoints()
         frame.scroll:SetPoint("TOPLEFT", frame.status, "BOTTOMLEFT", 0, -12)
         frame.scroll:SetPoint("BOTTOMRIGHT", -28, 46)
+        frame.zoneButton = Button(frame, "", 320, function(owner)
+            local info, id = owner.details, frame.questID
+            addon.CreateContextMenu(owner, function(_, menu)
+                local function Choose(mapID)
+                    if not Tracker.CanChangeRoute() or id ~= frame.questID then return end
+                    inspectActions.selectZone(id, mapID)
+                    RefreshInspector()
+                end
+                menu:CreateRadio("Automatic", function() return not info.zone and not info.prefer end, Choose, false)
+                for _, zone in ipairs(info.zones) do
+                    local item = menu:CreateRadio(zone.name, function(mapID) return info.zone == mapID end, Choose, zone.mapID)
+                    if zone.blocked then item:SetEnabled(false) end
+                end
+            end)
+        end)
+        frame.zoneButton:SetPoint("BOTTOMLEFT", 14, 43)
+        frame.zoneButton:SetPoint("BOTTOMRIGHT", -19, 43)
+        AddMenuArrow(frame.zoneButton)
         frame.prefer = Button(frame, "", 190, function(self)
             inspectActions.preferGameMarker(frame.questID, not self.selected)
             RefreshInspector()
@@ -2384,6 +2842,17 @@ local function LayoutReviewCandidates(candidates, offset)
     return offset
 end
 
+-- The first numeric result includes headings. The quest total also covers
+-- accepted quests hidden by collapsed headings or tracker filters.
+function Tracker.QuestLogUsage()
+    local shown, total = C_QuestLog.GetNumQuestLogEntries()
+    if Readable(shown) and type(shown) == "table" then total = shown.numQuests end
+    local capacity = C_QuestLog.GetMaxNumQuestsCanAccept and C_QuestLog.GetMaxNumQuestsCanAccept()
+    if not Readable(total) or type(total) ~= "number" or total < 0 then total = nil end
+    if not Readable(capacity) or type(capacity) ~= "number" or capacity <= 0 then capacity = nil end
+    return total, capacity
+end
+
 RefreshQuestReview = function()
     if not reviewPanel or not reviewPanel:IsShown() then return end
     local state = addon.QuestieLocations.PrepareQuestReview(RefreshQuestReview)
@@ -2402,13 +2871,11 @@ RefreshQuestReview = function()
         local checks = {}
         for _, quest in ipairs(active) do checks[#checks + 1] = { questID = quest.id } end
         local shared = addon.PartyProgress.SharedCounts(checks)
-        local shown, total = C_QuestLog.GetNumQuestLogEntries()
-        if Readable(shown) and type(shown) == "table" then total = shown.numQuests end
-        local maxQuests = C_QuestLog.GetMaxNumQuestsCanAccept and C_QuestLog.GetMaxNumQuestsCanAccept()
-        if Readable(total) and type(total) == "number" and Readable(maxQuests) and type(maxQuests) == "number" then
+        local total, maxQuests = Tracker.QuestLogUsage()
+        if total and maxQuests then
             lines[#lines + 1] = ("Quest log · %d of %d slots used\n"):format(total, maxQuests)
         end
-        if state == "ready" and Readable(total) and type(total) == "number" and total > #active then
+        if state == "ready" and total and total > #active then
             lines[#lines + 1] = "|cffadbfbdExpand quest log categories to include any quests not seen yet.|r\n"
         end
         for _, quest in ipairs(active) do
@@ -2476,14 +2943,27 @@ function Tracker.ShowQuestReview()
     RefreshQuestReview()
 end
 
+function Tracker.UpdateBagControl()
+    local bag = panel.bagButton
+    if not bag then return end
+    local free = addon.VendorRoute.FreeSlots()
+    local enabled = Tracker.RouteOptions().vendorRouting == true
+    local count = free and tostring(free) or "?"
+    bag.count:SetText(count)
+    if free == 0 then bag.count:SetTextColor(1, .25, .2) else bag.count:SetTextColor(1, .9, .36) end
+    bag:GetNormalTexture():SetDesaturated(not enabled)
+    bag:SetEnabled(Tracker.CanChangeRoute())
+    bag.tooltip = "Free bag slots · " .. count .. "\nVendor stops for bag space · " .. (enabled and "On" or "Off")
+        .. (Tracker.CanChangeRoute() and "\nClick to toggle vendor waypoints when bags are filling up."
+            or "\nThe party leader controls vendor waypoints.")
+end
+
 local function UpdateBankControl(state)
     local count = #state.pickups
-    panel.bankAlert:SetText(bankOnly and "Back" or count > 0 and ("Bank · " .. count) or "")
-    panel.bankAlert.tooltip = bankOnly and "Return to the normal quest list"
-        or "Show quests with bank pickups here in the tracker"
-    panel.bankAlert:SetShown(bankOnly or count > 0)
-    Tracker.LayoutHeader()
-    UpdateNearbyControl()
+    panel.bankButton.count:SetText(not bankOnly and count > 0 and tostring(count) or "")
+    panel.bankButton.tooltip = "Characters bank and inventories\nBank pickups · " .. count
+        .. (bankOnly and "\nRight-click to return to the normal quest list."
+            or "\nRight-click to show only quests with bank pickups.")
 end
 
 local function ToggleBankView(self)
@@ -2497,7 +2977,7 @@ local function ToggleBankView(self)
 end
 
 local function ShowAbandonedItems()
-    if bankOnly then ToggleBankView(panel.bankAlert) end
+    if bankOnly then ToggleBankView(panel.bankButton) end
     sharedWith, requireAll, selectedLocations = {}, false, {}
     options.abandonedItemsExpanded = true
     Tracker.SetCollapsed(false)
@@ -2511,7 +2991,7 @@ local function SetDungeonFocus(key, actions)
     if actions.dungeonFocusChanged then actions.dungeonFocusChanged(key)
     else options.dungeonFocus = key end
     if bankOnly then
-        ToggleBankView(panel.bankAlert)
+        ToggleBankView(panel.bankButton)
     else
         panel.scroll:SetVerticalScroll(0)
         Refresh()
@@ -2640,11 +3120,46 @@ local function SavePosition()
     local uiLeft, uiRight, uiTop = UIParent:GetLeft(), UIParent:GetRight(), UIParent:GetTop()
     if not (left and right and top and uiLeft and uiRight and uiTop) then return end
     local onRight = left + right > uiLeft + uiRight
-    local point = onRight and "TOPRIGHT" or "TOPLEFT"
+    local point = (options.trackerFooter and "BOTTOM" or "TOP") .. (onRight and "RIGHT" or "LEFT")
     local x, y = onRight and (right - uiRight) or (left - uiLeft), top - uiTop
+    if options.trackerFooter then y = y + UIParent:GetHeight() - panel:GetHeight() end
     panel:ClearAllPoints()
     panel:SetPoint(point, UIParent, point, x, y)
     options.trackerPosition = { point, point, x, y }
+end
+
+-- The list goes above the footer or below the header and its summary.
+-- In either position the summary opens directly below the question mark.
+function Tracker.LayoutSections()
+    local footer = options.trackerFooter
+    local expanded = not options.trackerCollapsed and not panel.summaryFolded
+    local height = expanded and panel.summaryHeight or 0
+    local below = footer and (TITLE_HEIGHT + height) or 0
+    panel.summary:SetShown(expanded)
+    panel.collapse.tooltip = options.trackerCollapsed and "Expand quest tracker"
+        or expanded and "Hide route controls" or "Show route controls"
+    panel.listShift = TITLE_HEIGHT + height - LIST_OFFSET
+    panel.header:ClearAllPoints()
+    if footer then
+        panel.header:SetPoint("BOTTOMLEFT", 0, height)
+        panel.header:SetPoint("BOTTOMRIGHT", 0, height)
+    else
+        panel.header:SetPoint("TOPLEFT")
+        panel.header:SetPoint("TOPRIGHT")
+    end
+    panel.body:SetPoint("TOPLEFT", 0, footer and 0 or -TITLE_HEIGHT)
+    panel.body:SetPoint("BOTTOMRIGHT", 0, FOOTER + below)
+    panel.scroll:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 10, footer and 0 or -height)
+    panel.divider:SetShown(not footer)
+    panel.resizeGrips[1]:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 1, below + 1)
+    panel.resizeGrips[2]:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -1, below + 1)
+end
+
+function Tracker.PlaceBar(footer)
+    local changed = options.trackerFooter ~= footer
+    options.trackerFooter = footer
+    if changed then SavePosition() end
+    Tracker.LayoutSections()
 end
 
 local function FinishLayoutGesture()
@@ -2670,6 +3185,7 @@ function Tracker.ResetPosition()
     QueueRefresh()
     panel:ClearAllPoints()
     panel:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -24, -300)
+    if options.trackerFooter then SavePosition() end
     if panel.lootDrawer then panel.lootDrawer:Place() end
 end
 
@@ -2793,7 +3309,7 @@ function Tracker.AddStopEntries(tooltip, stop, view)
         if color then tooltip:AddLine(label, color[1], color[2], color[3], true)
         else tooltip:AddLine(label, .72, .92, .89, true) end
     end
-    if stop.kind == "book" then tooltip:AddLine(stop.mapName .. " · " .. stop.detail, .72, .90, .86, true) end
+    if stop.kind == "book" or stop.kind == "trainer" then tooltip:AddLine(stop.mapName .. " · " .. stop.detail, .72, .90, .86, true) end
     for _, item in ipairs(stop.gearItems or {}) do
         tooltip:AddLine("Gear · " .. RouteRows.GearLine(item), .57, .96, .75, true)
     end
@@ -2815,7 +3331,10 @@ function Tracker.AddStopEntries(tooltip, stop, view)
         local visible = compact and 2 or 8
         for index = 1, math.min(visible, #stop.recipeItems) do
             local recipe = stop.recipeItems[index]
-            tooltip:AddLine(RouteRows.RecipeLine(recipe), 1, .89, .70, true)
+            tooltip:AddLine(recipe.name, 1, .89, .70, true)
+            if not compact then
+                tooltip:AddLine("Selected characters · " .. table.concat(recipe.recipients, ", "), .72, .80, .80, true)
+            end
             if not compact and (recipe.price or recipe.extended) then
                 local detail = recipe.price and addon.QuestGold.Coins(recipe.price) or ""
                 if recipe.extended then detail = (detail ~= "" and detail .. " + " or "") .. "merchant trade cost" end
@@ -2952,41 +3471,22 @@ local xpStatus = {
 }
 
 function Tracker.SetXPState(waypoint, status, target, last, forecast)
-    local meter = panel and panel.xpMeter
-    if not meter then return end
-    meter.waypoint, meter.status, meter.target, meter.last, meter.forecast = waypoint, status, target, last, forecast
-    local text = "Actual XP/min —"
-    if waypoint then
-        local rate = addon.XPMonitor.Rate(waypoint)
-        if rate then text = "Actual " .. XPNumber(rate) .. " XP/min" end
-        text = text .. "  ·  " .. XPTime(waypoint.seconds)
-    end
-    if status ~= "tracking" and (waypoint or status ~= "idle") then text = text .. "  ·  " .. xpStatus[status] end
-    if text ~= meter.lastText then
-        meter.label:SetText(text)
-        meter.lastText = text
-    end
-    local levelText = ""
-    if forecast then
-        levelText = "Level " .. forecast.level
-        if forecast.seconds then levelText = levelText .. " in " .. LevelETA(forecast.seconds)
-        else levelText = levelText .. "  ·  " .. XPNumber(forecast.remaining) .. " XP to go" end
-    end
-    if levelText ~= meter.lastLevelText then
-        meter.levelLabel:SetText(levelText)
-        meter.lastLevelText = levelText
-    end
-    if meter:IsShown() and not refreshQueued and (meter.rateHeight ~= meter.label:GetStringHeight()
-        or meter.levelHeight ~= meter.levelLabel:GetStringHeight()) then
-        QueueRefresh()
+    if not panel then return end
+    local state = panel.xpState
+    state.waypoint, state.status, state.target, state.last, state.forecast = waypoint, status, target, last, forecast
+    local remaining = status ~= "paused" and status ~= "loading" and forecast and forecast.remaining or nil
+    if state.remaining ~= remaining then
+        state.remaining = remaining
+        if options.trackerLevelLine then QueueRefresh() end
     end
 end
 
 local function XPDetails(self)
     if not self.status then return end
     local waypoint = self.waypoint
-    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-    GameTooltip:SetText("Measured XP for this waypoint")
+    local rate = addon.XPMonitor.Rate(waypoint)
+    GameTooltip:AddLine(rate and ("Actual " .. XPNumber(rate) .. " XP/min") or "Measured XP for this waypoint",
+        1, 0.83, 0.40, true)
     if waypoint then
         GameTooltip:AddLine(XPNumber(waypoint.xp) .. " XP in " .. XPTime(waypoint.seconds) .. " active time · "
             .. xpStatus[self.status], 0.66, 0.91, 0.86, true)
@@ -3018,7 +3518,6 @@ local function XPDetails(self)
         GameTooltip:AddLine("Finish a rated quest while it remains your next stop to check its estimate.",
             0.74, 0.80, 0.78, true)
     end
-    GameTooltip:Show()
 end
 
 local function Fare(copper)
@@ -3077,6 +3576,7 @@ local function FocusAtStop(stop)
         local action = stop.kind == "turnIn" and "Turn in" or stop.kind == "pickup" and "Pick up" or "Objective"
         return id, "Party route · " .. action, stop.title, id and stop.kind ~= "pickup", nil, id and stop.kind
     end
+    if stop.kind == "trainer" then return nil, "Current stop · Class trainer", stop.label end
     if stop.kind == "vendor" then return nil, "Current stop · Vendor", stop.label end
     if stop.kind == "book" then return nil, "Current stop · Library book", stop.label end
     if stop.kind == "gear" then return nil, "Current stop · Farm gear", stop.label end
@@ -3107,13 +3607,165 @@ local function FocusAtStop(stop)
         action == "Turn in" and "turnIn" or "objective"
 end
 
-function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, numberedDistances, travel, proximity)
+function Tracker.UpdateRecipeAlert()
+    local button = panel.recipeAlert
+    if not button then return end
+    local on, unlocked = options.recipeWaypoints ~= false, Tracker.CanChangeRoute()
+    local count, vendor, distance = addon.ProfessionRoutes.Nearby(button.player)
+    button:GetNormalTexture():SetDesaturated(not on)
+    button.count:SetText(count > 0 and tostring(count) or "")
+    button.tooltip = "Recipe waypoints · " .. (on and "On" or "Off")
+        .. "\nPossible recipes within " .. YardLabel(options.recipeAlertDistance) .. " · " .. count
+        .. (vendor and ("\nNearest · " .. vendor .. " · " .. YardLabel(distance)) or "")
+        .. (unlocked and "\nLeft-click to toggle waypoints." or "\nThe party leader controls this route.")
+        .. "\nRight-click for profession settings."
+end
+
+function RouteRows.StopCreature(stop, id)
+    if not stop then return end
+    local point = stop
+    if id then
+        if id ~= (stop.questID or stop.questIDs[1]) then point = routePriorities and routePriorities[id] end
+        for _, pickup in ipairs(stop.pickups or {}) do
+            if pickup.questID == id then point = pickup break end
+        end
+        if not point then return end
+    end
+    -- A grouped waypoint may contain a vendor, pickups and active quests.
+    -- Resolve the action for this row, including secondary quests at the same stop.
+    local kind, key = point.kind
+    if kind == "vendor" or kind == "recipe" then
+        key = point.vendorGiver
+    elseif kind == "turnIn" then
+        key = point.turnInGiver
+    elseif kind == "pickup" or kind == "possiblePickup" then
+        kind = "pickup"
+        key = point.pickupGiver
+    elseif kind == "gear" or kind == "trainer" then
+        return point.npcID
+    elseif kind == "objective" and not point.fieldStep then
+        -- The sweep entry identifies the actual farming target, even when
+        -- several different enemies can drop the requested item.
+        local enemy = point.spawnPlan and point.spawnPlan.npcID or point.npcID
+        if enemy then return enemy end
+    else
+        return
+    end
+    if type(key) == "string" then return tonumber(key:match("^1:(%d+)$")) end
+    local locations = addon.QuestieLocations
+    if not id or not locations or not locations.QuestNPC then return end
+    if point.questPortrait == nil then point.questPortrait = locations.QuestNPC(id, kind) or false end
+    return point.questPortrait or nil
+end
+
+-- The generic creature model can use a different skin or outfit. Prefer the
+-- actual interaction partner or target, but only for this exact creature ID.
+RouteRows.portraitUnits = {"npc", "target"}
+function Tracker.PortraitUnit(id)
+    if not id or not UnitGUID then return end
+    for _, token in ipairs(RouteRows.portraitUnits) do
+        local guid = UnitGUID(token)
+        if Readable(guid) and type(guid) == "string" then
+            local key = addon.QuestieLocations.GiverKey(guid)
+            if key == "1:" .. id then return token, guid end
+        end
+    end
+end
+
+-- Each reusable row owns its model. Ignore late loads after a rerank.
+function RouteRows.UpdatePortrait(owner, id, force)
+    local tracker = panel
+    local unit, guid = Tracker.PortraitUnit(id)
+    if id == owner.portraitID and unit == owner.portraitUnit and guid == owner.portraitGUID and not force then return end
+    owner.portraitID, owner.portraitUnit, owner.portraitGUID = id, unit, guid
+    local version = (owner.portraitVersion or 0) + 1
+    owner.portraitVersion = version
+    local model = owner.stopPortrait
+    if owner.portraitReady then
+        owner.portraitReady = nil
+        QueueRefresh()
+    end
+    if model then
+        model:SetScript("OnModelLoaded", nil)
+        model:Hide()
+        model:ClearModel()
+        model:EnableMouse(false)
+    end
+    if not id then return end
+    if not model then
+        local ok, frame = pcall(CreateFrame, "PlayerModel", nil, owner)
+        if not ok or not frame or not frame.SetCreature or not frame.SetPortraitZoom
+            or not frame.ClearModel or not frame.GetModelFileID then
+            if ok and frame then frame:Hide() end
+            return
+        end
+        model = frame
+        owner.stopPortrait = model
+        model:SetSize(36, 36)
+        model:EnableMouse(false)
+        model:SetScript("OnEnter", function(self)
+            if not owner.portraitReady then return end
+            local locations = addon.QuestieLocations
+            local name = locations and locations.CreatureName and locations.CreatureName(owner.portraitID)
+            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+            GameTooltip:SetText(name or "Waypoint NPC")
+            GameTooltip:AddLine("NPC ID · " .. owner.portraitID, .72, .80, .80)
+            GameTooltip:Show()
+        end)
+        model:SetScript("OnLeave", HideTooltip)
+        model:SetScript("OnHide", HideTooltip)
+    end
+    model:SetAlpha(0)
+    model:Show()
+    local function ModelLoaded(self)
+        if tracker ~= panel or owner.portraitVersion ~= version then return end
+        local file = self:GetModelFileID()
+        if not Readable(file) or not file or file == 0 then return end
+        self:SetPortraitZoom(1)
+        self:EnableMouse(true)
+        self:SetAlpha(1)
+        if not owner.portraitReady then
+            owner.portraitReady = true
+            QueueRefresh()
+        end
+    end
+    model:SetScript("OnModelLoaded", ModelLoaded)
+    local function Load(attempt)
+        if panel ~= tracker or owner.portraitVersion ~= version or owner.portraitReady then return end
+        local loaded
+        if unit and model.SetUnit then
+            local current = UnitGUID(unit)
+            if Readable(current) and current == guid then
+                local ok, result = pcall(model.SetUnit, model, unit)
+                loaded = ok and result ~= false
+            end
+        end
+        if not loaded then
+            local ok, result = pcall(model.SetCreature, model, id)
+            if not ok then model:Hide() return end
+            loaded = result ~= false
+        end
+        -- Cached creatures may already be ready on return.
+        if loaded and not owner.portraitReady then ModelLoaded(model) end
+        if not owner.portraitReady and attempt < 3 then
+            C_Timer.After(.5, function() Load(attempt + 1) end)
+        end
+    end
+    Load(1)
+end
+
+function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, numberedDistances, travel, proximity, player)
     Tracker.PartySettingsChanged()
+    if panel.recipeAlert then
+        panel.recipeAlert.player = enabled and player or nil
+        Tracker.UpdateRecipeAlert()
+    end
     routePriorities, waypointDistances, routedDistances = priorities, distances, numberedDistances
     travelPlan, objectiveProximity = enabled and travel, enabled and proximity or nil
     local focus = GetDungeonFocus()
     local inSearchArea = enabled and stops[1] and stops[1].inSearchArea or nil
     if routeStops ~= stops or routeDungeonFocus ~= focus or panel.inSearchArea ~= inSearchArea then
+        panel.watchDirty = true
         panel.inSearchArea = inSearchArea
         routeStops, routeDungeonFocus = stops, focus
         RefreshInspector()
@@ -3123,27 +3775,14 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
     end
     local stop = enabled and stops[1] or nil
     panel.hasNextStop = stop ~= nil and (not stop.partyMembers or addon.PartyPlan.CanSkip()) == true
-    panel.focusKind:SetShown(stop ~= nil)
-    panel.focusWash:SetShown(stop ~= nil)
     panel.skip:SetEnabled(panel.hasNextStop and Tracker.CanChangeRoute())
-    local color = stop and (stop.partyColor or addon.Gathering.Styles[stop.profession])
-    panel.nextStopColor = color
-    panel.focusDifficulty = nil
-    if color then
-        panel.nextLabel:SetTextColor(color[1], color[2], color[3])
-    else
-        TextColor(panel.nextLabel, "accent")
-    end
     if stop then
         local id, kind, title, accepted, difficulty, lootAction = FocusAtStop(stop)
-        if difficulty then
-            panel.focusDifficulty = difficulty
-            QuestTitleColor(panel.nextLabel, difficulty, "accent")
-        end
+        panel.focusDifficulty = difficulty
         if id ~= panel.focusID or accepted ~= panel.focusAccepted then UpdatePartySummary(nil) end
         panel.focusID, panel.focusAccepted = id, accepted
         if panel.lootDrawer then panel.lootDrawer:SetQuest(id, title, lootAction) end
-        panel.focusKind:SetText(kind)
+        panel.focusKind = kind
         local possible = stop.possiblePickupCount
         if accepted and stop.pickupCount > 0 and stop.pickupCount < #stop.questNames then
             local confirmed = stop.pickupCount - possible
@@ -3152,7 +3791,9 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
         elseif #stop.questIDs > 1 then
             title = title .. " +" .. (#stop.questIDs - 1) .. " more"
         end
-        panel.nextLabel:SetText(title)
+        panel.focusTitle = title
+        local label = RouteRows.Custom() and "Custom route" or "Route"
+        panel.routeLabel:SetText(label .. " · " .. #stops .. (#stops == 1 and " stop" or " stops"))
         if inSearchArea then
             panel.routeDetail:SetText("In search area" .. (stop.targetLabel and " · " .. stop.targetLabel or ""))
         elseif travelPlan and travelPlan.index == 1 then
@@ -3172,11 +3813,19 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
         panel.focusID, panel.focusAccepted = nil, nil
         if panel.lootDrawer then panel.lootDrawer:SetQuest() end
         UpdatePartySummary(nil)
-        panel.nextLabel:SetText(enabled and (focus and "No waypoints for this dungeon" or "No quest waypoints")
+        panel.focusTitle, panel.focusKind, panel.focusDifficulty = nil, nil, nil
+        panel.routeLabel:SetText(enabled and (focus and "No waypoints for this dungeon" or "No quest waypoints")
             or "Route paused")
         panel.routeDetail:SetText("")
     end
-    if not refreshQueued and panel.detailHeight ~= panel.routeDetail:GetStringHeight() then QueueRefresh() end
+    -- Keep navigation instructions visible, with the quest and its rationale on the row and tooltip.
+    local travelVisible = not not (stop and not inSearchArea and travelPlan and travelPlan.index == 1)
+    if panel.routeDetail:IsShown() ~= travelVisible then
+        panel.routeDetail:SetShown(travelVisible)
+        QueueRefresh()
+    elseif travelVisible and not refreshQueued and panel.detailHeight ~= panel.routeDetail:GetStringHeight() then
+        QueueRefresh()
+    end
 end
 
 local function UpdateResizeGrips()
@@ -3194,17 +3843,17 @@ function Tracker.SetTransitRows(docks)
     for i, dock in ipairs(docks) do
         local row = rows[i]
         if not row then
-            row = CreateFrame("Button", nil, panel.body)
+            row = CreateFrame("Button", nil, panel.summary)
             rows[i] = row
             row:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
-            row.interval = TrackerText.New(row, "GameFontHighlightSmall")
+            row.interval = TrackerText.New(row, "GameFontHighlightSmall", "transit")
             row.interval:SetPoint("TOPRIGHT")
             ThemeText(row.interval, "detail")
-            row.label = TrackerText.New(row, "GameFontHighlightSmall")
+            row.label = TrackerText.New(row, "GameFontHighlightSmall", "transit")
             row.label:SetPoint("TOPLEFT")
             row.label:SetPoint("TOPRIGHT", row.interval, "TOPLEFT", -5, 0)
             ThemeText(row.label, "text")
-            row.timer = TrackerText.New(row, "GameFontHighlightSmall")
+            row.timer = TrackerText.New(row, "GameFontHighlightSmall", "transit")
             row:SetScript("OnEnter", function(self)
                 local stop = self.dock
                 if not stop then return end
@@ -3259,14 +3908,10 @@ end
 function Tracker.SetCollapsed(collapsed)
     FinishLayoutGesture()
     options.trackerCollapsed = collapsed
-    panel.collapse:SetText(collapsed and "+" or "−")
-    panel.collapse.tooltip = collapsed and "Expand quest tracker" or "Collapse quest tracker"
+    Tracker.LayoutSections()
     panel.body:SetShown(not collapsed)
-    for _, button in ipairs(panel.shortcuts) do button:SetShown(not collapsed) end
+    for _, button in ipairs(panel.shortcuts) do button:SetShown(not collapsed or button == panel.bankButton) end
     if collapsed and panel.lootDrawer then panel.lootDrawer:Close() end
-    local icon = panel.shortcuts[#panel.shortcuts]
-    if collapsed or not icon then panel.title:SetPoint("LEFT", panel.header, "LEFT", 12, -1)
-    else panel.title:SetPoint("LEFT", icon, "RIGHT", 6, 0) end
     Tracker.LayoutHeader()
     UpdateResizeGrips()
     if collapsed then
@@ -3292,10 +3937,9 @@ function Tracker.Toggle()
     end
 end
 
-local function CreateResizeGrip(corner, inset, flip)
+local function CreateResizeGrip(corner, flip)
     local grip = CreateFrame("Button", nil, panel)
     grip:SetSize(16, 16)
-    grip:SetPoint(corner, panel, corner, inset, 1)
     grip:SetFrameLevel(panel.scroll:GetFrameLevel() + 3)
     grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
     grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
@@ -3330,7 +3974,12 @@ end
 
 local function CreateListControls(parent, actions)
     local refresh = IconButton(parent, "Interface\\Buttons\\UI-RotationRight-Button-Up",
-        "Recalculate route and restore skipped quests", actions.rebuild)
+        "Recalculate route and restore skipped quests\nCtrl-click to clear the custom route and resume the previous sort.",
+        function()
+            if not Tracker.CanChangeRoute() then return end
+            if IsControlKeyDown() and RouteRows.Custom() then RouteRows.ClearCustom() end
+            actions.rebuild()
+        end)
     refresh:SetPoint("TOPRIGHT", -35, -4)
     panel.recalculate = refresh
     panel.skip = IconButton(parent, "Interface\\Buttons\\UI-SpellbookIcon-NextPage-Up",
@@ -3355,38 +4004,26 @@ local function CreateListControls(parent, actions)
         UpdateRoadControl()
     end
 
-    panel.focusWash = parent:CreateTexture(nil, "BACKGROUND")
-    panel.focusWash:SetPoint("TOPLEFT", 5, 0)
-    panel.focusWash:SetPoint("TOPRIGHT", -5, 0)
-    TextureColor(panel.focusWash, "accent", .09)
-    panel.focusWash:Hide()
-    panel.focusKind = TrackerText.New(parent, "GameFontNormalSmall")
-    panel.focusKind:SetPoint("TOPLEFT", 12, -3)
-    panel.focusKind:SetPoint("TOPRIGHT", -62, -3)
-    ThemeText(panel.focusKind, "detail")
-    panel.focusKind:Hide()
-    panel.partyProgress = TrackerText.New(parent, "GameFontHighlightSmall")
+    panel.partyProgress = TrackerText.New(panel.content, "GameFontHighlightSmall", "party")
     ThemeText(panel.partyProgress, "text")
     panel.partyProgress:Hide()
-    panel.partyDetails = CreateFrame("Frame", nil, parent)
+    panel.partyDetails = CreateFrame("Frame", nil, panel.content)
     panel.partyDetails:SetAllPoints(panel.partyProgress)
     panel.partyDetails:EnableMouse(true)
     panel.partyDetails:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:SetText(panel.nextLabel:GetText())
+        GameTooltip:SetText(panel.focusTitle)
         AddFocusPartyDetails()
         GameTooltip:Show()
     end)
     panel.partyDetails:SetScript("OnLeave", HideTooltip)
     panel.partyDetails:SetScript("OnHide", HideTooltip)
     panel.partyDetails:Hide()
-    panel.nextLabel = TrackerText.New(parent, "GameFontNormalLarge")
-    TextColor(panel.nextLabel, "accent")
-    panel.nextLabel:SetPoint("TOPLEFT", 12, -4)
-    panel.nextLabel:SetPoint("TOPRIGHT", -62, -4)
-    panel.nextLabel:SetJustifyV("TOP")
+    panel.routeLabel = TrackerText.New(parent, "GameFontNormalLarge", "focus")
+    ThemeText(panel.routeLabel, "accent")
+    panel.routeLabel:SetJustifyV("TOP")
     local nextStopDetails = CreateFrame("Frame", nil, parent)
-    nextStopDetails:SetAllPoints(panel.nextLabel)
+    nextStopDetails:SetAllPoints(panel.routeLabel)
     nextStopDetails:EnableMouse(true)
     nextStopDetails:SetScript("OnMouseUp", function(_, button)
         local stop = routeStops[1]
@@ -3398,7 +4035,8 @@ local function CreateListControls(parent, actions)
         local stop = routeStops[1]
         if not stop then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:SetText(stop.mapName)
+        GameTooltip:SetText(panel.focusTitle)
+        GameTooltip:AddLine(panel.focusKind .. (stop.mapName and " · " .. stop.mapName or ""), .72, .80, .80)
         if not stop.partyMembers then GameTooltip:AddLine(panel.routeDetail:GetText(), 1, 0.83, 0.40, true) end
         if travelPlan then AddTravelDetails(travelPlan) end
         AddFocusPartyDetails()
@@ -3434,189 +4072,123 @@ local function CreateListControls(parent, actions)
     end)
     nextStopDetails:SetScript("OnLeave", HideTooltip)
     nextStopDetails:SetScript("OnHide", HideTooltip)
-    panel.routeDetail = TrackerText.New(parent, "GameFontHighlightSmall")
+    panel.routeDetail = TrackerText.New(parent, "GameFontHighlightSmall", "detail")
     panel.routeDetail:SetPoint("TOPLEFT", 12, -32)
     panel.routeDetail:SetPoint("TOPRIGHT", -12, -32)
     ThemeText(panel.routeDetail, "detail")
+    panel.routeDetail:Hide()
 
-    if addon.XPMonitor then
-        local meter = CreateFrame("Frame", nil, parent)
-        panel.xpMeter = meter
-        meter:SetPoint("TOPLEFT", 12, -47)
-        meter:SetPoint("TOPRIGHT", -12, -47)
-        meter:SetHeight(29)
-        meter:EnableMouse(true)
-        meter.label = TrackerText.New(meter, "GameFontHighlightSmall")
-        meter.label:SetPoint("TOPLEFT", meter, "TOPLEFT", 0, 0)
-        meter.label:SetPoint("TOPRIGHT", meter, "TOPRIGHT", 0, 0)
-        ThemeText(meter.label, "accent")
-        meter.levelLabel = TrackerText.New(meter, "GameFontHighlightSmall")
-        meter.levelLabel:SetPoint("TOPLEFT", meter, "TOPLEFT", 0, -15)
-        meter.levelLabel:SetPoint("TOPRIGHT", meter, "TOPRIGHT", 0, -15)
-        ThemeText(meter.levelLabel, "detail")
-        meter:SetScript("OnEnter", XPDetails)
-        meter:SetScript("OnLeave", HideTooltip)
-        meter:SetScript("OnHide", HideTooltip)
-    end
-
-    local controls = CreateFrame("Frame", nil, parent)
-    controls:SetHeight(80)
-    panel.listControls = controls
-
-    local function ApplyListOptions()
-        panel.scroll:SetVerticalScroll(0)
-        Refresh()
-    end
-
-    local sort = CreateFrame("DropdownButton", nil, controls, "WowStyle1DropdownTemplate")
-    panel.sortDropdown = sort
-    sort:SetPoint("LEFT", controls, "TOPLEFT", 12, -53)
-    if sort.Text and sort.Arrow then
-        sort.Text:SetPoint("TOPRIGHT", sort.Arrow, "LEFT", -4, 0)
-        sort.Text:SetJustifyH("LEFT")
-    end
-    local function SortSelectionLabel()
-        local selected = Tracker.RouteOptions().partyQuestSort
-        for _, choice in ipairs(SORT_CHOICES) do
-            if choice.id == selected then return (sort.questLoomCompact and choice.short) or choice.label end
-        end
-    end
-    if sort.SetSelectionText then
-        sort:SetSelectionText(SortSelectionLabel)
-    elseif sort.SetSelectionTranslator then
-        sort:SetSelectionTranslator(SortSelectionLabel)
-    end
-    LayoutSortControl()
-    sort:SetupMenu(function(_, menu)
-        addon.StyleMenu(menu)
-        local function Describe(item, title, description)
-            if item.SetTooltip then
-                item:SetTooltip(function(tooltip)
-                    tooltip:SetText(title)
-                    tooltip:AddLine(description, 1, 1, 1, true)
-                end)
-            end
-        end
-        local function IsSelected(choice) return Tracker.RouteOptions().partyQuestSort == choice end
-        local function Select(choice)
-            if not Tracker.CanChangeRoute() then return end
-            options.partyQuestSort = choice
-            actions.sortChanged()
-            ApplyListOptions()
-        end
-        for _, choice in ipairs(SORT_CHOICES) do
-            local item = Tracker.RouteControl(menu:CreateRadio(choice.label, IsSelected, Select, choice.id))
-            Describe(item, choice.label, choice.description)
-        end
-        menu:CreateDivider()
-        local completionist = Tracker.RouteControl(menu:CreateCheckbox("Completionist",
-            function() return Tracker.RouteOptions().completionist == true end, function()
-                if not Tracker.CanChangeRoute() then return end
-                options.completionist = not options.completionist
-                actions.sortChanged()
-                ApplyListOptions()
-            end))
-        completionist:SetSelectionIgnored()
-        Describe(completionist, "Completionist",
-            "Favors ready turn-ins, then quests with progress. Keeps your sort and may move nearby work up to save a trip.")
-        PartyFilterMenu(menu)
-    end)
-
-    local nearby = CreateFrame("CheckButton", nil, controls, "UICheckButtonTemplate")
-    panel.nearby = nearby
-    nearby:SetSize(22, 22)
-    nearby:SetPoint("TOPRIGHT", -67, -42)
-    nearby:SetHitRectInsets(0, -52, 0, 0)
-    SetControlHint(nearby, "")
-    UpdateNearbyControl()
-    nearby:SetScript("OnClick", function(self)
-        if not Tracker.CanChangeRoute() then UpdateNearbyControl() return end
-        if GetDungeonFocus() then
-            options.partyNearbyOnly = true
-            HideTooltip(self)
-            SetDungeonFocus(nil, actions)
-            return
-        end
-        if bankOnly then
-            options.partyNearbyOnly = true
-            HideTooltip(self)
-            ToggleBankView(panel.bankAlert)
-            return
-        end
-        options.partyNearbyOnly = self:GetChecked() and true or false
-        ApplyListOptions()
-    end)
-    local nearbyLabel = NewText(controls, "GameFontNormalSmall")
-    panel.nearbyLabel = nearbyLabel
-    nearbyLabel:SetPoint("LEFT", nearby, "RIGHT", 2, 0)
-    ThemeText(nearbyLabel, "text")
-    nearbyLabel:SetText("Nearby")
-
-    local area = HeaderButton(controls, "All areas", 60, function(self)
-        if not Tracker.CanChangeRoute() then return end
-        HideTooltip(self)
-        addon.CreateContextMenu(self, function(_, menu)
-            local function Selected(key) return selectedLocations[key] == true end
-            local function Toggle(key)
-                if not Tracker.CanChangeRoute() then return end
-                selectedLocations[key] = not selectedLocations[key] or nil
-                ApplyListOptions()
-            end
-            menu:CreateCheckbox("All areas", function() return not next(selectedLocations) end, function()
-                if not Tracker.CanChangeRoute() then return end
-                selectedLocations = {}
-                ApplyListOptions()
-            end)
-            local regions, dungeons, other = {}, {}, nil
-            for _, group in ipairs(self.groups) do
-                if group.key == OTHER_LOCATION then other = group
-                else
-                    local choices = type(group.key) == "number" and regions or dungeons
-                    choices[#choices + 1] = group
-                end
-            end
-            local function AddChoices(title, choices)
-                if #choices == 0 then return end
-                table.sort(choices, function(a, b)
-                    if a.name == b.name then return a.key < b.key end
-                    return a.name < b.name
-                end)
-                menu:CreateDivider()
-                menu:CreateTitle(title)
-                for _, group in ipairs(choices) do menu:CreateCheckbox(group.name, Selected, Toggle, group.key) end
-            end
-            AddChoices("Regions", regions)
-            AddChoices("Dungeons", dungeons)
-            if other then
-                menu:CreateDivider()
-                menu:CreateCheckbox(other.name, Selected, Toggle, other.key)
-            end
-        end)
-    end)
-    panel.locationButton = area
-    area.groups = {}
-    area:SetPoint("LEFT", sort, "RIGHT", SORT_AREA_GAP, 0)
-    area:SetPoint("RIGHT", controls, "TOPRIGHT", -92, -53)
-    AddMenuArrow(area)
-    local label = area.GetFontString and area:GetFontString()
-    if label then
-        label:SetPoint("LEFT", area, "LEFT", 5, 0)
-        label:SetPoint("RIGHT", area, "RIGHT", -16, 0)
-        label:SetWordWrap(false)
-        label:SetJustifyH("LEFT")
-    end
-    local background = area:CreateTexture(nil, "BACKGROUND")
-    background:SetAllPoints(area)
-    background:SetColorTexture(0, 0, 0, .2)
-    SetControlHint(area, "Filter tracker by area")
-    area:Hide()
-
-    local divider = controls:CreateTexture(nil, "ARTWORK")
-    divider:SetPoint("TOPLEFT", 10, -76)
-    divider:SetPoint("TOPRIGHT", -10, -76)
+    local divider = parent:CreateTexture(nil, "ARTWORK")
+    divider:SetPoint("BOTTOMLEFT", 10, 5)
+    divider:SetPoint("BOTTOMRIGHT", -10, 5)
     divider:SetHeight(1)
     panel.divider = divider
     TextureColor(divider, "detail", 0.24)
+end
+
+local function DescribeSort(menu, actions)
+    local function Describe(item, title, description)
+        if item.SetTooltip then
+            item:SetTooltip(function(tooltip)
+                tooltip:SetText(title)
+                tooltip:AddLine(description, 1, 1, 1, true)
+            end)
+        end
+    end
+    local function IsSelected(choice) return not RouteRows.Custom() and Tracker.RouteOptions().partyQuestSort == choice end
+    local function Select(choice)
+        if not Tracker.CanChangeRoute() then return end
+        RouteRows.ClearCustom()
+        options.partyQuestSort = choice
+        actions.sortChanged()
+        RefreshList()
+    end
+    if RouteRows.Custom() then menu:CreateTitle("Custom route · choose a sort to reset") end
+    for _, choice in ipairs(SORT_CHOICES) do
+        local item = Tracker.RouteControl(menu:CreateRadio(choice.label, IsSelected, Select, choice.id))
+        Describe(item, choice.label, choice.description)
+    end
+    menu:CreateDivider()
+    local completionist = Tracker.RouteControl(menu:CreateCheckbox("Completionist",
+        function() return Tracker.RouteOptions().completionist == true end, function()
+            if not Tracker.CanChangeRoute() then return end
+            options.completionist = not options.completionist
+            actions.sortChanged()
+            RefreshList()
+        end))
+    completionist:SetSelectionIgnored()
+    Describe(completionist, "Completionist",
+        "Favors ready turn-ins, then quests with progress. Keeps your sort and may move nearby work up to save a trip.")
+    PartyFilterMenu(menu)
+end
+
+local function DescribeAreas(menu)
+    local function Selected(key) return (Tracker.RouteOptions().areas or selectedLocations)[key] == true end
+    local function Toggle(key)
+        if not Tracker.CanChangeRoute() then return end
+        selectedLocations[key] = not selectedLocations[key] or nil
+        local first = next(selectedLocations)
+        if first and first == panel.currentArea and not next(selectedLocations, first) then
+            selectedLocations, options.trackerAllAreas = {}, false
+        end
+        RefreshList()
+    end
+    local function Current()
+        return not Tracker.RouteOptions().areas and not options.trackerAllAreas and not next(selectedLocations)
+    end
+    local function All()
+        local shared = Tracker.RouteOptions().areas
+        if shared then return not next(shared) end
+        return options.trackerAllAreas and not next(selectedLocations)
+    end
+    menu:CreateCheckbox("Current Region", Current, function()
+        if not Tracker.CanChangeRoute() then return end
+        selectedLocations, options.trackerAllAreas = {}, false
+        RefreshList()
+    end)
+    menu:CreateCheckbox("All areas", All, function()
+        if not Tracker.CanChangeRoute() then return end
+        selectedLocations, options.trackerAllAreas = {}, true
+        RefreshList()
+    end)
+    local regions, dungeons, other = {}, {}, nil
+    for _, group in ipairs(panel.areaGroups or {}) do
+        if group.key == OTHER_LOCATION then other = group
+        else
+            local choices = type(group.key) == "number" and regions or dungeons
+            choices[#choices + 1] = group
+        end
+    end
+    local function AddChoices(title, choices)
+        if #choices == 0 then return end
+        table.sort(choices, function(a, b)
+            if a.name == b.name then return a.key < b.key end
+            return a.name < b.name
+        end)
+        menu:CreateDivider()
+        menu:CreateTitle(title)
+        for _, group in ipairs(choices) do menu:CreateCheckbox(group.name, Selected, Toggle, group.key) end
+    end
+    AddChoices("Regions", regions)
+    AddChoices("Dungeons", dungeons)
+    if other then
+        menu:CreateDivider()
+        menu:CreateCheckbox(other.name, Selected, Toggle, other.key)
+    end
+end
+
+local function ChooseNearby(actions, range)
+    if not Tracker.CanChangeRoute() then return end
+    options.partyNearbyOnly = range ~= nil or not NearbyChecked()
+    if range then options.partyNearbyRange = range end
+    if Tracker.Previewing() then selectedLocations, options.trackerAllAreas = {}, false end
+    if GetDungeonFocus() then
+        SetDungeonFocus(nil, actions)
+    elseif bankOnly then
+        ToggleBankView(panel.bankButton)
+    else
+        RefreshList()
+    end
 end
 
 local function ChooseThemeColor(role)
@@ -3706,7 +4278,7 @@ function Tracker.CreateQuestLocationEditor(parent)
     end
     frame.size = Slider("Icon size", "questIconSize", " px", 39, 8, 32)
     frame.opacity = Slider("Icon opacity", "questIconOpacity", "%", 81, 0, 100)
-    Label("Expand a quest in the tracker to show its nearby locations.", 14, 122)
+    Label("Applies to expanded quest locations and Hearthstone bind advice.", 14, 122)
     frame:SetScript("OnShow", function()
         frame.size:SetValue(options.questIconSize)
         frame.opacity:SetValue(options.questIconOpacity)
@@ -3891,11 +4463,97 @@ function Tracker.CreateGatheringEditor(parent)
     return frame
 end
 
+function TrackerText.CreateControls(frame)
+    local selected = TrackerText.roles[4]
+    local function Label(text, x, y)
+        local label = NewText(frame, "GameFontNormal")
+        label:SetPoint("TOPLEFT", x, -y)
+        label:SetText(text)
+    end
+    local function Dropdown(x, y, width, choices, current, selectChoice)
+        local button = Button(frame, "", width, function(owner)
+            addon.CreateContextMenu(owner, function(_, menu)
+                for _, choice in ipairs(choices) do
+                    menu:CreateRadio(choice[2], function(value) return current() == value end,
+                        function(value)
+                            selectChoice(value)
+                            frame.UpdateLayoutControls()
+                        end, choice[1])
+                end
+            end)
+        end)
+        button:SetPoint("TOPLEFT", x, -y)
+        AddMenuArrow(button)
+        return button
+    end
+    Label("Header position", 14, 176)
+    frame.positionButton = Dropdown(224, 171, 182, { { "top", "Top" }, { "bottom", "Bottom (footer)" } },
+        function() return options.trackerFooter and "bottom" or "top" end,
+        function(value) Tracker.PlaceBar(value == "bottom") end)
+
+    Label("Padding between quests", 14, 201)
+    frame.paddingValue = NewText(frame, "GameFontHighlightSmall")
+    frame.paddingValue:SetPoint("TOPRIGHT", -14, -202)
+    frame.paddingSlider = Tracker.CreateSlider(frame, 219)
+    frame.paddingSlider:SetMinMaxValues(0, 24)
+    frame.paddingSlider:SetStepsPerPage(2)
+    frame.paddingSlider:SetScript("OnValueChanged", function(_, value)
+        local gap = math.floor(value + .5)
+        if gap == options.trackerQuestPadding then return end
+        options.trackerQuestPadding = gap
+        frame.paddingValue:SetText(gap .. " px")
+        QueueRefresh()
+    end)
+
+    Label("Tracker element", 14, 246)
+    Label("Font", 224, 246)
+    frame.elementButton = Dropdown(14, 263, 196, TrackerText.roles, function() return selected[1] end,
+        function(key)
+            for _, role in ipairs(TrackerText.roles) do
+                if role[1] == key then selected = role break end
+            end
+        end)
+    local faces = {}
+    for _, face in ipairs(TrackerText.faces) do faces[#faces + 1] = { face[1], face[1] } end
+    frame.fontButton = Dropdown(224, 263, 182, faces, function() return options.trackerFonts[selected[1]].face end,
+        function(name)
+            options.trackerFonts[selected[1]].face = name
+            TrackerText.Refresh(selected[1])
+        end)
+    Label("Element size · relative to all windows", 14, 291)
+    frame.elementSizeValue = NewText(frame, "GameFontHighlightSmall")
+    frame.elementSizeValue:SetPoint("TOPRIGHT", -14, -292)
+    local slider = Tracker.CreateSlider(frame, 309)
+    frame.elementSizeSlider = slider
+    slider:SetMinMaxValues(TrackerText.min, TrackerText.max)
+    slider:SetValueStep(TrackerText.step)
+    slider:SetStepsPerPage(2)
+    slider:SetScript("OnValueChanged", function(_, value)
+        local style = options.trackerFonts[selected[1]]
+        local size = TrackerText.Normalize(value)
+        if style.size == size then return end
+        style.size = size
+        frame.elementSizeValue:SetText(size .. "%")
+        TrackerText.Refresh(selected[1])
+    end)
+    function frame.UpdateLayoutControls()
+        frame.levelLine:SetChecked(options.trackerLevelLine)
+        frame.positionButton:SetText(options.trackerFooter and "Bottom (footer)" or "Top")
+        frame.paddingValue:SetText(options.trackerQuestPadding .. " px")
+        frame.paddingSlider:SetValue(options.trackerQuestPadding)
+        local style = options.trackerFonts[selected[1]]
+        frame.elementButton:SetText(selected[2])
+        frame.fontButton:SetText(style.face)
+        frame.elementSizeValue:SetText(style.size .. "%")
+        slider:SetValue(style.size)
+    end
+end
+
 function Tracker.CreateAppearanceEditor(parent)
     if appearancePanel then return appearancePanel end
     local frame = CreateFrame("Frame", nil, parent)
     frame:Hide()
-    frame:SetSize(420, 499)
+    frame:SetSize(420, 688)
     frame:SetPoint("TOPLEFT")
     appearancePanel = frame
 
@@ -3904,7 +4562,7 @@ function Tracker.CreateAppearanceEditor(parent)
     title:SetText("QuestLoom appearance")
     local preview = NewText(frame, "GameFontHighlightSmall")
     preview:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
-    preview:SetText("Text size applies to all QuestLoom windows. Colors apply to the tracker.")
+    preview:SetText("Changes preview immediately. Tracker settings apply to this character.")
 
     local themeLabel = NewText(frame, "GameFontNormal")
     themeLabel:SetPoint("TOPLEFT", 14, -44)
@@ -3969,25 +4627,40 @@ function Tracker.CreateAppearanceEditor(parent)
         if options.trackerTextSize == size then return end
         options.trackerTextSize = size
         addon.WindowLayout.SetTextSize(size)
+        Tracker.LayoutHeader()
         ApplyAppearance()
         QueueRefresh()
     end)
 
+    TrackerText.CreateControls(frame)
+
     local colorTitle = NewText(frame, "GameFontHighlightSmall")
-    colorTitle:SetPoint("TOPLEFT", 14, -173)
+    colorTitle:SetPoint("TOPLEFT", 14, -333)
     colorTitle:SetText("Colors · click to edit")
     colorTitle:SetTextColor(0.70, 0.80, 0.78)
     frame.colorRows = {}
     for index, entry in ipairs(COLOR_ROLES) do
         local role = entry[1]
         local row = CreateFrame("Button", nil, frame)
-        row:SetPoint("TOPLEFT", 12, -192 - 23 * (index - 1))
-        row:SetPoint("TOPRIGHT", -12, -192 - 23 * (index - 1))
+        row:SetPoint("TOPLEFT", 12, -352 - 23 * (index - 1))
+        row:SetPoint("TOPRIGHT", -12, -352 - 23 * (index - 1))
         row:SetHeight(22)
         row:SetScript("OnClick", function() ChooseThemeColor(role) end)
         local label = NewText(row, "GameFontHighlightSmall")
-        label:SetPoint("LEFT", 3, 0)
+        label:SetPoint("LEFT", role == "levelLine" and 24 or 3, 0)
         label:SetText(entry[2])
+        if role == "levelLine" then
+            local check = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+            check:SetSize(21, 21)
+            check:SetPoint("LEFT")
+            check:SetHitRectInsets(0, -label:GetStringWidth() - 5, 0, 0)
+            SetControlHint(check, "Mark the waypoint where estimated quest and kill XP reach your next level.")
+            check:SetScript("OnClick", function(self)
+                options.trackerLevelLine = self:GetChecked() == true
+                QueueRefresh()
+            end)
+            frame.levelLine = check
+        end
         local highlight = row:CreateTexture(nil, "HIGHLIGHT")
         highlight:SetAllPoints()
         highlight:SetColorTexture(0.49, 0.81, 0.79, 0.14)
@@ -4005,23 +4678,23 @@ function Tracker.CreateAppearanceEditor(parent)
     end
 
     local nameLabel = NewText(frame, "GameFontHighlightSmall")
-    nameLabel:SetPoint("TOPLEFT", 14, -385)
+    nameLabel:SetPoint("TOPLEFT", 14, -568)
     nameLabel:SetText("Save these colors as a local theme")
     frame.themeName = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
     frame.themeName:SetAutoFocus(false)
     frame.themeName:SetMaxLetters(THEME_NAME_LENGTH)
     frame.themeName:SetSize(275, 22)
-    frame.themeName:SetPoint("TOPLEFT", 20, -400)
+    frame.themeName:SetPoint("TOPLEFT", 20, -583)
     frame.themeName:SetScript("OnEnterPressed", function() SaveTheme(frame) end)
     frame.themeName:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
     frame.themeName:SetScript("OnTextChanged", function()
         frame.themeMessage:SetText("Saved on this character only.")
     end)
     frame.saveTheme = Button(frame, "Save theme", 90, function() SaveTheme(frame) end)
-    frame.saveTheme:SetPoint("TOPRIGHT", -14, -400)
+    frame.saveTheme:SetPoint("TOPRIGHT", -14, -583)
     frame.themeMessage = NewText(frame, "GameFontHighlightSmall")
-    frame.themeMessage:SetPoint("TOPLEFT", 14, -427)
-    frame.themeMessage:SetPoint("TOPRIGHT", -14, -427)
+    frame.themeMessage:SetPoint("TOPLEFT", 14, -610)
+    frame.themeMessage:SetPoint("TOPRIGHT", -14, -610)
     frame.themeMessage:SetTextColor(0.70, 0.80, 0.78)
     frame.themeMessage:SetText("Saved on this character only.")
     frame:SetScript("OnHide", function()
@@ -4031,7 +4704,7 @@ function Tracker.CreateAppearanceEditor(parent)
 
     local fade = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
     fade:SetSize(21, 21)
-    fade:SetPoint("TOPLEFT", 12, -447)
+    fade:SetPoint("TOPLEFT", 12, -630)
     local fadeLabel = NewText(fade, "GameFontHighlightSmall")
     fadeLabel:SetPoint("LEFT", fade, "RIGHT", 3, 0)
     fadeLabel:SetText("Fade tracker when not hovered")
@@ -4046,6 +4719,11 @@ function Tracker.CreateAppearanceEditor(parent)
     frame.fade = fade
 
     local reset = Button(frame, "Reset to default", 112, function()
+        Tracker.PlaceBar(false)
+        options.trackerQuestPadding = 8
+        options.trackerLevelLine = true
+        TrackerText.Load()
+        TrackerText.Refresh()
         sizeSlider:SetValue(100)
         ApplyTheme(THEMES[1])
         fade:SetChecked(true)
@@ -4067,6 +4745,7 @@ local function ToggleOption(parent, label, key, changed, shared)
         if shared and not Tracker.CanChangeRoute() then return end
         options[key] = not options[key]
         if changed then changed() end
+        if key == "vendorRouting" then Tracker.UpdateBagControl() end
     end)
     if shared then Tracker.RouteControl(item) end
 end
@@ -4240,24 +4919,6 @@ local function DescribeOptions(menu, actions)
         details:CreateRadio(DetailRangeLabel(range), function(value) return options.trackerDetailRangeMeters == value end,
             function(value) SetDetailRadius(value) Refresh() end, range)
     end
-    local ranges = menu:CreateButton("Nearby range · " .. YardLabel(Tracker.RouteOptions().partyNearbyRange))
-    for _, range in ipairs(NEARBY_RANGES) do
-        Tracker.RouteControl(ranges:CreateRadio(YardLabel(range),
-            function(value) return Tracker.RouteOptions().partyNearbyRange == value end,
-            function(value)
-                if not Tracker.CanChangeRoute() then return end
-                options.partyNearbyRange, options.partyNearbyOnly = value, true
-                if GetDungeonFocus() then
-                    SetDungeonFocus(nil, actions)
-                elseif bankOnly then
-                    ToggleBankView(panel.bankAlert)
-                else
-                    UpdateNearbyControl()
-                    panel.scroll:SetVerticalScroll(0)
-                    Refresh()
-                end
-            end, range))
-    end
     if addon.QuestieLocations and addon.QuestieLocations.DungeonGroups then
         local dungeon = addon.QuestieLocations.DungeonLabel(GetDungeonFocus())
         AddDungeonChoices(menu:CreateButton("Dungeon filter" .. (dungeon and (" · " .. dungeon) or "")), actions)
@@ -4282,7 +4943,24 @@ local function DescribeOptions(menu, actions)
     if addon.ProfessionRoutes then addon.ProfessionRoutes.Describe(menu, false) end
 
     local routing = menu:CreateButton("Route & map")
+    routing:CreateTitle("Tracker")
+    local selected = Tracker.RouteOptions().partyQuestSort
+    local label = selected
+    for _, choice in ipairs(SORT_CHOICES) do
+        if choice.id == selected then label = choice.short or choice.label break end
+    end
+    DescribeSort(routing:CreateButton("Sort · " .. (RouteRows.Custom() and "Custom" or label)), actions)
+    DescribeAreas(Tracker.RouteControl(routing:CreateButton("Area · " .. (panel.areaLabel or "Current Region"))))
+    Tracker.RouteControl(routing:CreateCheckbox("Nearby", NearbyChecked, function() ChooseNearby(actions) end))
+    local ranges = routing:CreateButton("Nearby range · " .. YardLabel(Tracker.RouteOptions().partyNearbyRange))
+    for _, range in ipairs(NEARBY_RANGES) do
+        Tracker.RouteControl(ranges:CreateRadio(YardLabel(range),
+            function(value) return Tracker.RouteOptions().partyNearbyRange == value end,
+            function(value) ChooseNearby(actions, value) end, range))
+    end
+    routing:CreateDivider()
     routing:CreateTitle("Route planning")
+    ToggleOption(routing, "Class trainer on even levels", "classTrainerRouting", actions.sortChanged)
     ToggleOption(routing, "Include dungeon quests", "includeDungeonQuests", actions.dungeonsChanged, true)
     if actions.vendorRoutingChanged then
         ToggleOption(routing, "Vendor stops for bag space", "vendorRouting", actions.vendorRoutingChanged, true)
@@ -4349,19 +5027,52 @@ function Tracker.OpenOptions()
 end
 
 function Tracker.LayoutHeader()
-    local edge = panel.bankAlert:IsShown() and panel.bankAlert or panel.optionsButton
-    if panel.partyPairing and panel.partyPairing:IsShown() then
-        panel.partyPairing:SetPoint("RIGHT", edge, "LEFT", -4, 0)
-        edge = panel.partyPairing
+    local edge = panel.optionsButton
+    local gap = panel:GetWidth() < 300 and 1 or 3
+    local function Place(button)
+        button:SetPoint("RIGHT", edge, "LEFT", -gap, 0)
+        edge = button
     end
-    panel.title:SetPoint("RIGHT", edge, "LEFT", -5, 0)
-    panel.title:SetText("QuestLoom")
-    if panel.title.IsTruncated and panel.title:IsTruncated() then panel.title:SetText("QL") end
+    if panel.bagButton then Place(panel.bagButton) end
+    if panel.recipeAlert then Place(panel.recipeAlert) end
+    for i = #panel.shortcuts, 1, -1 do
+        local button = panel.shortcuts[i]
+        if button:IsShown() then Place(button) end
+    end
+    if panel.partyPairing and panel.partyPairing:IsShown() then
+        Place(panel.partyPairing)
+    end
+    panel.title:SetPoint("RIGHT", edge, "LEFT", -3, 0)
+    panel.title:SetFontObject("GameFontNormal")
+    TrackerText.Apply(panel.title, "GameFontNormal", "header")
+    if panel.title.IsTruncated and (panel.title:IsTruncated() or panel.title:GetStringHeight() > 24) then
+        panel.title:SetFontObject("GameFontNormalSmall")
+        local path = TrackerText.Face(options.trackerFonts.header.face)[2]
+        addon.WindowLayout.Font(panel.title, "GameFontNormalSmall", path, 100 / addon.WindowLayout.scale)
+        if path and panel.title:IsTruncated() then
+            addon.WindowLayout.Font(panel.title, "GameFontNormalSmall", nil, 100 / addon.WindowLayout.scale)
+        end
+    end
+    TextColor(panel.title, "accent")
+end
+
+function Tracker.UpdateQuestCount()
+    panel.questCountDirty = nil
+    local total, capacity = Tracker.QuestLogUsage()
+    if not total and C_QuestLog.GetNumQuestWatches then
+        local watched = C_QuestLog.GetNumQuestWatches()
+        if Readable(watched) and type(watched) == "number" then total = watched end
+    end
+    local label = ("Quest Loom: %s/%s"):format(total or "?", capacity or "?")
+    if panel.title:GetText() ~= label then
+        panel.title:SetText(label)
+        Tracker.LayoutHeader()
+    end
 end
 
 function Tracker.PartySettingsChanged()
     local plan = addon.PartyPlan
-    if not panel or not panel.partyPairing or not panel.locationButton or not plan then return end
+    if not panel or not panel.partyPairing or not panel.recalculate or not plan then return end
     local button = panel.partyPairing
     local grouped = addon.PartyQuestChat.PartyChannel() ~= nil
     local selected = options.partyRoute == true
@@ -4378,15 +5089,12 @@ function Tracker.PartySettingsChanged()
         .. "\nLeft-click to toggle pairing.\nRight-click for the itinerary and pairing report."
     if panel.partyControlsLocked == locked and panel.partySettings == settings then return end
     panel.partyControlsLocked, panel.partySettings = locked, settings
-    panel.sortDropdown:SetEnabled(not locked)
-    if locked and panel.sortDropdown:IsMenuOpen() then panel.sortDropdown:CloseMenu() end
-    if panel.sortDropdown.Update then panel.sortDropdown:Update() else panel.sortDropdown:GenerateMenu() end
-    for _, control in ipairs({ panel.locationButton, panel.nearby, panel.recalculate, panel.dungeonMode }) do
+    Tracker.UpdateBagControl()
+    for _, control in ipairs({ panel.recalculate, panel.dungeonMode }) do
         control:SetEnabled(not locked)
         control:SetAlpha(locked and .62 or 1)
     end
     panel.recalculate:GetNormalTexture():SetDesaturated(locked)
-    panel.nearbyLabel:SetAlpha(locked and .62 or 1)
     panel.skip:SetEnabled(not locked and panel.hasNextStop == true)
     if panel.roadButton then
         panel.roadButton:SetEnabled(not locked)
@@ -4394,7 +5102,6 @@ function Tracker.PartySettingsChanged()
         panel.roadButton.icon:SetDesaturated(locked)
         UpdateRoadControl()
     end
-    UpdateNearbyControl()
     if addon.SettingsPanel and addon.SettingsPanel.Refresh then addon.SettingsPanel.Refresh() end
     RefreshInspector()
     QueueRefresh()
@@ -4402,7 +5109,11 @@ end
 
 local function CreatePanel(actions)
     panel = CreateFrame("Frame", "QuestLoomTracker", UIParent, "BackdropTemplate")
+    panel.summaryFolded = true
     panel.themedText = {}
+    panel.xpState = {}
+    panel.fontGroups = {}
+    for _, role in ipairs(TrackerText.roles) do panel.fontGroups[role[1]] = {} end
     panel.detailStates, panel.remoteOpen = {}, {}
     panel.questReadiness, panel.readyPulses = {}, {}
     local meters = DEFAULT_DETAIL_RANGE_METERS
@@ -4425,17 +5136,31 @@ local function CreatePanel(actions)
     else
         panel:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -24, -300)
     end
-    local header = CreateFrame("Frame", nil, panel)
+    local header = CreateFrame("Button", nil, panel)
     panel.header = header
-    header:SetPoint("TOPLEFT")
-    header:SetPoint("TOPRIGHT")
-    header:SetHeight(32)
+    header:SetHeight(TITLE_HEIGHT)
     header:SetFrameLevel(panel:GetFrameLevel() + 3)
     header:EnableMouse(true)
     header:RegisterForDrag("LeftButton")
-    SetControlHint(header, "Drag to move QuestLoom · Drag the lower-right corner to resize")
+    header:RegisterForClicks("LeftButtonUp")
+    header:SetScript("OnMouseDown", function(self) self.dragged = nil end)
+    header:SetScript("OnClick", function(self)
+        if self.dragged then return end
+        HideTooltip(self)
+        Tracker.Toggle()
+    end)
+    header:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:SetText(options.trackerCollapsed and "Click to expand QuestLoom" or "Click to collapse QuestLoom")
+        GameTooltip:AddLine("Drag to move QuestLoom. Drag the lower-right corner to resize.", .74, .80, .78, true)
+        if Tracker.RouteOptions().partyQuestSort == "xp" then XPDetails(panel.xpState) end
+        GameTooltip:Show()
+    end)
+    header:SetScript("OnLeave", HideTooltip)
+    header:SetScript("OnHide", HideTooltip)
     header:SetScript("OnDragStart", function(self)
         if layoutGesture then return end
+        self.dragged = true
         HideTooltip(self)
         panel.ctrlMove = IsControlKeyDown()
         layoutGesture = "move"
@@ -4446,19 +5171,26 @@ local function CreatePanel(actions)
     end
     header:SetScript("OnDragStop", EndMove)
     header:SetScript("OnMouseUp", function(_, button) if button == "LeftButton" then EndMove() end end)
-    local accent = header:CreateTexture(nil, "ARTWORK")
-    accent:SetPoint("TOPLEFT")
-    accent:SetPoint("TOPRIGHT")
-    accent:SetHeight(2)
-    panel.accent = accent
-    TextureColor(accent, "accent", 1)
-    local title = NewText(header, "GameFontHighlightLarge")
+    panel.collapse = IconButton(header, "Interface\\GossipFrame\\ActiveQuestIcon", "Hide route controls", function(self)
+        HideTooltip(self)
+        if options.trackerCollapsed then
+            panel.summaryFolded = false
+            Tracker.SetCollapsed(false)
+            return
+        end
+        panel.summaryFolded = not panel.summaryFolded
+        Tracker.LayoutSections()
+        Refresh()
+    end)
+    panel.collapse:SetSize(19, 19)
+    panel.collapse:SetPoint("LEFT", 6, 0)
+    local title = NewText(header, "GameFontNormal")
     panel.title = title
-    title:SetPoint("LEFT", 12, -1)
+    title:SetPoint("LEFT", panel.collapse, "RIGHT", 1, 0)
     title:SetWordWrap(false)
-    ThemeText(title, "text")
+    ThemeText(title, "accent")
     if addon.PartyPlan then
-        local party = HeaderButton(header, "", 22, function(self, button)
+        local party = HeaderButton(header, "", 18, function(self, button)
             if not addon.PartyQuestChat.PartyChannel() then return end
             HideTooltip(self)
             if button == "RightButton" then
@@ -4474,7 +5206,7 @@ local function CreatePanel(actions)
         party.selectedWash:SetAllPoints()
         TextureColor(party.selectedWash, "accent", .27)
         party.icon = party:CreateTexture(nil, "ARTWORK")
-        party.icon:SetSize(21, 21)
+        party.icon:SetSize(18, 18)
         party.icon:SetPoint("CENTER")
         party.icon:SetAtlas("quickjoin-button-friendslist-up")
         SetControlHint(party, "")
@@ -4488,10 +5220,7 @@ local function CreatePanel(actions)
             HideTooltip(self)
             open()
         end)
-        button:SetSize(19, 19)
-        local previous = shortcuts[#shortcuts]
-        if previous then button:SetPoint("LEFT", previous, "RIGHT", 4, 0)
-        else button:SetPoint("LEFT", header, "LEFT", 10, -1) end
+        button:SetSize(18, 18)
         shortcuts[#shortcuts + 1] = button
         return button
     end
@@ -4501,10 +5230,20 @@ local function CreatePanel(actions)
             panel.lootDrawer:Toggle()
         end)
     end
-    if addon.CharacterInventoryView then
-        panel.inventoryButton = Shortcut("Interface\\Icons\\INV_Misc_Bag_10", "Characters bank and inventories",
-            addon.CharacterInventoryView.ToggleInventory)
-    end
+    local bank = IconButton(header, "Interface\\Icons\\INV_Misc_Coin_01", "Characters bank and inventories", function(self, button)
+        if button == "RightButton" or not addon.CharacterInventoryView then
+            ToggleBankView(self)
+        else
+            HideTooltip(self)
+            addon.CharacterInventoryView.ToggleInventory()
+        end
+    end)
+    bank:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    bank:SetSize(18, 18)
+    bank.count = NewText(bank, "NumberFontNormalSmall")
+    bank.count:SetPoint("BOTTOMRIGHT", 1, -2)
+    panel.bankButton = bank
+    shortcuts[#shortcuts + 1] = bank
     if addon.GuildFinderView then
         panel.guildButton = Shortcut("Interface\\Icons\\INV_Shirt_GuildTabard_01", "Guild Info", function()
             if addon.GuildWorkspace.Visible() then addon.GuildWorkspace.Close()
@@ -4512,25 +5251,47 @@ local function CreatePanel(actions)
         end)
     end
 
-    panel.collapse = HeaderButton(header, "−", 18, function() Tracker.SetCollapsed(not options.trackerCollapsed) end)
-    ThemeButtonText(panel.collapse, "text")
-    SetControlHint(panel.collapse, "Collapse quest tracker")
-    panel.collapse:SetPoint("RIGHT", -7, -1)
-    local quick = HeaderButton(header, "Options", 45, function(owner)
+    local quick = IconButton(header, "Interface\\Icons\\Trade_Engineering", "QuestLoom options", function(owner)
         HideTooltip(owner)
         addon.CreateContextMenu(owner, function(_, menu) DescribeOptions(menu, actions) end)
     end)
     panel.optionsButton = quick
-    ThemeButtonText(quick, "text")
-    quick:SetPoint("RIGHT", panel.collapse, "LEFT", -3, 0)
-    panel.bankAlert = HeaderButton(header, "", 47, ToggleBankView)
-    panel.bankAlert:SetNormalFontObject(GameFontNormalSmall)
-    ThemeButtonText(panel.bankAlert, "pickup")
-    panel.bankAlert:SetPoint("RIGHT", quick, "LEFT", -3, 0)
-    SetControlHint(panel.bankAlert, "Show quests with bank pickups here in the tracker")
-    panel.bankAlert:Hide()
-    header:SetScript("OnSizeChanged", Tracker.LayoutHeader)
-    Tracker.LayoutHeader()
+    quick:SetSize(18, 18)
+    quick:SetPoint("RIGHT", -8, 0)
+    if addon.VendorRoute and actions.vendorRoutingChanged then
+        local bag = IconButton(header, "Interface\\Icons\\INV_Misc_Bag_10", "", function(self)
+            if not Tracker.CanChangeRoute() then return end
+            HideTooltip(self)
+            options.vendorRouting = not options.vendorRouting
+            actions.vendorRoutingChanged()
+            Tracker.UpdateBagControl()
+            if addon.SettingsPanel and addon.SettingsPanel.RefreshTab then addon.SettingsPanel.RefreshTab("Travel") end
+        end)
+        bag:SetSize(18, 18)
+        bag.count = NewText(bag, "NumberFontNormalSmall")
+        bag.count:SetPoint("BOTTOMRIGHT", 1, -2)
+        panel.bagButton = bag
+        Tracker.UpdateBagControl()
+    end
+    if addon.ProfessionRoutes then
+        local recipes = IconButton(header, addon.ProfessionRoutes.WorldMarker.fallback, "", function(self, button)
+            HideTooltip(self)
+            if button == "RightButton" then
+                addon.SettingsPanel.Open("Professions")
+            elseif Tracker.CanChangeRoute() then
+                addon.ProfessionRoutes.ToggleWaypoints()
+                Tracker.UpdateRecipeAlert()
+            end
+        end)
+        recipes:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        recipes:SetSize(18, 18)
+        recipes.count = NewText(recipes, "NumberFontNormalSmall")
+        recipes.count:SetPoint("BOTTOMRIGHT", 1, -2)
+        panel.recipeAlert = recipes
+        Tracker.UpdateRecipeAlert()
+    end
+    header:HookScript("OnSizeChanged", Tracker.LayoutHeader)
+    Tracker.UpdateQuestCount()
 
     returnButton = Button(UIParent, "QuestLoom", 90, function() Tracker.SetEnabled(true) end)
     returnButton:SetPoint("TOPRIGHT", panel, "TOPLEFT", -6, -4)
@@ -4538,8 +5299,7 @@ local function CreatePanel(actions)
     returnButton:Hide()
 
     panel.body = CreateFrame("Frame", nil, panel)
-    panel.body:SetPoint("TOPLEFT", 0, -TITLE_HEIGHT)
-    panel.body:SetPoint("BOTTOMRIGHT", 0, FOOTER)
+    panel.moveWaypoint = actions.moveWaypoint
     local scroll = CreateFrame("ScrollFrame", nil, panel.body, "UIPanelScrollFrameTemplate")
     panel.scroll = scroll
     scroll:SetPoint("TOPLEFT", 10, TITLE_HEIGHT - LIST_OFFSET)
@@ -4547,7 +5307,10 @@ local function CreatePanel(actions)
     panel.content = CreateFrame("Frame", nil, scroll)
     panel.content:SetSize(panel:GetWidth() - 38, 1)
     scroll:SetScrollChild(panel.content)
-    panel.bankMode = TrackerText.New(panel.content, "GameFontNormalSmall")
+    panel.levelLine = panel.content:CreateTexture(nil, "ARTWORK")
+    panel.levelLine:SetHeight(2)
+    panel.levelLine:Hide()
+    panel.bankMode = TrackerText.New(panel.content, "GameFontNormalSmall", "detail")
     panel.bankMode:SetPoint("TOPLEFT", 2, -2)
     panel.bankMode:SetPoint("TOPRIGHT", -3, -2)
     panel.bankMode:SetText("Bank pickups only")
@@ -4572,7 +5335,7 @@ local function CreatePanel(actions)
     ThemeButtonText(panel.partyMode, "accent")
     SetControlHint(panel.partyMode, "Clear the party quest filter. The route is unchanged.")
     panel.partyMode:Hide()
-    panel.empty = TrackerText.New(panel.content, "GameFontHighlightSmall")
+    panel.empty = TrackerText.New(panel.content, "GameFontHighlightSmall", "detail")
     panel.empty:SetPoint("TOPLEFT", 2, -2)
     panel.empty:SetPoint("TOPRIGHT", -3, -2)
     panel.empty:SetText("Track a quest in the quest log to see it here.")
@@ -4582,7 +5345,7 @@ local function CreatePanel(actions)
     panel.abandoned = abandoned
     abandoned.titles, abandoned.buttons, abandoned.itemLines = {}, {}, {}
     abandoned.actions = actions
-    abandoned.message = TrackerText.New(abandoned, "GameFontHighlightSmall")
+    abandoned.message = TrackerText.New(abandoned, "GameFontHighlightSmall", "detail")
     ThemeText(abandoned.message, "detail")
     abandoned.header = HeaderButton(abandoned, "", WIDTH - 38, function()
         options.abandonedItemsExpanded = not options.abandonedItemsExpanded
@@ -4590,7 +5353,7 @@ local function CreatePanel(actions)
     end)
     abandoned.header:SetPoint("TOPLEFT")
     abandoned.header:SetPoint("TOPRIGHT")
-    abandoned.header.label = TrackerText.New(abandoned.header, "GameFontHighlightSmall")
+    abandoned.header.label = TrackerText.New(abandoned.header, "GameFontHighlightSmall", "detail")
     abandoned.header.label:SetPoint("LEFT", 5, 0)
     abandoned.header.label:SetPoint("RIGHT", -5, 0)
     ThemeText(abandoned.header.label, "detail")
@@ -4600,18 +5363,22 @@ local function CreatePanel(actions)
     divider:SetHeight(1)
     panel.abandonedDivider = divider
     TextureColor(divider, "detail", 0.24)
-    abandoned.empty = TrackerText.New(abandoned, "GameFontHighlightSmall")
+    abandoned.empty = TrackerText.New(abandoned, "GameFontHighlightSmall", "detail")
     abandoned.empty:SetText("No abandoned quests recorded for this character.")
     ThemeText(abandoned.empty, "detail")
     abandoned:Hide()
-    CreateListControls(panel.body, actions)
+    panel.summary = CreateFrame("Frame", nil, panel)
+    panel.summary:SetPoint("TOPLEFT", header, "BOTTOMLEFT")
+    panel.summary:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT")
+    CreateListControls(panel.summary, actions)
+    panel.resizeGrips = { CreateResizeGrip("BOTTOMLEFT", true), CreateResizeGrip("BOTTOMRIGHT") }
     Tracker.PartySettingsChanged()
     UpdateHeaderLayout()
-    panel.resizeGrips = { CreateResizeGrip("BOTTOMLEFT", 1, true), CreateResizeGrip("BOTTOMRIGHT", -1) }
     Tracker.SetCollapsed(options.trackerCollapsed)
 end
 
 function Tracker.Init(savedOptions, actions)
+    Tracker.routeMap = nil
     sharedWith, requireAll, selectedLocations = {}, false, {}
     questDisclosures, bankDisclosures = {}, {}
     inspectActions = actions.inspectQuest and actions or nil
@@ -4619,6 +5386,10 @@ function Tracker.Init(savedOptions, actions)
     GetDungeonFocus = actions.getDungeonFocus or function() return options.dungeonFocus end
     options.trackerBackground = NormalizeBackground(options.trackerBackground)
     options.trackerTextSize = TrackerText.Normalize(options.trackerTextSize)
+    options.trackerQuestPadding = math.floor(BackgroundValue(options.trackerQuestPadding, 24, 8) + .5)
+    options.trackerFooter = options.trackerFooter == true
+    options.trackerLevelLine = options.trackerLevelLine ~= false
+    TrackerText.Load(options.trackerFonts)
     addon.WindowLayout.SetTextSize(options.trackerTextSize)
     options.trackerPalette = NormalizePalette(options.trackerPalette)
     if options.trackerFadeOnIdle == nil then options.trackerFadeOnIdle = true end
@@ -4657,6 +5428,8 @@ function Tracker.Init(savedOptions, actions)
     ResetIdleFade(panel)
     ReadyPulse.Observe()
     panel:SetScript("OnShow", function()
+        panel.watchDirty = true
+        Tracker.UpdateQuestCount()
         UpdateResizeGrips()
         ResetIdleFade(panel)
         if panel.lootDrawer then panel.lootDrawer:Place() end
@@ -4682,16 +5455,33 @@ function Tracker.Init(savedOptions, actions)
         "QUEST_DATA_LOAD_RESULT", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED",
         "DISPLAY_SIZE_CHANGED", "UI_SCALE_CHANGED", "MODIFIER_STATE_CHANGED", "PLAYER_LEVEL_UP",
         "GROUP_ROSTER_UPDATE", "UNIT_CONNECTION", "PARTY_LEADER_CHANGED", "UNIT_PORTRAIT_UPDATE", "UNIT_MODEL_CHANGED", "ZONE_CHANGED_NEW_AREA",
-        "ZONE_CHANGED_INDOORS" }) do
+        "ZONE_CHANGED_INDOORS", "ZONE_CHANGED", "BAG_UPDATE_DELAYED", "PLAYER_TARGET_CHANGED",
+        "MERCHANT_SHOW", "MERCHANT_CLOSED", "TRAINER_SHOW", "TRAINER_CLOSED", "GOSSIP_SHOW", "GOSSIP_CLOSED",
+        "QUEST_GREETING", "QUEST_DETAIL", "QUEST_COMPLETE", "QUEST_FINISHED" }) do
         pcall(events.RegisterEvent, events, event)
     end
     events:SetScript("OnEvent", function(_, event, name)
+        if event == "BAG_UPDATE_DELAYED" then Tracker.UpdateBagControl() return end
+        if event == "PLAYER_TARGET_CHANGED" or event == "MERCHANT_SHOW" or event == "MERCHANT_CLOSED"
+            or event == "TRAINER_SHOW" or event == "TRAINER_CLOSED"
+            or event == "GOSSIP_SHOW" or event == "GOSSIP_CLOSED" or event == "QUEST_GREETING"
+            or event == "QUEST_DETAIL" or event == "QUEST_COMPLETE" or event == "QUEST_FINISHED" then
+            RouteRows.RefreshPortraits()
+            return
+        end
+        if event == "PLAYER_ENTERING_WORLD" then Tracker.UpdateBagControl() end
+        if event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" or event == "QUEST_LOG_UPDATE"
+            or event == "QUEST_WATCH_LIST_CHANGED" or event == "QUEST_WATCH_UPDATE" or event == "QUEST_ACCEPTED"
+            or event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED" or event == "QUEST_DATA_LOAD_RESULT"
+            or event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED_INDOORS" or event == "ZONE_CHANGED" then
+            panel.watchDirty = true
+        end
         if event == "ADDON_LOADED" then
             if name ~= "Blizzard_ObjectiveTracker" then return end
             WatchNativeTracker()
             ApplyVisibility()
         elseif event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" then
-            if event == "PLAYER_ENTERING_WORLD" then UpdatePartyRoster() end
+            if event == "PLAYER_ENTERING_WORLD" then UpdatePartyRoster() panel.questCountDirty = true end
             WatchNativeTracker()
             ApplyVisibility()
             if event == "PLAYER_ENTERING_WORLD" then QueueRefresh(true) end
@@ -4706,6 +5496,7 @@ function Tracker.Init(savedOptions, actions)
             UpdatePartyRoster()
             QueueRefresh()
         elseif event == "UNIT_PORTRAIT_UPDATE" or event == "UNIT_MODEL_CHANGED" then
+            if Readable(name) and (name == "npc" or name == "target") then RouteRows.RefreshPortraits(name) end
             if Readable(name) and type(name) == "string" and name:match("^party[1-4]$") then
                 partyPortraitVersion[name] = (partyPortraitVersion[name] or 0) + 1
                 QueueRefresh()
@@ -4717,6 +5508,8 @@ function Tracker.Init(savedOptions, actions)
             if panel.lootDrawer then panel.lootDrawer:Place() end
             QueueRefresh()
         else
+            if event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED"
+                or event == "QUEST_TURNED_IN" or event == "QUEST_WATCH_LIST_CHANGED" then panel.questCountDirty = true end
             if options.trackerEnabled and (event == "QUEST_WATCH_LIST_CHANGED" or event == "QUEST_WATCH_UPDATE"
                 or event == "PLAYER_LEVEL_UP") then QueueVisibility() end
             if (event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED") and Readable(name) and type(name) == "number" then

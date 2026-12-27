@@ -76,6 +76,12 @@ C_QuestLog.GetQuestObjectives = function()
 end
 local spawn = assert(lib.GetObjectives(1, 101, true)[1]).spawn
 assert(spawn and spawn.level == 9 and spawn.amount == 2 and spawn.credit == 0.5 and not spawn.assumed)
+assert(lib.QuestNPC(1, "objective") == 22 and lib.CreatureName(22) == "Sample creature")
+assert(not lib.QuestNPC(1, "pickup"), "Never substitute a turn-in NPC for a quest starter")
+local singleDropper = LibQuestieDB.Item.npcDrops
+LibQuestieDB.Item.npcDrops = function() return {22,23} end
+assert(not lib.QuestNPC(1, "objective"), "Only an actual farming waypoint can disambiguate multiple sources")
+LibQuestieDB.Item.npcDrops = singleDropper
 
 local native = point(101, 0.8, 0.5)
 assert(lib.PreferredMob(lib.GetObjectives(1, 101, true), start, native, point).x == 0.6)

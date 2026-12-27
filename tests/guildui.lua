@@ -254,6 +254,23 @@ ui.Open("Characters")
 assert(Find(ui.CurrentModel().rows, "Fixture roster only"))
 assert(not Window("QuestLoomGuildFinder").navigation["My Characters"])
 do
+    local pool = Window("QuestLoomGuildFinder").list.pool
+    local originalInset = pool[2].icon.anchor[2]
+    roster[1].tag, roster[1].ownerAlias = "Owner#1234", "Owner character"
+    roster[3].tag = "owner#1234"
+    ui.Draw()
+    local rows = ui.CurrentModel().rows
+    assert(rows[1].selfPortrait and rows[2].title == "Owner#1234")
+    assert(rows[3].title == roster[1].name and rows[4].title == roster[3].name)
+    assert(rows[5].title == "Other characters" and rows[6].title == roster[2].name)
+    assert(rows[2].indent > 0 and rows[3].indent > rows[2].indent)
+    assert(pool[3].icon.anchor[2] > pool[2].primary.anchor[2])
+    assert(pool[3].primary.anchor[2] == pool[3].secondary.anchor[2])
+    roster[1].tag, roster[1].ownerAlias, roster[3].tag = nil, nil, nil
+    ui.Draw()
+    assert(#ui.CurrentModel().rows == 4 and pool[3].icon.anchor[2] == originalInset)
+end
+do
     local storage, finder = addon.CharacterStorage, addon.GuildFinder
     local characters, guildRoster, money = storage.Characters, finder.GuildRoster, addon.CharacterMoney.Rows
     local alt = {name = roster[1].name, guildServiceHistory={version=1, guilds={

@@ -71,11 +71,6 @@ local function Frame(parent)
     function frame:GetFrameLevel() return self.level end
     function frame:EnableMouse(enabled) self.mouse = enabled end
     function frame:SetMouseMotionEnabled(enabled) self.motion = enabled end
-    function frame:SetPassThroughButtons(...)
-        assert(not inCombat, "Click passthrough is restricted in combat")
-        self.passThrough = {}
-        for _, button in ipairs({ ... }) do self.passThrough[button] = true end
-    end
     function frame:RegisterForClicks(...) self.clicks = { ... } end
     function frame:RegisterForDrag(...) self.dragButtons = { ... } end
     function frame.CreateTexture()
@@ -207,13 +202,7 @@ end
 
 local function Guard(button)
     for _, child in ipairs(button.children) do
-        if child.fullSlot and not child.passThrough then return child end
-    end
-end
-
-local function PickupGuard(button)
-    for _, child in ipairs(button.children) do
-        if child.fullSlot and child.passThrough then return child end
+        if child.fullSlot then return child end
     end
 end
 
@@ -225,8 +214,7 @@ end
 
 local function ClickBag(button, mouseButton)
     for _, child in ipairs(button.children) do
-        if child.fullSlot and child:IsVisible() and child.mouse
-            and not (child.passThrough and child.passThrough[mouseButton]) then
+        if child.fullSlot and child:IsVisible() and child.mouse then
             child.scripts.OnClick(child, mouseButton)
             return "blocked"
         end
@@ -274,11 +262,32 @@ assert(favorites.IsFavorite(0, 1) and not favorites.IsFavorite(0, 2), "Same item
 assert(Star(slots[1]).star.atlas == "auctionhouse-icon-favorite")
 Alt(false)
 assert(Star(slots[1]):IsVisible() and not Star(slots[1]).mouse and not Star(slots[2]):IsVisible())
-assert(not Guard(slots[1]) and PickupGuard(slots[1]):IsVisible())
-assert(ClickBag(slots[1], "LeftButton") == "blocked", "Keep pickup and drag protection on the favorited copy")
-assert(PickupGuard(slots[1]).dragButtons[1] == "LeftButton")
+assert(not Guard(slots[1]) and ClickBag(slots[1], "LeftButton") == "pickup")
 assert(ClickBag(slots[1], "RightButton") and UseFromActionBar("Item-copy-a"))
 assert(#uses == 2 and favorites.IsFavorite(0, 1), "Using a favorite through native inputs keeps its star")
+
+-- The native drag can place the same GUID in another bag, then move it back.
+local dest = Frame(combined)
+dest.bag, dest.slot = 1, 1
+function dest:GetBagID() return self.bag end
+function dest:GetID() return self.slot end
+slots[8], combined.size = dest, 8
+local function MoveCopy(source, target)
+    assert(ClickBag(source, "LeftButton") == "pickup")
+    cursor, cursorLocation = "item", Location(source.bag, source.slot)
+    Fire("CURSOR_UPDATE")
+    Flush()
+    assert(cursor and ClickBag(target, "LeftButton") == "pickup")
+    items["Item-copy-a"].bag, items["Item-copy-a"].slot = target.bag, target.slot
+    _G.ClearCursor()
+    Fire("CURSOR_UPDATE")
+    Fire("BAG_UPDATE", target.bag)
+    Flush()
+    assert(favorites.IsFavorite(target.bag, target.slot) and not favorites.IsFavorite(source.bag, source.slot))
+    assert(Star(target):IsVisible() and not Star(source):IsVisible() and not Star(target).mouse)
+end
+MoveCopy(slots[1], dest)
+MoveCopy(dest, slots[1])
 
 MerchantFrame:Show()
 Fire("MERCHANT_SHOW")
@@ -309,7 +318,7 @@ local laterBulk = Popup("GENERIC_CONFIRMATION", { callback = MerchantFrame_OnSel
 Flush()
 assert(not laterBulk:IsVisible() and errors[#errors]:find("Sell All Junk", 1, true))
 ClickStar(slots[3])
-assert(not Guard(slots[3]):IsVisible() and not PickupGuard(slots[3]):IsVisible())
+assert(not Guard(slots[3]):IsVisible())
 assert(not Guard(_G.MerchantSellAllJunkButton):IsVisible())
 
 MerchantFrame:Hide()
@@ -324,7 +333,7 @@ AuctionHouseFrame:Hide()
 Fire("AUCTION_HOUSE_CLOSED")
 Flush()
 assert(not Guard(slots[1]):IsVisible())
-assert(PickupGuard(slots[1]):IsVisible() and ClickBag(slots[1], "RightButton"))
+assert(ClickBag(slots[1], "LeftButton") == "pickup" and ClickBag(slots[1], "RightButton"))
 
 local keep = Popup("DELETE_GOOD_ITEM_GAMEPAD", { itemGUID = "Item-copy-a" })
 local unrelated = Popup("DELETE_GOOD_ITEM_GAMEPAD", { itemGUID = "Item-copy-b" })
@@ -365,24 +374,24 @@ Fire("USE_COMBINED_BAGS_CHANGED")
 assert(#timers == 1)
 Flush()
 assert(not Star(slots[1]):IsVisible() and Star(separateSlots[2]).star.atlas == "auctionhouse-icon-favorite")
-assert(not PickupGuard(separateSlots[2]) and ClickBag(separateSlots[2], "RightButton"), "Native usage works for bags first opened in combat")
+assert(not Guard(separateSlots[2]) and ClickBag(separateSlots[2], "RightButton"), "Native usage works for bags first opened in combat")
 
 bankOpening = true
 inCombat = false
 Fire("PLAYER_REGEN_ENABLED")
 Flush()
-assert(not PickupGuard(separateSlots[2]), "Defer guard changes during a bank open")
+assert(not Guard(separateSlots[2]), "Defer guard changes during a bank open")
 bankOpening = false
 bankChange()
 Flush()
-assert(PickupGuard(separateSlots[2]):IsVisible() and ClickBag(separateSlots[2], "LeftButton") == "blocked")
+assert(ClickBag(separateSlots[2], "LeftButton") == "pickup")
 Fire("PLAYER_LOGOUT")
 assert(not locked["Item-copy-a"] and saved.inventoryFavorites["Item-copy-a"] and locked["Item-copy-b"])
 separate, separateSlots = Container({ {0, 1}, {0, 2}, {0, 3} })
 _G.ContainerFrameCombinedBags = nil
 _G.ContainerFrameContainer.ContainerFrames = { separate }
 favorites = Load()
-assert(PickupGuard(separateSlots[2]):IsVisible() and favorites.IsFavorite(0, 2), "Restore favorite protection after reload")
+assert(ClickBag(separateSlots[2], "LeftButton") == "pickup" and favorites.IsFavorite(0, 2), "Restore favorite protection after reload")
 ClickStar(separateSlots[2])
 assert(not next(saved.inventoryFavorites) and not locked["Item-copy-a"] and locked["Item-copy-b"])
 
@@ -402,8 +411,9 @@ local function NativeSort()
     assert(not locked["Item-copy-a"] and not locked["Item-stack-source"], "Favorite items stay available to the sort")
     assert(locked["Item-copy-b"], "Sorting must not release an unrelated native lock")
     local starredSlot = slots[items["Item-copy-a"].slot]
-    assert((Guard(starredSlot) and Guard(starredSlot):IsVisible()) or PickupGuard(starredSlot):IsVisible(),
-        "Keep bag click protection during sorting")
+    if MerchantFrame:IsVisible() then
+        assert(Guard(starredSlot):IsVisible(), "Keep sale protection during sorting")
+    end
     if sortCalls == 1 then
         items["Item-copy-b"].slot, items["Item-copy-a"].slot = 2, 1
         items["Item-stack-source"] = nil
@@ -451,7 +461,7 @@ MerchantFrame:Hide()
 Fire("MERCHANT_CLOSED")
 Flush()
 assert(not Guard(slots[1]):IsVisible() and Star(slots[5]):IsVisible())
-assert(PickupGuard(slots[1]):IsVisible() and PickupGuard(slots[5]):IsVisible())
+assert(ClickBag(slots[1], "LeftButton") == "pickup" and ClickBag(slots[5], "LeftButton") == "pickup")
 assert(ClickBag(slots[5], "RightButton"), "The merged stack stays usable")
 
 -- An already sorted bag may raise no inventory event. A second press restarts the grace period.
@@ -460,8 +470,49 @@ Advance(1)
 ClickCleanup()
 Fire("BAG_UPDATE_DELAYED")
 Advance(1.1)
-assert(sortCalls == 3 and PickupGuard(slots[1]):IsVisible())
+assert(sortCalls == 3 and Star(slots[1]):IsVisible())
 Advance(1)
-assert(PickupGuard(slots[1]):IsVisible() and PickupGuard(slots[5]):IsVisible(), "Keep protections even after a no-op sort")
+assert(Star(slots[1]):IsVisible() and Star(slots[5]):IsVisible(), "Keep protections even after a no-op sort")
 
-io.write("Verified action-bar and bag use, exact favorites, native cleanup, stack merges, deletion, and sale guards with locked-item audio\n")
+-- The next sort can also merge a different material during a manual move.
+PutStack("Item-other-source", 7, 4)
+PutStack("Item-other-target", 8, 5)
+items["Item-other-source"].info.itemID, items["Item-other-target"].info.itemID = 103, 103
+saved.inventoryFavorites["Item-other-source"] = true
+
+-- Manual moves can merge into another stack and retire the dragged GUID.
+assert(ClickBag(slots[5], "LeftButton") == "pickup")
+cursor, cursorLocation = "item", Location(0, 5)
+Fire("CURSOR_UPDATE")
+Advance(3)
+assert(cursor and ClickBag(slots[6], "LeftButton") == "pickup")
+items["Item-stack-recipient"].info.stackCount = 2
+items["Item-stack-unrelated"].info.stackCount = 20
+_G.ClearCursor()
+Fire("CURSOR_UPDATE")
+ClickCleanup()
+items["Item-other-source"] = nil
+items["Item-other-target"].info.stackCount = 9
+Fire("BAG_UPDATE", 0)
+Fire("BAG_UPDATE_DELAYED")
+Advance(.2)
+assert(favorites.IsFavorite(0, 8), "A sort immediately after a drop must still cover other materials")
+assert(favorites.IsFavorite(0, 5) and favorites.IsFavorite(0, 6), "Protect both stacks after a partial merge")
+PutStack("Item-new", 4, 5)
+cursor, cursorLocation = "item", Location(0, 5)
+Fire("CURSOR_UPDATE")
+items["Item-stack-recipient"] = nil
+items["Item-new"].info.stackCount = 7
+Fire("BAG_UPDATE", 0)
+_G.ClearCursor()
+Fire("CURSOR_UPDATE")
+Fire("BAG_UPDATE_DELAYED")
+Advance(.2)
+assert(favorites.IsFavorite(0, 4) and not saved.inventoryFavorites["Item-stack-recipient"])
+assert(Star(slots[4]):IsVisible() and not Star(slots[5]):IsVisible())
+MerchantFrame:Show()
+Fire("MERCHANT_SHOW")
+Flush()
+assert(Guard(slots[4]):IsVisible() and Guard(_G.MerchantSellAllJunkButton):IsVisible())
+
+io.write("Verified manual moves across bags, action-bar and bag use, exact favorites, native cleanup, stack merges, deletion, and sale guards with locked-item audio\n")

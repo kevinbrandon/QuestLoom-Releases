@@ -49,6 +49,7 @@ local function Destination(pick, start, region, dungeon)
     end
     if not target.point then return end
     target.key = kind .. ":" .. id .. ":" .. target.point.mapID
+    target.npcID = kind == 1 and id or nil
     target.label, target.dungeon = unit and unit.name or source.mob, dungeon
     target.rate = source.drop and source.drop.chanceLabel
     return target
@@ -164,6 +165,7 @@ function GearRoute.Insert(route, start, dungeon, focus)
                 stop = position(p.mapID, p.x, p.y)
                 local info = C_Map.GetMapInfo(p.mapID)
                 stop.kind, stop.label, stop.title = "gear", target.label, target.label
+                stop.npcID = target.npcID
                 stop.mapName = info and info.name or "Unknown zone"
                 stop.questIDs, stop.questNames, stop.gearItems = {}, {target.label}, {}
                 stop.turnInCount, stop.pickupCount, stop.possiblePickupCount = 0, 0, 0

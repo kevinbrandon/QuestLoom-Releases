@@ -298,6 +298,50 @@ function Knowledge.SkillLabel(id)
     return skill and skill.name or SKILLS[id]
 end
 
+local function Public(value, kind)
+    return (not issecretvalue or not issecretvalue(value)) and type(value) == kind
+        and (kind ~= "table" or not _G.issecrettable or not _G.issecrettable(value))
+end
+
+-- Recipe tooltips can include the crafted item's level and stats. Only the
+-- named profession requirement tells us the rank needed to learn the pattern.
+local function RequiredRank(data, label, localized)
+    if not Public(data, "table") or not Public(data.lines, "table") then return end
+    for _, line in ipairs(data.lines) do
+        if Public(line, "table") then
+            local text = line.leftText
+            if not Public(text, "string") and Public(line.args, "table") then
+                for _, arg in ipairs(line.args) do
+                    if Public(arg, "table") and Public(arg.field, "string") and arg.field == "leftText" then
+                        text = arg.stringVal
+                        break
+                    end
+                end
+            end
+            if Public(text, "string") then
+                text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("（","("):gsub("）",")")
+                local prefix, number = text:match("^(.-)%s*%(%s*(%d+)%s*%)%s*$")
+                if prefix and (prefix:sub(-#label) == label or localized and prefix:sub(-#localized) == localized) then
+                    return tonumber(number)
+                end
+            end
+        end
+    end
+end
+
+function Knowledge.RecipeRequirement(id, skill, data)
+    local label = Knowledge.SkillLabel(skill)
+    if not label then return end
+    local trades = _G.C_TradeSkillUI
+    local localized = trades and Call(trades.GetTradeSkillDisplayName, skill)
+    if not Valid(localized, "string") or localized == "" then localized = nil end
+    local rank = RequiredRank(data, label, localized)
+    if not rank and C_TooltipInfo then
+        rank = RequiredRank(Call(C_TooltipInfo.GetItemByID, id), label, localized)
+    end
+    if rank and rank > 0 then return rank, label, localized end
+end
+
 function Knowledge.RankLabel(skill)
     return skill.cap and (skill.rank .. "/" .. skill.cap) or tostring(skill.rank)
 end
