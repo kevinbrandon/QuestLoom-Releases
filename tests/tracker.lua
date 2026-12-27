@@ -3759,11 +3759,20 @@ do
         "A tracker row for the teammate's quest uses the incoming leg's color")
     local firstRow, ownRow, laterRow = unpack(partyTracker.rows)
     assert(firstRow.header.label.text:find("NOW|r") and firstRow.header.label.text:find("1.|r", 1, true))
-    assert(firstRow.header.label.text:find("50 yd") and firstRow.header.party.text == "For " .. leader.name)
+    assert(firstRow.header.label.text:find("50 yd"))
     assert(firstRow.header.partyOnly and not firstRow.disclosure:IsShown())
     assert(not ownRow.header.partyOnly and ownRow.disclosure:IsShown() and ownRow.header.label.text:find("2.|r", 1, true))
     assert(laterRow.header.partyOnly and laterRow.header.questID == ownRow.header.questID
         and laterRow.header.label.text:find("3.|r", 1, true) and laterRow.header.label.text:find("900 yd", 1, true))
+    for _, legHeader in ipairs({ firstRow.header, laterRow.header }) do
+        assert(not legHeader.party:IsShown() and legHeader:GetHeight() == legHeader.label:GetStringHeight(),
+            "Teammate stops reserve no extra line for the recipient")
+        legHeader.scripts.OnEnter(legHeader)
+        assert(GameTooltip:IsOwned(legHeader) and GameTooltip:IsShown() and GameTooltip.text == legHeader.questTitle)
+        assert(#GameTooltip.lines == 1 and GameTooltip.lines[1] == "For " .. leader.name)
+        legHeader.scripts.OnLeave(legHeader)
+        assert(not GameTooltip:IsShown())
+    end
     local oldClick, opened = QuestMapFrame_OpenToQuestDetails
     QuestMapFrame_OpenToQuestDetails = function(id) opened = id end
     laterRow.header.scripts.OnClick(laterRow.header, "LeftButton")

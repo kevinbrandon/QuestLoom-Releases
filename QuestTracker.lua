@@ -1310,7 +1310,7 @@ local function CreateQuestRow()
         local stop = self.partyStop
         if not stop then return end
         local color = stop.partyColor or addon.Gathering.LegColor(nil, stop)
-        GameTooltip:AddLine("Party route · " .. stop.partyMembers, color[1], color[2], color[3], true)
+        GameTooltip:AddLine("For " .. stop.partyMembers, color[1], color[2], color[3], true)
     end
     row.header:SetScript("OnEnter", function(self)
         if self.partyOnly then
@@ -1509,17 +1509,6 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     end
     local headerHeight = RouteRows.TitleHeight(row, row.header.label)
     headerHeight = LayoutParty(row, not collapsed and quest.sharedMembers, headerHeight)
-    if partyOnly then
-        local owners = row.header.party
-        owners:ClearAllPoints()
-        owners:SetPoint("TOPLEFT", row.header, "TOPLEFT", 0, -headerHeight - 3)
-        owners:SetPoint("TOPRIGHT", row.header, "TOPRIGHT", 0, -headerHeight - 3)
-        owners:SetText("For " .. partyStop.partyMembers)
-        local color = partyStop.partyColor
-        if color then owners:SetTextColor(color[1], color[2], color[3]) else TextColor(owners, "detail") end
-        owners:Show()
-        headerHeight = headerHeight + 3 + math.ceil(owners:GetStringHeight())
-    end
     row.header:SetHeight(headerHeight)
 
     local partyColor = partyStop and (partyStop.partyColor or addon.Gathering.LegColor(nil, partyStop))
