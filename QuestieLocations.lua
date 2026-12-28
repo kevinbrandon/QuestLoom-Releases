@@ -220,6 +220,40 @@ function Locations.RegionMap(mapID)
     end
 end
 
+-- The Barrens rectangle also covers parts of Stonetalon. A marker can
+-- therefore be expressed in local coordinates while lying in another zone.
+-- Resolve the continent rectangle once per pass, independent of map zoom.
+function Locations.RegionFilter(region)
+    local locate = C_Map.GetMapInfoAtPosition
+    local rect
+    if locate and addon.MapParentRect then
+        local ok, bounds = pcall(addon.MapParentRect, region)
+        if ok then rect = bounds end
+    end
+    local parents = { [region] = region }
+    return function(point)
+        local map = point.mapID
+        if not Readable(map) or type(map) ~= "number" then return false end
+        local x, y = point.x, point.y
+        if not Readable(x) or not Readable(y) or type(x) ~= "number" or type(y) ~= "number" then return false end
+        if rect and map == region then
+            map, x, y = rect.id, rect.x + x * rect.w, rect.y + y * rect.h
+        elseif map ~= region and not (rect and map == rect.id) then
+            if parents[map] == nil then parents[map] = Locations.RegionMap(map) or false end
+            return parents[map] == region
+        end
+        if locate then
+            local ok, info = pcall(locate, map, x, y)
+            if ok and Readable(info) and type(info) == "table" and Readable(info.mapID) and type(info.mapID) == "number" then
+                local id = info.mapID
+                if parents[id] == nil then parents[id] = Locations.RegionMap(id) or false end
+                if parents[id] then return parents[id] == region end
+            end
+        end
+        return point.mapID == region
+    end
+end
+
 local zonesByHeader
 local function HeaderRegion(header)
     if not Readable(header) or type(header) ~= "string" or not (C_Map and C_Map.GetMapChildrenInfo) then return end
@@ -537,7 +571,7 @@ local function NearestGiver(entities, start, makePosition)
     local faction = UnitFactionGroup("player")
     local best, bestDistance
     for _, point in ipairs(EntityLocations(entities)) do
-        if GiverMatchesFaction(point, faction) and C_Map.GetMapInfo(point.mapID) then
+        if GiverMatchesFaction(point, faction) and C_Map.GetMapInfo(point.mapID) and (not start.inRegion or start.inRegion(point)) then
             local position = makePosition(point.mapID, point.x, point.y)
             local distance = QuestLoomRouter.Distance(start, position)
             if not bestDistance or distance < bestDistance then best, bestDistance = point, distance end
@@ -1056,15 +1090,15 @@ local function Started(id)
     return not Readable(active) or active
 end
 
-local function CarriedCount(id)
+local function ItemCount(id, includeBank)
     local getCount = (C_Item and C_Item.GetItemCount) or GetItemCount
     if not getCount then return end
-    local ok, count = pcall(getCount, id, false)
+    local ok, count = pcall(getCount, id, includeBank == true)
     if ok and Readable(count) and type(count) == "number" and count >= 0 then return count end
 end
 
 local function HasCarriedItem(id)
-    return (CarriedCount(id) or 0) > 0
+    return (ItemCount(id) or 0) > 0
 end
 
 -- The kill objective omits the preparatory interactions described in the
@@ -1084,7 +1118,7 @@ end
 
 function Locations.RequiredItemStep(questID, mapID)
     if questID ~= candleQuest or mapID ~= candleCrate.mapID then return end
-    watchCandle, carriedCandle = true, CarriedCount(candleItem)
+    watchCandle, carriedCandle = true, ItemCount(candleItem)
     if carriedCandle == nil then return end
     if carriedCandle > 0 then return candleTable end
     if summonedUntil and (GetTime() < summonedUntil or (InCombatLockdown and InCombatLockdown())) then return end
@@ -1117,10 +1151,25 @@ local function WatchItem(items, id)
     return watch
 end
 
+-- The object and the librarian can share a quest ID. Only the object
+-- disappears on collection, even if the database omits its item objective.
+function Locations.BookPickupAvailable(id, giver)
+    local item = addon.LibraryBooks and addon.LibraryBooks.ItemID(id)
+    if not item then return true end
+    local watch = WatchItem(watchedPickupItems, item)
+    if giver and giver:sub(1, 2) == "1:" then return watch.carried end
+    if watch.owned == nil then watch.owned = watch.carried or (ItemCount(item, true) or 0) > 0 end
+    return not watch.owned and not addon.LibraryBooks.Selected(id)
+end
+
 function Locations.PickupInventoryChanged()
-    local changed = watchCandle and CarriedCount(candleItem) ~= carriedCandle
+    local changed = watchCandle and ItemCount(candleItem) ~= carriedCandle
     for id, watch in pairs(watchedPickupItems) do
         local carried = HasCarriedItem(id)
+        if watch.owned ~= nil then
+            local owned = carried or (ItemCount(id, true) or 0) > 0
+            if owned ~= watch.owned then watch.owned, changed = owned, true end
+        end
         if carried ~= watch.carried then
             watch.carried, changed = carried, true
             if carried then
@@ -1501,7 +1550,7 @@ end
 
 -- Also used to check quest offers at a destination in a different zone.
 -- Yield every eligible giver location so a closer alternate can't hide a hub.
-function Locations.VisitPickupPoints(mapID, canInclude, onReady, visit)
+function Locations.VisitPickupPoints(mapID, canInclude, onReady, visit, projected, candidates)
     if not LoadProvider() then return end
     local map = C_Map.GetMapInfo(mapID)
     if not map or not (Enum and Enum.UIMapType) or map.mapType ~= Enum.UIMapType.Zone then return end
@@ -1520,27 +1569,34 @@ function Locations.VisitPickupPoints(mapID, canInclude, onReady, visit)
     local sorts = provider.Enum.sortKeys or EMPTY
     local classSort = sorts[classKey] or sorts[classFile] or (classFile == "MONK" and -1004)
     PreparePickupProfessions()
-    for id, location in pairs(startsByMap[mapID] or EMPTY) do
-        local category = provider.Quest.zoneOrSort(id)
+    local locations = startsByMap[mapID] or EMPTY
+    for id in pairs(candidates or locations) do
+        local location = locations[id]
+        local category = location and provider.Quest.zoneOrSort(id)
         local skill = professionSorts[category]
         if category and (category > 0 or category == classSort or category == sorts.CAMPING
             or (skill and HasSkill(skill, 1))) and canInclude(id, dungeons[category] ~= nil) then
-            local handIn = location.handInItem and WatchItem(watchedPickupItems, location.handInItem)
+            local book = addon.LibraryBooks and addon.LibraryBooks.ItemID(id)
+            local item = book or location.handInItem
+            local handIn = item and WatchItem(watchedPickupItems, item)
             if handIn then
-                for npc in pairs(location.handInNPCs) do handIn.givers[npc] = true end
+                for npc in pairs(location.handInNPCs or EMPTY) do handIn.givers[npc] = true end
             end
-            local reason = CanSuggest(id, level, race, class, watchedPickupItems, handIn and handIn.carried)
+            local carried = handIn and handIn.carried
+            local reason = CanSuggest(id, level, race, class, watchedPickupItems, carried, projected)
+                and (not projected or not CanSuggest(id, level, race, class, watchedPickupItems, carried))
                 and PossiblePickup(id, onReady)
             if reason then
                 for _, point in ipairs(location.points) do
                     local hasAccess = true
-                    if handIn and point.npcID then
+                    if book then
+                        hasAccess = Locations.BookPickupAvailable(id, point.giver)
+                    elseif handIn and point.npcID then
                         hasAccess = handIn.carried or not location.handInNPCs[point.npcID]
                     elseif handIn then
-                        -- An explicitly selected book already has a personal waypoint at the chosen copy.
-                        hasAccess = not handIn.carried and not (addon.LibraryBooks and addon.LibraryBooks.Selected(id))
+                        hasAccess = not handIn.carried
                     end
-                    if hasAccess and (observedGivers[point.giver] or 0) <= now
+                    if hasAccess and (projected or (observedGivers[point.giver] or 0) <= now)
                         and GiverMatchesFaction(point, faction) then
                         visit(id, point, dungeons[category] ~= nil, type(reason) == "string" and reason or nil)
                     end
@@ -1548,6 +1604,42 @@ function Locations.VisitPickupPoints(mapID, canInclude, onReady, visit)
             end
         end
     end
+end
+
+-- Simulate ready hand-ins in itinerary order. A group prerequisite unlocks
+-- only at its last hand-in. Never assume a predicted pickup was completed.
+function Locations.ChainPickups(parents, canInclude, inRegion, onReady)
+    if #parents == 0 or not LoadProvider() or not provider.Quest.GetAllIds then return EMPTY end
+    if not indexed then
+        if not indexing then BuildPickupIndex(onReady) end
+        return EMPTY
+    end
+    local projected, found, results = {}, {}, {}
+    for rank, parent in ipairs(parents) do
+        local id = parent.questID
+        projected[id] = true
+        if successors[id] then
+            local map = Locations.RegionMap(parent.mapID) or parent.mapID
+            Locations.VisitPickupPoints(map, function(child)
+                return not found[child] and canInclude(child)
+            end, onReady, function(child, point)
+                if inRegion and not inRegion(point) then return end
+                local d = (parent.x - point.x)^2 + (parent.y - point.y)^2
+                local offer = found[child]
+                if not offer then
+                    offer = { id = child, title = provider.Quest.name(child), rank = rank }
+                    found[child], results[#results + 1] = offer, offer
+                end
+                if not offer.distance or d < offer.distance then offer.point, offer.distance = point, d end
+            end, projected, successors[id])
+        end
+    end
+    table.sort(results, function(a, b)
+        if a.rank ~= b.rank then return a.rank < b.rank end
+        if a.distance ~= b.distance then return a.distance < b.distance end
+        return a.id < b.id
+    end)
+    return results
 end
 
 function Locations.GetPickups(start, canInclude, onReady)
@@ -2112,7 +2204,7 @@ function Locations.FindObjectiveWaypoint(id, start, makePosition, cache, project
                         mapped = C_Map.GetMapInfo(mapID) ~= nil
                         cache.maps[mapID] = mapped
                     end
-                    if mapped then
+                    if mapped and (not start.inRegion or start.inRegion(point)) then
                         local position = ObjectivePosition(point, makePosition, cache)
                         if position then
                             local connected = mapID == start.mapID

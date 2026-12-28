@@ -3452,6 +3452,7 @@ do
         context = Routing("Area")
         assert(context.children["Current Region"].selected())
         context.children["East Vale"].click()
+        assert(addon.Tracker.PartyAreas()[21], "An area preview does not change the party planning region")
         assert(shown(506) and shown(505) and not shown(501) and headers[1].label.text=="Preview · East Vale")
         assert(tracker.focusTitle==current and changeArea("QUEST_LOG_UPDATE")=="501" and #writes==5)
         addon.Tracker.SetCollapsed(true)
@@ -3495,6 +3496,12 @@ do
     flush()
     context = Routing("Area")
     assert(context.children["West Vale"].selected() and not context.children["East Vale"] and not shown(502))
+    sortChanged = false
+    context.children["All areas"].click()
+    assert(sortChanged, "All areas requests a route rebuild")
+    sortChanged = false
+    context.children["Current Region"].click()
+    assert(sortChanged, "Current Region requests a route rebuild")
     context.children["All areas"].click()
     assert(context.children["All areas"].selected() and not context.children["West Vale"].selected() and shown(502))
     context.children["West Vale"].click()

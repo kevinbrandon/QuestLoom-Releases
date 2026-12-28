@@ -125,14 +125,25 @@ local function Detail(result,item)
     return { title = row.name, rows = rows }
 end
 
-function View.Equipment()
-    local state = ui.State("Equipment")
-    local saved = addon.GuildFinder.GuildSettings()
+local function CurrentBuild()
+    local saved = addon.GuildFinder.GuildSettings and addon.GuildFinder.GuildSettings()
     local draft = addon.GuildProfile.Identity(nil, saved)
     local exchange = addon.GuildExchange and addon.GuildExchange.Current()
     local scan = exchange and addon.GuildExchange.Scans()[exchange.origin]
     local active = scan and scan.builds[scan.active==2 and 2 or 1]
     if active then draft.tree=active.tree end
+    return draft
+end
+
+local function PlayerGain(item)
+    if item.model and gear.Transfer(item) == "transferable" then
+        return gear.PlayerGain(item, CurrentBuild())
+    end
+end
+
+function View.Equipment()
+    local state = ui.State("Equipment")
+    local draft = CurrentBuild()
     local share = true
     local token = table.concat({ ui.EquipmentRevision(), draft.level, draft.combo, draft.tree, share and 1 or 0 }, ":")
     if state.token ~= token then
@@ -284,9 +295,12 @@ local function Loot(state)
         for _,candidate in ipairs(addon.GuildFinder.Profiles("")) do
             if not state.liveOnly or candidate.availableNow then candidates[#candidates+1] = candidate end
         end
-        local results, counts = gear.Candidates(item,candidates,state.fresh)
+        state.playerGain = PlayerGain(item)
+        local results, counts = gear.Candidates(item,candidates,state.fresh,state.playerGain)
         if transfer == "bound" then
             rows[#rows + 1] = { title = "Cannot transfer", meta = transferText }
+        elseif state.playerGain and counts.upgrades == 0 then
+            rows[#rows + 1] = { title = "Upgrade for you", meta = ("+%d score over your equipped gear"):format(state.playerGain) }
         elseif counts.evaluated == 0 then
             rows[#rows + 1] = { title = "No comparable equipment data",
                 meta = ("%d guild characters have no gear scores for this drop."):format(counts.unknown + counts.unresolved), wrap = true }
@@ -342,7 +356,7 @@ end
 function View.GearOpportunity(profile, dungeon)
     local state = ui.State("Loot")
     if not state.item or (dungeon and state.dungeon ~= dungeon) then return end
-    local result = gear.Candidates(state.item,{profile})[1]
+    local result = gear.Candidates(state.item,{profile},nil,state.playerGain)[1]
     if result and result.state ~= "review" then
         return result.state == "clear" and 1 or result.state == "possible" and .5 or 0
     end
@@ -485,7 +499,9 @@ local function Enchanters()
 end
 
 local function AddLootAdvice(tooltip, data, result)
-    if result.best then AddSuggestion(tooltip, result.best) end
+    if result.keep then
+        tooltip:AddLine(("Upgrade for you · +%d score"):format(result.keep), .55, 1, .75, true)
+    elseif result.best then AddSuggestion(tooltip, result.best) end
     local value = DisenchantAdvice(data, result.item)
     if not value then return end
     if value.disenchant == nil then
@@ -500,10 +516,10 @@ local function AddLootAdvice(tooltip, data, result)
     local disenchant = "Disenchant ~" .. coins(value.materials)
     local first, second = sell, disenchant
     if value.disenchant then first, second = disenchant, sell end
-    tooltip:AddLine((result.best and "If spare · " or "Best · ") .. first .. " vs " .. second, 1, .82, .35, true)
+    tooltip:AddLine(((result.best or result.keep) and "If spare · " or "Best · ") .. first .. " vs " .. second, 1, .82, .35, true)
     local basis = value.generic and "Any suffix · " or ""
     tooltip:AddLine(basis .. "After AH fees · Oldest scan " .. present.Age(value.oldest), .7, .8, .9, true)
-    if value.disenchant then
+    if value.disenchant and not result.keep then
         local people = Enchanters()
         local names = #people > 0 and table.concat(people, ", ") or "None known"
         tooltip:AddLine("Guild enchanters · " .. names, .55, 1, .75, true)
@@ -552,7 +568,12 @@ local function ScanAdvice(ref, bound, bag, data, active, finish)
             best = { recipe=recipe, matches={}, more=#matches - count }
             for i=1,count do best.matches[i] = matches[i] end
         end
-        finish((best or market) and { best=best, item=market } or false)
+        local gain = item and PlayerGain(item)
+        if gain and (not best or gain > best.gain) then
+            finish({ keep=gain, item=market })
+        else
+            finish((best or market) and { best=best, item=market } or false)
+        end
     end
     C_Timer.After(0, Continue)
     return true
@@ -589,7 +610,7 @@ local function ScanTooltip(tooltip, data, ref, bound, key, bag)
 end
 
 local function MailRecipient(result, data)
-    if not result then return end
+    if not result or result.keep then return end
     local best = result.best
     if best and best.recipe then
         local match = best.matches[1]

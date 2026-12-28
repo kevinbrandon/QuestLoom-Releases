@@ -211,6 +211,45 @@ assert(best.row == clear and best.gain == 27)
 assert(gear.BestUpgrade(robe, wide, best) == best and gear.BestUpgrade(robe, possible, best) == best)
 local recent = Scored("Recent", 2, 5)
 assert(gear.BestUpgrade(robe, recent, best).row == recent)
+do
+    local prior = roster
+    local worn, playerLevel = nil, 30
+    UnitClass = function() return "Mage", "MAGE", 8 end
+    UnitRace = function() return "Human", "Human", 1 end
+    UnitLevel = function() return playerLevel end
+    UnitFactionGroup = function() return "Alliance" end
+    GetInventoryItemID = function(_, slot) assert(slot == 5) return worn end
+    _G.GetInventoryItemLink = function() if worn == 6682 then return "item:6682" end end
+    roster = { clear }
+    local function Advice()
+        view.RosterChanged()
+        lines = {}
+        post(GameTooltip, data)
+        Tick()
+        return lines[1]
+    end
+    assert(Advice() == "Upgrade for you · +187 score", "Prefer the character wearing an empty chest slot")
+    local found, counts = gear.Candidates(robe, {clear, possible}, false, 187)
+    assert(#found == 0 and counts.upgrades == 0 and counts.excluded == 2)
+    Attach(copy.hyperlink)
+    assert(recipient == "", "Keep a personal upgrade out of mail autofill")
+    Attach(nil)
+    view.RosterChanged()
+    Attach(copy.hyperlink)
+    Tick()
+    assert(recipient == "", "Also compare the player without hovering first")
+    Attach(nil)
+    worn = 6682
+    assert(Advice() == "Best guild upgrade · Clear", "The same robe already equipped gives the player no gain")
+    worn = 900010
+    assert(Advice() == "Best guild upgrade · Clear", "A missing equipped link cannot prove the slot empty")
+    worn, playerLevel = nil, 25
+    assert(Advice() == "Best guild upgrade · Clear", "Do not reserve a future upgrade")
+    playerLevel = 30
+    roster = prior
+    assert(Advice() == "Best guild upgrade · Cedar", "Equal gains still allow the guild suggestion")
+    GetInventoryItemID, _G.GetInventoryItemLink, UnitRace, UnitClass, UnitFactionGroup, UnitLevel = nil,nil,nil,nil,nil,nil
+end
 model.Ranges = ranges
 
 view.RosterChanged()

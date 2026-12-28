@@ -232,9 +232,12 @@ function Tracker.CanChangeRoute()
 end
 
 function Tracker.PartyAreas()
-    if not options.trackerAllAreas and not next(selectedLocations) and panel and panel.currentArea
-        and not GetDungeonFocus() then return { [panel.currentArea] = true } end
-    return selectedLocations
+    -- A leader's temporary map preview must not redirect party proposals.
+    if not options.trackerAllAreas and not GetDungeonFocus() then
+        local area = Tracker.LiveArea()
+        if area then return { [area] = true } end
+    end
+    return {}
 end
 
 function Tracker.LiveArea()
@@ -1286,6 +1289,7 @@ local function LayoutQuestUseIcon(row, quest, complete, expanded)
 end
 
 local function PickupAction(pickup)
+    if pickup.chainParent then return "Possible follow-up" end
     return pickup.kind == "possiblePickup" and "Possible pickup" or "Pick up quest"
 end
 
@@ -3752,6 +3756,7 @@ function Tracker.AddStopEntries(tooltip, stop, view)
     if stop.pickupGiverName then
         tooltip:AddLine(stop.pickupGiverName, 0.95, 0.83, 0.53, true)
     end
+    if stop.chainParent then tooltip:AddLine(stop.pickupReason, 1, .83, .40, true) end
     if stop.pickupHint then tooltip:AddLine(stop.pickupHint, 0.72, 0.80, 0.80, true) end
     if not compact and stop.greyReason then
         tooltip:AddLine("Kept on route · " .. stop.greyReason, 0.72, 0.80, 0.80, true)
@@ -3814,7 +3819,7 @@ function Tracker.AddStopEntries(tooltip, stop, view)
             1, 0.83, 0.40, true)
         tooltip:AddLine("Hand in now and finish that delivery in " .. HubTime(quick.seconds)
             .. " · First planned hand-in in " .. HubTime(quick.firstPayout), 0.74, 0.80, 0.78, true)
-        if quick.unlock then tooltip:AddLine("The follow-up isn't routed until it's available.", 0.66, 0.91, 0.86, true) end
+        if quick.unlock then tooltip:AddLine("A possible follow-up still needs confirmation from the quest giver.", 0.66, 0.91, 0.86, true) end
     end
     if stop.terrainHint then
         tooltip:AddLine(stop.terrainHint, 0.72, 0.80, 0.80, true)
@@ -4736,14 +4741,16 @@ local function DescribeSort(menu, actions)
     PartyFilterMenu(menu)
 end
 
-local function DescribeAreas(menu)
+local function DescribeAreas(menu, actions)
     local function Selected(key) return (Tracker.RouteOptions().areas or selectedLocations)[key] == true end
     local function Toggle(key)
         if not Tracker.CanChangeRoute() then return end
         selectedLocations[key] = not selectedLocations[key] or nil
         local first = next(selectedLocations)
         if first and first == panel.currentArea and not next(selectedLocations, first) then
+            local wasAll = options.trackerAllAreas
             selectedLocations, options.trackerAllAreas = {}, false
+            if wasAll then actions.sortChanged() end
         end
         RefreshList()
     end
@@ -4758,11 +4765,13 @@ local function DescribeAreas(menu)
     menu:CreateCheckbox("Current Region", Current, function()
         if not Tracker.CanChangeRoute() then return end
         selectedLocations, options.trackerAllAreas = {}, false
+        actions.sortChanged()
         RefreshList()
     end)
     menu:CreateCheckbox("All areas", All, function()
         if not Tracker.CanChangeRoute() then return end
         selectedLocations, options.trackerAllAreas = {}, true
+        actions.sortChanged()
         RefreshList()
     end)
     local regions, dungeons, other = {}, {}, nil
@@ -4795,7 +4804,11 @@ local function ChooseNearby(actions, range)
     if not Tracker.CanChangeRoute() then return end
     options.partyNearbyOnly = range ~= nil or not NearbyChecked()
     if range then options.partyNearbyRange = range end
-    if Tracker.Previewing() then selectedLocations, options.trackerAllAreas = {}, false end
+    if Tracker.Previewing() then
+        local wasAll = options.trackerAllAreas
+        selectedLocations, options.trackerAllAreas = {}, false
+        if wasAll then actions.sortChanged() end
+    end
     if GetDungeonFocus() then
         SetDungeonFocus(nil, actions)
     elseif bankOnly then
@@ -5788,7 +5801,7 @@ local function DescribeOptions(menu, actions)
         if #order > 1 then label = label .. " + " .. (#order - 1) end
     end
     DescribeSort(routing:CreateButton("Sort · " .. (RouteRows.Custom() and "Custom" or label)), actions)
-    DescribeAreas(Tracker.RouteControl(routing:CreateButton("Area · " .. (panel.areaLabel or "Current Region"))))
+    DescribeAreas(Tracker.RouteControl(routing:CreateButton("Area · " .. (panel.areaLabel or "Current Region"))), actions)
     Tracker.RouteControl(routing:CreateCheckbox("Nearby", NearbyChecked, function() ChooseNearby(actions) end))
     local ranges = routing:CreateButton("Nearby range · " .. YardLabel(Tracker.RouteOptions().partyNearbyRange))
     for _, range in ipairs(NEARBY_RANGES) do

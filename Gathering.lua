@@ -701,7 +701,7 @@ function Gathering.AddDetours(questRoute, nodes, start, visited, now, keepFirst)
             local best, bestExtra, bestDistance
             for _, node in ipairs(nodes) do
                 if node.continentID == previous.continentID and not placed[node.nodeKey]
-                    and (visited[node.nodeKey] or 0) <= now then
+                    and (visited[node.nodeKey] or 0) <= now and (not start.inRegion or start.inRegion(node)) then
                     local distance = router.Distance(previous, node)
                     local extra = math.max(0, router.JourneyDistance(previous, node)
                         + router.JourneyDistance(node, target) - direct)

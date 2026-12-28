@@ -24,6 +24,8 @@ Hover over an unbound item with Guild Info closed or open. QuestLoom checks the 
 
 **Best guild upgrade** favors the largest gain over the top of the equipped score range. If only possible upgrades remain, **Possible guild upgrade** shows the largest potential gain. Ordinary leveling armor missing from the catalog can use the client’s armor type and stats for a possible match. Check special restrictions and effects before trading. Newer scans break ties.
 
+QuestLoom compares the same roll with your current equipment locally. **Upgrade for you** replaces the guild suggestion when your score gain is higher, and mail autofill leaves the recipient blank. **Check a drop** excludes smaller gains. Equal gains or unreadable personal gear still allow guild suggestions.
+
 Bound copies, outdated builds, unverified profiles and unknown slots produce no suggestion. **Overview → Check a drop** also lets you inspect alternate builds and future levels. Disable **Show guild loot suggestions in item tooltips** under **QuestLoom Config → Guild** to hide recommendations.
 
 ## If character sharing is waiting

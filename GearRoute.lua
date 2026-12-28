@@ -196,5 +196,9 @@ function GearRoute.Insert(route, start, dungeon, focus, skipped, moved)
             first = first + 1
         end
     end
-    for _, stop in ipairs(drops) do router.InsertPersonalStop(route, start, stop, minimum, router.JourneyDistance) end
+    for _, stop in ipairs(drops) do
+        if not start.inRegion or start.inRegion(stop) then
+            router.InsertPersonalStop(route, start, stop, minimum, router.JourneyDistance)
+        end
+    end
 end

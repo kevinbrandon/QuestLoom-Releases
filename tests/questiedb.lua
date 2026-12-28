@@ -306,6 +306,48 @@ local localOffers = lib.GetPickups(start, include, function() end)
 assert(#localOffers == 2 and localOffers[1].point.mapID == 101)
 print("Verified eligible pickup sources in a remote zone without adding extra normal discovery markers")
 
+-- Library objects and their librarians share a quest ID, even when the
+-- provider omits the item objective. Use the catalog for ownership.
+do
+    local oldDB, oldItems, oldLevel = LibQuestieDB, C_Item, UnitLevel
+    local carried, banked = 0, 0
+    C_Item = {GetItemCount=function(id, bank)
+        assert(id == 209851)
+        return carried + (bank and banked or 0)
+    end}
+    UnitLevel = function() return 19 end
+    assert(loadfile("LibraryBooks.lua"))("QuestLoom", addon)
+    addon.LibraryBooks.Init({}, point, function() end)
+    LibQuestieDB = provider()
+    LibQuestieDB.Enum = oldDB.Enum
+    LibQuestieDB.Object = {spawns=function() return {[8]={{40,50}}} end}
+    local q = LibQuestieDB.Quest
+    q.GetAllIds = function() return {78149} end
+    q.questFlags, q.specialFlags, q.zoneOrSort = quest.questFlags, quest.specialFlags, quest.zoneOrSort
+    q.name, q.requiredSourceItems = quest.name, quest.requiredSourceItems
+    q.objectives = function() return {} end
+    q.GetAll = function(_, fields)
+        if fields[1] == "startedBy" then return {{{22},{123}}} end
+        return {}
+    end
+    local db = locations()
+    local function scan(map)
+        db.BeginPickupPass()
+        return db.GetPickups(point(map,.5,.5), include, function() end)
+    end
+    scan(102)
+    queue[#queue]()
+    assert(#scan(101) == 0 and #scan(102) == 1)
+    carried = 1
+    assert(db.PickupInventoryChanged() and not db.PickupInventoryChanged())
+    assert(#scan(102) == 0 and scan(101)[1].point.npcID == 22, "Carrying the book enables only its librarian")
+    carried, banked = 0, 1
+    assert(db.PickupInventoryChanged() and #scan(101) == 0 and #scan(102) == 0)
+    banked = 0
+    assert(db.PickupInventoryChanged() and #scan(102) == 1, "A missing book can be suggested again")
+    LibQuestieDB, C_Item, UnitLevel, addon.LibraryBooks, addon.QuestieLocations = oldDB, oldItems, oldLevel, nil, lib
+end
+
 LibQuestieDB.Enum.npcFlags = { INNKEEPER = 128 }
 LibQuestieDB.Npc.GetAllIds = function() return { 1, 2, 4 } end
 LibQuestieDB.Npc.npcFlags = function(id) return id == 2 and 1 or 129 end
@@ -594,6 +636,7 @@ do
     C_QuestLog.IsQuestFlaggedCompleted = function() return false end
     C_QuestLog.GetQuestObjectives = function() error("Projected visits use only static quest data") end
     local q = LibQuestieDB.Quest
+    q.name = function(id) return 'Step ' .. id end
     q.GetAllIds = function() return {root, first, second, other} end
     q.GetAll = function(id, fields)
         local result = {}
@@ -628,6 +671,25 @@ do
     db.BeginPickupPass({ level = 13, greenRange = 5 }, true, "yellow")
     chain = assert(visits()[handIn])
     assert(#chain == 1 and chain[1].id == first, "Travel comparisons stop at follow-ups above the cap")
+    local parents = {{questID=root, mapID=101, x=.50, y=.50}}
+    local function offers(skip, region)
+        return db.ChainPickups(parents, function(id) return id ~= skip end, region)
+    end
+    assert(db.ObserveGiver("Creature-0-1-2-3-21-0000", GetTime() + 60))
+    local picks = offers()
+    assert(#picks == 1 and picks[1].id == first and picks[1].rank == 1 and picks[1].point.x == .50)
+    assert(#offers(first) == 0 and #offers(nil, function() return false end) == 0)
+    db.BeginPickupPass({ level = 13, greenRange = 5 })
+    parents[2] = {questID=first, mapID=101, x=.50, y=.50}
+    picks = offers(first)
+    assert(#picks == 1 and picks[1].id == second and picks[1].rank == 2, "Wait for the last mandatory hand-in")
+    C_QuestLog.IsQuestFlaggedCompleted = function(id) return id == root end
+    parents[2] = nil
+    db.ResetObservedGivers()
+    assert(#offers() == 0, "Don't forecast an already available quest")
+    local available = db.GetPickups(start, function(id) return id == first end)
+    assert(#available == 1 and available[1].id == first, "A hand-in releases the old negative giver observation")
+    C_QuestLog.IsQuestFlaggedCompleted = function() return false end
     db.BeginPickupPass()
     competing = true
     assert(not visits()[handIn], "Competing eligible branches need a live choice")

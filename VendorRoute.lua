@@ -187,7 +187,7 @@ local function FindSites(player, route, last, home)
     local result, observed = {}, {}
     local function Add(site)
         if type(site) ~= "table" or type(site.name) ~= "string" or site.name == ""
-            or not Coordinates(site.mapID, site.x, site.y) then return end
+            or not Coordinates(site.mapID, site.x, site.y) or player.inRegion and not player.inRegion(site) then return end
         local point = project(site.mapID, site.x, site.y)
         if not point or not SameSpace(player, point) then return end
         if site.possible and site.giver and observed[site.giver] and router.Distance(observed[site.giver], point) < 45 then return end

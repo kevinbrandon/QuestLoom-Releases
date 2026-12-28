@@ -5,7 +5,7 @@
 ## X-StrategyIcon: Strategy.tga
 ## Notes: Shortens backtracking through your active quests and points to the next stop.
 ## Author: OpenAI
-## Version: 0.47.0
+## Version: 0.48.0
 ## OptionalDeps: QuestieDB, AuctionDB, DropTables_Data, ForeverDB
 ## SavedVariables: QuestLoomAccount
 ## SavedVariablesPerCharacter: QuestLoomDB

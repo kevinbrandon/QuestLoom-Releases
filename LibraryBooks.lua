@@ -162,6 +162,15 @@ local function PartyRoute()
     return addon.PartyPlan and (addon.PartyPlan.Current() or addon.PartyPlan.ControlsLocked())
 end
 
+-- All outdoor copies share the same library hand-in quest and item.
+function Books.ItemID(id)
+    local copies = byQuest[id]
+    if copies then
+        local _, site = next(copies)
+        return site.item
+    end
+end
+
 function Books.Selected(id)
     return targets and SelectedMap(id) ~= nil and not PartyRoute()
 end
@@ -259,7 +268,8 @@ function Books.Insert(route, start, dungeon, focus, skipped)
     if PartyRoute() then return end
     local first = router.PersonalStopStart(route, start)
     for _, site in ipairs(sites) do
-        if SelectedMap(site.id) == site.mapID and not (skipped and skipped[site.id]) then
+        if SelectedMap(site.id) == site.mapID and not (skipped and skipped[site.id])
+            and (not start.inRegion or start.inRegion(site)) then
             local stop = position(site.mapID, site.x, site.y)
             stop.kind, stop.bookID, stop.detail = "book", site.id, site.detail
             stop.label, stop.title, stop.mapName = site.title, site.title, MapName(site.mapID)

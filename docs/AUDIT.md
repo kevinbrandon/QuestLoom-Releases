@@ -11,6 +11,12 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.48.0 Forever beta
+
+Current Region filters destinations locally before planning. Predicted chain pickups stay on personal routes. The guild gear comparison reads the equipped slots it needs locally and uses existing guild data. It adds no shared fields or saved gear records.
+
+The local review used Lua 5.1 fixtures and selected Barrens records from QuestieDB 1.1.17. Live client build, gameplay, combat UI and WowUp installation remain untested for this release.
+
 ## Maintainability
 
 Luacheck checks production Lua and fixtures. The router now lives on the private addon table, and lint found a dead waypoint helper and several shadowed locals that have been cleaned up. GitHub CI runs lint, the isolated Lua 5.1 suite, and package tests with a read-only checkout and no release secrets.

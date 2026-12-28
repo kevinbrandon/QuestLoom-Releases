@@ -48,13 +48,20 @@ end
 
 -- Each directed edge is one ticket actually offered at the boarding master.
 -- The native taxi service may make intermediate stops on that ticket.
-function Planner.BuildContext(snapshot, money, groundWalk)
+function Planner.BuildContext(snapshot, money, groundWalk, inRegion)
     local self = setmetatable({
         walk = groundWalk or addon.Router.TravelSeconds, money = finite(money) and money or 0,
         origins = {}, incoming = {}, landings = {},
         arrivals = weakKeys(), fastest = weakKeys(), exits = weakKeys(), approaches = weakKeys(),
     }, Context)
     local nodes = snapshot and snapshot.nodes or {}
+    if inRegion then
+        local localNodes = {}
+        for id, node in pairs(nodes) do
+            if inRegion(node) then localNodes[id] = node end
+        end
+        nodes = localNodes
+    end
     for id, row in pairs(snapshot and snapshot.edges or {}) do
         local station = nodes[id]
         if station and station.known == true and station.continentID then

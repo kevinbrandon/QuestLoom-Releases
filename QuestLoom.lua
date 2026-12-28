@@ -40,7 +40,7 @@ local refreshQueued
 local PlayerPosition, MapPosition, WorldPosition, QueueRebuild
 local minimapMarkers, minimapDots = {}, {}
 local minimapLayout
-local questLocations = {moved = {}}
+local questLocations = {moved = {}, handIns = {}}
 local minimapOccupied = { count = 0 }
 local MINIMAP_RADII = { [0] = 233, 200, 167, 133, 100, 67 }
 local EMPTY = {}
@@ -118,7 +118,8 @@ local function ShowRouteTooltip(marker)
     local detailed = _G.IsShiftKeyDown and _G.IsShiftKeyDown()
     local action
     if IsPickupStop(stop) then
-        action = stop.possiblePickupCount == stop.pickupCount and "Possible pickup" or "Pick up quest"
+        action = stop.chainParent and "Possible follow-up"
+            or stop.possiblePickupCount == stop.pickupCount and "Possible pickup" or "Pick up quest"
     elseif stop.kind == "trainer" then action = stop.trainerLabel or "Class trainer"
     elseif stop.kind == "bank" then action = "Bank pickup"
     elseif stop.kind == "vendor" then action = "Vendor"
@@ -1655,6 +1656,29 @@ function questLocations.LockedObjective(id, mapID)
     end
 end
 
+-- A preview changes the list only. Follow the player's live region even
+-- with a collapsed tracker. Paired clients use the leader's advertised area.
+function questLocations.Scope(start, routing)
+    if DungeonFocus() or currentDungeon or (IsInInstance and IsInInstance()) then return end
+    local region
+    if routing.areas then
+        region = next(routing.areas)
+        if type(region) ~= "number" or next(routing.areas, region) then return end
+    elseif not routing.trackerAllAreas then
+        region = addon.QuestieLocations.RegionMap(start.mapID)
+    end
+    if region then
+        start.routeRegion = region
+        start.inRegion = addon.QuestieLocations.RegionFilter(region)
+    end
+end
+
+function questLocations.LocalPOI(start, poi)
+    local map = poi.mapID
+    if not start.inRegion or (issecretvalue and issecretvalue(map)) or type(map) ~= "number" or map <= 0 then return true end
+    return map == start.mapID or addon.QuestieLocations.RegionMap(map) == start.routeRegion
+end
+
 local function GetQuestStops(start, difficultyContext)
     addon.QuestieLocations.BeginRequiredItemPass()
     local currentMapID = start.mapID
@@ -1672,7 +1696,7 @@ local function GetQuestStops(start, difficultyContext)
     for _, poi in ipairs(nativePOIs) do
         local marked = poi.isQuestStart
         if IsQuestID(poi.questID) and (not issecretvalue or not issecretvalue(marked))
-            and marked ~= true and IsWaypoint(currentMapID, poi.x, poi.y) then
+            and marked ~= true and IsWaypoint(currentMapID, poi.x, poi.y) and questLocations.LocalPOI(start, poi) then
             mapPOIs[poi.questID] = poi
         end
     end
@@ -1695,7 +1719,7 @@ local function GetQuestStops(start, difficultyContext)
         local completed = eligible and C_QuestLog.IsComplete(questID)
         if issecretvalue and issecretvalue(completed) then completed = false end
         local existing = eligible and not completed and questLocations.LockedObjective(questID, currentMapID)
-        if existing then
+        if existing and (not start.inRegion or start.inRegion(existing)) then
             stops[#stops + 1] = existing
         elseif eligible then
             if completed then questLocations.moved[questID] = nil end
@@ -1732,6 +1756,12 @@ local function GetQuestStops(start, difficultyContext)
             if not completed and not fieldStep and not xpGroup and not currentDungeon then
                 zones, zone = locations.ObjectiveZones(questID, start, MapPosition, objectiveCache,
                     difficultyContext, row.difficulty, routing.questDifficulty, DB.options.objectiveZones[questID])
+                if start.inRegion and zone and not start.inRegion(zone.point)
+                    and zone.mapID ~= DB.options.objectiveZones[questID] then
+                    for _, choice in ipairs(zones) do
+                        if not choice.blocked and start.inRegion(choice.point) then zone = choice break end
+                    end
+                end
             end
             if not IsWaypoint(mapID, x, y) and completed then
                 local location = addon.QuestieLocations.FindTurnIn(questID, start, MapPosition)
@@ -1875,7 +1905,11 @@ local function GetQuestStops(start, difficultyContext)
                         if turnIn then stop.xpTurnIn = MapPosition(turnIn.mapID, turnIn.x, turnIn.y) end
                     end
                 end
-                stops[#stops + 1] = stop
+                if not start.inRegion or start.inRegion(stop) then
+                    stops[#stops + 1] = stop
+                else
+                    questLocations.deferred[questID] = stop
+                end
             end
         end
     end
@@ -1967,6 +2001,7 @@ local function GetPickupCandidates(start, nativePOIs, difficultyContext)
         return not seen[id] and CanPickUp(id) and locations.MatchesDungeon(focus, id)
     end
     local function Add(stop, suggestedLevel, destination)
+        if start.inRegion and not start.inRegion(stop) then return end
         stop.difficulty, stop.level = QuestLoomRouter.QuestDifficulty(stop.questID, suggestedLevel, difficultyContext)
         local reason = locations.RouteQuestReason(stop.questID, stop.difficulty, nil, false, QueueRebuild)
         if reason then
@@ -1993,7 +2028,7 @@ local function GetPickupCandidates(start, nativePOIs, difficultyContext)
         local id, x, y, marked, active = poi.questID, poi.x, poi.y, poi.isQuestStart, poi.inProgress
         if IsQuestID(id) and (not issecretvalue or not (issecretvalue(marked) or issecretvalue(active)
             or issecretvalue(x) or issecretvalue(y))) and marked == true and active ~= true
-            and IsWaypoint(start.mapID, x, y) and Eligible(id) then
+            and IsWaypoint(start.mapID, x, y) and questLocations.LocalPOI(start, poi) and Eligible(id) then
             local title = poi.title
             if (issecretvalue and issecretvalue(title)) or type(title) ~= "string" then
                 local getTitle = C_QuestLog.GetTitleForQuestID
@@ -2020,7 +2055,7 @@ local function GetPickupCandidates(start, nativePOIs, difficultyContext)
             end
         end
     end
-    Scan(start)
+    if not start.inRegion or start.inRegion(start) then Scan(start) end
     if DB.options.minimapInterests and not focus then
         local offer = locations.IndoorPickup(start.mapID, difficultyContext.level)
         if offer and Eligible(offer.id) then
@@ -2177,7 +2212,7 @@ local function PrepareTravel(start)
         local balance = ok and (not issecretvalue or not issecretvalue(money)) and money or nil
         local snapshot = FlightNetwork.Snapshot()
         if snapshot ~= travelSnapshot or balance ~= travelMoney then
-            travelContext = TravelPlanner.BuildContext(snapshot, balance, QuestLoomRouter.TravelSeconds)
+            travelContext = TravelPlanner.BuildContext(snapshot, balance, QuestLoomRouter.TravelSeconds, start.inRegion)
             travelSnapshot, travelMoney, travelRoute = snapshot, balance, nil
         end
     else
@@ -2202,7 +2237,8 @@ end
 local function ReadyHearth()
     if PartyPlan.RouteOptions(DB.options).hearthstoneRouting then
         local _, bind = Hearthstone.CurrentBind()
-        if bind and Hearthstone.Ready() then return bind end
+        if bind and (not pickupOrigin or not pickupOrigin.inRegion or pickupOrigin.inRegion(bind))
+            and Hearthstone.Ready() then return bind end
     end
 end
 
@@ -2225,7 +2261,7 @@ local function BeforeHearth(player, previous)
         slots = slots - (stop.pickupCount or 0)
         local quest = stop.kind == "turnIn" or stop.kind == "pickup" or stop.kind == "possiblePickup"
             or stop.kind == "objective" and not stop.xpGroup and stop.difficultyTier <= QuestLoomRouter.DifficultyTiers.normal
-        if quest and Nearby(stop) then
+        if quest and not stop.chainParent and Nearby(stop) then
             stop.beforeHearth = true
             front[#front + 1] = stop
         else
@@ -2604,6 +2640,7 @@ local function PrioritizeManualStop(start)
             return
         end
         if not stop then
+            if start.inRegion and not start.inRegion(manualNext.restart) then return end
             pickup = manualNext.restart
             stop, index = MergeNearbyStops({ pickup })[1], 1
             table.insert(route, index, stop)
@@ -2670,11 +2707,97 @@ function questLocations.SnapshotOrder()
     local lock = { objectives = {}, ranks = QuestLoomRouter.WaypointOrder(personal, routePriorities),
         party = QuestLoomRouter.WaypointOrder(PartyPlan.Current() or EMPTY), pickups = {}, nodes = {} }
     for _, stop in ipairs(personal) do
-        for _, pickup in ipairs(stop.pickups or EMPTY) do lock.pickups[#lock.pickups + 1] = pickup end
+        for _, pickup in ipairs(stop.pickups or EMPTY) do
+            -- Re-evaluate conditional offers against the restored hand-in order.
+            if not pickup.chainParent then lock.pickups[#lock.pickups + 1] = pickup end
+        end
         if stop.nodeKey then lock.nodes[#lock.nodes + 1] = stop end
     end
     for id, stop in pairs(routePriorities) do lock.objectives[id] = PartyPlan.ObjectiveMask(stop) end
     return lock
+end
+
+-- Preserve the itinerary, placing a new giver on the cheapest remaining leg.
+-- A follow-up at the hand-in itself belongs to that same numbered waypoint.
+function questLocations.InsertFollowUp(start, pickup, anchor)
+    local group = MergeNearbyStops({pickup})[1]
+    if anchor then
+        if anchor.mapID == group.mapID and QuestLoomRouter.Distance(anchor, group) <= INTERACTION_RADIUS
+            and not addon.MinimapOverlay.DifferentFloors(anchor, group)
+            and not (Terrain and Terrain.Blocks(anchor, group)) then
+            AppendQuests(anchor, group)
+            return
+        end
+        for i, stop in ipairs(route) do
+            if stop == anchor then
+                QuestLoomRouter.InsertPersonalStop(route, start, group, i + 1, QuestLoomRouter.Distance)
+                return
+            end
+        end
+    else
+        local first = QuestLoomRouter.PersonalStopStart(route, start)
+        QuestLoomRouter.InsertPersonalStop(route, start, group, first, QuestLoomRouter.Distance)
+    end
+end
+
+function questLocations.RememberHandIn(id)
+    questLocations.handIns[id] = GetTime() + OFFER_LIFETIME
+    local lock = questLocations.ActiveLock()
+    if lock then
+        lock.turnedIn = lock.turnedIn or {}
+        lock.turnedIn[id] = true
+    end
+end
+
+-- Use the regular scan after hand-in so observed offers take precedence.
+-- Keep direct follow-ups even when they exceed the usual detour limit.
+function questLocations.AddUnlocked(start)
+    if not next(questLocations.handIns) or #pickupCandidates == 0 or PartyPlan.ControlsLocked() then return end
+    local slots, candidates = questSlots, {}
+    for _, stop in ipairs(route) do slots = slots - (stop.pickupCount or 0) end
+    if slots <= 0 then return end
+    for _, pickup in ipairs(pickupCandidates) do candidates[pickup.questID] = true end
+    local linked = addon.QuestieLocations.AcceptedFollowUps(questLocations.handIns, candidates)
+    for _, pickup in ipairs(pickupCandidates) do
+        if linked[pickup.questID] and not FindRoutedQuest(pickup.questID) then
+            questLocations.InsertFollowUp(start, pickup)
+            slots = slots - 1
+            if slots <= 0 then break end
+        end
+    end
+end
+
+function questLocations.ProjectChains(start)
+    local parents, anchors, slots = {}, {}, questSlots
+    for _, stop in ipairs(route) do
+        slots = slots - (stop.pickupCount or 0)
+        for _, id in ipairs(stop.questIDs) do
+            local parent = routePriorities[id]
+            if parent and parent.kind == "turnIn" and not anchors[id] then
+                parents[#parents + 1], anchors[id] = parent, stop
+            end
+        end
+    end
+    local locations = addon.QuestieLocations
+    local function Eligible(id) return CanPickUp(id) and not FindRoutedQuest(id) end
+    local offers = locations.ChainPickups(parents, Eligible, start.inRegion, QueueRebuild)
+    if #offers == 0 then return end
+    local context = QuestLoomRouter.DifficultyContext()
+    for _, offer in ipairs(offers) do
+        -- Reserve room for scheduled pickups. Each ready parent frees one slot.
+        if slots + offer.rank > 0 then
+            local parent, point = parents[offer.rank], offer.point
+            local pickup = MakeQuestStop(point.mapID, point.x, point.y, offer.id, offer.title, "possiblePickup")
+            pickup.chainParent = parent.questID
+            pickup.label = "Possible follow-up · " .. pickup.title
+            pickup.pickupReason = "After turning in " .. parent.title
+            pickup.difficulty, pickup.level = QuestLoomRouter.QuestDifficulty(offer.id, nil, context)
+            locations.DescribePickup(pickup, point.giver)
+            addon.MinimapOverlay.ApplyGiverElevation(pickup, DB.questGiverElevations, point.giver)
+            questLocations.InsertFollowUp(start, pickup, anchors[parent.questID])
+            slots = slots - 1
+        end
+    end
 end
 
 function questLocations.MeasureGoal(stop, start, sort, counts)
@@ -2719,8 +2842,13 @@ function questLocations.LockedGoals(start, routing, lock)
         Add(stop, stop.kind)
     end
     if hasQuestRoom then
+        -- A locked plan can skip discovery entirely. Recheck book ownership
+        -- and register the bag watch again without reordering other pickups.
         for _, pickup in ipairs(lock.pickups) do
-            if CanPickUp(pickup.questID) then Add(pickup, "pickup") end
+            if (not start.inRegion or start.inRegion(pickup)) and CanPickUp(pickup.questID) and (pickup.kind ~= "possiblePickup"
+                or addon.QuestieLocations.BookPickupAvailable(pickup.questID, pickup.pickupGiver)) then
+                Add(pickup, "pickup")
+            end
         end
     end
     for _, group in ipairs(groups) do
@@ -2728,10 +2856,13 @@ function questLocations.LockedGoals(start, routing, lock)
     end
     if routing.gatheringDetours and not DungeonFocus() then
         for _, node in ipairs(lock.nodes) do
-            if not visitedGathering[node.nodeKey] then route[#route + 1] = node end
+            if not visitedGathering[node.nodeKey] and (not start.inRegion or start.inRegion(node)) then
+                route[#route + 1] = node
+            end
         end
     end
     QuestLoomRouter.ApplyCustomOrder(route, lock.ranks, routePriorities, true)
+    questLocations.AddUnlocked(start)
     PrioritizeManualStop(start)
     QuestLoomRouter.FitLockedFollowUps(route, start, lock.ranks, followUps, routePriorities)
 end
@@ -2792,6 +2923,7 @@ function questLocations.PlanGoals(start, routing, recalculate)
         and not QuestLoomRouter.UrgentTurnIn(route[1]) then AddNearbyFollowUp(start) end
     if not manualNext or manualNext.action ~= "pickup" then PrioritizeManualStop(start) end
     if start and hasQuestRoom and #pickupCandidates > 0 then
+        questLocations.AddUnlocked(start)
         QuestLoomRouter.AddRoutePickups(route, pickupGroups or MergeNearbyStops(pickupCandidates), start, questSlots,
             addon.MinimapOverlay.DifferentFloors)
     end
@@ -2836,6 +2968,9 @@ local function ApplyRouteOrder(start, recalculate)
     if PlanningPaused() then return end
     if taxiIntent and not taxiIntent.landed then return end
     if Terrain then Terrain.BeginPass() end
+    if start and pickupOrigin then
+        start.routeRegion, start.inRegion = pickupOrigin.routeRegion, pickupOrigin.inRegion
+    end
     PrepareTravel(start)
     lastSortRefresh = GetTime()
     lastOrderOrigin = start
@@ -2890,6 +3025,7 @@ local function ApplyRouteOrder(start, recalculate)
             QuestLoomRouter.RestoreDraggedShops(route, lock.shopOrder, routePriorities)
         end
     end
+    if outdoors and not partyRoute and not PartyPlan.ControlsLocked() then questLocations.ProjectChains(start) end
     RefreshRouteIndex()
     UpdateDisplay(start, previous)
     if recalculate then addon.Tracker.routeLock = questLocations.SnapshotOrder() end
@@ -2916,10 +3052,11 @@ local function Rebuild()
     terrainDirty = false
     routeCandidates, deferredGrey, hasQuestRoom, questSlots = {}, {}, true, math.huge
     pickupCandidates, minimapInterests, nextPickupExpiry = {}, {}, math.huge
-    pickupOrigin = start
+    pickupOrigin, questLocations.deferred = start, {}
     if start then
         local count, nativePOIs
         local routing = PartyPlan.RouteOptions(DB.options)
+        questLocations.Scope(start, routing)
         local difficultyContext = QuestLoomRouter.DifficultyContext()
         addon.QuestieLocations.BeginPickupPass(difficultyContext,
             routing.includeDungeonQuests or DungeonFocus() ~= nil, routing.questDifficulty)
@@ -2937,7 +3074,12 @@ local function Rebuild()
             end
         end
         local handIns = planning and routing.completionist and CompletionHandIns()
-        if (planning and hasQuestRoom) or DB.options.minimapInterests then
+        local now = GetTime()
+        for id, expiry in pairs(questLocations.handIns) do
+            if expiry <= now then questLocations.handIns[id] = nil
+            else nextPickupExpiry = math.min(nextPickupExpiry, expiry) end
+        end
+        if ((planning or next(questLocations.handIns)) and hasQuestRoom) or DB.options.minimapInterests then
             pickupCandidates = GetPickupCandidates(start, nativePOIs, difficultyContext)
         end
         if handIns and hasQuestRoom then MarkCompletionHubs(handIns) end
@@ -2982,6 +3124,7 @@ end
 function questLocations.SetDestination(source, point)
     local stop = QuestLoomRouter.CurrentWaypoint(route, source)
     if not stop or not addon.Tracker.CanMoveDestination(stop) then return end
+    if point and pickupOrigin and pickupOrigin.inRegion and not pickupOrigin.inRegion(point) then return end
     if stop.partyMembers then
         if source.objectives == stop.objectives and PartyPlan.SetDestination(stop, point) then
             ApplyRouteOrder(PlayerPosition())
@@ -3036,6 +3179,19 @@ local function UpdateRouteTick()
         return
     end
     local routing = PartyPlan.RouteOptions(DB.options)
+    -- The zone event can precede the new map ID, especially after loading.
+    -- Check before the lock and full-log shortcuts that skip pickup scans.
+    if not refreshQueued and not routing.areas and not routing.trackerAllAreas and not DungeonFocus()
+        and not currentDungeon and not (IsInInstance and IsInInstance()) then
+        local map = C_Map.GetBestMapForUnit("player")
+        if map and (not pickupOrigin or map ~= pickupOrigin.mapID or not pickupOrigin.routeRegion) then
+            local region = addon.QuestieLocations.RegionMap(map)
+            if region and (not pickupOrigin or region ~= pickupOrigin.routeRegion) then
+                Rebuild()
+                return
+            end
+        end
+    end
     local sort = routing.partyQuestSort
     local now = GetTime()
     local stop = route[1]
@@ -3182,6 +3338,7 @@ local function StopRoute()
     if XPMonitor then XPMonitor.SetRouteEnabled(false) end
     route = {}
     manualNext, recentTurnIn, taxiIntent = nil, nil, nil
+    pickupOrigin, questLocations.deferred = nil, nil
     routeCandidates, routePriorities, deferredGrey = {}, {}, {}
     pickupCandidates, minimapInterests, routedQuests = {}, {}, {}
     routedGathering, returningFromGathering = {}, nil
@@ -3296,6 +3453,8 @@ local function RestartQuest(id)
         addon.MinimapOverlay.ApplyGiverElevation(offer, DB.questGiverElevations, point.giver)
         offer.difficulty, offer.level = QuestLoomRouter.QuestDifficulty(id, nil, QuestLoomRouter.DifficultyContext())
     end
+    questLocations.Scope(player, PartyPlan.RouteOptions(DB.options))
+    if player.inRegion and not player.inRegion(offer) then return "Choose All areas to route to this pickup." end
     DB.skipped[id], skippedPickups[id], taxiIntent = nil, nil, nil
     manualNext = { id = id, action = "pickup", restart = offer }
     if routeEnabled then Rebuild() else StartRoute() end
@@ -3304,12 +3463,12 @@ end
 local function InspectQuest(id)
     if not IsQuestID(id) then return end
     local stop, index, pickup = FindRoutedQuest(id)
-    local candidate = FindQuestCandidate(id)
+    local candidate = FindQuestCandidate(id) or (questLocations.deferred and questLocations.deferred[id])
     local chosen = pickup or candidate
     local native = candidate and candidate.nativePosition
     local details = { canPrefer = native ~= nil, prefer = DB.options.preferGameWaypoints[id] == true,
         zones = candidate and candidate.objectiveZones, zone = DB.options.objectiveZones[id],
-        canMakeNext = index ~= nil, manual = manualNext and manualNext.id == id,
+        canMakeNext = index ~= nil and not (pickup and pickup.chainParent), manual = manualNext and manualNext.id == id,
         prerequisites = addon.QuestieLocations.KnownPrerequisites(id), alternatives = {} }
     if stop then
         details.target = (chosen and (chosen.targetLabel or chosen.pickupGiverName or chosen.label) or stop.label)
@@ -3347,6 +3506,9 @@ local function InspectQuest(id)
         if candidate and candidate.greyReason then
             details.selection = "Kept on route · " .. candidate.greyReason
         end
+    elseif candidate and questLocations.deferred and questLocations.deferred[id] then
+        details.reason = "Outside the current region"
+        details.selection = "Choose All areas to route here."
     elseif deferredGrey[id] then
         details.reason = "Grey quest left off the route"
         details.selection = "No known non-grey unlock, wearable upgrade, or class quest requirement."
@@ -3709,7 +3871,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             end,
             selectZone = function(id, mapID)
                 if not routeEnabled or PartyPlan.ControlsLocked() then return end
-                local candidate = FindQuestCandidate(id)
+                local candidate = FindQuestCandidate(id) or (questLocations.deferred and questLocations.deferred[id])
                 if not candidate or not candidate.objectiveZones then return end
                 local valid = not mapID
                 for _, zone in ipairs(candidate.objectiveZones) do
@@ -3726,7 +3888,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
                 if PartyPlan.ControlsLocked() then return end
                 if enabled then
                     local stop, _, pickup = FindRoutedQuest(id)
-                    if not stop then return end
+                    if not stop or (pickup and pickup.chainParent) then return end
                     taxiIntent = nil
                     manualNext = { id = id, action = QuestAction(id, stop, pickup) }
                 elseif manualNext and manualNext.id == id then
@@ -3923,11 +4085,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
                 if addon.QuestItems then addon.QuestItems.RememberStart(arg1, KnownQuestOffer(arg1)) end
                 questOffers[arg1] = nil
             elseif event == "QUEST_TURNED_IN" then
-                local lock = questLocations.ActiveLock()
-                if lock then
-                    lock.turnedIn = lock.turnedIn or {}
-                    lock.turnedIn[arg1] = true
-                end
+                questLocations.RememberHandIn(arg1)
             end
             if (event == "QUEST_ACCEPTED" or event == "QUEST_TURNED_IN")
                 and manualNext and manualNext.restart and manualNext.id == arg1 then manualNext = nil end

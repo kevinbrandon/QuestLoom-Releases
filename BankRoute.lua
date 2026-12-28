@@ -77,6 +77,7 @@ function Bank.Insert(route, start, db, project, ready)
     last = math.max(first, last)
     local best, slot, choice, banker
     local function Consider(site)
+        if start.inRegion and not start.inRegion(site) then return end
         local info = C_Map.GetMapInfo(site.mapID)
         if not info or info.mapType and info.mapType ~= (Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3) then return end
         local point = project(site.mapID, site.x, site.y)

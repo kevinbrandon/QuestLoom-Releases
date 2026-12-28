@@ -274,7 +274,7 @@ local function CandidateSites(player, route, targets, carried)
     local now, gold = Now(), CurrentMoney()
     local function Add(site)
         local point = project(site.mapID, site.x, site.y)
-        if not point or not SameSpace(player, point) then return end
+        if not point or not SameSpace(player, point) or player.inRegion and not player.inRegion(point) then return end
         point.label, point.vendorGiver = site.name, site.giver
         for _, visit in ipairs(observed[site.giver] or EMPTY) do
             if SameMerchant(point, visit) then

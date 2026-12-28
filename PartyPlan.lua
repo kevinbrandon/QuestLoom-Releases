@@ -553,7 +553,8 @@ local function CollectStops(start, own, context)
             local row = list.rows[index]
             if row then
                 local point = MakePoint(row)
-                if InSameSpace(start, point) and not IsSkipped(point) and MeetsCeiling(row.questID) then
+                if InSameSpace(start, point) and (not start.inRegion or start.inRegion(point))
+                    and not IsSkipped(point) and MeetsCeiling(row.questID) then
                     local match
                     for _, prior in ipairs(distinct) do
                         if NearbySameStep(prior, point) then match = prior break end
@@ -573,7 +574,8 @@ local function CollectStops(start, own, context)
     if next(destinations) then
         for index, stop in ipairs(distinct) do
             for origin, destination in pairs(destinations) do
-                if NearbySameStep(origin, stop) and InSameSpace(start, destination) then
+                if NearbySameStep(origin, stop) and InSameSpace(start, destination)
+                    and (not start.inRegion or start.inRegion(destination)) then
                     distinct[index] = MakePoint(stop, destination)
                     break
                 end
@@ -843,7 +845,7 @@ function PartyPlan.Apply(route, priorities, start, lock, recalculate)
         local context = ceiling and router.DifficultyContext()
         local limit = PlanLimit()
         local strategyKey = options.sortThen and table.concat(router.Strategies(options), ",") or options.partyQuestSort or "route"
-        local parts = { space, limit, strategyKey, lock and "locked" or "", localStages, manual and StepKey(manual) or "",
+        local parts = { space, start.routeRegion or "", limit, strategyKey, lock and "locked" or "", localStages, manual and StepKey(manual) or "",
             tostring(options.stickToRoads == true), tostring(options.terrainRouting ~= false), revision,
             ceiling or "", context and context.level or "", context and context.greenRange or "" }
         for _, member in ipairs(roster.members) do

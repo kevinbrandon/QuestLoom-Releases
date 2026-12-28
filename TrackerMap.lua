@@ -22,6 +22,8 @@ local function ParentRect(id)
     end
 end
 
+addon.MapParentRect = ParentRect
+
 local function Parent(cache, id)
     if cache[id] == nil then
         local ok, rect = pcall(ParentRect, id)
@@ -532,6 +534,37 @@ function addon.DrawTrackerSites(map, points, project, size, opacity, tokens, foc
     end
 end
 
+-- Move only the number, keeping the player, destination and number collinear.
+-- Try past the obstruction first, then toward the player at a map edge.
+local function OnBearing(markers, x, y, radius, left, top, right, bottom, occupied, px, py)
+    local overlay, sites = addon.MinimapOverlay, markers.givers
+    local free, first = overlay.HasSpace(x, y, occupied, radius)
+    if free and sites then free, first = overlay.HasSpace(x, y, sites, radius) end
+    if free then return x, y end
+
+    local dx, dy = x - px, y - py
+    local distance = math.sqrt(dx*dx + dy*dy)
+    if distance == 0 then return end
+    dx, dy = dx / distance, dy / distance
+    for sign = 1, -1, -2 do
+        local blocker = first
+        -- Bound work in crowded camps and stay within the existing three-ring search.
+        for _ = 1, 5 do
+            local bx, by = blocker.x-px, blocker.y-py
+            local gap = (blocker.spacing or 10) + radius + 1
+            -- Project the blocker onto the ray, then clear its near or far edge.
+            local cross = bx*dy - by*dx
+            local along = bx*dx + by*dy + sign*math.sqrt(math.max(0, gap*gap - cross*cross))
+            if along <= 0 or math.abs(along-distance) > 3*(14+radius) then break end
+            local a, b = px + along*dx, py + along*dy
+            if a < left or a > right or b < top or b > bottom then break end
+            free, blocker = overlay.HasSpace(a, b, occupied, radius)
+            if free and sites then free, blocker = overlay.HasSpace(a, b, sites, radius) end
+            if free then return a, b end
+        end
+    end
+end
+
 -- The trail stays at the true location. Keep its first token in view when
 -- zoomed in on the player and leave room for the portrait and spawn icons.
 function addon.TrackerTokenPosition(map, markers, index, x, y, expanded)
@@ -556,14 +589,14 @@ function addon.TrackerTokenPosition(map, markers, index, x, y, expanded)
     left, top = left + radius, top + radius
     x, y = math.max(left, math.min(right, x)), math.max(top, math.min(bottom, y))
     local step = marker.diameter + 2
+    local spawn
     -- Revealing a folded quest must never displace the token under the mouse.
     if map.sitePins and (not expanded or expanded[marker.stop.questID]) then
         for _, pin in ipairs(map.sitePins) do
             if type(pin.point) ~= "table" then break end
             if pin.point.questID == marker.stop.questID
                 and (pin.siteX - x)^2 + (pin.siteY - y)^2 < (pin:GetWidth()/2 + radius)^2 then
-                local gap = pin:GetWidth()/2 + radius + 2
-                x = pin.siteX - gap >= left and pin.siteX - gap or math.min(right, pin.siteX + gap)
+                spawn = pin
                 break
             end
         end
@@ -576,7 +609,18 @@ function addon.TrackerTokenPosition(map, markers, index, x, y, expanded)
         local prior = markers[i]
         if prior.previewX then overlay.Occupy(occupied, prior.previewX, prior.previewY, prior.diameter/2 + 1) end
     end
-    local ax, ay = overlay.BesideGiver(markers, x, y, radius, left, top, right, bottom, occupied)
+    local ax, ay
+    if visible then
+        if spawn then overlay.Occupy(occupied, spawn.siteX, spawn.siteY, spawn:GetWidth()/2 + 2) end
+        ax, ay = OnBearing(markers, x, y, radius, left, top, right, bottom, occupied, px, py)
+    end
+    if not ax then
+        if spawn then
+            local gap = spawn:GetWidth()/2 + radius + 2
+            x = spawn.siteX - gap >= left and spawn.siteX - gap or math.min(right, spawn.siteX + gap)
+        end
+        ax, ay = overlay.BesideGiver(markers, x, y, radius, left, top, right, bottom, occupied)
+    end
     if ax then
         x, y = ax, ay
     else

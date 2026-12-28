@@ -328,6 +328,37 @@ function Gear.Compare(item, row, build, group)
     return inspected
 end
 
+-- Rank clear gains by their lower bound and possible gains by their upper bound.
+local function UpgradeGain(match)
+    if not match or (match.state ~= "clear" and match.state ~= "possible") then return end
+    return match.score - (match.state == "clear" and match.interval.max or match.interval.min)
+end
+
+-- Read only the slots the exact comparison needs, including the other hand
+-- or a unique-equipped item. An unreadable link is not an empty slot.
+local function WornLink(links, index)
+    local slot = planner.slots[index][1]
+    local id = GetInventoryItemID("player", slot)
+    local link = _G.GetInventoryItemLink("player", slot)
+    if issecretvalue and (issecretvalue(id) or issecretvalue(link)) then return end
+    if id == nil and link == nil then link = false
+    elseif not Plain(link, "string") or Gear.ItemID(link) ~= id then
+        if Plain(id, "number") then Gear.Request(id) end
+        return
+    end
+    links[index] = link
+    return link
+end
+
+function Gear.PlayerGain(item, draft)
+    local combo = manifests.latest.combos[draft.combo]
+    if not combo or draft.level < 1 or not (GetInventoryItemID and _G.GetInventoryItemLink) then return end
+    local links = setmetatable({}, {__index=WornLink})
+    local row = { snapshot=draft, classID=combo.classID, detail={gear={live=true, value=links}} }
+    local ok, match = pcall(Gear.Compare, item, row)
+    if ok then return UpgradeGain(match) end
+end
+
 -- Compare the last active outfit only. A spare outfit can still be inspected
 -- in Loot, but shouldn't win a bag suggestion over what was actually worn.
 function Gear.BestUpgrade(item, row, best)
@@ -337,10 +368,9 @@ function Gear.BestUpgrade(item, row, best)
     if not row.classID or (profile and profile.unverified) or (build and build.stale) then return best end
     if profile and profile.builds and next(profile.builds) and not build then return best end
     local match = Gear.Compare(item, row, build, group)
-    if not match or (match.state ~= "clear" and match.state ~= "possible") then return best end
-    -- Rank clear gains by their lower bound. Only use the optimistic end
-    -- of a shared range when no definite improvement was found.
-    match.gain = match.score - (match.state == "clear" and match.interval.max or match.interval.min)
+    local gain = UpgradeGain(match)
+    if not gain then return best end
+    match.gain = gain
     match.at = match.exactAt or (build and build.observedAt) or (profile and profile.observedAt)
     if not best then return match end
     if match.state ~= best.state then return match.state == "clear" and match or best end
@@ -349,7 +379,7 @@ function Gear.BestUpgrade(item, row, best)
     return row.name < best.row.name and match or best
 end
 
-function Gear.Candidates(item, rows, hideStale)
+function Gear.Candidates(item, rows, hideStale, playerGain)
     local results, groups = {}, {}
     local counts = { evaluated = 0, upgrades = 0, unresolved = 0, excluded = 0, unknown = 0 }
     if not item then return results, counts end
@@ -358,6 +388,11 @@ function Gear.Candidates(item, rows, hideStale)
         local function Compare(build,group)
         if hideStale and build and build.stale then return end
         local result = Gear.Compare(item,row,build,group)
+        local gain = UpgradeGain(result)
+        if playerGain and gain and playerGain > gain then
+            counts.excluded = counts.excluded + 1
+            return
+        end
         if result then
             result.group,result.at = group,build and build.observedAt
             local key = row.ownerID or row.ownerAlias or row.tag or row.name

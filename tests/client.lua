@@ -391,10 +391,37 @@ do
         assert(x == 300 and math.abs(y-200) >= 26, "A token at the player's feet clears the header portrait")
         x, y = QL.TrackerTokenPosition(zoomed, tokens, 1, 300, 390)
         assert(x == 300 and y == 292, "The first stop stays at the visible edge when zoomed in")
+        -- A nearby vendor just west of the player used to jump south of the portrait.
+        for _, delta in ipairs({{-12,-2}, {-5,0}, {5,0}, {0,-3}, {0,3}, {8,7}, {-3,7}, {4,-9}}) do
+            local dx, dy = delta[1], delta[2]
+            x, y = QL.TrackerTokenPosition(zoomed, tokens, 1, 300+dx, 200+dy)
+            assert(math.abs((x-300)*dy - (y-200)*dx) < .001 and (x-300)*dx + (y-200)*dy > 0,
+                "Clearing the portrait should preserve the waypoint bearing")
+            assert((x-300)^2 + (y-200)^2 >= 26^2 and tokens[1].previewX == x and tokens[1].previewY == y)
+        end
+        x, y = QL.TrackerTokenPosition(zoomed, tokens, 1, 250, 200)
+        assert(x == 250 and y == 200, "Leave unobstructed stops at their projected position")
+        tokens[2] = {diameter=15}
+        x, y = QL.TrackerTokenPosition(zoomed, tokens, 2, 250, 200)
+        assert(y == 200 and x < 300 and math.abs(x-250) >= 16, "Separate coincident stops on the same bearing")
+        local overlay = QL.MinimapOverlay
+        overlay.BeginTokens(tokens)
+        overlay.ReserveGiver(tokens, {kind="pickup"}, 290, 200)
+        x, y = QL.TrackerTokenPosition(zoomed, tokens, 1, 290, 200)
+        assert(x <= 268 and y == 200, "Keep the western pickup number west while clearing its giver")
+        overlay.BeginTokens(tokens)
+        overlay.ReserveGiver(tokens, {kind="turnIn"}, 440, 200)
+        x, y = QL.TrackerTokenPosition(zoomed, tokens, 1, 440, 200)
+        assert(x <= 418 and x > 326 and y == 200, "Move inward along the bearing near a viewport edge")
+        overlay.BeginTokens(tokens)
+        zoomed.sitePins = {{point={questID=7}, siteX=306, siteY=200, GetWidth=function() return 18 end}}
+        tokens[1].stop = {questID=7}
+        x, y = QL.TrackerTokenPosition(zoomed, tokens, 1, 306, 200, {[7]=true})
+        assert(x >= 326 and y == 200, "An expanded spawn east of the player cannot push the number west")
+        zoomed.sitePins = nil
         zoomed.playerX = .1
         x, y = QL.TrackerTokenPosition(zoomed, tokens, 1, 300, 390)
         assert(x == 300 and y == 390, "Browsing away from the player leaves offscreen stops alone")
-        local overlay = QL.MinimapOverlay
         for _, stop in ipairs({{kind="pickup"}, {kind="possiblePickup"}, {kind="objective", turnInCount=1}}) do
             overlay.BeginTokens(tokens)
             overlay.ReserveGiver(tokens, stop, 445, 105)
@@ -1896,6 +1923,115 @@ do
 end
 print("Verified one personal bank stop, service lookup, skipping, updated withdrawals and removal")
 do
+    local options, oldPoints, oldEnum = QuestLoomDB.options, waypoints, Enum
+    local best, info, rect, locate = C_Map.GetBestMapForUnit, C_Map.GetMapInfo, C_Map.GetMapRectOnMap, C_Map.GetMapInfoAtPosition
+    local live, oldAreas = 1413, options.trackerAllAreas
+    mapBounds[1413], mapBounds[1442], mapBounds[91004] = mapBounds[1420], mapBounds[1421], mapBounds[1458]
+    Enum = {UIMapType={Zone=3, Micro=5}}
+    C_Map.GetBestMapForUnit = function() return live end
+    C_Map.GetMapInfo = function(id)
+        if id == 91004 then return {name="Crossroads inn", mapType=5, parentMapID=1413} end
+        if id == 1413 then return {name="The Barrens", mapType=3, parentMapID=1414} end
+        if id == 1442 then return {name="Stonetalon Mountains", mapType=3} end
+        return info(id)
+    end
+    C_Map.GetMapRectOnMap = function(id, parent)
+        if id == 1413 and parent == 1414 then return .2, .6, .3, .7 end
+    end
+    C_Map.GetMapInfoAtPosition = function(id, x, y)
+        if id == 1414 then return {mapID=x < .34 and y < .38 and 1442 or 1413} end
+    end
+    waypoints = {{1442,.42,.5}, {1413,.62,.39}, {1442,.25,.5}, {1413,.309,.044}, {91004,.7,.5}}
+    options.trackerAllAreas = nil
+    rebuild()
+    assert(#TerrainRoute == 2 and TerrainRoute[1].questID == 92002 and TerrainRoute[2].questID == 92005,
+        "Keep a local turn-in and child map, excluding remote objectives, deliveries and projected Stonetalon pins")
+    do
+        local db, log = QL.QuestieLocations, C_QuestLog
+        local chain, linked = db.ChainPickups, db.AcceptedFollowUps
+        local max, on, done, native = log.GetMaxNumQuestsCanAccept, log.IsOnQuest, log.IsQuestFlaggedCompleted, log.GetQuestsOnMap
+        local oldStrategies, oldSort = options.sortThen, options.partyQuestSort
+        local capacity, turned, accepted = 5, false, false
+        options.partyQuestSort, options.sortThen = "route", {"distance"}
+        log.GetMaxNumQuestsCanAccept = function() return capacity end
+        log.IsOnQuest = function(id) return waypoints[id-92000] ~= nil end
+        log.IsQuestFlaggedCompleted = function(id) return turned and id == 92002 end
+        db.ChainPickups = function(parents, include, inRegion)
+            if #parents == 0 then return {} end
+            assert(#parents == 1 and parents[1].questID == 92002 and not inRegion({mapID=1442,x=.45,y=.50}))
+            assert(include(92006) and include(92007))
+            return {
+                {id=92006, rank=1, title="Ratchet follow-up", point={mapID=1413, x=.62, y=.39}},
+                {id=92007, rank=1, title="Crossroads follow-up", point={mapID=1413, x=.52, y=.30}},
+            }
+        end
+        rebuild()
+        local function CheckProjection()
+            local hub, away
+            for i, entry in ipairs(TerrainRoute) do
+                if entry.questID == 92002 then hub = i end
+                if entry.questID == 92007 then away = i end
+            end
+            assert(hub and TerrainRoute[hub].pickups[1].chainParent == 92002)
+            assert(not TerrainActions.inspectQuest(92006).canMakeNext)
+            return hub, away
+        end
+        local _, extra = CheckProjection()
+        assert(#TerrainRoute == 2 and not extra, "A full log gains one slot at the hand-in")
+        capacity = 6
+        rebuild()
+        local hub, away = CheckProjection()
+        assert(#TerrainRoute == 3 and away > hub, "A separate giver must follow the turn-in")
+        TerrainActions.toggleRouteLock()
+        assert(#QL.Tracker.routeLock.pickups == 0, "Do not freeze predicted offers in a lock")
+        rebuild()
+        CheckProjection()
+        db.AcceptedFollowUps = function(previous, candidates)
+            return {[92006]=previous[92002] and candidates[92006]}
+        end
+        log.GetQuestsOnMap = function()
+            return turned and not accepted and {{questID=92006,title="Ratchet follow-up",x=.62,y=.39,isQuestStart=true}} or {}
+        end
+        turned, waypoints[2] = true, {1442,.41,.51}
+        events:OnEvent("QUEST_TURNED_IN", 92002)
+        flush(Timers)
+        assert(#TerrainRoute == 2 and TerrainActions.inspectQuest(92006).canMakeNext and
+            not TerrainActions.inspectQuest(92007).canMakeNext, "Replace guesses with the confirmed pickup while locked")
+        TerrainActions.makeNext(92006, true)
+        assert(TerrainRoute[1].questID == 92006 and TerrainRoute[1].manualNext)
+        accepted, waypoints[6] = true, {1413,.56,.44}
+        events:OnEvent("QUEST_ACCEPTED", 92006)
+        flush(Timers)
+        local stage
+        for _, entry in ipairs(TerrainRoute) do if entry.questID == 92006 then stage = entry end end
+        assert(#TerrainRoute == 2 and stage and stage.kind == "objective" and stage.x == .56)
+        waypoints[2], waypoints[6] = {1413,.62,.39}, nil
+        db.ChainPickups, db.AcceptedFollowUps = chain, linked
+        log.GetMaxNumQuestsCanAccept, log.IsOnQuest, log.IsQuestFlaggedCompleted, log.GetQuestsOnMap = max, on, done, native
+        options.partyQuestSort, options.sortThen = oldSort, oldStrategies
+        TerrainActions.toggleRouteLock()
+    end
+    options.trackerAllAreas = true
+    TerrainActions.sortChanged()
+    assert(#TerrainRoute == 5, "All areas restores cross-zone planning")
+    TerrainActions.toggleRouteLock()
+    options.trackerAllAreas = false
+    TerrainActions.sortChanged()
+    assert(#TerrainRoute == 2 and TerrainRoute[1].questID == 92002)
+    live = 1442
+    events:OnEvent("ZONE_CHANGED_NEW_AREA")
+    flush(Timers)
+    assert(#TerrainRoute == 2 and TerrainRoute[1].questID == 92001 and TerrainRoute[2].questID == 92003,
+        "A locked route follows region changes without reordering the remaining local stops")
+    live = 1420
+    TerrainTick()
+    assert(#TerrainRoute == 0, "A late map change into an empty region must not fall back to remote quests")
+    C_Map.GetBestMapForUnit, C_Map.GetMapInfo, C_Map.GetMapRectOnMap, C_Map.GetMapInfoAtPosition = best, info, rect, locate
+    Enum, waypoints, options.trackerAllAreas = oldEnum, oldPoints, oldAreas
+    mapBounds[1413], mapBounds[1442], mapBounds[91004] = nil, nil, nil
+    TerrainActions.toggleRouteLock()
+end
+do
     local originalPoints, originalComplete = waypoints, C_QuestLog.IsComplete
     waypoints = {{1420, .95, .5}, {1420, .40, .5}, {1420, .55, .5}}
     C_QuestLog.IsComplete = function() return true end
@@ -3083,6 +3219,42 @@ for _, sort in ipairs({ "xp", "gold", "route", "travel", "areas", "distance", "l
     assert(#TerrainRoute == 2 and TerrainRoute[1].questID == 92501 and TerrainRoute[2].questID == 92104, sort)
     assert(TerrainRoute[1].possiblePickupCount == 1 and TerrainRoute[1].pickupDetour < 20)
 end
+do
+    local locations = QL.QuestieLocations
+    local previous, getCount = locations.GetPickups, C_Item.GetItemCount
+    local carried, banked = 0, 0
+    C_Item.GetItemCount = function(id, bank)
+        if id == 209851 then return carried + (bank and banked or 0) end
+        return getCount(id, bank)
+    end
+    locations.GetPickups = function(anchor, include)
+        if anchor.mapID == 1421 and include(78149) and locations.BookPickupAvailable(78149, "2:123") then
+            return {{id=78149, title="Fury of the Land", point={mapID=1421, x=.562, y=.092, giver="2:123"}}}
+        end
+        return {}
+    end
+    local function Bags(bag, bank)
+        carried, banked = bag, bank
+        events:OnEvent("BAG_UPDATE_DELAYED")
+        flush(Timers)
+    end
+    rebuild()
+    assert(TerrainRoute[1].questID == 78149 and TerrainRoute[1].possiblePickupCount == 1)
+    Bags(1, 0)
+    assert(#TerrainRoute == 1 and TerrainRoute[1].questID == 92104, "Looting a library book clears a possible pickup")
+    Bags(0, 1)
+    assert(#TerrainRoute == 1, "Depositing a collected book does not restore its pickup")
+    Bags(0, 0)
+    assert(TerrainRoute[1].questID == 78149)
+    TerrainActions.toggleRouteLock()
+    rebuild() -- Locked routes skip pickup discovery with minimap interests off.
+    Bags(1, 0)
+    assert(QL.Tracker.routeLock and #TerrainRoute == 1 and TerrainRoute[1].questID == 92104,
+        "Remove collected books from a locked plan without unlocking other stops")
+    locations.GetPickups, C_Item.GetItemCount = previous, getCount
+    TerrainActions.toggleRouteLock()
+    rebuild()
+end
 local _, pins = WorldTrailOn(1421)
 assert(pins[1].number.text == "1+" and pins[1].number.color[1] == 0)
 assert(TerrainActions.inspectQuest(92501).reason:match("^Possible pickup along your route"))
@@ -3562,6 +3734,9 @@ do
     local opts = QuestLoomDB.options
     opts.includeDungeonQuests, opts.completionist = true, false
     opts.terrainRouting, opts.flightRouting, opts.trackerMapStops = false, false, "all"
+    local oldAreas, oldEnum, oldLevel = opts.trackerAllAreas, Enum, UnitLevel
+    Enum = {UIMapType={Zone=3}}
+    opts.trackerAllAreas = true
     C_QuestLog.GetMaxNumQuestsCanAccept = function() return 3 end
     viewedMap = continent
     position.x, position.y = .25, .5
@@ -3602,8 +3777,10 @@ do
         assert(all > ContinentDots(), "All legs draws walking dots past the first numbered stop")
         opts.trackerMapStops = "all"
     end
-    local oldEnum, oldLevel = Enum, UnitLevel
-    Enum, UnitLevel = {UIMapType={Zone=3}}, function() return 30 end
+    opts.trackerAllAreas = false
+    TerrainActions.sortChanged()
+    assert(#TerrainRoute == 1 and TerrainRoute[1].questID == delivery, "Leave remote objectives for their regions")
+    UnitLevel = function() return 30 end
     entries[2].level = 30
     LibQuestieDB.Quest.GetAllIds = function() return {} end
     LibQuestieDB.Quest.objectives = function(id)
@@ -3621,6 +3798,12 @@ do
     local function huntStop()
         for _, entry in ipairs(TerrainRoute) do if entry.questID == hunt then return entry end end
     end
+    assert(huntStop() and huntStop().mapID == 1421, "Use eligible local spawns before safer remote alternatives")
+    opts.questDifficulty = "yellow"
+    rebuild()
+    assert(not huntStop(), "A blocked local spawn cannot send Current Region into another zone")
+    opts.questDifficulty, opts.trackerAllAreas = nil, true
+    TerrainActions.sortChanged()
     local choice = TerrainActions.inspectQuest(hunt)
     assert(choice.mapTarget.mapID == otherZone and choice.sites[1].mapID == otherZone)
     assert(#choice.zones==2 and huntStop().mapID==otherZone, "Prefer a safer alternative to a close orange enemy")
@@ -3647,7 +3830,7 @@ do
     opts.questDifficulty=nil
     TerrainActions.selectZone(hunt, false)
     assert(huntStop().mapID==otherZone and not opts.objectiveZones[hunt])
-    Enum, UnitLevel = oldEnum, oldLevel
+    Enum, UnitLevel, opts.trackerAllAreas = oldEnum, oldLevel, oldAreas
 end
 print("Verified remote quest objectives and collapsed log entries extend the numbered trail in both route and distance order")
 
@@ -4161,6 +4344,12 @@ do
     WorldTrailOn(map)
     assert(shop and shop.visible and shop.text.text == "2" and shop.serviceIcon.path == recipePin.serviceIcon.path)
     assert(shop.x == .495 * 800 and shop.y == -.5 * 540, "Anchor the recipe icon at its merchant")
+    assert(worldPin.x > shop.x and worldPin.y == shop.y, "The nearby merchant is just east of the player")
+    position.x = .50
+    WorldTrailOn(map)
+    assert(worldPin.x < shop.x and worldPin.y == shop.y, "After passing the merchant the number points west")
+    position.x = .49
+    WorldTrailOn(map)
     assert(recipePin.x == miniPin.x and recipePin.y == miniPin.y, "No minimap offset for a routed merchant")
     assert(TerrainRoute[1].elevation == 100, "A recipe stop reuses the merchant's measured height")
     local oldPosition = UnitPosition

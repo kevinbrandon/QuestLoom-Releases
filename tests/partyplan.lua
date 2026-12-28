@@ -926,3 +926,26 @@ do
     assert(not host.plan.Current() and not host.plan.IsCustom(), "No stale custom party order after the last disconnect")
     people[2].offline, people[3].offline = nil, nil
 end
+
+do
+    local host, helper = Client(1), Client(2)
+    clients = {host, helper}
+    host.start = Position(1413, .52, .30)
+    host.start.routeRegion = 1413
+    host.start.inRegion = function(point) return point.mapID == 1413 end
+    host.route = {}
+    helper.route = {Stop(1101, "objective", .25, 1442), Stop(1102, "turnIn", .62, 1413)}
+    SetEnabled(host, true)
+    SetEnabled(helper, true)
+    Step(2)
+    Step(2)
+    CheckOrder(host, helper)
+    assert(#host.plan.Current() == 1 and Find(host, 1102), "Ignore out-of-region teammate suggestions")
+    host.start = Position(1442, .6, .1)
+    host.start.routeRegion = 1442
+    host.start.inRegion = function(point) return point.mapID == 1442 end
+    Render(host)
+    Step(2)
+    CheckOrder(host, helper)
+    assert(#host.plan.Current() == 1 and Find(host, 1101), "Replan unchanged proposals when the leader crosses the border")
+end

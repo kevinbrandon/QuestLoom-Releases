@@ -178,7 +178,8 @@ local function InsertOne(route, start, project, sites, specialty, level, kind, l
         if offer.npc then sellers[offer.npc] = (sellers[offer.npc] or 0) + 1 end
     end
     for _, site in ipairs(sites) do
-        if Match(site.specialty, specialty, kind) == kind and site.name and site.npcID then
+        if Match(site.specialty, specialty, kind) == kind and site.name and site.npcID
+            and (not start.inRegion or start.inRegion(site)) then
             local point = project(site.mapID, site.x, site.y)
             if point.mapID == start.mapID or point.worldX and start.worldX and point.continentID == start.continentID then
                 local cost, slot = router.PersonalStopCost(route, start, point, first, router.Distance)

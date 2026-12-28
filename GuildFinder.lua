@@ -1212,7 +1212,7 @@ function Finder.Init(saved, route, onChanged)
     for _, event in ipairs({ "CHAT_MSG_ADDON", "PLAYER_ENTERING_WORLD", "PLAYER_GUILD_UPDATE",
         "GUILD_ROSTER_UPDATE", "INITIAL_CLUBS_LOADED", "CLUB_MEMBER_UPDATED", "CLUB_MEMBERS_UPDATED",
         "CLUB_MEMBER_PRESENCE_UPDATED", "PLAYER_LOGOUT", "PLAYER_XP_UPDATE", "UPDATE_EXHAUSTION", "ZONE_CHANGED_NEW_AREA",
-        "GET_ITEM_INFO_RECEIVED", "ITEM_DATA_LOAD_RESULT", "PLAYER_EQUIPMENT_CHANGED", "BAG_UPDATE_DELAYED",
+        "GET_ITEM_INFO_RECEIVED", "ITEM_DATA_LOAD_RESULT", "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED",
         "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "DISPLAY_SIZE_CHANGED", "UI_SCALE_CHANGED", "QUEST_DATA_LOAD_RESULT",
         "QUEST_LOG_UPDATE", "QUEST_TURNED_IN", "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED", "ACTIVE_TALENT_GROUP_CHANGED",
         "TRAIT_TREE_CURRENCY_INFO_UPDATED", "UPDATE_FACTION", "MAIL_SEND_INFO_UPDATE", "MAIL_CLOSED", "MAIL_SEND_SUCCESS" }) do
@@ -1231,6 +1231,10 @@ function Finder.Init(saved, route, onChanged)
             elseif event:find("TALENT") or event:find("TRAIT") then exchange.Mark("gear") end
         end
         if event == "QUEST_LOG_UPDATE" then return end
+        if event == "PLAYER_LEVEL_UP" or event:find("TALENT") or event:find("TRAIT") then
+            if addon.GuildLootView then addon.GuildLootView.RosterChanged() end
+            if event == "PLAYER_LEVEL_UP" then return end
+        end
         if event == "CHAT_MSG_ADDON" then
             if not sync or not sync.Receive(prefix, body, channel, sender) then Receive(prefix, body, channel, sender, select(6, ...)) end
         elseif event == "GET_ITEM_INFO_RECEIVED" or event == "ITEM_DATA_LOAD_RESULT" or event == "PLAYER_EQUIPMENT_CHANGED" then

@@ -48,6 +48,11 @@ local noMoney = makePass(nodes, { [1] = { [3] = ticket(70, 1, true) } }, nil)
 assert(not planner.Plan(start, { to }, noMoney))
 local connecting = { [1] = { [2] = ticket(12, 5, true), [3] = ticket(100, 2, true) },
     [2] = { [3] = ticket(16, 6, false) } }
+do
+    local scoped = planner.BuildContext({nodes=nodes, edges=connecting}, 11, walk, function(node) return node ~= b end)
+    local localFlight = assert(planner.Plan(a, {c}, scoped))
+    assert(localFlight.hops == 1 and localFlight.to == c, "Skip a faster connection outside the planning region")
+end
 local transferPass = makePass(nodes, connecting, 11)
 local transfer = assert(planner.Plan(a, {c}, transferPass))
 assert(transferPass:TravelSeconds(a, c) == 44 and transfer.via == 44)
