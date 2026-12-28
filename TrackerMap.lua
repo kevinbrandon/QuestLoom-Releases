@@ -230,31 +230,60 @@ local function PlaceRoom(tile, map, zone, site, room, c, s)
     tile:SetTexCoord(.5-u-v, .5+r-t, .5-u+v, .5+r+t, .5+u-v, .5-r-t, .5+u+v, .5-r+t)
 end
 
+-- The Undercity and the ruins above it share one building. Use the
+-- underground groups for the city overview, independent of player height.
+local function Undercity()
+    local grid = addon.InteriorTiles and addon.InteriorTiles[0]
+    local sites = grid and grid[28*64+31]
+    for _, site in ipairs(sites or {}) do
+        if site[1] == 1647.72 and site[2] == 239.83 then return site end
+    end
+end
+
 local function DrawInterior(map, player)
     local pool = map.interior
     local zoom = map.layer and map.zoom * math.min(map.layer.w, map.layer.h) or 0
-    local zone = zoom >= MAX_ZOOM - .00001 and addon.GroundPaths.ZoneBounds(map.art.id)
+    local city = map.art.id == 1458
+    local zone = (city or zoom >= MAX_ZOOM - .00001) and addon.GroundPaths.ZoneBounds(map.art.id)
     local site, level, inside
-    if zone then site, level, inside = Interior(zone, player) end
-    pool.canZoom = site ~= nil
+    if zone and city then site, inside = Undercity(), true
+    elseif zone then site, level, inside = Interior(zone, player) end
+    -- Beyond the outdoor scale, inspect the point under the last zoom
+    -- gesture. Reproject after panning so a remote room never follows us.
+    if zone and not city and zoom > MAX_ZOOM + .00001 then
+        local left, top, w, h = ViewportBounds(map)
+        local x, y = left + (pool.aimX or .5)*w, top + (pool.aimY or .5)*h
+        local px, py = map.playerX and map.playerX*map:GetWidth(), map.playerY and map.playerY*map:GetHeight()
+        if not px or not py or px < left or px > left+w or py < top or py > top+h then
+            site, level = nil, nil
+        end
+        if not site then
+            site = Interior(zone, {continentID=zone.continentID, worldX=zone.north-y*zone.height/map:GetHeight(),
+                worldY=zone.west-x*zone.width/map:GetWidth()})
+        end
+    end
     if not inside and zoom <= MAX_ZOOM + .00001 then site = nil end
-    if pool.site == site and (not site or (pool.zone == zone and pool.level == level
+    if pool.site == site and (not site or (pool.zone == zone and pool.level == level and pool.city == city
         and pool.width == map:GetWidth() and pool.height == map:GetHeight())) then return end
-    pool.site, pool.level, pool.zone = site, level, zone
+    pool.site, pool.level, pool.zone, pool.city = site, level, zone, city
     pool.width, pool.height = map:GetWidth(), map:GetHeight()
     local used = 0
     if site then
         local angle = math.rad(site[4])
         local c, s = math.cos(angle), math.sin(angle)
         for _, room in ipairs(site[5]) do
-            if not level or (level >= math.floor(room[3]-4) and level <= room[6]+4) then
+            local visible = not level or (level >= math.floor(room[3]-4) and level <= room[6]+4)
+            -- Room bounds are relative to the building origin at elevation 62.55.
+            if city then visible = room[3] < -80 end
+            if visible then
                 local tile = pool[used+1] or map:CreateTexture(nil, "ARTWORK", nil, 4)
                 pool[used+1] = tile
-                local ok, loaded = pcall(tile.SetTexture, tile, room[7], "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-                if not ok or loaded == false then
-                    ok, loaded = pcall(tile.SetTexture, tile, room[7])
+                if tile.interiorFile ~= room[7] then
+                    local ok, loaded = pcall(tile.SetTexture, tile, room[7], "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+                    if not ok or loaded == false then ok, loaded = pcall(tile.SetTexture, tile, room[7]) end
+                    tile.interiorFile = ok and loaded ~= false and room[7] or nil
                 end
-                if ok and loaded ~= false then
+                if tile.interiorFile then
                     PlaceRoom(tile, map, zone, site, room, c, s)
                     tile:Show()
                     used = used+1
@@ -268,8 +297,8 @@ local function DrawInterior(map, player)
         if not pool.shade then
             pool.shade = map:CreateTexture(nil, "ARTWORK", nil, 3)
             pool.shade:SetAllPoints(map)
-            pool.shade:SetColorTexture(0, 0, 0, .88)
         end
+        pool.shade:SetColorTexture(0, 0, 0, city and 1 or .88)
         pool.shade:Show()
     elseif pool.shade then pool.shade:Hide() end
 end
@@ -662,31 +691,37 @@ local function GuildTooltip(pin)
     GameTooltip:Show()
 end
 
-local function GuildPortrait(icon, point)
-    local member = point.member
-    icon:SetTexCoord(0, 1, 0, 1)
-    if point.unit then
-        addon.PartyProgress.DrawPortrait(icon, point.unit)
-        return
+local function GuildPortrait(pin, point)
+    local member, icon = point.member, pin.icon
+    -- A remote portrait can be unavailable even after SetTexture accepts
+    -- the path. Keep a separate class badge underneath while it loads.
+    local class = member.classID and addon.GuildParties.Class(member.classID)
+    local coords = class and _G.CLASS_ICON_TCOORDS and _G.CLASS_ICON_TCOORDS[class.file]
+    if coords then
+        pin.badge:SetTexture("Interface\\GLUES\\CHARACTERCREATE\\UI-CHARACTERCREATE-CLASSES")
+        pin.badge:SetTexCoord(unpack(coords))
+    else
+        pin.badge:SetTexCoord(0, 1, 0, 1)
+        pin.badge:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
     end
-    -- A remote roster entry has no unit portrait. Prefer a static racial
-    -- portrait when the client knows the character, then the class icon.
+    icon:SetTexture(nil)
+    if point.unit and SetPortraitTexture then
+        local ok, result = pcall(SetPortraitTexture, icon, point.unit)
+        if ok and result ~= false then return end
+    end
     if member.identityGUID and _G.GetPlayerInfoByGUID then
         local ok, _, _, _, race, sex = pcall(_G.GetPlayerInfoByGUID, member.identityGUID)
         if ok and not (issecretvalue and issecretvalue(race)) and type(race) == "string"
             and race ~= "" and Number(sex) and (sex == 2 or sex == 3) then
             if race == "Scourge" then race = "Undead" end
-            icon:SetTexture("Interface\\Icons\\Achievement_Character_" .. race .. (sex == 3 and "_Female" or "_Male"))
-            return
+            local path = "Interface\\Icons\\Achievement_Character_" .. race .. (sex == 3 and "_Female" or "_Male")
+            if _G.GetFileIDFromPath then
+                local file = _G.GetFileIDFromPath(path .. ".blp")
+                if Number(file) and file > 0 then icon:SetTexture(file) end
+            else
+                icon:SetTexture(path)
+            end
         end
-    end
-    local class = member.classID and addon.GuildParties.Class(member.classID)
-    local coords = class and _G.CLASS_ICON_TCOORDS and _G.CLASS_ICON_TCOORDS[class.file]
-    if coords then
-        icon:SetTexture("Interface\\GLUES\\CHARACTERCREATE\\UI-CHARACTERCREATE-CLASSES")
-        icon:SetTexCoord(unpack(coords))
-    else
-        icon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
     end
 end
 
@@ -694,11 +729,14 @@ local function GuildPin(map)
     local pin = UnitPin(map, nil, 20)
     pin:SetFrameLevel(map:GetFrameLevel() + 3)
     if pin.EnableMouseMotion then pin:EnableMouseMotion(true) else pin:EnableMouse(true) end
+    pin.badge = pin:CreateTexture(nil, "BORDER")
+    pin.badge:SetAllPoints()
     if pin.CreateMaskTexture and pin.icon.AddMaskTexture then
         local mask = pin:CreateMaskTexture()
         mask:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
         mask:SetAllPoints(pin.icon)
         pin.icon:AddMaskTexture(mask)
+        pin.badge:AddMaskTexture(mask)
     end
     pin.count = pin:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     pin.count:SetPoint("BOTTOMRIGHT", 3, -3)
@@ -788,7 +826,7 @@ local function DrawGuild(map, occupied)
                 local pin = pins[used] or GuildPin(map)
                 pins[used] = pin
                 if pin.point ~= point then
-                    GuildPortrait(pin.icon, point)
+                    GuildPortrait(pin, point)
                     pin.point = point
                     pin.count:SetText(point.zone and tostring(#point.names) or "")
                     if GameTooltip:IsOwned(pin) then GuildTooltip(pin) end
@@ -1183,7 +1221,8 @@ function addon.CreateRouteMap(summary, drawInspection)
             if cx >= layer.x and cy >= layer.y and cx <= layer.x + layer.w and cy <= layer.y + layer.h then
                 local size = math.min(layer.w, layer.h)
                 if not limited then
-                    local limit = layer == map.layer and map.interior.canZoom and INTERIOR_ZOOM or MAX_ZOOM
+                    local limit = not drawInspection and layer == map.layer
+                        and previous * size >= MAX_ZOOM - .00001 and INTERIOR_ZOOM or MAX_ZOOM
                     zoom = math.min(math.max(previous, limit / size), zoom)
                     limited = true
                 end
@@ -1195,6 +1234,7 @@ function addon.CreateRouteMap(summary, drawInspection)
             end
         end
         if zoom == previous and not branch then return end
+        map.interior.aimX, map.interior.aimY = x, y
         map:SetScript("OnUpdate", nil)
         delay, returning = 1, nil
         map.levels = levels

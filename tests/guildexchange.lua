@@ -123,6 +123,32 @@ do
     Advance(5)
     assert(not b.cache.Get("Mage").outfit)
 end
+do
+    local raw = "3,2,17,15,1,200,2,100,101,102"
+    assert(not pcall(W.Parse,"training",raw..",103"))
+    assert(not pcall(W.Parse,"training","3,2,17,0,1,0,2,100,pet"))
+    data.A.sections.training={{raw=raw,at=time,pages=1}}
+    C.Set(aPrefs,"A","A","training","Guild-wide",false,time)
+    assert(not C.Audience(aPrefs,"A","training"))
+    C.Set(aPrefs,"A","A","training","Direct",false,time)
+    local caps = a.peers.B.caps
+    a.peers.B.caps="0O"
+    a.Publish(data)
+    Advance(3)
+    assert(not b.cache.Get("A").training)
+    a.peers.B.caps=caps
+    C.Set(aPrefs,"A","A","training","Direct",true,time)
+    a.Publish(data)
+    Advance(5)
+    local sections,source = b.cache.Get("A")
+    local companion = addon.GuildCapture.View(sections,source,time).training
+    assert(companion.hunter and companion.points==15 and companion.spells[2]==101 and companion.offers[1]==102)
+    C.Set(aPrefs,"A","A","training","Private",false,time)
+    data.A.sections.training=nil
+    a.Publish(data)
+    Advance(5)
+    assert(not b.cache.Get("A").training)
+end
 Leave("A")
 Leave("B")
 time = math.floor(time)

@@ -44,6 +44,7 @@ function X.New(api)
         local peer = peers[id]
         if not peer or not peer.started or r.dictionary ~= "ids" and peer.dictionary ~= r.dictionary then return end
         if r.section == "outfit" and not peer.caps:find("O",1,true) then return end
+        if r.section == "training" and not peer.caps:find("T",1,true) then return end
         if r.origin == origin then
             return inventory[W.Key(r)] == r and C.Audience(settings,r.subject,r.section) == r.audience
                 and settings.grants[r.subject][r.section].epoch == r.epoch
@@ -68,6 +69,7 @@ function X.New(api)
     self.Advertise = Advertise
     local function Withdraw(id,f)
         if f.section == "outfit" and not peers[id].caps:find("O",1,true) then return end
+        if f.section == "training" and not peers[id].caps:find("T",1,true) then return end
         if f.origin == origin and f.untilAt > now() then Tell(id,"W|"..Floor(f)..(f.relay and "|1" or ""),0) end
     end
     local function Summary(tokens)
@@ -143,7 +145,8 @@ function X.New(api)
         if self.relay then self.relay.Reset() end
     end
     local function Capabilities()
-        local caps = (self.relay and self.relay.Capabilities() or "0").."O"
+        -- Keep the six-byte hello limit. Relay peers read F/U/V individually.
+        local caps = (self.relay and self.relay.Capabilities() or "0"):sub(2).."OT"
         if addon.ProfilerRequests then caps = caps.."P" end
         return table.concat({ "2",nonce,W.dictionary,caps,settings.publisher,settings.generation },"|")
     end

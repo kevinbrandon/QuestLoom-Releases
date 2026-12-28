@@ -659,7 +659,9 @@ local function GetServiceLocations(group, kind, maps, onReady)
             local mask = npc.npcFlags(id)
             local points
             for service, byMap in pairs(byKind) do
-                if HasBit(mask, flags[service]) then
+                local merchantTrainer = service == "TRAINER" and HasBit(mask, flags.VENDOR)
+                    and addon.TrainerRoute and npc.subName and addon.TrainerRoute.CompanionKind(npc.subName(id))
+                if merchantTrainer or HasBit(mask, flags[service]) then
                     if not points then
                         points = EntityLocations({ { id } })
                         local name = npc.name(id)

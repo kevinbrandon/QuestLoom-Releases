@@ -75,11 +75,19 @@ UpdateAddOnMemoryUsage = function() addonScans = addonScans + 1 end
 GetAddOnMemoryUsage = function(name) assert(name == "QuestLoom") return addonKiB end
 assert(P.Start())
 child(1)
-assert(P.Stop() and heapReads == 0 and addonScans == 0)
+assert(P.Stop() and heapReads == 3 and addonScans == 2)
+assert(P.Report():find("Child  x1  self",1,true) and P.Report():find("Child  x1  up",1,true))
+child(1)
+assert(heapReads == 3 and addonScans == 2, "Stop suspends both measurements")
+local legacy = assert(P.StartRequested(false))
+child(1)
+assert(not P.EndRequested(legacy,true):find("Memory ·",1,true) and heapReads == 3 and addonScans == 2)
+addonScans = 0
 
 local inner = P.Wrap("Memory child", function(change) kib = kib + change end)
 local outer = P.Wrap("Memory parent", function(change) kib = kib + 5 inner(change) end)
-assert(P.Start(true))
+P.Command("start")
+assert(P.Snapshot().running)
 outer(25)
 outer(-100)
 addonKiB = 124
@@ -94,14 +102,19 @@ assert(root.label == "Memory parent" and root.heapUp == 10 and root.heapDown == 
 local memoryBin = P.Series(nested.label, memory.elapsed, true)[1]
 assert(memoryBin.mean == 12.5 and memoryBin.peak == 25)
 assert(P.Report():find("up 25.00  down 100.00  net -75.00", 1, true))
-assert(P.Start(true))
+P.Command("memory")
 P.Reset()
 assert(P.Snapshot().memory and P.Snapshot().running and #P.Snapshot().rows == 0)
 assert(P.Stop())
 collectgarbage = function() error("heap reader unavailable") end
-assert(not P.Start(true) and not P.Snapshot().memoryAvailable)
+assert(P.Start() and not P.Snapshot().memoryAvailable)
+child(5)
+assert(P.Stop() and P.Report():find("Child  x1  self 5.00",1,true) and P.Report():find("heap sampling was unavailable"))
+local fallback = assert(P.StartRequested(true))
+child(10)
+assert(P.EndRequested(fallback,true):find("Child  x1  self 10.00",1,true))
 
 GetTimePreciseSec = nil
 assert(loadfile("Profiler.lua"))("QuestLoom", addon)
 assert(not addon.Profiler.Start() and addon.Profiler.Wrap("Unavailable", function() return true end)())
-print("Verified profiler timings, percentiles, bounded history, and opt-in nested heap sampling with drops")
+print("Verified combined timing and heap captures, percentiles, bounded history, legacy timing requests and heap fallback")

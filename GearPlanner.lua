@@ -39,7 +39,10 @@ local function Item(id, ref, metric)
         setID=type(setID) == "number" and setID > 0 and setID or nil}
     if C_Item.GetItemUniquenessByID then
         local unique, _, count, category = C_Item.GetItemUniquenessByID(ref)
-        item.category, item.limit = Clear(category), Clear(count)
+        category, count = Clear(category), Clear(count)
+        if type(category) == "number" and category > 0 and type(count) == "number" and count > 0 then
+            item.category, item.limit = category, count
+        end
         item.unique = Clear(unique)
     end
     return item
@@ -238,6 +241,21 @@ function Gear.WaypointCheck(metric, pending, acquired)
     end
 end
 
+-- Compare one potential acquisition with the current equipment, including
+-- both possible slots for rings and trinkets. Keep the better replacement.
+local function SingleUpgrade(item, equipped, sets, metric)
+    local bestSlot, bestGain
+    for _, slot in ipairs(positions[item.loc]) do
+        local gain = Gain(item, slot, equipped, metric)
+        if gain and gain > (bestGain or 0) and not ProtectedSet(item, slot, equipped, sets)
+            and Fits({item=item,slot=slot}, equipped)
+            and (slot ~= 17 or not equipped[16] or (equipped[16].loc and equipped[16].loc ~= "2HWEAPON")) then
+            bestSlot, bestGain = slot, gain
+        end
+    end
+    return bestSlot, bestGain
+end
+
 -- One equipment snapshot per discovery pass. Only request rewards on reachable branches.
 function Gear.RewardUpgradeCheck(level, request)
     local checked, pending = {}, {}
@@ -260,15 +278,277 @@ function Gear.RewardUpgradeCheck(level, request)
         if not Wearable(item, level) then return end
         local count = C_Item.GetItemCount or GetItemCount
         if count and (Clear(count(id, true)) or 0) > 0 then return end
-        for _, slot in ipairs(positions[item.loc]) do
-            local gain = Gain(item, slot, equipped, "Item level")
-            if gain and gain > 0 and not ProtectedSet(item, slot, equipped, sets) and Fits({item=item,slot=slot}, equipped)
-                and (slot ~= 17 or not equipped[16] or (equipped[16].loc and equipped[16].loc ~= "2HWEAPON")) then
-                checked[id] = item.name
-                return item.name
+        if SingleUpgrade(item, equipped, sets, "Item level") then
+            checked[id] = item.name
+            return item.name
+        end
+    end
+end
+
+-- AuctionDB keeps recent scan history by base ID and, on Forever, by
+-- "itemID:bonusID:..." for individually priced random variants.
+function Gear.AuctionScan()
+    if _G.C_PlayerInfo and _G.C_PlayerInfo.IsSelfFoundActive and _G.C_PlayerInfo.IsSelfFoundActive() then
+        return nil, "Auction House upgrades are unavailable in Self-Found mode."
+    end
+    local db = _G.AuctionDB
+    if not (db and db.sv and db.PlayerHouse and db.SavedHouse and db.LastPrice) then
+        return nil, "Enable Auction House DataBase (AuctionDB) and scan your faction’s auction house."
+    end
+    local house = db:PlayerHouse()
+    local data = house and db:SavedHouse(house)
+    local scans = data and data.scans
+    local latest = scans and scans[#scans]
+    local ts = latest and latest[1]
+    if type(ts) ~= "number" or ts <= 0 or ts > GetServerTime() or not data.items then
+        return nil, "Run an AuctionDB scan at your faction’s auction house first."
+    end
+    local ids, variants = {}, {}
+    for key in pairs(data.items) do
+        if type(key) == "number" then
+            ids[#ids+1] = key
+        elseif type(key) == "string" then
+            local id = tonumber(key:match("^(%d+):%d[%d:]*$"))
+            if id then
+                variants[id] = variants[id] or {}
+                table.insert(variants[id], key)
             end
         end
     end
+    return {db=db, house=house, timestamp=ts, ids=ids, variants=variants, items={}, pending={}}
+end
+
+-- Called in batches by the drawer. LastPrice alone can return a listing
+-- from a much older scan. Never pair the pooled minimum with a better roll.
+function Gear.ReadAuction(scan, id, metric)
+    local function Price(key)
+        local p = scan.db:LastPrice(key, scan.house)
+        if p and p[1] == scan.timestamp and type(p[2]) == "number" and p[2] > 0 then return p[2] end
+    end
+    local cost = Price(id)
+    if not cost or not addon.LootAvailability.GearItem(id) then return end
+    if C_Item.GetItemInfoInstant then
+        local loc = Clear(select(4, C_Item.GetItemInfoInstant(id)))
+        if loc and not positions[loc:match("^INVTYPE_(.+)$")] then return end
+    end
+    if C_Item.IsItemDataCachedByID and not Clear(C_Item.IsItemDataCachedByID(id)) then
+        scan.pending[id] = true
+        return
+    end
+    local function Add(ref, buyout)
+        local item = Item(id, ref, metric)
+        if not item or item.score == nil then scan.incomplete = true return end
+        if item.bind == 0 or item.bind == 2 or item.bind == 3 then
+            item.buyout = buyout
+            scan.items[#scan.items+1] = item
+        end
+    end
+    local pricedVariant = false
+    for _, key in ipairs(scan.variants[id] or {}) do
+        local price = Price(key)
+        if price then
+            local bonus = key:match("^%d+:(.+)$")
+            local _, separators = bonus:gsub(":", "")
+            Add("item:" .. id .. string.rep(":", 12) .. (separators + 1) .. ":" .. bonus, price)
+            pricedVariant = true
+        end
+    end
+    if not pricedVariant then Add(id, cost) end
+end
+
+function Gear.AuctionUpgrades(scan, metric)
+    local pending, picks, labels = {}, {}, {}
+    local equipped = Equipped(metric, pending)
+    local sets, level = WornSets(equipped), Clear(UnitLevel("player")) or 0
+    local count = C_Item.GetItemCount or GetItemCount
+    local market = {equipped=equipped, sets=sets, metric=metric, items={}, labels=labels}
+    for _, entry in ipairs(Gear.slots) do labels[entry[1]] = entry[2] end
+    for _, item in ipairs(scan.items) do
+        if Wearable(item, level) and (not count or (Clear(count(item.id, true)) or 0) == 0) then
+            -- Keep alternatives that only work together, such as a sword
+            -- and shield replacing a two-handed weapon.
+            market.items[#market.items+1] = item
+            local slot, gain = SingleUpgrade(item, equipped, sets, metric)
+            if slot then
+                picks[#picks+1] = {item=item, slot=labels[slot], gain=gain, previous=equipped[slot],
+                    bothHands=item.loc == "2HWEAPON" and equipped[17] ~= nil}
+            end
+        end
+    end
+    table.sort(picks, function(a, b)
+        if a.gain ~= b.gain then return a.gain > b.gain end
+        if a.item.buyout ~= b.item.buyout then return a.item.buyout < b.item.buyout end
+        if a.item.id ~= b.item.id then return a.item.id < b.item.id end
+        return tostring(a.item.link) < tostring(b.item.link)
+    end)
+    return picks, pending, market
+end
+
+-- For equal gains and restrictions keep the cheapest item, plus a different
+-- base item in case the other ring, trinket or weapon slot needs the first.
+local function SlotChoices(options)
+    table.sort(options, function(a, b)
+        if a.cost ~= b.cost then return a.cost < b.cost end
+        if a.gain ~= b.gain then return a.gain > b.gain end
+        return tostring(a.item.link) < tostring(b.item.link)
+    end)
+    local kept, seen = {options[1]}, {}
+    for i = 2, #options do
+        local option = options[i]
+        local item = option.item
+        local key = (item.category or 0) .. (item.loc == "2HWEAPON" and ":two:" or ":") .. option.gain
+        local first = seen[key]
+        if not first or first ~= true and first ~= item.id then
+            kept[#kept+1] = option
+            seen[key] = first and true or item.id
+        end
+    end
+    return kept
+end
+
+-- Items in a pair of slots or a shared unique-equipped category must be
+-- evaluated together. Other groups interact only through the gold budget.
+local function PurchaseGroups(market, budget, match)
+    local options, root, categories = {}, {}, {}
+    local function Group(slot)
+        while root[slot] ~= slot do slot = root[slot] end
+        return slot
+    end
+    local function Add(slot, item, gain, cost)
+        local list = options[slot]
+        list[#list+1] = {slot=slot, item=item, gain=gain, cost=cost}
+        local category = item and item.category
+        if category and category > 0 then
+            local other = categories[category]
+            if other then root[Group(slot)] = Group(other) end
+            categories[category] = slot
+        end
+    end
+    for _, entry in ipairs(Gear.slots) do
+        local slot = entry[1]
+        root[slot], options[slot] = slot, {}
+    end
+    root[12], root[14], root[17] = 11, 13, 16
+    for _, entry in ipairs(Gear.slots) do
+        local slot = entry[1]
+        Add(slot, market.equipped[slot], 0, 0)
+    end
+    local weaponSlots = _G.CanDualWield and _G.CanDualWield() and {16, 17} or positions.WEAPON
+    for _, item in ipairs(market.items) do
+        if item.buyout <= budget then
+            for _, slot in ipairs(item.loc == "WEAPON" and weaponSlots or positions[item.loc]) do
+                local old = market.equipped[slot]
+                local gain = Gain(item, slot, market.equipped, market.metric)
+                if gain and not (slot == 17 and market.equipped[16] and not market.equipped[16].loc)
+                    and not ProtectedSet(item, slot, market.equipped, market.sets)
+                    and (not match or match(item, market.labels[slot])) then
+                    -- A two-hander fills both item-level slots. Attributes
+                    -- count once, and Gain already subtracts the off hand.
+                    if market.metric == "Item level" and slot == 16 then
+                        local off = market.equipped[17]
+                        if item.loc == "2HWEAPON" then
+                            gain = 2 * item.score - (old and old.score or 0) - (off and off.score or 0)
+                        end
+                        if old and old.loc == "2HWEAPON" then gain = gain - old.score end
+                    end
+                    if gain > 0 or (old and (old.loc == "2HWEAPON" or (old.category or 0) > 0)) then
+                        Add(slot, item, gain, item.buyout)
+                    end
+                end
+            end
+        end
+    end
+    local groups, byRoot = {}, {}
+    for _, entry in ipairs(Gear.slots) do
+        local slot = entry[1]
+        local key = Group(slot)
+        if not byRoot[key] then
+            byRoot[key] = {}
+            groups[#groups+1] = byRoot[key]
+        end
+        table.insert(byRoot[key], SlotChoices(options[slot]))
+    end
+    return groups
+end
+
+-- A more expensive plan with no extra gain cannot improve a later choice.
+-- Track reachable gains instead of allocating one entry per copper.
+local function Frontier(best)
+    local list = {}
+    for _, option in pairs(best) do list[#list+1] = option end
+    table.sort(list, function(a,b) return a.gain > b.gain end)
+    local cheapest, kept = math.huge, {}
+    for _, option in ipairs(list) do
+        if option.cost < cheapest then
+            kept[#kept+1], cheapest = option, option.cost
+        end
+    end
+    return kept
+end
+
+local function GroupChoices(group, budget)
+    local best, projected, purchases = {[0]={gain=0, cost=0, items={}}}, {}, {}
+    local function Visit(index, gain, cost)
+        local options = group[index]
+        if not options then
+            if gain > 0 and (not best[gain] or cost < best[gain].cost) then
+                best[gain] = {gain=gain, cost=cost, items={unpack(purchases)}}
+            end
+            return
+        end
+        local slot = options[1].slot
+        if slot == 17 and projected[16] and projected[16].loc == "2HWEAPON" then
+            return Visit(index+1, gain, cost)
+        end
+        for _, option in ipairs(options) do
+            if cost + option.cost > budget then break end
+            if not option.item or Fits(option, projected) then
+                projected[slot] = option.item
+                if option.cost > 0 then purchases[#purchases+1] = option end
+                Visit(index+1, gain+option.gain, cost+option.cost)
+                if option.cost > 0 then purchases[#purchases] = nil end
+                projected[slot] = nil
+            end
+        end
+    end
+    Visit(1, 0, 0)
+    return Frontier(best)
+end
+
+function Gear.BestPurchase(market, budget, match)
+    local plans = {{cost=0, gain=0}}
+    for _, group in ipairs(PurchaseGroups(market, budget, match)) do
+        local choices = GroupChoices(group, budget)
+        if #choices > 1 then
+            local best = {}
+            for _, plan in ipairs(plans) do
+                for _, choice in ipairs(choices) do
+                    local gain, cost = plan.gain + choice.gain, plan.cost + choice.cost
+                    if cost <= budget and (not best[gain] or cost < best[gain].cost) then
+                        best[gain] = {gain=gain, cost=cost, before=plan, choice=choice}
+                    end
+                end
+            end
+            plans = Frontier(best)
+        end
+    end
+    local winner, projected, picks = plans[1], {}, {}
+    for slot, item in pairs(market.equipped) do projected[slot] = item end
+    local step = winner
+    while step.choice do
+        for _, option in ipairs(step.choice.items) do
+            local slot, item = option.slot, option.item
+            local both = item.loc == "2HWEAPON" and market.equipped[17] ~= nil
+            if both then projected[17] = nil end
+            projected[slot] = item
+            picks[#picks+1] = {item=item, gain=option.gain, slot=market.labels[slot], slotID=slot,
+                previous=market.equipped[slot], bothHands=both}
+        end
+        step = step.before
+    end
+    table.sort(picks, function(a,b) return a.slotID < b.slotID end)
+    return {picks=picks, gain=winner.gain, cost=winner.cost, budget=budget,
+        equipped=market.equipped, projected=projected}
 end
 
 -- The quest gear and drop views share one loadout model. Area drops use

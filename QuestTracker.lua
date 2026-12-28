@@ -692,7 +692,7 @@ function Tracker.LayoutMapRange(map, bottom)
         slider.label:SetText("Waypoints · " .. (limit == "all" and "All" or math.min(limit, #routeStops)))
     end
     if not slider then
-        slider = Tracker.CreateSlider(panel.summary, 0)
+        slider = addon.WindowLayout.CreateSlider(panel.summary, 0)
         map.rangeSlider = slider
         slider:ClearAllPoints()
         slider:SetStepsPerPage(1)
@@ -3523,6 +3523,13 @@ function Tracker.AddStopEntries(tooltip, stop, view)
     end
     if stop.kind == "book" or stop.kind == "trainer" or stop.kind == "bank" then
         tooltip:AddLine(stop.mapName .. " · " .. stop.detail, .72, .90, .86, true)
+        if stop.training then
+            for i=1,math.min(#stop.training,limit) do
+                local offer = stop.training[i]
+                tooltip:AddLine((offer.check and "Check · " or "") .. offer.name, .95, .84, .56, true)
+            end
+            if #stop.training > limit then tooltip:AddLine("+" .. (#stop.training-limit) .. " more") end
+        end
     end
     for _, item in ipairs(stop.gearItems or {}) do
         tooltip:AddLine("Gear · " .. RouteRows.GearLine(item), .57, .96, .75, true)
@@ -3790,7 +3797,7 @@ local function FocusAtStop(stop)
         local action = stop.kind == "turnIn" and "Turn in" or stop.kind == "pickup" and "Pick up" or "Objective"
         return id, "Party route · " .. action, stop.title, id and stop.kind ~= "pickup", nil, id and stop.kind
     end
-    if stop.kind == "trainer" then return nil, "Current stop · Class trainer", stop.label end
+    if stop.kind == "trainer" then return nil, "Current stop · " .. (stop.trainerLabel or "Class trainer"), stop.label end
     if stop.kind == "bank" then return nil, "Current stop · Bank pickup", stop.label end
     if stop.kind == "vendor" then return nil, "Current stop · Vendor", stop.label end
     if stop.kind == "book" then return nil, "Current stop · Library book", stop.label end
@@ -4446,28 +4453,6 @@ local function ChooseThemeColor(role)
     end
 end
 
-function Tracker.CreateSlider(frame, offset)
-    local slider = CreateFrame("Slider", nil, frame)
-    slider:SetPoint("TOPLEFT", 14, -offset)
-    slider:SetPoint("TOPRIGHT", -14, -offset)
-    slider:SetHeight(16)
-    slider:SetOrientation("HORIZONTAL")
-    slider:EnableMouse(true)
-    slider:SetMinMaxValues(0, 100)
-    slider:SetValueStep(1)
-    slider:SetObeyStepOnDrag(true)
-    slider:SetStepsPerPage(10)
-    local track = slider:CreateTexture(nil, "BACKGROUND")
-    track:SetPoint("LEFT", slider, "LEFT", 4, 0)
-    track:SetPoint("RIGHT", slider, "RIGHT", -4, 0)
-    track:SetHeight(4)
-    track:SetColorTexture(0.29, 0.43, 0.40, 1)
-    slider:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
-    local thumb = slider:GetThumbTexture()
-    if thumb then thumb:SetSize(20, 22) end
-    return slider
-end
-
 function Tracker.CreateQuestLocationEditor(parent)
     local frame = CreateFrame("Frame", nil, parent)
     frame:Hide()
@@ -4506,7 +4491,7 @@ function Tracker.CreateQuestLocationEditor(parent)
     local function Slider(title, key, suffix, offset, minimum, maximum)
         Label(title, 14, offset)
         local value = Label("", 370, offset)
-        local slider = Tracker.CreateSlider(frame, offset + 15)
+        local slider = addon.WindowLayout.CreateSlider(frame, offset + 15)
         slider:SetMinMaxValues(minimum, maximum)
         local function Apply(_, n)
             options[key] = math.floor(n + .5)
@@ -4571,7 +4556,7 @@ function Tracker.CreateRangeEditor(parent, title, key, setRange, help)
     label:SetText(title)
     local value = NewText(frame, "GameFontHighlightSmall")
     value:SetPoint("TOPRIGHT", -14, -7)
-    local slider = Tracker.CreateSlider(frame, 26)
+    local slider = addon.WindowLayout.CreateSlider(frame, 26)
     frame.slider = slider
     slider:SetMinMaxValues(0, 500)
     slider:SetValueStep(5)
@@ -4611,7 +4596,7 @@ function Tracker.CreateGatheringEditor(parent)
 
     Label(14, 40, "GameFontNormal"):SetText("Estimated skill-up chance")
     local threshold = Label(310, 41)
-    frame.slider = Tracker.CreateSlider(frame, 60)
+    frame.slider = addon.WindowLayout.CreateSlider(frame, 60)
     local function SetChance(_, value)
         gathering.SetThreshold(value)
         local percent = options.gatheringThreshold
@@ -4623,7 +4608,7 @@ function Tracker.CreateGatheringEditor(parent)
 
     Label(14, 111, "GameFontNormal"):SetText("Default minimum")
     local minimumValue = Label(310, 112)
-    frame.minimumSlider = Tracker.CreateSlider(frame, 131)
+    frame.minimumSlider = addon.WindowLayout.CreateSlider(frame, 131)
     Label(14, 153):SetText("Sets every resource across learned professions. 0 clears all.")
     Label(14, 170):SetText("Below a minimum, harvestable nodes show at any skill-up chance.")
     local minimumHint = Label(14, 187)
@@ -4798,7 +4783,7 @@ function TrackerText.CreateControls(frame)
     Label("Padding between quests", 14, 201)
     frame.paddingValue = NewText(frame, "GameFontHighlightSmall")
     frame.paddingValue:SetPoint("TOPRIGHT", -14, -202)
-    frame.paddingSlider = Tracker.CreateSlider(frame, 219)
+    frame.paddingSlider = addon.WindowLayout.CreateSlider(frame, 219)
     frame.paddingSlider:SetMinMaxValues(0, 24)
     frame.paddingSlider:SetStepsPerPage(2)
     frame.paddingSlider:SetScript("OnValueChanged", function(_, value)
@@ -4827,7 +4812,7 @@ function TrackerText.CreateControls(frame)
     Label("Element size · relative to all windows", 14, 291)
     frame.elementSizeValue = NewText(frame, "GameFontHighlightSmall")
     frame.elementSizeValue:SetPoint("TOPRIGHT", -14, -292)
-    local slider = Tracker.CreateSlider(frame, 309)
+    local slider = addon.WindowLayout.CreateSlider(frame, 309)
     frame.elementSizeSlider = slider
     slider:SetMinMaxValues(TrackerText.min, TrackerText.max)
     slider:SetValueStep(TrackerText.step)
@@ -4907,7 +4892,7 @@ function Tracker.CreateAppearanceEditor(parent)
     frame.opacityValue = NewText(frame, "GameFontHighlightSmall")
     frame.opacityValue:SetPoint("TOPRIGHT", -14, -78)
     frame.opacityValue:SetJustifyH("RIGHT")
-    local slider = Tracker.CreateSlider(frame, 95)
+    local slider = addon.WindowLayout.CreateSlider(frame, 95)
     slider:SetScript("OnValueChanged", function(_, value)
         local opacity = math.floor(BackgroundValue(value, 100, DEFAULT_BACKGROUND.opacity) + 0.5)
         if options.trackerBackground.opacity == opacity then return end
@@ -4921,7 +4906,7 @@ function Tracker.CreateAppearanceEditor(parent)
     sizeLabel:SetText("Text size · All QuestLoom windows")
     frame.textSizeValue = NewText(frame, "GameFontHighlightSmall")
     frame.textSizeValue:SetPoint("TOPRIGHT", -14, -126)
-    local sizeSlider = Tracker.CreateSlider(frame, 143)
+    local sizeSlider = addon.WindowLayout.CreateSlider(frame, 143)
     frame.textSizeSlider = sizeSlider
     sizeSlider:SetMinMaxValues(TrackerText.min, TrackerText.max)
     sizeSlider:SetValueStep(TrackerText.step)
@@ -5302,7 +5287,7 @@ local function DescribeOptions(menu, actions)
     Tracker.RouteControl(routing:CreateCheckbox("Prioritize green turn-ins",
         function() return not Tracker.RouteOptions().ignoreGreenPriority end,
         function() Tracker.ToggleGreenPriority(actions) end))
-    ToggleOption(routing, "Class trainer on even levels", "classTrainerRouting", actions.sortChanged)
+    ToggleOption(routing, "Class and companion trainers", "classTrainerRouting", actions.sortChanged)
     ToggleOption(routing, "Bank stops for quest items", "bankRouting", actions.sortChanged)
     ToggleOption(routing, "Include dungeon quests", "includeDungeonQuests", actions.dungeonsChanged, true)
     if actions.vendorRoutingChanged then

@@ -198,6 +198,33 @@ local function Professions(rows, row, alt)
     end
 end
 
+local function Training(rows, data, when)
+    local title = data.hunter and "Hunter pet" or "Warlock demon"
+    local family = data.family > 0 and _G.GetPetFamilyName and _G.GetPetFamilyName(data.family)
+    if not (issecretvalue and issecretvalue(family)) and type(family) == "string" then title = title.." · "..family end
+    local meta = "Level "..data.level
+    if data.points then meta = meta.." · "..data.points.." training points remaining" end
+    rows[#rows+1] = {title=title,heading=true,meta=meta,right=present.Age(when)}
+    for _,id in ipairs(data.spells) do
+        local name, icon = present.Spell(id,"Pet ability")
+        local rank = C_Spell and C_Spell.GetSpellSubtext and C_Spell.GetSpellSubtext(id)
+        if issecretvalue and issecretvalue(rank) then rank = nil end
+        rows[#rows+1] = {title=name,icon=icon,right=rank}
+    end
+    local label = data.hunter and "Pet trainer" or "Demon trainer"
+    local status = data.pending < 0 and "No visit recorded" or data.pending.." to check"
+    if data.cost > 0 then
+        status = status.." · "..(_G.GetCoinTextureString and _G.GetCoinTextureString(data.cost) or data.cost.."c")
+    end
+    rows[#rows+1] = {title=label,right=status}
+    for _,id in ipairs(data.offers) do
+        local name, icon
+        if data.hunter then name, icon = present.Spell(id,"Pet skill")
+        else name, icon = present.Item(id) end
+        rows[#rows+1] = {title=name,icon=icon,meta="Training to check"}
+    end
+end
+
 local function CharacterDetail(row, alt, alts, profiles)
     if not row then
         local rows = { AltRow(alt) }
@@ -222,8 +249,9 @@ local function CharacterDetail(row, alt, alts, profiles)
             note.origin ~= row.identity and note.ownerName and "Alt claimed by "..note.ownerName or nil}
         for _,key in ipairs(addon.GuildWire.order) do
             local when = note.times[key]
-            if when and key ~= "outfit" then rows[#rows+1] = {title=addon.GuildWire.sections[key][1],right=present.Age(when)} end
+            if when and key ~= "outfit" and key ~= "training" then rows[#rows+1] = {title=addon.GuildWire.sections[key][1],right=present.Age(when)} end
         end
+        if note.training then Training(rows,note.training,note.times.training) end
         if note.incomplete then rows[#rows+1] = {title="Partial coverage · some pages unavailable"} end
         talents = Builds(rows,note,row.classID)
     elseif note then

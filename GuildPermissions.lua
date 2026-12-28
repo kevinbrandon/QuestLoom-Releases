@@ -70,6 +70,8 @@ local function Permissions(e,id,state,rows)
     local grants = {}
     for key,choice in pairs(C.Choices(settings)[id] or {}) do grants[key] = choice end
     local outfit = Outfit(e,id)
+    local class = e.members[id] and e.members[id].classID
+    local training = class == 3 or class == 9 or grants.training or scan and scan.sections.training
     local modes = {}
     local function SavedMode(key)
         if key == "outfit" and grants[key] and (not outfit or grants[key].outfit ~= outfit) then return end
@@ -83,7 +85,8 @@ local function Permissions(e,id,state,rows)
         local changes = {}
         local current = C.Choices(settings)[id] or {}
         for _,name in ipairs(W.order) do
-            if (not key or key==name) and (name~="outfit" or outfit or mode=="P") then
+            if (not key or key==name) and (name~="outfit" or outfit or mode=="P")
+                and (name~="training" or training or mode=="P") then
                 local target = name=="compare" and mode=="D" and "S" or mode
                 if current[name]~=grants[name] or name=="outfit" and outfit~=Outfit(e,id) then return end
                 if target~=modes[name] or target=="P" and current[name] then changes[name]=target end
@@ -111,7 +114,7 @@ local function Permissions(e,id,state,rows)
     for _,key in ipairs(W.order) do
         local mode = SavedMode(key) or "P"
         modes[key] = mode
-        if key ~= "compare" and (key ~= "outfit" or outfit) then
+        if key ~= "compare" and (key ~= "outfit" or outfit) and (key ~= "training" or training) then
             if not all then all = mode elseif all ~= mode then all = "M" end
         end
     end
@@ -180,7 +183,7 @@ local function Permissions(e,id,state,rows)
             row.action = addon.GuildOutfit.Open
             row.hint = "Save a look in Loot on this character before sharing it."
         end
-        rows[#rows+1] = row
+        if key ~= "training" or training then rows[#rows+1] = row end
     end
     if settings.sendRelay and settings.allowHints then
         rows[#rows+1] = {title="Guild-wide hints",heading=true,wrap=true,

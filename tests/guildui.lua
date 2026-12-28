@@ -1,3 +1,4 @@
+-- Synthetic accounts use underscores and a single digit to avoid real BattleTags.
 local frames = {}
 local widget = {}
 function widget:SetPoint(...) self.anchor = { ... } end
@@ -30,6 +31,13 @@ function widget:HasFocus() return self.focus end
 function widget:ClearFocus() self.focus = false end
 function widget:SetEnabled(enabled) self.enabled = enabled end
 function widget:SetTexture(image) self.image = image end
+function widget:GetThumbTexture() self.thumb = self.thumb or self:CreateTexture() return self.thumb end
+function widget:SetMinMaxValues(low, high) self.low, self.high = low, high end
+function widget:SetValue(value)
+    self.value = self.low and math.min(self.high, math.max(self.low, value)) or value
+    if self.scripts.OnValueChanged then self.scripts.OnValueChanged(self, self.value) end
+end
+function widget:GetValue() return self.value end
 function widget:SetVerticalScroll(value)
     self.offset = value
     if self.scripts.OnVerticalScroll then self.scripts.OnVerticalScroll(self, value) end
@@ -256,12 +264,12 @@ assert(not Window("QuestLoomGuildFinder").navigation["My Characters"])
 do
     local pool = Window("QuestLoomGuildFinder").list.pool
     local originalInset = pool[2].icon.anchor[2]
-    roster[1].tag, roster[1].ownerAlias = "Owner#1234", "Owner character"
-    roster[3].tag = "owner#1234"
+    roster[1].tag, roster[1].ownerAlias = "Test_01#1", "Owner character"
+    roster[3].tag = "test_01#1"
     roster[3].skills = {"Mining 110/150", "Engineering 93/150"}
     ui.Draw()
     local rows = ui.CurrentModel().rows
-    assert(rows[1].selfPortrait and rows[2].title == "Owner#1234")
+    assert(rows[1].selfPortrait and rows[2].title == "Test_01#1")
     assert(rows[1].meta:find(" · Tailoring 80/150", 1, true))
     assert(rows[4].wrap and rows[4].meta:find(" · Mining 110/150, Engineering 93/150", 1, true))
     assert(not rows[6].wrap and not rows[6].meta:find("Tailoring", 1, true))
@@ -502,13 +510,23 @@ do
     Action(ui.CurrentModel().detail.rows, "Icy Veins builds")
     assert(modal.title:GetText():find("Level 60 PvE") and #modal.list.rows==3)
     Action(modal.list.rows, "Frost · AoE")
-    assert(modal.talentBar.labels[3]:GetText()=="Frost  33")
+    local level = modal.talentBar.level
+    assert(level:IsVisible() and level.slider:GetValue()==33 and level.hint:GetText():find("Next"))
+    assert(modal.talentBar.labels[3]:GetText()=="Frost  24")
+    level.slider:SetValue(9)
+    assert(level.hint:GetText():find("First point") and modal.talentBar.labels[3]:GetText()=="Frost  0")
+    level.plus.scripts.OnClick()
+    assert(level.slider:GetValue()==10 and modal.talentBar.labels[3]:GetText()=="Frost  1")
+    level.slider:SetValue(60)
+    assert(not level.plus.enabled and modal.talentBar.labels[3]:GetText()=="Frost  33")
+    assert(not level.hint:GetText():find("Next"))
     assert(not modal.talentGrid.nodes[1].model.meta:find("Shared"), "No inferred individual ranks")
     ui.Escape()
     snapshot.ranks[1] = primary
     ui.Draw()
     Action(ui.CurrentModel().detail.rows, "Inspect talents")
     local bar, grid = modal.talentBar, modal.talentGrid
+    assert(not level:IsVisible())
     assert(modal:IsShown() and modal.title:GetText():find("Active at scan") and not modal.list.frame:IsShown())
     assert(grid:IsShown() and grid.focus == 0 and grid.art.atlas == "talent-background-mage")
     assert(bar.groups[1].enabled and not bar.groups[2].enabled)
@@ -536,15 +554,25 @@ do
     assert(grid:IsShown() and bar.status:GetText():find("24 points"))
     bar.guides.scripts.OnClick()
     Action(modal.list.rows, "Arcane · Fire")
+    assert(level.slider:GetValue()==33 and grid.nodes[1].model.meta=="Level 33 target 0/2 · Shared 2/2")
+    level.minus.scripts.OnClick()
+    ui.Draw()
+    assert(level.slider:GetValue()==32 and bar.labels[1]:GetText()=="Arcane  23")
+    level.slider:SetValue(60)
     assert(modal.title:GetText():find("Level 60 PvE") and not modal.title:GetText():find("Active at scan"))
     assert(grid.nodes[1].model.meta=="Level 60 target 0/2 · Shared 2/2")
     assert(bar.labels[1]:GetText()=="Arcane  32" and bar.labels[2]:GetText()=="Fire  16")
     assert(not bar.groups[1].accent:IsShown() and bar.guides.accent:IsShown())
+    level.slider:SetValue(33)
     bar.toggle.scripts.OnClick()
     assert(modal.list.rows[1].right=="Shared 2 · Target 0")
     assert(bar.trees[1]:IsShown() and bar.trees[1].accent:IsShown() and not bar.labels[1]:IsShown())
+    level.slider:SetValue(42)
+    local firePick = view.AtLevel(view.Guides(8)[1],42).pick
+    assert(bar.trees[2].accent:IsShown() and modal.list.rows[firePick.index].selected)
+    assert(modal.list.rows[firePick.index].meta:find("Level 42 pick"))
     bar.groups[1].scripts.OnClick()
-    assert(not grid:IsShown() and modal.list.rows[1].right=="2/2")
+    assert(not level:IsVisible() and not grid:IsShown() and modal.list.rows[1].right=="2/2")
     bar.trees[2].scripts.OnClick()
     assert(modal.list.rows[1].right=="0/5")
     bar.toggle.scripts.OnClick()
@@ -562,7 +590,9 @@ do
     assert(grid.focus==3 and grid.nodes[1].tree==3)
     bar.guides.scripts.OnClick()
     Action(modal.list.rows, "Fire · Arcane")
-    assert(grid.focus==2 and grid.nodes[1].model.meta=="Level 60 target 5/5 · Shared 3/5")
+    assert(grid.focus==2 and grid.nodes[1].model.meta=="Level 33 target 5/5 · Shared 3/5")
+    level.slider:SetValue(42)
+    assert(grid.focus==1 and grid.nodes[view.AtLevel(view.Guides(8)[2],42).pick.index].model.selected)
     snapshot.ranks[2] = nil
     ui.Draw()
     assert(not modal:IsShown(), "Withdrawn ranks close inspection")
@@ -582,6 +612,21 @@ do
         assert(#guides==expected[class], "Missing or invalid guide for class "..class)
         for _, guide in ipairs(guides) do
             assert(guide.class==class and guide.totals[1]+guide.totals[2]+guide.totals[3]==51)
+            local prior = view.AtLevel(guide,1)
+            assert(not prior.pick and prior.upcoming)
+            for lvl=10,60 do
+                local preview = view.AtLevel(guide,lvl)
+                local pick = preview.pick
+                assert(pick==prior.upcoming and preview.totals[1]+preview.totals[2]+preview.totals[3]==lvl-9)
+                for t, ranks in ipairs(preview.ranks) do
+                    for index, rank in ipairs(ranks) do
+                        local delta = t==pick.tree and index==pick.index and 1 or 0
+                        assert(rank==prior.ranks[t][index]+delta and rank<=guide.ranks[t][index])
+                    end
+                end
+                prior = preview
+            end
+            assert(prior.key==guide.key and not prior.upcoming)
             local decoded = addon.GuildWire.Parse("ranks", string.char(class,1)..guide.key)
             assert(view.Read(class,1,decoded).key==guide.key)
         end
@@ -951,7 +996,7 @@ do
     assert(scans==2 and not next(engine.inventory))
     Tick()
     for _,key in ipairs(W.order) do
-        if key=="outfit" then assert(not saved.grants[player].outfit)
+        if key=="outfit" or key=="training" then assert(not saved.grants[player][key])
         else assert(C.Audience(saved,player,key)==(key=="compare" and "S" or "D"),key) end
     end
     assert(Row(all).button=="Retained")

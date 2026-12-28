@@ -36,6 +36,18 @@ end
 
 function View.Wide(width) return width >= 600 end
 
+function View.LevelHint(build)
+    local function Describe(pick)
+        local node = build.catalog[pick.tree][pick.index]
+        local name = present.Spell(node.spell, ("Row %d, column %d"):format(node.row, node.col))
+        return ("%s %d/%d"):format(name, pick.rank, node.max)
+    end
+    if not build.pick then return "First point at level 10 · " .. Describe(build.upcoming) end
+    local hint = "|cff66e6ffSuggested · " .. Describe(build.pick) .. "|r"
+    if build.upcoming then hint = hint .. "    Next · " .. Describe(build.upcoming) end
+    return hint
+end
+
 local function Talent(build, t, index, shared)
     local tree = build.catalog[t]
     local node = tree[index]
@@ -49,11 +61,11 @@ local function Talent(build, t, index, shared)
     end
     local meta = ("Rank %d/%d · Row %d · Column %d"):format(rank, node.max, node.row, node.col)
     if build.name then
-        meta = ("Level 60 target %d/%d"):format(rank, node.max)
+        meta = ("Level %d target %d/%d"):format(build.level or 60, rank, node.max)
         if shared then meta = meta .. (" · Shared %d/%d"):format(shared.ranks[t][index], node.max) end
     end
     return { title = name, icon = icon or "Interface\\Icons\\INV_Misc_QuestionMark",
-        meta = meta,
+        meta = meta, selected = build.pick and build.pick.tree == t and build.pick.index == index,
         hint = requires, spell = node.spell, rank = rank, max = node.max }
 end
 
@@ -64,6 +76,7 @@ function View.List(build, tree, shared)
         row.key, row.right = i, row.rank .. "/" .. row.max
         if shared then row.right = ("Shared %d · Target %d"):format(shared.ranks[tree][i], row.rank) end
         row.meta = row.hint or "Row " .. build.catalog[tree][i].row
+        if row.selected then row.meta = "Level " .. build.level .. " pick · " .. row.meta end
         row.hint = "Column " .. build.catalog[tree][i].col
         rows[i] = row
     end
@@ -130,7 +143,6 @@ end
 
 local function CreateGrid(modal)
     local grid = CreateFrame("Frame", nil, modal)
-    grid:SetPoint("TOPLEFT", 12, -102)
     grid.nodes, grid.edges = {}, {}
     local ground = grid:CreateTexture(nil, "BACKGROUND")
     ground:SetAllPoints()
@@ -141,17 +153,19 @@ local function CreateGrid(modal)
     return grid
 end
 
-function View.Draw(modal, build, selected, width, height, tip, hide, shared)
+function View.Draw(modal, build, selected, width, height, tip, hide, shared, top)
     local grid = modal.talentGrid or CreateGrid(modal)
     modal.talentGrid = grid
     local wide = View.Wide(width)
     local focus = not wide and selected or 0
     local compared = shared and shared.key
     grid:Show()
-    if grid.class == build.class and grid.key == build.key and grid.focus == focus and grid.compared == compared and grid.guide == build.name
+    if grid.class == build.class and grid.key == build.key and grid.focus == focus and grid.compared == compared
+        and grid.guide == build.name and grid.level == build.level
         and grid:GetWidth() == width and grid:GetHeight() == height then return end
     grid.class, grid.key, grid.focus, grid.compared = build.class, build.key, focus, compared
-    grid.guide = build.name
+    grid.guide, grid.level = build.name, build.level
+    grid:SetPoint("TOPLEFT", 12, -(top or 102))
     grid:SetSize(width, height)
     local atlas = "talent-background-" .. addon.GuildParties.Class(build.class).file:lower()
     local art = wide and C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(atlas)
@@ -172,7 +186,7 @@ function View.Draw(modal, build, selected, width, height, tip, hide, shared)
                 grid.nodes[used] = button
                 hide(button)
                 local model = Talent(build, t, i, shared)
-                local color = model.rank == 0 and grey or model.rank == node.max and gold or green
+                local color = model.selected and {.4, .9, 1} or model.rank == 0 and grey or model.rank == node.max and gold or green
                 button.model, button.tree = model, t
                 button.x = math.floor(center + (node.col - 2.5) * step)
                 button.y = math.floor(height/2 + (node.row - 4) * step)

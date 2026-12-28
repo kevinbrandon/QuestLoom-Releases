@@ -583,7 +583,7 @@ do
         local item = assert(info[id], "Do not load crafting items to check gear")
         if id == 79 then inspected = inspected + 1 end
         if id >= 2001 then extraReads = extraReads + 1 end
-        return item[1], id, qualities[id], item[3], item[5] or 1, "", "", 1, "INVTYPE_" .. item[2]
+        return item[1], id, qualities[id], item[3], item[5] or 1, "", "", 1, "INVTYPE_" .. item[2], 0, 0, 4, 2, 2
     end
     C_Item.GetItemStats = function(id) return {ITEM_MOD_AGILITY_SHORT=info[id][4]} end
     addon.BankWindow = {Listen=noop}
@@ -670,6 +670,91 @@ do
     rarityMenu["Clear gear waypoints"]()
     drain()
     assert(not find("[Route]") and #addon.GearRoute.List() == 0)
+    assert(frame.auction:IsShown())
+    frame.auction.scripts.OnClick()
+    assert(find("Enable Auction House DataBase") and not frame.waypoints:IsShown())
+    assert(loadfile("QuestGold.lua"))("QuestLoom",addon)
+    local money, listeners = 150, {}
+    local house = {scans={{800}},items={[79]=true,[80]=true,[82]=true,[84]=true,[85]=true,[999]=true}}
+    GetMoney=function() return money end
+    GetServerTime=function() return 1100 end
+    _G.AuctionDB = {
+        sv={}, PlayerHouse=function() return "Alliance" end, SavedHouse=function() return house end,
+        Listen=function(_,event,listener) listeners[event]=listener end,
+        LastPrice=function(_,id) return {800,id==79 and 120 or 250,500,1} end,
+    }
+    equipped,ready=81,false
+    frame.scripts.OnEvent(frame,"ADDON_LOADED","AuctionDB")
+    drain()
+    assert(find("Alliance AH · Scanned 5 min ago") and find("River boots  ·  2s 50c · over budget"))
+    assert(not find("Marsh boots") and not find("Hunter cap") and not find("Future boots") and not find("Locked cap"))
+    ready=true
+    frame.scripts.OnEvent(frame,"ITEM_DATA_LOAD_RESULT",79,true)
+    drain()
+    local auctionRow=assert(find("Marsh boots  ·  1s 20c")).parent
+    assert(find("Best loadout · 1 item · 1s 20c") and find("+2 agility · 30c left"))
+    assert(find("Feet · +2 agility") and not auctionRow.scripts.OnClick and not auctionRow.rate:IsShown())
+    auctionRow.scripts.OnEnter(auctionRow)
+    assert(GameTooltip.lines[1]:find("Buyout 1s 20c") and GameTooltip.lines[2]:find("Replaces Old shoes"))
+    auctionRow.scripts.OnLeave(auctionRow)
+    frame.budget.scripts.OnClick(frame.budget)
+    rarityMenu["Buyout price"]["Affordable only"].pick()
+    assert(not find("River boots") and find("Marsh boots"))
+    money=250
+    frame.scripts.OnEvent(frame,"PLAYER_MONEY")
+    drain()
+    assert(find("River boots") and frame.footer.text:find("2 upgrades"))
+    local best = assert(find("Best loadout · 1 item · 2s 50c")).parent
+    best.scripts.OnClick()
+    assert(find("+5 agility · 0c left") and find("River boots") and not find("Marsh boots"))
+    find("Loadout · Show stats").parent.scripts.OnClick()
+    assert(find("Agility   2   to   7"))
+    find("Loadout · Hide stats").parent.scripts.OnClick()
+    bank=false
+    money=500
+    frame.scripts.OnEvent(frame,"BAG_UPDATE_DELAYED")
+    drain()
+    assert(find("Best loadout · 2 items · 5s") and find("Hunter cap") and find("River boots") and not find("Marsh boots"))
+    bank=true
+    money=250
+    frame.scripts.OnEvent(frame,"BAG_UPDATE_DELAYED")
+    drain()
+    find("Best loadout").parent.scripts.OnClick()
+    assert(find("River boots") and find("Marsh boots"))
+    chooseQuality("Uncommon")
+    assert(find("River boots") and not find("Marsh boots"))
+    chooseQuality("All item qualities")
+    frame.search:SetText("feet")
+    frame.search.scripts.OnTextChanged(frame.search,true)
+    assert(find("River boots") and find("Marsh boots"))
+    house.scans[2]={1100}
+    listeners.SCAN_DATA()
+    drain()
+    assert(find("No wearable upgrades") and not find("River boots"))
+    house.scans[2]=nil
+    for id=2001,2060 do
+        house.items[id]=true
+        info[id][4]=4
+    end
+    local readsBefore=extraReads
+    listeners.SCAN_LINKS()
+    table.remove(tasks,1)()
+    assert(extraReads==readsBefore, "Do not synchronously inspect the whole auction house")
+    table.remove(tasks,1)()
+    assert(extraReads>readsBefore and extraReads<=readsBefore+12)
+    drain()
+    find("Show more upgrades (22 remaining)").parent.scripts.OnClick()
+    assert(not find("Show more upgrades") and find("Common shoes 2060"))
+    listeners.SCAN_DATA()
+    table.remove(tasks,1)()
+    readsBefore=extraReads
+    frame.dungeon.scripts.OnClick()
+    drain()
+    assert(extraReads==readsBefore, "Cancel queued auction reads when returning to drops")
+    for id=2001,2060 do info[id][4]=1 end
+    assert(frame.waypoints:IsShown() and not frame.budget:IsShown() and find("Dungeon guard"))
+    _G.AuctionDB, GetServerTime, GetMoney = nil,nil,nil
+    print("Verified auction filters, deferred item data, money changes, scan refresh and return to drops")
     instance = nil
     frame.scripts.OnEvent(frame, "PLAYER_ENTERING_WORLD")
     drain()

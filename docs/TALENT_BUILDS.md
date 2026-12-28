@@ -1,6 +1,8 @@
 # Level 60 talent builds
 
-QuestLoom includes these read-only PvE targets from the Icy Veins WoW Forever guides, checked in December 2026. The numbers follow the three tree headings from left to right. A level 33 character has fewer points to spend. The targets show the finished build and give no leveling order.
+QuestLoom includes these read-only PvE targets from the Icy Veins WoW Forever guides, checked in December 2026. The numbers follow the three tree headings from left to right. The source guides supply the finished builds. QuestLoom suggests a leveling order based on those targets. It starts with the tree that has the most points, prioritizes the deepest available talents and resolves ties in catalog order. This is a path to the chosen PvE build, independent of your spent points.
+
+Each preview opens at your current character level. Drag the level slider or use the minus and plus buttons to step through the build. The first point is at level 10. The cyan border marks the selected level’s point and the next suggestion appears beside it. **List** highlights the same talent. At level 60 the preview matches the full guide.
 
 In **Characters**, choose **Inspect talents**, select **Primary** or **Secondary**, then choose **Icy Veins**. Hover over a talent to compare the shared rank with the target. **List** shows both ranks for a whole tree. Choose **Primary** or **Secondary** to return to the character's build.
 

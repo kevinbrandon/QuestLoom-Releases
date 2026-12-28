@@ -59,21 +59,21 @@ function Requests.Tick(e)
     end
 end
 
-local function Request(e, id, memory)
+local function Request(e, id)
     if e ~= addon.GuildExchange.Current() or e.profileRequest or not Available(e, id) then return end
     local token = addon.GuildTransport.Random()
     local request = { id = id, peer = e.peers[id], token = token, deadline = e.clock() + 30, status = "Requesting" }
     e.profileRequest = request
-    if not e.Tell(id, "P|" .. token .. (memory and "|M" or "|T"), 1, function()
+    if not e.Tell(id, "P|" .. token .. "|M", 1, function()
         return e.profileRequest == request and Live(e, request)
     end) then Feedback(e, "Guild queue full. Try again.") end
 end
 
-function Requests.Menu(owner, memory)
+function Requests.Menu(owner)
     local e = addon.GuildExchange.Current()
     if not e then return end
     addon.CreateContextMenu(owner, function(_, menu)
-        menu:CreateTitle(memory and "10s · Timing and memory" or "10s · Timing")
+        menu:CreateTitle("10s · Timing and memory")
         local ids = {}
         for id in pairs(e.peers) do
             if Available(e, id) then ids[#ids + 1] = id end
@@ -82,7 +82,7 @@ function Requests.Menu(owner, memory)
         if #ids == 0 then menu:CreateTitle("No compatible guildmates online") end
         if #ids > 12 then menu:SetScrollMode(320) end
         for _, id in ipairs(ids) do
-            menu:CreateButton(e.members[id].name, function() Request(e, id, memory) end)
+            menu:CreateButton(e.members[id].name, function() Request(e, id) end)
         end
     end)
 end
@@ -142,7 +142,7 @@ local function Answer(e, id, token, memory)
     end)
     Reply("started")
     print(("QuestLoom · %s requested 10s of %s. Private reply. Disable in Config → Profiler."):format(
-        e.members[id].name, memory and "QuestLoom timing and memory stats" or "QuestLoom timing stats"))
+        e.members[id].name, session.memory and "QuestLoom timing and memory stats" or "QuestLoom timing stats"))
 end
 
 function Requests.Receive(e, id, fields)

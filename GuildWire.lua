@@ -11,9 +11,10 @@ W.sections = {
     pins = { "Recovery interests", direct = true }, history = { "Completed quests" },
     recipes = { "Learned recipes" }, reputation = { "Faction standings and targets" },
     outfit = { "Dressing Room set", direct = true },
+    training = { "Pet and demon training", direct = true, short = true },
     materials = { "Material requests", short = true }, compare = { "Answer live item checks", direct = true },
 }
-W.order = { "basic","gear","talents","professions","zone","roles","ranks","exact","compare","active","pins","history","recipes","reputation","materials","outfit" }
+W.order = { "basic","gear","talents","professions","zone","roles","ranks","exact","compare","active","pins","history","recipes","reputation","materials","outfit","training" }
 for i, name in ipairs(W.order) do W.sections[name].priority = i end
 
 function W.Hash(s)
@@ -194,6 +195,24 @@ function W.Parse(section, raw, at)
         end
         assert(data.builds[data.active == 0 and 1 or data.active])
         return data
+    elseif section == "training" then
+        local f = W.Split(raw,",")
+        assert(#f >= 7 and #f <= 103 and (f[1]=="3" or f[1]=="9"))
+        data.hunter = f[1]=="3"
+        data.family, data.level = Number(f[2],65535), Number(f[3],60,1)
+        if f[4]~="-10000" then
+            assert(data.hunter)
+            data.points = Number(f[4],1000,-1000)
+        end
+        data.pending, data.cost = Number(f[5],1000,-1), Number(f[6],2147483647,-1)
+        local count = Number(f[7],64)
+        assert(#f >= 7+count and #f-7-count <= math.min(32,math.max(0,data.pending)))
+        data.spells, data.offers = {}, {}
+        for i=8,#f do
+            local list = i <= 7+count and data.spells or data.offers
+            list[#list+1] = Number(f[i],16777215,1)
+        end
+        return data
     elseif section == "history" or section == "pins" then return W.ReadIDs(raw)
     elseif section == "recipes" then
         data.skill = Number(raw:match("^(%d+):"),100000,1)
@@ -288,7 +307,7 @@ end
 function W.Validate(r)
     assert(#r.payload <= 4268 and W.Hash(r.payload) == r.digest)
     local value = W.Parse(r.section,W.Decode(r.payload),r.observedAt)
-    if r.section == "outfit" then assert(r.page == 1 and (not r.pages or r.pages == 1)) end
+    if r.section == "outfit" or r.section == "training" then assert(r.page == 1 and (not r.pages or r.pages == 1)) end
     if r.section == "ranks" or r.section == "exact" then assert(value.group == r.page) end
     if r.section == "talents" then assert(value[1] == r.page) end
     return value

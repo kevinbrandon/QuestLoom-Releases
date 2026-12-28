@@ -125,6 +125,28 @@ local function Bounds(frame)
     return left * ratio - rootLeft, top * ratio - rootTop, rootScale, ratio
 end
 
+function Layout.CreateSlider(frame, offset)
+    local slider = CreateFrame("Slider", nil, frame)
+    slider:SetPoint("TOPLEFT", 14, -offset)
+    slider:SetPoint("TOPRIGHT", -14, -offset)
+    slider:SetHeight(16)
+    slider:SetOrientation("HORIZONTAL")
+    slider:EnableMouse(true)
+    slider:SetMinMaxValues(0, 100)
+    slider:SetValueStep(1)
+    slider:SetObeyStepOnDrag(true)
+    slider:SetStepsPerPage(10)
+    local track = slider:CreateTexture(nil, "BACKGROUND")
+    track:SetPoint("LEFT", slider, "LEFT", 4, 0)
+    track:SetPoint("RIGHT", slider, "RIGHT", -4, 0)
+    track:SetHeight(4)
+    track:SetColorTexture(0.29, 0.43, 0.40, 1)
+    slider:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
+    local thumb = slider:GetThumbTexture()
+    if thumb then thumb:SetSize(20, 22) end
+    return slider
+end
+
 -- Preserve each template's original size when pooled rows change roles.
 local function ApplyFont(label, font)
     label:SetFont(font.path, font.size * Layout.scale, font.flags)

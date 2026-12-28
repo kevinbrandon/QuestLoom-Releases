@@ -1,3 +1,4 @@
+-- Synthetic accounts use underscores and a single digit to avoid real BattleTags.
 -- UI scenarios share a fake frame tree and drive actual tracker callbacks.
 local inventory = {items={},pickups={},byQuest={},bankQuests={},bagsKnown=true}
 local addon = {}
@@ -1048,6 +1049,16 @@ do
             view.scripts.OnClick(view, "RightButton")
             local pool = map.terrain
             assert(#pool == 0)
+            local normal = map.art
+            map.art = {id=1458}
+            map:TrackUnits(nil,nil)
+            assert(map.zoom==1 and map.interior.used>100 and map.interior.shade:IsShown())
+            for i=1,map.interior.used do
+                assert(map.interior[i].texture~=7755931, "Omit the ruins above Undercity")
+            end
+            map.art = normal
+            map:TrackUnits(nil,nil)
+            assert(map.interior.used==0 and not map.interior.shade:IsShown())
             Wheel(6)
             assert(pool.used == 4 and pool[1].alpha > 0 and pool[1].alpha < 1)
             local cave = {continentID=0, worldX=1451, worldY=1950, knownIndoors=true, elevation=19, elevationMap=0}
@@ -1078,7 +1089,7 @@ do
             assert(inside.used == 4 and inside[4].texture == 214524, "Indoor view wins over conflicting height")
             crypt.knownIndoors = false
             map:TrackUnits(.5, .5, crypt)
-            assert(inside.used == 0 and inside.canZoom, "Surface stays visible until the player inspects below it")
+            assert(inside.used == 0, "Surface stays visible until the player inspects below it")
             crypt.elevation = 105
             map:TrackUnits(.5, .5, crypt)
             assert(inside.used > 0, "Crypt altitude identifies the room without an indoor flag")
@@ -1093,12 +1104,26 @@ do
             assert(map.zoom == 64 and math.abs(inside[4]:GetWidth() - width*64/20) < .001)
             Wheel(-40)
             map:TrackUnits(.5, .5, crypt)
-            assert(inside.used == 0 and not inside.canZoom and not inside.shade:IsShown())
+            assert(inside.used == 0 and not inside.shade:IsShown())
             Wheel(40)
             cave.knownIndoors, cave.worldY = false, 1800
             map:TrackUnits(.5, .5, cave)
             Wheel(2)
-            assert(map.zoom == 16 and inside.used == 0 and not firstTile:IsShown() and not inside.shade:IsShown())
+            map:TrackUnits(.5, .5, cave)
+            assert(map.zoom == 25 and inside.used == 0 and not firstTile:IsShown() and not inside.shade:IsShown())
+            view.scripts.OnClick(view, "RightButton")
+            -- Use a zone centered on the spider mine instead of the tile boundary.
+            local bounds = addon.GroundPaths.ZoneBounds(map.art.id)
+            local north, west = bounds.north, bounds.west
+            bounds.north, bounds.west = 1451+bounds.height/2, 1950+bounds.width/2
+            x, y = .5, .5
+            Wheel(40)
+            Wheel(40)
+            map:TrackUnits(nil, nil, cave)
+            assert(map.zoom == 64 and inside.used > 0, "Inspect a distant cave without entering it")
+            bounds.north, bounds.west = north, west
+            view.scripts.OnClick(view, "RightButton")
+            Wheel(40)
             map:TrackUnits(nil, nil)
             assert(pool.used == 4 and pool[1].alpha == 1 and pool[1].sublevel == 2)
             assert(pool[1].texture == 204431 and pool[2].texture == 204471
@@ -1255,6 +1280,15 @@ do
             map:TrackUnits(nil, nil)
             assert(math.abs(pin.anchor[4] - width * 3 * .35) < .01 and pin.anchor[2] == map)
             map:SetWidth(width)
+            local files, coords, parties = _G.GetFileIDFromPath, _G.CLASS_ICON_TCOORDS, addon.GuildParties
+            _G.GetFileIDFromPath = function() return 0 end
+            _G.CLASS_ICON_TCOORDS = {MAGE={.25,.5,0,.25}}
+            addon.GuildParties = {Class=function() return {file="MAGE"} end}
+            members[2].classID, now = 8, 28
+            map:TrackUnits(nil, nil)
+            assert(not pin.icon.texture and pin.badge.texture:find("CLASSES") and pin.badge.uv[1]==.25,
+                "An unavailable racial portrait leaves the guildmate's class badge visible")
+            _G.GetFileIDFromPath, _G.CLASS_ICON_TCOORDS, addon.GuildParties = files, coords, parties
             _G.GetPlayerInfoByGUID = oldInfo
             map.art = oldArt
             guild:Click()
@@ -4049,6 +4083,11 @@ do
     drawer:Hide()
     addon.Tracker.ShowGear()
     assert(findText("Keeping Sample Vestments") and not drawer.plan.previewSetSwaps)
+    assert(drawer.auction:IsShown())
+    drawer.auction.scripts.OnClick()
+    assert(drawer.title.text=="Auction House upgrades" and not drawer.loadout:IsShown() and not drawer.waypoints:IsShown())
+    drawer.questGear.scripts.OnClick()
+    assert(drawer.title.text=="Quest gear" and drawer.loadout:IsShown() and findText("Keeping Sample Vestments"))
     drawer:Hide()
     addon.QuestieLocations, addon.QuestLootDrawer = oldLocations, oldDrawer
 end
@@ -4801,10 +4840,10 @@ print("Verified party itinerary portraits, matching member colors, wrapping, and
 
 do
     local profiles = {
-        { name = "Test Mage", tag = "Example#12001", accountKey = "example#12001", zone = "Test Forest",
+        { name = "Test Mage", tag = "Test_01#1", accountKey = "test_01#1", zone = "Test Forest",
             level = 18, classID = 8, xpText = "75% · 750 / 1000 XP", percent = 75, maximum = 1000,
             skills = { "Alchemy 145/225" }, live = true },
-        { name = "Test Smith", tag = "Example#12001", accountKey = "example#12001", zone = "Test Town",
+        { name = "Test Smith", tag = "Test_01#1", accountKey = "test_01#1", zone = "Test Town",
             level = 20, xpText = "50% · 500 / 1000 XP", percent = 50, maximum = 1000,
             skills = { "Blacksmithing 150/225" }, displayGoals = { { id = 24, stage = "o" } }, live = false, age = 140 },
     }
@@ -4813,9 +4852,9 @@ do
     local guildSettings = {}
     local shared, account, sharingQuests, watching, requests, whisper
     addon.GuildFinder = {
-        OwnBattleTag = function() return "Local#12002" end,
+        OwnBattleTag = function() return "Test_02#1" end,
         OwnProfile = function()
-            return { name = "Test Player", tag = account and "Local#12002" or nil, zone = "Test Forest",
+            return { name = "Test Player", tag = account and "Test_02#1" or nil, zone = "Test Forest",
                 level = 18, xpText = "20% · 200 / 1000 XP", percent = 20, maximum = 1000,
                 skills = { "Cooking 35/75" },
                 displayGoals = sharingQuests and { { id = 23, stage = "t" } } or {},
@@ -4877,7 +4916,7 @@ do
     assert(characters.rows[1].hint:find("200 / 1000 XP", 1, true))
     assert(characters.rows[3].right == "75% XP" and characters.rows[3].meter == .75)
     assert(characters.rows[4].right == "50% XP" and characters.rows[4].meter == .50)
-    assert(characters.rows[2].title == "Example#12001")
+    assert(characters.rows[2].title == "Test_01#1")
 
     local state = ui.State("Characters")
     state.query = "blacksmithing"

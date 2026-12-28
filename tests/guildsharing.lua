@@ -43,7 +43,7 @@ local function Login(id,key)
 end
 local e = Login("Paladin",guild)
 for _,name in ipairs(W.order) do
-    if name=="outfit" then assert(not settings.grants.Paladin.outfit)
+    if name=="outfit" or name=="training" then assert(not settings.grants.Paladin[name])
     else assert(C.Audience(settings,"Paladin",name)==(name=="compare" and "S" or "D"),name) end
 end
 assert(not C.Choices(settings).Mage and not settings.grants.Hunter and not settings.sendRelay)

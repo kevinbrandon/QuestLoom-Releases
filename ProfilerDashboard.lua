@@ -107,7 +107,7 @@ function P.CreateDashboard(parent)
     local rows, scope, sinceUpdate = {}, nil, 0
     local memoryView = false
     local Refresh
-    local start = Button(frame, "Start capture", 3, 105, function() P.Start(memoryView) Refresh() end)
+    local start = Button(frame, "Start capture", 3, 105, function() P.Start() Refresh() end)
     local stop = Button(frame, "Stop", 114, 58, function() P.Stop() Refresh() end)
     Button(frame, "Reset", 178, 65, function() P.Reset() Refresh() end)
     local copy = Button(frame, "Copy report", 249, 96, function() P.ShowReport(true) end)
@@ -129,9 +129,7 @@ function P.CreateDashboard(parent)
     local private = CreateFrame("Frame", nil, frame)
     private:SetPoint("TOPLEFT", 0, -58)
     private:SetSize(597, 30)
-    local request = Button(private, "Request profile", 3, 132, function(owner)
-        requests.Menu(owner, memoryView)
-    end)
+    local request = Button(private, "Request profile", 3, 132, requests.Menu)
     local auto = CreateFrame("CheckButton", nil, private, "UICheckButtonTemplate")
     auto:SetPoint("TOPLEFT", 141, -5)
     auto:SetSize(26, 26)
@@ -201,7 +199,8 @@ function P.CreateDashboard(parent)
         end
         graphTitle:SetText(title)
         mode:SetText(memoryView and "Timing view" or "Memory view")
-        local total = ""
+        local total = session.memoryAvailable and "One capture records timing and memory."
+            or "Timing only · Lua heap sampling unavailable."
         if memoryView and session.addonBefore then
             total = session.addonAfter and string.format("QuestLoom addon memory  %.1f → %.1f KiB",
                 session.addonBefore, session.addonAfter) or string.format("QuestLoom at start  %.1f KiB", session.addonBefore)
@@ -216,7 +215,7 @@ function P.CreateDashboard(parent)
         status:SetText(not session.available and "Precise timer unavailable"
             or session.running and string.format("|cff72e6aaRecording|r  %.1fs", session.elapsed)
             or session.hasSession and string.format("Stopped  %.1fs", session.elapsed) or "Off")
-        start:SetEnabled(session.available and not session.running and (not memoryView or session.memoryAvailable))
+        start:SetEnabled(session.available and not session.running)
         stop:SetEnabled(session.running)
         copy:SetEnabled(session.hasSession)
         canSend = not session.running and #session.rows > 0
@@ -246,13 +245,9 @@ function P.CreateDashboard(parent)
             row:Show()
         end
         for i = #stats + 1, #rows do rows[i]:Hide() end
-        if memoryView then
-            empty:SetText(not session.memoryAvailable and "Lua heap sampling is unavailable in this client."
-                or session.running and not session.memory and "Stop the timing capture, then start one in Memory view."
-                or "Start a capture in Memory view to measure heap changes.")
-        else
-            empty:SetText("No samples yet. Start a capture and play as usual.")
-        end
+        empty:SetText(memoryView and not session.memoryAvailable and "Lua heap sampling is unavailable in this client."
+            or session.running and "No samples yet. Play as usual to capture activity."
+            or "No samples yet. Start a capture and play as usual.")
         empty:SetShown(#stats == 0)
         frame:SetHeight(math.max(356, 332 + #stats * 24))
         parent:SetHeight(frame:GetHeight())

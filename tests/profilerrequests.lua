@@ -65,13 +65,13 @@ local function Advance(seconds)
     end
 end
 local a,b,c = Client("Ada"),Client("Ben"),Client("Cleo")
-local function Menu(memory)
+local function Menu()
     local options = {}
-    a.ProfilerRequests.Menu(options,memory)
+    a.ProfilerRequests.Menu(options)
     return options
 end
-local function Request(memory)
-    local menu = Menu(memory)
+local function Request()
+    local menu = Menu()
     assert(menu.Ben and not menu.Ada)
     menu.Ben()
     Advance(1)
@@ -91,7 +91,7 @@ b.Profiler.Wrap("Old local data", function() end)()
 b.Profiler.Stop()
 local previous = b.Profiler.Report()
 a.Profiler.Start()
-Request(true)
+Request()
 assert(Status():find("Recording") and b.engine.profileAnswer and #timers == 1)
 for i=1,26 do b.Profiler.Wrap("Remote scope "..i,function() end)() end
 assert(b.Profiler.Report()==previous and not b.Profiler.Snapshot().running)
@@ -105,7 +105,8 @@ a.ProfilerShare.Menu(nil,{CreateTitle=function() end,CreateButton=function(_,lab
     assert(label:find("Private"))
     open()
 end})
-assert(a.text:find("10.0 s",1,true) and a.text:find("Remote scope 26") and a.text:find("Memory ·",1,true))
+assert(a.text:find("10.0 s",1,true) and a.text:find("Remote scope 26  x1  self",1,true)
+    and a.text:find("Remote scope 26  x1  up",1,true))
 assert(not a.text:find("Old local data") and a.engine.queue.invalid==0 and b.engine.queue.invalid==0)
 Request()
 assert(Status():find("Cooling") and not b.engine.profileAnswer)

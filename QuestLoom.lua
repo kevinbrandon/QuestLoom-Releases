@@ -114,7 +114,7 @@ local function ShowRouteTooltip(marker)
     local action
     if IsPickupStop(stop) then
         action = stop.possiblePickupCount == stop.pickupCount and "Possible pickup" or "Pick up quest"
-    elseif stop.kind == "trainer" then action = "Class trainer"
+    elseif stop.kind == "trainer" then action = stop.trainerLabel or "Class trainer"
     elseif stop.kind == "bank" then action = "Bank pickup"
     elseif stop.kind == "vendor" then action = "Vendor"
     elseif stop.kind == "book" then action = "Library book"
@@ -935,9 +935,13 @@ local function UpdateWorldMapRoute(pulse, preview)
         if preview then
             addon.DrawSkillTracking(preview, player, MapPosition, CoordinatesOnMap, addon.MinimapOverlay.ViewRadius())
         end
-        addon.DrawTrackerQuestArea(layer, zone, hover and hover.focus, DB.options.questAreaColor, DB.options.questAreaOpacity)
+        local focus = hover and hover.focus
+        if not focus and preview and routeEnabled and expanded ~= EMPTY and DB.options.keepQuestAreaHighlights then
+            focus = expanded
+        end
+        addon.DrawTrackerQuestArea(layer, zone, focus, DB.options.questAreaColor, DB.options.questAreaOpacity)
         addon.DrawTrackerSites(layer, sites, CoordinatesOnMap, DB.options.questIconSize, DB.options.questIconOpacity,
-            worldMapMarkers.sizes, hover and hover.focus)
+            worldMapMarkers.sizes, focus)
         local x, y
         if player then x, y = CoordinatesOnMap(player, mapID, layer) end
         if OnCanvas(x, y) then
@@ -3281,6 +3285,8 @@ for _, event in ipairs({
     "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "PLAYER_TARGET_CHANGED", "QUEST_LOG_UPDATE", "QUEST_ACCEPTED",
     "QUEST_TURNED_IN", "QUEST_REMOVED", "QUEST_DATA_LOAD_RESULT", "QUEST_WATCH_LIST_CHANGED", "QUEST_POI_UPDATE",
     "PLAYER_LEVEL_UP", "PLAYER_EQUIPMENT_CHANGED", "ITEM_DATA_LOAD_RESULT", "BAG_UPDATE_DELAYED", "MERCHANT_SHOW", "TRAINER_SHOW",
+    "TRAINER_UPDATE", "TRAINER_SERVICE_INFO_NAME_UPDATE", "MERCHANT_UPDATE", "MERCHANT_CLOSED",
+    "UNIT_PET", "UNIT_LEVEL", "PET_BAR_UPDATE", "PET_TRAINING_POINTS",
     "SKILL_LINES_CHANGED", "CHAT_MSG_SKILL", "SPELLS_CHANGED", "MODIFIER_STATE_CHANGED",
     "ZONE_CHANGED_NEW_AREA", "GOSSIP_SHOW", "GOSSIP_OPTIONS_REFRESHED",
     "QUEST_GREETING", "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE", "QUEST_FINISHED", "UNIT_SPELLCAST_START",
@@ -3517,10 +3523,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     elseif DB and event ~= "ADDON_LOADED" then
         if event == "PLAYER_REGEN_DISABLED" then combatActive = true
         elseif event == "PLAYER_REGEN_ENABLED" or event == "PLAYER_ENTERING_WORLD" then combatActive = nil end
-        if event == "TRAINER_SHOW" then
-            if addon.TrainerRoute and addon.TrainerRoute.Visit(DB) and routeEnabled then QueueRouteRefresh("rank") end
-            return
-        end
+        if addon.TrainerRoute and addon.TrainerRoute.Event(DB, event, arg1, routeEnabled and QueueRouteRefresh) then return end
         if event == "ITEM_DATA_LOAD_RESULT" then
             addon.GearRoute.ItemLoaded(arg1, arg2)
             if addon.QuestieLocations.PickupRewardLoaded(arg1, arg2) and routeEnabled then QueueRebuild() end

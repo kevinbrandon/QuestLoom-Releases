@@ -47,6 +47,52 @@ local targets = {
 }
 
 local cache = {}
+
+-- The source guides specify only the final ranks. QuestLoom suggests a
+-- path through those ranks, starting with the largest tree and taking the
+-- deepest unlocked targets first. Catalog order breaks ties within a tier.
+local function LevelingOrder(build)
+    local order, trees = {}, {1, 2, 3}
+    table.sort(trees, function(a, b)
+        if build.totals[a] == build.totals[b] then return a < b end
+        return build.totals[a] > build.totals[b]
+    end)
+    for _, t in ipairs(trees) do
+        local tree, ranks = build.catalog[t], {}
+        for spent = 0, build.totals[t] - 1 do
+            local best
+            for i, node in ipairs(tree) do
+                if (node.row - 1) * 5 > spent then break end
+                if (ranks[i] or 0) < build.ranks[t][i] and (not best or node.row > tree[best].row)
+                    and (node.parent == 0 or ranks[node.parent] == tree[node.parent].max) then
+                    best = i
+                end
+            end
+            ranks[best] = (ranks[best] or 0) + 1
+            order[#order+1] = {tree=t, index=best, rank=ranks[best]}
+        end
+    end
+    return order
+end
+
+function addon.GuildTalentView.AtLevel(guide, level)
+    guide.order = guide.order or LevelingOrder(guide)
+    local points = math.max(0, level - 9)
+    local trees = {}
+    for t, tree in ipairs(guide.catalog) do
+        trees[t] = {}
+        for i, node in ipairs(tree) do trees[t][i] = {node.row, node.col, 0, node.max} end
+    end
+    for i = 1, points do
+        local pick = guide.order[i]
+        trees[pick.tree][pick.index][3] = pick.rank
+    end
+    local build = addon.GuildTalentView.FromTrees(guide.class, trees)
+    build.name, build.level = guide.name, level
+    build.pick, build.upcoming = guide.order[points], guide.order[points+1]
+    return build
+end
+
 function addon.GuildTalentView.Guides(class)
     if not targets[class] then return {} end
     if cache[class] then return cache[class] end

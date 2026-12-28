@@ -47,7 +47,7 @@ local p, q = a.Profiler, a.engine.queue
 local send, status = a.ProfilerShare.Send, b.ProfilerShare.Status
 send()
 assert(q.depth == 0)
-p.Start(true)
+p.Start()
 for i=1,35 do
     p.Wrap("Measured scope " .. i, function() elapsed = elapsed + .012 end)()
 end

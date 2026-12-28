@@ -186,7 +186,7 @@ function C.Bind(settings,account,scope,origin,now)
     if C.Unconfigured(settings,origin) and settings.serial == 0
         and not next(settings.grants) and not next(settings.revoked) then
         for _,name in ipairs(W.order) do
-            if name ~= "outfit" then
+            if name ~= "outfit" and name ~= "training" then
                 SaveChoice(policy,origin,origin,name,"Direct",name ~= "compare")
             end
         end

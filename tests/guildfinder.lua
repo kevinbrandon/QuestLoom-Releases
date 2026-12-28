@@ -1,3 +1,4 @@
+-- Synthetic accounts use underscores and a single digit to avoid real BattleTags.
 local forbiddenCalls=0
 local time, wire, clients = 100, {}, {}
 local zones = { [1421] = "Silverpine Forest", [1420] = "Tirisfal Glades" }
@@ -138,12 +139,12 @@ local function Packet(packets, prefix)
 end
 
 local objective = { numFulfilled = 0, numRequired = 1 }
-local alpha = Client("Adel River", "Sample Guild", "Finder#12001", 1421, { [424] = { objectives = { objective } } })
-local beta = Client("Bela Vale", "Sample Guild", "Crafting#12002", 1421, { [424] = { objectives = { objective } } },
+local alpha = Client("Adel River", "Sample Guild", "Test_02#1", 1421, { [424] = { objectives = { objective } } })
+local beta = Client("Bela Vale", "Sample Guild", "Test_01#1", 1421, { [424] = { objectives = { objective } } },
     { [171] = { rank = 145, cap = 225, recipes = { { name = "Private recipe" } } } })
-local alt = Client("Dara Brook", "Sample Guild", "Crafting#12002", 1421, { [98298] = { objectives = { objective } } },
+local alt = Client("Dara Brook", "Sample Guild", "Test_01#1", 1421, { [98298] = { objectives = { objective } } },
     { [197] = { rank = 99, cap = 150 } })
-local outsider = Client("Elli Hill", "Different Guild", "Crafting#12002", 1421, {})
+local outsider = Client("Elli Hill", "Different Guild", "Test_01#1", 1421, {})
 do
     local scope = assert(alpha.finder.GuildScope())
     alpha.saved.guildProfiles = { [scope] = { loginSummary = true } }
@@ -171,22 +172,22 @@ assert(#rows == 1 and rows[1].name == beta.name and rows[1].xp == 750 and rows[1
 assert(rows[1].skills[1] == "Alchemy 145/225" and rows[1].skillRanks[171] == 145 and rows[1].tag == nil)
 assert(rows[1].displayGoals[1].id == 424, "A new guild profile shares quests without an availability flag")
 assert(#outsider.finder.Profiles("") == 0 and #beta.finder.Profiles("") == 0)
-assert(#alpha.finder.Profiles("Crafting#12002") == 0)
+assert(#alpha.finder.Profiles("Test_01#1") == 0)
 
 beta.finder.SetAccountSharing(true)
 alt.finder.SetSharing(true)
 alt.finder.SetAccountSharing(true)
 alpha.finder.SetSharing(true)
 Deliver()
-rows = alpha.finder.Profiles("crafting#12002")
+rows = alpha.finder.Profiles("test_01#1")
 assert(#rows == 2 and rows[1].accountKey == rows[2].accountKey)
 local matches = alpha.finder.SuggestParties(2, "bela")
 assert(#matches == 1 and matches[1].shared[1].id == 424 and matches[1].shared[1].sameStep,
     "Suggest the shared quest and exclude a second character from Bela's account")
-assert(#alpha.finder.Profiles("crafting#12002 tailoring") == 1)
-assert(#alpha.finder.Profiles("crafting#12002 tailoring 25%") == 0)
+assert(#alpha.finder.Profiles("test_01#1 tailoring") == 1)
+assert(#alpha.finder.Profiles("test_01#1 tailoring 25%") == 0)
 own = beta.finder.OwnProfile()
-assert(own.tag == "Crafting#12002" and #own.displayGoals == 1
+assert(own.tag == "Test_01#1" and #own.displayGoals == 1
     and own.displayGoals[1].id == 424 and own.displayGoals[1].mask == 1)
 
 for _, channel in ipairs({ "PARTY", "INSTANCE_CHAT", "WHISPER", "CHANNEL" }) do
@@ -202,7 +203,7 @@ Deliver()
 rows = alpha.finder.Profiles("tailoring")
 assert(#rows == 1 and not rows[1].live and #alpha.finder.SuggestParties(2, "dara") == 0,
     "Keep a recent profile visible without suggesting an unavailable character")
-assert(#alpha.finder.Profiles("crafting#12002") == 2, "Recent alts stay grouped with the account")
+assert(#alpha.finder.Profiles("test_01#1") == 2, "Recent alts stay grouped with the account")
 
 time = 110
 beta.map, beta.xp = 1420, 920
@@ -214,14 +215,14 @@ assert(#alpha.finder.Profiles("tirisfal 92% alchemy") == 1)
 assert(#alpha.finder.Profiles("silverpine alchemy") == 0)
 beta.locked = true
 beta.finder.SetAccountSharing(false)
-assert(#wire == 0 and #alpha.finder.Profiles("crafting#12002 alchemy") == 1)
-assert(beta.finder.OwnProfile().tag == "Crafting#12002", "Show what was last submitted while updates are paused")
+assert(#wire == 0 and #alpha.finder.Profiles("test_01#1 alchemy") == 1)
+assert(beta.finder.OwnProfile().tag == "Test_01#1", "Show what was last submitted while updates are paused")
 beta.locked = false
 time = 120
 beta.tick()
 Deliver()
 assert(beta.finder.OwnProfile().tag == nil)
-assert(#alpha.finder.Profiles("crafting#12002 alchemy") == 0 and #alpha.finder.Profiles("bela alchemy") == 1)
+assert(#alpha.finder.Profiles("test_01#1 alchemy") == 0 and #alpha.finder.Profiles("bela alchemy") == 1)
 
 beta.level = 60
 time = 132
@@ -257,9 +258,9 @@ assert(not alpha.finder.Status() and not alpha.tick and #wire == 0)
 
 print("Verified guild-only opt-in profiles, search, quest matches, withdrawal, and the player's preview and submitted profile")
 
-local owner = Client("Avery Ash", "Roster Guild", "Roster#12011", 1421, {})
-local viewer = Client("Casey Birch", "Roster Guild", "Viewer#12012", 1421, {})
-local otherGuild = Client("Dana Cedar", "Other Guild", "Other#12013", 1421, {})
+local owner = Client("Avery Ash", "Roster Guild", "Test_04#1", 1421, {})
+local viewer = Client("Casey Birch", "Roster Guild", "Test_07#1", 1421, {})
+local otherGuild = Client("Dana Cedar", "Other Guild", "Test_03#1", 1421, {})
 local roster = {
     { name = "Avery-Ash", guid = owner.guid, level = 18, zone = "Silverpine Forest", presence = 1 },
     { name = "Avery-Elm", guid = "Test-GUID-Alt", level = 21, zone = "Tirisfal Glades", presence = 3,
@@ -289,24 +290,24 @@ assert(#viewer.finder.Profiles("", true) == 0, "Other guildmates' characters are
 owner.finder.SetSharing(true)
 owner.finder.SetAccountSharing(true)
 Deliver()
-assert(#viewer.finder.Profiles("roster#12011") == 1, "BattleTag sharing alone never links offline alts")
+assert(#viewer.finder.Profiles("test_04#1") == 1, "BattleTag sharing alone never links offline alts")
 owner.finder.SetAltSharing(true)
 local links = Deliver()
 assert(Packet(links, "A+;").body == "A+;avery elm;", "Share only account characters confirmed on the current guild roster")
-rows = viewer.finder.Profiles("roster#12011")
+rows = viewer.finder.Profiles("test_04#1")
 assert(#rows == 2 and rows[1].name == "Avery Ash" and rows[2].name == "Avery-Elm"
     and rows[1].accountKey == rows[2].accountKey and rows[2].xpText == "XP unavailable")
 assert(rows[2].skills[1] == "Alchemy 145" and rows[2].rosterRanks.Alchemy == 145 and not rows[2].savedSkills,
     "Linking alts does not broadcast their locally scanned professions")
-assert(#otherGuild.finder.Profiles("roster#12011") == 0)
+assert(#otherGuild.finder.Profiles("test_04#1") == 0)
 owner.finder.SetAltSharing(false)
 Deliver()
-assert(#viewer.finder.Profiles("roster#12011") == 1, "An updated live profile withdraws the alt links")
+assert(#viewer.finder.Profiles("test_04#1") == 1, "An updated live profile withdraws the alt links")
 owner.finder.SetAltSharing(true)
 Deliver()
 owner.event(nil, "PLAYER_LOGOUT")
 Deliver()
-assert(#viewer.finder.Profiles("roster#12011") == 1 and #viewer.finder.Profiles("alchemy") == 1)
+assert(#viewer.finder.Profiles("test_04#1") == 1 and #viewer.finder.Profiles("alchemy") == 1)
 
 local fresh = Client("Casey Birch", "Roster Guild", nil, 1421, {})
 fresh.roster = {
@@ -322,14 +323,14 @@ rows = fresh.finder.Profiles("alchemy tirisfal")
 assert(#rows == 1 and rows[1].fromRoster and rows[1].tag == nil)
 rows = fresh.finder.Profiles("avery ash")
 assert(#rows == 1 and rows[1].fromRoster and rows[1].contactable, "Legacy roster fills missing club entries")
-assert(#fresh.finder.Profiles("roster#12011") == 0, "WoW's roster is available after reload without saving a directory")
+assert(#fresh.finder.Profiles("test_04#1") == 0, "WoW's roster is available after reload without saving a directory")
 viewer.guild, viewer.roster = "New Guild", {}
 viewer.event(nil, "PLAYER_GUILD_UPDATE")
 assert(#viewer.finder.Profiles("") == 0, "Changing guilds clears both roster and linked profiles")
 Deliver()
 print("Verified native roster status, known guild alts, opt-in live BattleTag links, and roster access without shared files")
 
-local main = Client("Robin Flint", "Switch Guild", "Switch#12025", 1421, { [424] = { objectives = { objective } } },
+local main = Client("Robin Flint", "Switch Guild", "Test_06#1", 1421, { [424] = { objectives = { objective } } },
     { [171] = { rank = 35, cap = 75 } })
 local guildmate = Client("Birch Cloud", "Switch Guild", nil, 1421, {})
 local otherCharacterGUID = "Test-GUID-Robin Vale"
@@ -377,10 +378,10 @@ assert(#later.finder.Profiles("robin flint 84%") == 0)
 switched.finder.SetAltSharing(true)
 local switchPackets = Deliver()
 assert(Packet(switchPackets, "Srobin flint;"))
-rows = later.finder.Profiles("switch#12025 robin flint 84%")
+rows = later.finder.Profiles("test_06#1 robin flint 84%")
 assert(#rows == 1 and not rows[1].live and rows[1].displayGoals[1].id == 424 and not rows[1].localSnapshot)
 assert(#later.finder.SuggestParties(2, "robin flint") > 0, "A linked alt is suggested while its owner is online")
-assert(#otherGuild.finder.Profiles("switch#12025") == 0)
+assert(#otherGuild.finder.Profiles("test_06#1") == 0)
 
 switched.throttled = true
 switched.finder.SetAltSharing(false)
@@ -428,7 +429,7 @@ print("Verified own account snapshots, background guild delivery, offline XP and
 local sharedQuest, longLog = 190101, {}
 for index = 1, 39 do longLog[9000 + index] = { index = index, objectives = { objective } } end
 longLog[sharedQuest] = { index = 40, objectives = { objective } }
-local tank = Client("Harper Vale", "Party Guild", "Roster#12021", 1421, longLog)
+local tank = Client("Harper Vale", "Party Guild", "Test_05#1", 1421, longLog)
 local healer = Client("Morgan Brook", "Party Guild", nil, 1421, { [sharedQuest] = { objectives = { objective } } })
 local damage = Client("Parker Rose", "Party Guild", nil, 1421, { [sharedQuest] = { objectives = { objective } } })
 local reader = Client("Taylor Reed", "Party Guild", nil, 1421, {})

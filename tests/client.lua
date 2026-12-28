@@ -1104,8 +1104,13 @@ do
             assert(headerSite.questGlow.visible and not rawget(worldSite, "questGlow") and not rawget(site, "questGlow"))
             QL.Tracker.HoveredQuest = nil
             QL.Tracker.RedrawRouteMap(preview)
+            assert(area.visible and headerSite.questGlow.visible and calls == 1,
+                "The open quest keeps its region when the cursor moves away")
+            QuestLoomDB.options.keepQuestAreaHighlights = false
+            QL.Tracker.RedrawRouteMap(preview)
             assert(not area.visible and not headerSite.questGlow.visible and calls == 1,
-                "Row hover highlights only the header and reuses the open quest's spawn data")
+                "Disabling persistent highlights leaves hover-only mode")
+            QuestLoomDB.options.keepQuestAreaHighlights = true
         end
         QL.MonsterIcons.SetStyle("sword")
         assert(headerSite.stopPortrait.visible and model.visible and not headerSite.serviceIcon.visible
@@ -1643,6 +1648,34 @@ do
     events:OnEvent("TRAINER_SHOW")
     flush(Timers)
     assert(not trainer() and QuestLoomDB.lastClassTrainerLevel == 16)
+    local services = {
+        {"Frostbolt", "available", 0, 16, "Rank 3"},
+        {"Fireball", "unavailable", 0, 17, "Rank 4"},
+    }
+    _G.GetNumTrainerServices = function() return #services end
+    _G.GetTrainerServiceInfo = function(i) return unpack(services[i]) end
+    _G.GetTrainerServiceCost = function() return 200 end
+    events:OnEvent("TRAINER_UPDATE")
+    flush(Timers)
+    assert(#trainer().training == 1 and trainer().training[1].name == "Frostbolt Rank 3")
+    ding(17)
+    assert(#trainer().training == 2 and trainer().training[2].check)
+    services = {{"Fireball", "Rank 4", "available"}, {"Frostbolt", "Rank 3", "used"}}
+    events:OnEvent("TRAINER_UPDATE")
+    flush(Timers)
+    assert(#trainer().training == 1 and trainer().training[1].name == "Fireball Rank 4")
+    services = {}
+    _G.GetTrainerServiceTypeFilter = function() return false end
+    events:OnEvent("TRAINER_UPDATE")
+    flush(Timers)
+    assert(trainer(), "Hiding available skills cannot clear the trainer")
+    _G.GetTrainerServiceTypeFilter = function() return true end
+    events:OnEvent("TRAINER_UPDATE")
+    flush(Timers)
+    assert(not trainer())
+    _G.GetNumTrainerServices, _G.GetTrainerServiceInfo = nil, nil
+    _G.GetTrainerServiceCost, _G.GetTrainerServiceTypeFilter = nil, nil
+    QuestLoomDB.trainerSkills = nil
     ding(18)
     assert(trainer())
     options.classTrainerRouting = false

@@ -80,6 +80,87 @@ assert(stat.projected[1].id == 19 and not stat.bySlot[16] and not stat.bySlot[17
 _G.AuctionDB=nil
 assert(gear.Build(log,"Item level").projected[11].id==13)
 do
+    assert(not gear.AuctionScan())
+    local house = {scans={}, items={}}
+    local prices = {[10]=55,[11]=90,[12]=60,[13]=0,[14]=20,[15]=50,[16]=200,[17]=150,[18]=20,[19]=100,[20]=30,
+        ["10:12721"]=55, ["10:12722:123"]=115}
+    for key in pairs(prices) do house.items[key]=true end
+    _G.AuctionDB = {
+        sv={}, PlayerHouse=function() return "Horde" end,
+        SavedHouse=function(_,name) assert(name=="Horde") return house end,
+        LastPrice=function(_,key,name)
+            assert(name=="Horde")
+            return {key==11 and 998000 or 999500, prices[key], 155, 1}
+        end,
+    }
+    assert(not gear.AuctionScan(), "Require a faction scan")
+    house.scans[1]={999500,30,20}
+    C_PlayerInfo.IsSelfFoundActive=function() return true end
+    assert(not gear.AuctionScan(), "Skip auction gear in self-found mode")
+    C_PlayerInfo.IsSelfFoundActive=nil
+    local info, stats = C_Item.GetItemInfo, C_Item.GetItemStats
+    local weak, strong = "item:10::::::::::::1:12721", "item:10::::::::::::2:12722:123"
+    C_Item.GetItemInfo=function(ref)
+        if ref==weak or ref==strong then return info(10) end
+        assert(ref~=11 and ref~=13, "Ignore past listings and bid-only gear before requesting data")
+        return info(ref)
+    end
+    C_Item.GetItemStats=function(ref)
+        if ref==weak or ref==strong then return {ITEM_MOD_STRENGTH_SHORT=ref==weak and 1 or 8} end
+        return stats(ref)
+    end
+    C_Item.GetItemCount=function(id,bank) assert(bank) return id==16 and 1 or 0 end
+    local scan = assert(gear.AuctionScan())
+    for _,id in ipairs(scan.ids) do gear.ReadAuction(scan,id,"Strength") end
+    local picks, _, market = gear.AuctionUpgrades(scan,"Strength")
+    assert(#picks==3 and picks[1].item.id==19 and picks[1].item.buyout==100, "Break equal gains by lowest buyout")
+    assert(picks[2].item.link==strong and picks[2].item.buyout==115 and picks[2].gain==7,
+        "Use the price and stats of the same roll, never a pooled minimum")
+    assert(picks[3].item.id==17 and picks[3].slot=="Ring 1", "Show a ring only once and exclude owned gear")
+    local shopping = gear.BestPurchase(market,265)
+    assert(shopping.cost==250 and shopping.gain==10 and shopping.projected[1].id==19 and #shopping.picks==2)
+    local variant = gear.BestPurchase(market,115,function(item) return item.id==10 end)
+    assert(variant.gain==7 and variant.cost==115 and variant.projected[1].link==strong)
+    C_Item.GetItemInfo, C_Item.GetItemStats, C_Item.GetItemCount = info, stats, nil
+    _G.AuctionDB=nil
+    print("Verified faction scans, gear variants, individual upgrade comparisons and auction prices")
+end
+do
+    local function Item(id, loc, score, cost, category)
+        return {id=id, link="item:"..id, loc=loc, score=score, buyout=cost, category=category, limit=1}
+    end
+    local function Shop(budget, items, equipped, metric, sets)
+        return gear.BestPurchase({metric=metric or "Strength", labels={}, items=items, equipped=equipped or {}, sets=sets or {}}, budget)
+    end
+    local helmet, cheap, shoes = Item(31,"HEAD",10,100), Item(32,"HEAD",6,45), Item(33,"FEET",6,50)
+    local items = {helmet,cheap,shoes,Item(34,"FEET",6,54)}
+    local pair = Shop(100,items)
+    assert(pair.cost==95 and pair.gain==12 and pair.projected[1]==cheap and pair.projected[8]==shoes,
+        "Two cheaper replacements beat spending the whole budget on the biggest upgrade")
+    assert(Shop(94,items).cost==45 and Shop(0,items).gain==0)
+    local rings = {Item(41,"FINGER",9,25,3),Item(42,"FINGER",8,10,3),Item(43,"FINGER",7,20)}
+    local jewelry = Shop(100,rings,{[11]=Item(40,"FINGER",2),[12]=Item(44,"FINGER",5)})
+    assert(jewelry.cost==45 and jewelry.gain==9 and #jewelry.picks==2, "Compare both ring slots and respect category limits")
+    local cross = Shop(100,{rings[1],rings[3],Item(45,"NECK",12,40,3)})
+    assert(cross.gain==19 and cross.cost==60 and #cross.picks==2, "A unique category can span several slots")
+    local rolls = Shop(100,{Item(46,"FINGER",8,10),Item(46,"FINGER",7,5),Item(47,"FINGER",2,5)})
+    assert(rolls.gain==10 and rolls.cost==15, "One purchase per base item even with multiple rolls")
+    local axe, shield, staff = Item(51,"WEAPON",7,30), Item(52,"SHIELD",6,50), Item(53,"2HWEAPON",12,60)
+    local hands = Shop(80,{axe,shield,staff},{[16]=Item(50,"2HWEAPON",10)})
+    assert(hands.gain==3 and hands.cost==80 and hands.projected[16]==axe and hands.projected[17]==shield,
+        "A one-hand and off-hand pair can improve a two-hander together")
+    local two = Shop(75,{axe,shield,staff},{[16]=Item(50,"WEAPON",5),[17]=Item(54,"SHIELD",3)})
+    assert(two.gain==4 and two.cost==60 and two.projected[16]==staff and not two.projected[17])
+    assert(Shop(80,{axe,shield,staff},{[16]=Item(50,"2HWEAPON",10)},"Item level").gain==4)
+    _G.CanDualWield = function() return true end
+    assert(Shop(80,{axe,Item(55,"WEAPON",8,20),staff}).gain==15)
+    _G.CanDualWield = nil
+    local worn = Item(61,"HEAD",4)
+    worn.setID=1
+    assert(Shop(100,items,{[1]=worn},nil,{[1]=2}).projected[1]==worn)
+    print("Verified whole-loadout budgets, alternative purchases, sets, paired slots and two-hand comparisons")
+end
+do
     local first = {key="npc:1", rank=0}
     local second = {key="npc:2", rank=1}
     local function Drop(unit, chance)

@@ -112,16 +112,16 @@ local function NewSession(memory)
     local addonBefore
     if memory then
         local ok, value = pcall(Heap)
-        memoryAvailable = ok and type(value) == "number"
-        if not memoryAvailable then return false end
-        addonBefore = AddonMemory()
+        memoryAvailable = ok and (not issecretvalue or not issecretvalue(value)) and type(value) == "number"
+        if memoryAvailable then addonBefore = AddonMemory() end
     end
-    return { started = clock(), rows = {}, depth = 0, children = {}, errors = 0, memory = memory == true,
-        childHeap = memory and {} or nil, addonBefore = addonBefore }
+    local sampleHeap = memory and memoryAvailable
+    return { started = clock(), rows = {}, depth = 0, children = {}, errors = 0, memory = sampleHeap,
+        memoryUnavailable = memory and not memoryAvailable, childHeap = sampleHeap and {} or nil, addonBefore = addonBefore }
 end
 
-function Profiler.Start(memory)
-    local session = NewSession(memory)
+function Profiler.Start()
+    local session = NewSession(true)
     if not session then return false end
     active, latest = session, session
     return true
@@ -131,7 +131,8 @@ end
 -- Starting a local session takes ownership back immediately.
 function Profiler.StartRequested(memory)
     if active then return nil, "busy" end
-    local session = NewSession(memory)
+    -- Older clients can still explicitly request just timings.
+    local session = NewSession(memory ~= false)
     if not session then return nil, "unavailable" end
     active = session
     return session
@@ -154,7 +155,7 @@ function Profiler.Stop()
 end
 
 function Profiler.Reset()
-    if active and active == latest then Profiler.Start(active.memory) else active, latest = nil, nil end
+    if active and active == latest then Profiler.Start() else active, latest = nil, nil end
 end
 
 function Profiler.Snapshot(session)
@@ -176,7 +177,7 @@ function Profiler.Snapshot(session)
     end)
     return { running = active == s, elapsed = (s.stopped or clock()) - s.started,
         rows = rows, available = true, errors = s.errors, hasSession = true, memory = s.memory,
-        memoryAvailable = memoryAvailable, addonBefore = s.addonBefore, addonAfter = s.addonAfter }
+        memoryAvailable = not s.memoryUnavailable, addonBefore = s.addonBefore, addonAfter = s.addonAfter }
 end
 
 function Profiler.Series(label, elapsed, memory)
@@ -230,6 +231,8 @@ function Profiler.Report(session)
                 stats.label, stats.calls, stats.heapUp, stats.heapDown, stats.heapUp - stats.heapDown,
                 stats.heapPeak, stats.heapDropCalls)
         end
+    elseif not snapshot.memoryAvailable then
+        lines[#lines + 1] = "Memory · Lua heap sampling was unavailable for this capture."
     end
     return table.concat(lines, "\n")
 end
@@ -314,8 +317,8 @@ end
 
 function Profiler.Command(action)
     if action == "start" or action == "memory" then
-        print(Profiler.Start(action == "memory") and "QuestLoom profiler recording. Use /ql profile stop to copy the report."
-            or "The requested QuestLoom profiler mode is unavailable in this client.")
+        print(Profiler.Start() and "QuestLoom profiler recording. Use /ql profile stop to copy the report."
+            or "The QuestLoom profiler needs a precise timer.")
     elseif action == "stop" then
         Profiler.Stop()
         Profiler.ShowReport()

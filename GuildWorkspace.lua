@@ -607,6 +607,54 @@ function UI.InspectTalents(group)
     UI.Draw()
 end
 
+local DrawTalents
+
+local function LevelControls(bar, modal)
+    local controls = CreateFrame("Frame", nil, bar)
+    controls:SetPoint("TOPLEFT", 0, -30)
+    controls.label = Text(controls, "GameFontNormal", true)
+    controls.label:SetPoint("TOPLEFT", 2, -5)
+    controls.hint = Text(controls, "GameFontHighlightSmall", true)
+    local slider = addon.WindowLayout.CreateSlider(controls, 4)
+    controls.slider = slider
+    slider:ClearAllPoints()
+    slider:SetPoint("TOPLEFT", 96, -4)
+    slider:SetMinMaxValues(1, 60)
+    slider:SetStepsPerPage(1)
+    slider:SetScript("OnValueChanged", function(_, value)
+        local level = math.floor(value + .5)
+        if not popup or not popup.guide or popup.choosing or popup.level == level then return end
+        popup.level, popup.tree, popup.anchor = level, nil, {}
+        DrawTalents(modal, rendered.detail, modal:GetWidth()-24, modal:GetHeight()-114)
+    end)
+    local function Step(delta)
+        local button = Chip(controls)
+        button:SetWidth(22)
+        button:SetScript("OnClick", function() slider:SetValue(popup.level + delta) end)
+        Style(button, delta < 0 and "-" or "+")
+        return button
+    end
+    controls.minus, controls.plus = Step(-1), Step(1)
+    controls.minus:SetPoint("RIGHT", slider, "LEFT", -4, 0)
+    controls.plus:SetPoint("LEFT", slider, "RIGHT", 4, 0)
+    return controls
+end
+
+local function ShowLevel(controls, build, width)
+    local stacked = width < 770
+    local height = stacked and 50 or 30
+    controls:SetSize(width, height)
+    controls.slider:SetWidth(stacked and math.max(40, width-124) or 180)
+    if controls.slider:GetValue() ~= build.level then controls.slider:SetValue(build.level) end
+    controls.label:SetText("Level " .. build.level)
+    controls.minus:SetEnabled(build.level > 1)
+    controls.plus:SetEnabled(build.level < 60)
+    controls.hint:SetPoint("TOPLEFT", stacked and 2 or 314, stacked and -29 or -5)
+    controls.hint:SetWidth(stacked and width-4 or width-316)
+    controls.hint:SetText(addon.GuildTalentView.LevelHint(build))
+    return height
+end
+
 local function TalentBar(modal)
     local bar = CreateFrame("Frame", nil, modal)
     modal.talentBar = bar
@@ -619,7 +667,9 @@ local function TalentBar(modal)
             if field == "group" then
                 popup.group, popup.guide, popup.tree, popup.choosing = value, nil, nil, false
             elseif field == "tree" then popup.tree = value
-            elseif field == "list" then popup.list = not popup.list
+            elseif field == "list" then
+                popup.list = not popup.list
+                if popup.list and popup.guide then popup.tree = nil end
             elseif field == "guides" then popup.choosing = not popup.choosing end
             popup.anchor = {}
             UI.Draw()
@@ -633,6 +683,7 @@ local function TalentBar(modal)
     bar.toggle:SetWidth(72)
     bar.status = Text(bar, "GameFontHighlightSmall")
     bar.status:SetPoint("TOPLEFT", 332, -5)
+    bar.level = LevelControls(bar, modal)
     bar.trees, bar.labels = {}, {}
     for i=1,3 do
         bar.trees[i] = Control("tree",i)
@@ -652,13 +703,15 @@ local function ChooseGuide(modal, guides, width, height)
         rows[i] = { key=i, title=guide.name, meta=table.concat(distribution, " · "),
             selected=popup.guide == i, action=function()
                 popup.guide, popup.choosing, popup.tree, popup.anchor = i, false, nil, {}
+                local level = UnitLevel("player")
+                popup.level = Plain(level, "number") and level > 0 and math.min(60, level) or 60
             end }
     end
     if modal.talentGrid then modal.talentGrid:Hide() end
     BindList(modal.list, rows, 12, 72, width, height+30, popup.anchor)
 end
 
-local function DrawTalents(modal, detail, width, height)
+DrawTalents = function(modal, detail, width, height)
     local view = addon.GuildTalentView
     local talents = detail and detail.talents
     local shared = talents and talents[popup.group]
@@ -687,6 +740,7 @@ local function DrawTalents(modal, detail, width, height)
     Style(bar.toggle, popup.list and "Tree" or "List")
     bar.toggle:SetShown(not popup.choosing)
     bar.status:SetShown(not popup.choosing and width >= 580)
+    bar.level:SetShown(guide ~= nil and not popup.choosing)
     local tabs = popup.list or not view.Wide(width)
     for i=1,3 do
         bar.labels[i]:SetShown(not popup.choosing and not tabs)
@@ -698,14 +752,24 @@ local function DrawTalents(modal, detail, width, height)
         ChooseGuide(modal, talents.guides, width, height)
         return
     end
+    local extra = 0
     if guide then
-        modal.title:SetText("Icy Veins · Level 60 PvE · "..guide.name)
+        build = view.AtLevel(guide, popup.level)
+        extra = ShowLevel(bar.level, build, width)
+        modal.title:SetText("Icy Veins · Level "..build.level.." PvE · "..guide.name)
         bar.status:SetText(shared and (popup.group == 1 and "Compared with Primary" or "Compared with Secondary")
-            or "51 points · Read only")
+            or (math.max(0, build.level-9) .. " points · Read only"))
     else
         local activeScan = talents.active == popup.group and " · Active at scan" or ""
         modal.title:SetText(detail.title .. " · Talents" .. activeScan)
         bar.status:SetText(("%d points · Read only"):format(build.totals[1]+build.totals[2]+build.totals[3]))
+    end
+    bar:SetHeight(62 + extra)
+    height = height - extra
+    local pick = build.pick or build.upcoming
+    if not popup.tree and pick then
+        popup.tree = pick.tree
+        popup.anchor = {key=pick.index, offset=-ROW}
     end
     popup.tree = popup.tree or view.MainTree(build)
     local tabWidth = math.floor(width/3)
@@ -713,13 +777,13 @@ local function DrawTalents(modal, detail, width, height)
         local label = addon.GuildPresentation.Build(build.class,i).."  "..build.totals[i]
         if tabs then
             local button = bar.trees[i]
-            button:SetPoint("TOPLEFT", (i-1)*tabWidth, -32)
+            button:SetPoint("TOPLEFT", (i-1)*tabWidth, -32 - extra)
             button:SetSize(tabWidth-2, 27)
             Style(button, label, i == popup.tree)
             button.caption:SetWidth(tabWidth-8)
         else
             local heading = bar.labels[i]
-            heading:SetPoint("TOPLEFT", (i-1)*tabWidth, -38)
+            heading:SetPoint("TOPLEFT", (i-1)*tabWidth, -38 - extra)
             heading:SetWidth(tabWidth)
             heading:SetText(label)
         end
@@ -727,10 +791,10 @@ local function DrawTalents(modal, detail, width, height)
     local compare = guide and shared
     if popup.list then
         if modal.talentGrid then modal.talentGrid:Hide() end
-        BindList(modal.list, view.List(build, popup.tree, compare), 12, 102, width, height, popup.anchor)
+        BindList(modal.list, view.List(build, popup.tree, compare), 12, 102 + extra, width, height, popup.anchor)
     else
         modal.list.frame:Hide()
-        view.Draw(modal, build, popup.tree, width, height, Tip, HideTip, compare)
+        view.Draw(modal, build, popup.tree, width, height, Tip, HideTip, compare, 102 + extra)
     end
 end
 
