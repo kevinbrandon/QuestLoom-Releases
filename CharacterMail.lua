@@ -1,0 +1,278 @@
+local _, addon = ...
+local Mail, storage = {}, addon.CharacterStorage
+addon.CharacterMail = Mail
+
+local DAY = 86400
+local listeners = {}
+function Mail.Listen(callback) listeners[#listeners+1] = callback end
+local function Changed()
+    for _,listener in ipairs(listeners) do listener() end
+end
+local options, opened, sending, draft, queued, hookedButton
+local function Plain(v, kind)
+    return (not issecretvalue or not issecretvalue(v)) and type(v) == kind
+end
+
+local function Number(v)
+    return Plain(v,"number") and v >= 0 and v < math.huge
+end
+
+local function Now()
+    local stamp = GetServerTime and GetServerTime()
+    if Number(stamp) and stamp > 0 then return stamp end
+end
+
+local function Item(link,name,id,icon,count,quality)
+    link = Plain(link,"string") and link or nil
+    if not Number(id) then id = link and tonumber(link:match("item:(%d+)")) end
+    if not id or id == 0 or not Number(count) or count < 1 then return end
+    return {id=id, link=link, count=count, icon=Number(icon) and icon or nil,
+        name=Plain(name,"string") and name or nil, quality=Number(quality) and quality or nil}
+end
+
+-- Only read headers and attachment slots. Opening mail bodies can mark
+-- letters read, and we need neither their contents nor the correspondents.
+local function ReadMessage(index, now)
+    local _,_,_,_,money,cod,days,count = _G.GetInboxHeaderInfo(index)
+    if not Number(days) or not Number(money) or not Number(cod)
+        or (issecretvalue and issecretvalue(count)) then return end
+    local message = {items={}, money=money, cod=cod, expires=now+math.floor(days*DAY+.5)}
+    if count and count ~= 0 then
+        for slot=1,_G.ATTACHMENTS_MAX_RECEIVE or 12 do
+            local link = _G.GetInboxItemLink and _G.GetInboxItemLink(index,slot)
+            local item = Item(link,_G.GetInboxItem(index,slot))
+            if item then message.items[#message.items+1] = item end
+        end
+        if #message.items < (Number(count) and count or 1) then return end
+    end
+    return message
+end
+
+local function Signature(message)
+    local parts = {}
+    for _,item in ipairs(message.items) do parts[#parts+1] = item.id.."x"..item.count end
+    table.sort(parts)
+    return message.money.."/"..message.cod.."/"..table.concat(parts,",")
+end
+
+local function Earlier(a,b) return a.expires < b.expires end
+
+-- Match each sent package once, even if several contained identical stacks.
+-- An incomplete inbox cannot disprove the existence of a previously seen
+-- package. Keep the unseen remainder until WoW supplies a complete scan.
+local function Reconcile(previous, messages, partial, now)
+    local seen = {}
+    for _,message in ipairs(messages) do
+        local id = Signature(message)
+        seen[id] = (seen[id] or 0)+1
+    end
+    for _,old in ipairs(previous or {}) do
+        local id = Signature(old)
+        if (seen[id] or 0) > 0 then
+            seen[id] = seen[id]-1
+        elseif old.expires > now and (partial or old.sent and now-old.sent < 3600) then
+            messages[#messages+1] = old
+        end
+    end
+    table.sort(messages,Earlier)
+end
+
+local function Scan()
+    local record, now = storage.Current(), Now()
+    if not record or not now or not _G.GetInboxNumItems then return end
+    local count,total = _G.GetInboxNumItems()
+    if not Number(count) or (issecretvalue and issecretvalue(total)) then return end
+    local partial = Number(total) and total > count
+    local messages = {}
+    for i=1,count do
+        local message = ReadMessage(i,now)
+        if not message then return end
+        if message.expires > now then messages[#messages+1] = message end
+    end
+    Reconcile(record.mail and record.mail.messages,messages,partial,now)
+    record.mail = {at=now, messages=messages, partial=partial}
+    Changed()
+    return true
+end
+
+local function QueueScan()
+    if queued or not opened then return end
+    local token = {}
+    queued = token
+    local function Refresh()
+        if queued ~= token then return end
+        queued = nil
+        local ok, done = pcall(Scan)
+        if not ok or not done then
+            queued = token
+            C_Timer.After(.5,function()
+                if queued == token then queued = nil pcall(Scan) end
+            end)
+        end
+    end
+    C_Timer.After(.1,Refresh)
+end
+
+local function Normalize(s)
+    return (s:lower():gsub("[%s%-']",""))
+end
+
+local function Recipient(address)
+    if not Plain(address,"string") then return end
+    local name, realm = address:match("^%s*([^%-]-)%s*%-(.+)$")
+    name = (name or address):match("^%s*(.-)%s*$"):lower()
+    local result
+    for _, entry in ipairs(storage.Characters()) do
+        local r = entry.record
+        local matches = realm and r.realmVerified and Normalize(r.realm) == Normalize(realm)
+            or not realm and storage.SameRealm(entry.key,r.realm)
+        if matches and (storage.CharacterName(r):lower() == name or r.name:lower() == name) then
+            if result or entry.current then return end
+            result = r
+        end
+    end
+    return result
+end
+
+local function Attachments()
+    if not _G.GetSendMailItem then return end
+    local items = {}
+    for slot=1,_G.ATTACHMENTS_MAX_SEND or 12 do
+        local link = _G.GetSendMailItemLink and _G.GetSendMailItemLink(slot)
+        local item = Item(link,_G.GetSendMailItem(slot))
+        if item then items[#items+1] = item end
+    end
+    if #items > 0 then return items end
+end
+
+local function Amount(fn)
+    local value = fn and fn()
+    return Number(value) and value or 0
+end
+
+local function Capture(address)
+    sending = nil
+    local recipient, now = Recipient(address),Now()
+    if not recipient or not now then return end
+    local items = Attachments() or draft
+    local money, cod = Amount(_G.GetSendMailMoney), Amount(_G.GetSendMailCOD)
+    if not items and money == 0 then return end
+    sending = {to=recipient, message={items=items or {}, money=money, cod=cod, sent=now,
+        expires=now+(cod > 0 and 3 or 30)*DAY}}
+end
+
+local function BeforeSend()
+    local address = _G.SendMailNameEditBox
+    if address and not (address.IsForbidden and address:IsForbidden()) then
+        pcall(Capture,address:GetText())
+    end
+end
+
+local function AfterSend(address)
+    -- The default send button can clear its attachments before this hook.
+    -- Keep its pre-click copy only when the actual recipient agrees.
+    if sending and Recipient(address) == sending.to then return end
+    pcall(Capture,address)
+end
+
+local function OnEvent(_, event)
+    if event == "MAIL_SHOW" then
+        opened = true
+        local button = _G.SendMailMailButton
+        if button and button ~= hookedButton and button.HookScript then
+            button:HookScript("PreClick",BeforeSend)
+            hookedButton = button
+        end
+        -- Wait for MAIL_INBOX_UPDATE before accepting an empty mailbox.
+        if _G.GetInboxNumItems then
+            local ok,n = pcall(_G.GetInboxNumItems)
+            if ok and Number(n) and n > 0 then QueueScan() end
+        end
+    elseif event == "MAIL_CLOSED" then
+        -- A closed mailbox can report zero for every character. Do not
+        -- use that as evidence that the inbox is empty.
+        opened, sending, draft, queued = nil,nil,nil,nil
+    elseif event == "MAIL_INBOX_UPDATE" then
+        QueueScan()
+    elseif event == "MAIL_SEND_INFO_UPDATE" then
+        local ok, items = pcall(Attachments)
+        draft = ok and items or nil
+    else
+        if event == "MAIL_SEND_SUCCESS" and sending then
+            local record = sending.to
+            record.mail = record.mail or {messages={}}
+            local list = record.mail.messages
+            for i=#list,1,-1 do
+                if list[i].expires <= sending.message.sent then table.remove(list,i) end
+            end
+            list[#list+1] = sending.message
+            table.sort(list,Earlier)
+            Changed()
+        end
+        sending, draft = nil,nil
+    end
+end
+
+function Mail.Hours()
+    return options and Number(options.mailWarningHours) and options.mailWarningHours or 72
+end
+
+function Mail.SetHours(hours)
+    options.mailWarningHours = hours
+    Changed()
+end
+
+function Mail.Remaining(seconds)
+    if seconds >= DAY then return ("%dd %dh"):format(math.floor(seconds/DAY),math.floor(seconds/3600)%24) end
+    if seconds >= 3600 then return ("%dh %dm"):format(math.floor(seconds/3600),math.floor(seconds/60)%60) end
+    return math.ceil(seconds/60).."m"
+end
+
+function Mail.Warnings()
+    local now, hours, warnings = Now(), Mail.Hours(), {}
+    if not now or hours == 0 then return warnings end
+    for _,entry in ipairs(storage.Characters()) do
+        local mail = entry.record.mail
+        for _,m in ipairs(mail and mail.messages or {}) do
+            local left = m.expires-now
+            if left > 0 and left <= hours*3600 then
+                warnings[#warnings+1] = {entry=entry, expires=m.expires, remaining=Mail.Remaining(left), message=m}
+            end
+        end
+    end
+    table.sort(warnings,Earlier)
+    return warnings
+end
+
+function Mail.Snapshot(record)
+    local now, mail = Now(), record.mail
+    if not now or not mail then return end
+    local snapshot = {containers={},at=mail.at}
+    for _,m in ipairs(mail.messages) do
+        if m.expires > now then
+            local label = m.sent and "Sent · unconfirmed · estimated expiry" or "Inbox · expires"
+            label = label.." in "..Mail.Remaining(m.expires-now).." · "..date("%b %d %H:%M",m.expires)
+            local amount = m.cod > 0 and m.cod or m.money
+            if amount > 0 then
+                label = label..(m.cod > 0 and " · COD " or " · ")..
+                    (_G.GetCoinTextureString and _G.GetCoinTextureString(amount) or amount.."c")
+            end
+            snapshot.containers[#snapshot.containers+1] = {label=label, items=m.items, size=#m.items}
+        end
+    end
+    if #snapshot.containers == 0 then snapshot.containers[1]={label="No known unexpired mail.",items={}} end
+    return snapshot
+end
+
+function Mail.Init(settings)
+    options = settings
+    local frame = CreateFrame("Frame")
+    for _,event in ipairs({"MAIL_SHOW","MAIL_CLOSED","MAIL_INBOX_UPDATE","MAIL_SEND_INFO_UPDATE",
+        "MAIL_SEND_SUCCESS","MAIL_FAILED"}) do
+        pcall(frame.RegisterEvent,frame,event)
+    end
+    frame:SetScript("OnEvent",OnEvent)
+    if hooksecurefunc and _G.SendMail then hooksecurefunc("SendMail",AfterSend) end
+    if hooksecurefunc and _G.C_Mail and _G.C_Mail.SendMail then hooksecurefunc(_G.C_Mail,"SendMail",AfterSend) end
+    C_Timer.NewTicker(60,Changed)
+end

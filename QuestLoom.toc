@@ -4,7 +4,7 @@
 ## X-QuestAreaTextures: AreaTeal.tga AreaGreen.tga AreaGold.tga AreaOrange.tga AreaRed.tga AreaPink.tga AreaPurple.tga AreaWhite.tga
 ## Notes: Shortens backtracking through your active quests and points to the next stop.
 ## Author: OpenAI
-## Version: 0.40.0
+## Version: 0.41.0
 ## OptionalDeps: QuestieDB, AuctionDB, DropTables_Data, ForeverDB
 ## SavedVariables: QuestLoomAccount
 ## SavedVariablesPerCharacter: QuestLoomDB
@@ -29,6 +29,8 @@ DungeonGuides.lua
 GearPlanner.lua
 FlightNetwork.lua
 TravelPlanner.lua
+TransitSources.lua
+TransitRide.lua
 Transit.lua
 MinimapServices.lua
 MonsterIcons.lua
@@ -39,6 +41,7 @@ PartyShare.lua
 BankWindow.lua
 ActionLog.lua
 CharacterStorage.lua
+CharacterMail.lua
 CharacterMoney.lua
 ProfessionKnowledge.lua
 QuestItems.lua

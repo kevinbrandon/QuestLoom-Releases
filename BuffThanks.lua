@@ -4,6 +4,12 @@ addon.BuffThanks = Thanks
 
 local options, events, targetButton, buffButton, offer
 local thanked, nextEmote = {}, 0
+local seen, retry, lastResult = {}, nil, nil
+
+function Thanks.Report()
+    local status = options.autoThankBuffs and (lastResult or "On · waiting for a new buff") or "Off · enable under Social"
+    print("QuestLoom · Buff thanks · " .. status)
+end
 
 -- Single-target spells only. Resolve the localized name so the client can
 -- select a learned rank. The second ID is the equivalent group buff.
@@ -21,6 +27,7 @@ local buffs = {
 
 local function Read(value)
     if not issecretvalue or not issecretvalue(value) then return value end
+    return nil
 end
 
 local function Enabled()
@@ -30,7 +37,7 @@ local function Enabled()
 end
 
 local function Caster(unit)
-    if not unit or unit == "" or not Read(_G.UnitIsPlayer(unit)) or not Read(_G.UnitCanAssist("player", unit)) then return end
+    if type(unit) ~= "string" or unit == "" or not Read(_G.UnitIsPlayer(unit)) or not Read(_G.UnitCanAssist("player", unit)) then return end
     local guid, player = Read(UnitGUID(unit)), Read(UnitGUID("player"))
     if guid and player and guid ~= player then return guid end
 end
@@ -41,7 +48,8 @@ local function ReturnSpell(unit)
         or not C_Spell.IsSpellInRange or not C_Spell.IsSpellUsable or Read(UnitIsDeadOrGhost(unit)) ~= false then return end
     local active = {}
     for index = 1, 40 do
-        local aura = auras.GetAuraDataByIndex(unit, index, "HELPFUL")
+        local ok, aura = pcall(auras.GetAuraDataByIndex,unit,index,"HELPFUL")
+        if not ok or (issecretvalue and issecretvalue(aura)) then return end
         if not aura then break end
         local name = Read(aura.name)
         if not name then return end
@@ -108,7 +116,7 @@ local function CreateButton(targeting)
 end
 
 local function OfferReturn(unit, guid, name)
-    if offer or not _G.RegisterStateDriver or not _G.UnregisterStateDriver then return end
+    if not unit or offer or not _G.RegisterStateDriver or not _G.UnregisterStateDriver then return end
     local spell, texture = ReturnSpell(unit)
     if not spell then return end
     buffButton = buffButton or CreateButton(false)
@@ -128,29 +136,87 @@ local function ChatAvailable()
         or Read(chat.InChatMessagingLockdown()) == false)
 end
 
-local function ThankTarget(unit, guid, name, now)
-    -- Omit the name so /thanks uses the selected player. Never send a
-    -- generic emote or address whoever happened to be selected before.
-    if not ChatAvailable() or Caster("target") ~= guid then return end
-    local ok, sent = pcall(_G.C_ChatInfo.PerformEmote, "THANK", nil, true)
-    if not ok or not Read(sent) then return end
+local function ThankTarget(unit, guid, name, now, emoteName)
+    if not ChatAvailable() then lastResult = "Chat unavailable" return end
+    if not emoteName and Caster("target") ~= guid then return end
+    -- A client may return false after performing the emote. Count one
+    -- request so the next buff in the same pair cannot duplicate it.
+    local ok, result = pcall(_G.C_ChatInfo.PerformEmote, "THANK", emoteName, true)
+    if not ok or type(Read(result)) ~= "boolean" then lastResult = "Emote unavailable" return end
     for key, expires in pairs(thanked) do if expires <= now then thanked[key] = nil end end
     thanked[guid], nextEmote = now + 60, now + 3
+    lastResult = emoteName and "Requested thanks by caster name" or "Requested thanks for the selected caster"
+    retry = nil
     OfferReturn(unit, guid, name)
     return true
 end
 
-local function OnAura(aura, now)
-    -- Ignore heals over time, combat procs and anonymous or self-cast effects.
-    if not Read(aura.isHelpful) or (Read(aura.duration) or 0) < 60 then return end
-    local unit = Read(aura.sourceUnit)
-    local guid = Caster(unit)
-    if not guid or (thanked[guid] or 0) > now or not ChatAvailable() then return end
-    local name, realm = UnitFullName(unit)
-    if not Read(name) or name == "" then return end
-    if Read(realm) and realm ~= "" then name = name .. "-" .. realm end
+local function AuraCaster(id)
+    local get = _G.C_UnitAuras.GetAuraCasterGUID
+    if not get or not id then return end
+    local ok, value = pcall(get,"player",id)
+    if ok then return Read(value) end
+end
+
+local function ResolveUnit(guid)
+    if _G.UnitTokenFromGUID then
+        local ok, token = pcall(_G.UnitTokenFromGUID,guid)
+        if ok and Caster(Read(token)) == guid then return token end
+    end
+    for _,unit in ipairs({"target","mouseover","focus"}) do
+        if Read(UnitGUID(unit)) == guid and Caster(unit) == guid then return unit end
+    end
+end
+
+local function NameForEmote(guid)
+    if not _G.UnitNameFromGUID then return end
+    local ok, name = pcall(_G.UnitNameFromGUID,guid)
+    if ok and type(Read(name)) == "string" and name ~= "" then return name end
+end
+
+local function RetryName(id, guid, attempt)
+    if not id or not _G.UnitNameFromGUID or not C_Timer or not C_Timer.After or attempt > 2 then return end
+    local token = {}
+    retry = token
+    C_Timer.After(.5, function()
+        local now = GetTime()
+        if retry ~= token or not Enabled() or now < nextEmote or (thanked[guid] or 0) > now
+            or not seen[id] or AuraCaster(id) ~= guid then return end
+        local name = NameForEmote(guid)
+        if not name then RetryName(id,guid,attempt+1) return end
+        ThankTarget(ResolveUnit(guid),guid,name,now,name)
+    end)
+end
+
+local function OnAura(aura, now, helpful)
+    local duration = Read(aura.duration)
+    if (not helpful and not Read(aura.isHelpful)) or type(duration) ~= "number" or duration < 60 then return end
+    local unit, id = Read(aura.sourceUnit), Read(aura.auraInstanceID)
+    local guid, actual = Caster(unit), AuraCaster(id)
+    if actual and actual ~= guid then
+        -- A passer-by may have no sourceUnit. A recycled nameplate must
+        -- never redirect the emote or the return spell to another player.
+        local player = Read(UnitGUID("player"))
+        if type(actual) ~= "string" or not actual:match("^Player%-") or not player or actual == player then return end
+        guid, unit = actual, ResolveUnit(actual)
+    elseif not guid then
+        if not unit then lastResult = "Caster unavailable" end
+        return
+    end
+    if (thanked[guid] or 0) > now then lastResult = "Already thanked this caster recently" return end
+    if not ChatAvailable() then lastResult = "Chat unavailable" return end
+    local named = NameForEmote(guid)
+    if not unit and not named then
+        lastResult = "Caster name unavailable"
+        RetryName(id,guid,1)
+        return
+    end
+    local name = named or Read(UnitFullName(unit))
+    if type(name) ~= "string" or name == "" then return end
     if Read(UnitGUID("target")) == guid then return ThankTarget(unit, guid, name, now) end
+    if named then return ThankTarget(unit,guid,name,now,named) end
     if offer or not _G.RegisterStateDriver or not _G.UnregisterStateDriver then return end
+    lastResult = "Select the caster or click Target & thank"
 
     -- Changing targets requires a secure click. Use a separate button so
     -- releasing the target click can never activate the return spell.
@@ -162,6 +228,27 @@ local function OnAura(aura, now)
     targetButton:SetAttribute("type", "target")
     _G.RegisterStateDriver(targetButton, "visibility", "[combat] hide; show")
     return true
+end
+
+-- Keep a baseline for clients that report complete snapshots or refresh
+-- an existing instance. An old login aura is not a new application.
+local function Snapshot(now, notify)
+    local get = _G.C_UnitAuras.GetAuraDataByIndex
+    if not get then return end
+    local current = {}
+    for index=1,80 do
+        local ok, aura = pcall(get,"player",index,"HELPFUL")
+        if not ok or (issecretvalue and issecretvalue(aura)) then return end
+        if not aura then break end
+        local id, expires = Read(aura.auraInstanceID), Read(aura.expirationTime)
+        if type(id) == "number" and type(expires) == "number" then
+            current[id] = expires
+            local duration = Read(aura.duration)
+            if notify and (not seen[id] or expires > seen[id]+1) and type(duration) == "number"
+                and math.abs(now+duration-expires) <= 3 and OnAura(aura,now,true) then notify = false end
+        end
+    end
+    seen = current
 end
 
 local function OnEvent(_, event, unit, update)
@@ -181,19 +268,33 @@ local function OnEvent(_, event, unit, update)
         return
     end
     if event ~= "UNIT_AURA" then
+        retry = nil
         Dismiss()
+        if options.autoThankBuffs and event ~= "PLAYER_LEAVING_WORLD" then Snapshot(GetTime(),false) end
         return
     end
-    -- Full snapshots include existing buffs on login, reload and zoning.
-    if unit ~= "player" or not update or update.isFullUpdate or not update.addedAuras then return end
+    if Read(unit) ~= "player" or not options.autoThankBuffs then return end
     local now = GetTime()
-    if now < nextEmote or (offer and offer.button == targetButton) or not Enabled() then return end
-    for _, aura in ipairs(update.addedAuras) do
-        if OnAura(aura, now) then break end
+    if InCombatLockdown() then lastResult = "Skipped during combat" return end
+    local notify = now >= nextEmote and not (offer and offer.button == targetButton) and Enabled()
+    if not Read(update) or Read(update.isFullUpdate) then return Snapshot(now,notify) end
+    for _, id in ipairs(Read(update.removedAuraInstanceIDs) or {}) do
+        if Read(id) then seen[id] = nil end
     end
+    for _, aura in ipairs(Read(update.addedAuras) or {}) do
+        local id, expires = Read(aura.auraInstanceID), Read(aura.expirationTime)
+        local duration = Read(aura.duration)
+        local recent = type(expires) ~= "number" or type(duration) ~= "number"
+            or math.abs(now+duration-expires) <= 3
+        if id then seen[id] = type(expires) == "number" and expires or 0 end
+        if notify and recent and OnAura(aura,now) then notify = false end
+    end
+    local refreshed = Read(update.updatedAuraInstanceIDs)
+    if refreshed and #refreshed > 0 then Snapshot(now,notify) end
 end
 
 function Thanks.SettingsChanged()
+    retry, lastResult = nil,nil
     if not options.autoThankBuffs then
         if events then
             events:UnregisterEvent("UNIT_AURA")
@@ -206,9 +307,11 @@ function Thanks.SettingsChanged()
             events:SetScript("OnEvent", OnEvent)
             events:RegisterEvent("PLAYER_REGEN_ENABLED")
             events:RegisterEvent("PLAYER_LEAVING_WORLD")
+            events:RegisterEvent("PLAYER_ENTERING_WORLD")
         end
         events:RegisterEvent("PLAYER_TARGET_CHANGED")
         events:RegisterUnitEvent("UNIT_AURA", "player")
+        Snapshot(GetTime(),false)
     end
 end
 

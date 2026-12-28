@@ -1,5 +1,6 @@
 local _, addon = ...
 local Transit = {}
+local Sources, Ride = addon.TransitSources, addon.TransitRide
 addon.Transit = Transit
 
 -- Rounded dock measurements and periods adapted from NauticusClassicResurrected 1.5.6
@@ -47,7 +48,8 @@ local function Route(id, kind, period, ...)
     route.interval = Duration(math.floor(period + .5))
     for i, dock in ipairs(route.stops) do
         dock.route = route
-        dock.destination = route.stops[i % #route.stops + 1].name
+        dock.nextDock = route.stops[i % #route.stops + 1]
+        dock.destination = dock.nextDock.name
         dock.origin = route.stops[(i-2) % #route.stops + 1].name
         dock.label = kind .. " to " .. dock.destination
         dock.interval = route.interval
@@ -99,7 +101,7 @@ Route(14, "Boat", 271.4125,
 local RANGE, FRESH_FOR = 200, 6 * 3600
 local options, account, clocks, realmKey, display
 local visible, riders = {}, {}
-local count = 0
+local count, layerChanged = 0, 0
 
 local function Plain(v, kind)
     return (not issecretvalue or not issecretvalue(v)) and type(v) == kind
@@ -146,8 +148,13 @@ local function Clocks()
     return clocks
 end
 
+local function ResetTime()
+    local saved = Clocks()
+    return saved and Number(saved.restartAt) and saved.restartAt or nil
+end
+
 local function ValidSample(sample, route, now)
-    return type(sample) == "table" and Number(sample.at) and sample.at > 0 and sample.at <= now
+    return type(sample) == "table" and Number(sample.at) and sample.at > (ResetTime() or 0) and sample.at <= now
         and Number(sample.phase) and sample.phase >= 0 and sample.phase < route.period
 end
 
@@ -163,7 +170,7 @@ local function SharedSample(route, now)
     if not options.transitTimers or not options.transitSharing then return end
     local saved = Clocks()
     local peer = saved and type(saved.shared) == "table" and saved.shared[route.id]
-    if ValidSample(peer, route, now) and sources[peer.channel] then return peer end
+    if ValidSample(peer, route, now) and peer.at >= layerChanged and sources[peer.channel] then return peer end
 end
 
 -- Read only known cycles with a matching Forever period and a sync timestamp.
@@ -175,26 +182,53 @@ local function External(route)
     if Number(synced) and synced > 0 and Number(cycle) and cycle >= 0 then return cycle, time() - synced end
 end
 
-local function Phase(route, now)
-    local sample = LocalSample(route,now)
-    local peer = SharedSample(route,now)
-    -- Keep our own timing when two players observed the same docking.
-    if peer and (not sample or peer.at > sample.at + 90) then sample = peer end
+local function Diverges(route, a, b)
+    local delta = (a-b) % route.period
+    return math.min(delta,route.period-delta) > 12
+end
+
+-- Compare estimates at the same instant, including across cycle zero.
+-- A local observation wins for six hours. Do not guess between incompatible
+-- fresh remote clocks. Third-party data never enters the outbound queue.
+local function Phase(dock, now)
+    local route = dock.route
+    local sample, peer = LocalSample(route,now), SharedSample(route,now)
     local age = sample and now-sample.at
+    local source = sample and sample.source
+    if sample and source ~= "Manual" and source ~= "Ride" and source ~= "Group ride" and source ~= "Dock announcement" then
+        source = "Observation"
+    end
+    local reset = ResetTime()
+    if layerChanged > (reset or 0) then reset = layerChanged end
+    local dw = options.transitTimers and Sources.Provider(dock,now,reset)
+    if sample and age < FRESH_FOR then return sample.phase+age, source, age end
+    local phase = sample and sample.phase+age
+    local shared, approximate
+    local other = options.transitPeers and route.other
+    if other and (now-other.at >= 7200 or other.at <= (reset or 0)) then other = nil end
+    local conflict = options.transitSharing and peer and Number(peer.conflictUntil) and peer.conflictUntil > now
+        or other and other.conflictUntil and other.conflictUntil > now
+    if peer and (not age or peer.at > sample.at) then
+        age, source, shared = now-peer.at, sources[peer.channel], true
+        phase = peer.phase+age
+    end
+    local function Consider(value, label, since, uncertain)
+        if not Number(value) or not Number(since) or since < 0 or since >= FRESH_FOR
+            or now-since <= (reset or 0) then return end
+        if phase and age < FRESH_FOR and Diverges(route,phase,value) then conflict = true end
+        if not age or since < age then
+            phase, source, age, shared, approximate = value, label, since, true, uncertain
+        end
+    end
+    if other then Consider(other.phase+now-other.time,other.label,now-other.at,true) end
     if _G.NauticusClassic then
-        local ok, cycle, since = pcall(External, route)
-        if ok and Number(cycle) and Number(since) and since >= 0 and (not age or since < age) then
-            return cycle, "Nauticus", since
-        end
+        local ok, cycle, since = pcall(External,route)
+        if ok then Consider(cycle,"Nauticus",since,true) end
     end
-    if sample then
-        if sample == peer then return sample.phase + age, sources[peer.channel], age, true end
-        local source = sample.source
-        if source ~= "Manual" and source ~= "Ride" and source ~= "Group ride" and source ~= "Dock announcement" then
-            source = "Observation"
-        end
-        return sample.phase + age, source, age
-    end
+    if dw and dw.at then Consider(dw.phase+now-dw.time,dw.label,now-dw.at,dw.approximate) end
+    if conflict then return nil,nil,nil,nil,nil,true end
+    if not phase and dw and not dw.at and not reset then return dw.phase+now-dw.time,dw.label,nil,true,true end
+    return phase, source, age, shared, approximate
 end
 
 -- The prefix versions the route IDs and cycle measurements. Share only
@@ -268,10 +302,30 @@ local function Ask(route, now, age)
     route.nextAsk = now + (sent and (age and 600 or 120) or 10)
 end
 
+local function Disagreement(route, old, new, lifetime)
+    if not old then return end
+    if Diverges(route,old.phase+new.at-(old.time or old.at),new.phase+new.at-(new.time or new.at)) then
+        new.conflictUntil = old.at + lifetime
+    end
+end
+
 local function Receive(prefix, body, channel, sender)
-    if not Plain(prefix,"string") or prefix ~= PREFIX or not Sharing()
-        or not Plain(channel,"string") or not sources[channel] or not Joined(channel)
-        or not Plain(sender,"string") or sender == "" or not Plain(body,"string") or #body > 128 then return end
+    if not Plain(prefix,"string") or not Plain(channel,"string") or not Plain(sender,"string")
+        or sender == "" or not Plain(body,"string") then return end
+    if prefix ~= PREFIX then
+        if not options.transitTimers or not options.transitPeers or not Clocks()
+            or not (channel == "YELL" or sources[channel] and Joined(channel)) then return end
+        local now = Now()
+        if not now then return end
+        local route, sample = Sources.Packet(prefix,body,sender,byID,now)
+        if not route or sample.at < layerChanged or sample.at <= (ResetTime() or 0) then return end
+        local old = route.other
+        if old and old.at > sample.at then return end
+        Disagreement(route,old,sample,7200)
+        route.other = sample
+        return
+    end
+    if not Sharing() or not sources[channel] or not Joined(channel) or #body > 128 then return end
     local kind, realm, id, stamp, tail = body:match("^([QT])|([^|]+)|(%d%d?)|(%d+)(.*)$")
     if realm ~= realmKey then return end
     local route, at, now = byID[tonumber(id)], tonumber(stamp), Now()
@@ -281,16 +335,19 @@ local function Receive(prefix, body, channel, sender)
         return
     end
     local ms = tonumber(tail:match("^|(%d+)$"))
-    if not Number(ms) or ms >= route.period*1000 or at <= 0 or now-at >= FRESH_FOR then return end
+    if not Number(ms) or at < layerChanged or ms >= route.period*1000 or at <= (ResetTime() or 0) or now-at >= FRESH_FOR then return end
     local sample = LocalSample(route,now)
     if not sample or sample.at <= at then pending[channel .. route.id] = nil end
     local peer = SharedSample(route,now)
     if (sample and sample.at >= at) or (peer and peer.at >= at) then return end
     if type(clocks.shared) ~= "table" then clocks.shared = {} end
-    clocks.shared[route.id] = { at=at, phase=ms/1000, channel=channel }
+    local report = { at=at, phase=ms/1000, channel=channel }
+    Disagreement(route,peer,report,FRESH_FOR)
+    clocks.shared[route.id] = report
 end
 
 local function AgeLabel(age)
+    if not age then return "unconfirmed" end
     if age >= 86400 then return math.floor(age / 86400) .. "d ago" end
     if age >= 3600 then return math.floor(age / 3600) .. "h ago" end
     if age >= 60 then return math.floor(age / 60) .. "m ago" end
@@ -301,7 +358,7 @@ local function Status(dock, phase)
     if not phase then return "Watching for arrival" end
     local since = (phase - dock.arrival) % dock.route.period
     local docked = since < dock.dwell
-    local seconds = math.ceil((docked and dock.dwell or dock.route.period) - since)
+    local seconds = math.max(1,math.ceil((docked and dock.dwell or dock.route.period) - since - .00001))
     return (docked and "Leaves in ~" or "Arrives in ~") .. Duration(seconds), docked
 end
 
@@ -372,7 +429,7 @@ local function ObserveRide(unit, id, x, y, space, now, tick)
                 local elapsed = Approach(dock,state,dx,dy,vx,vy,tick)
                     or Departure(dock,state,dx,dy,vx,vy,last.at,tick)
                 if elapsed then
-                    local _, _, age, shared = Phase(dock.route,now)
+                    local _, _, age, shared = Phase(dock,now)
                     if not age or age >= FRESH_FOR or (unit == "player" and (age > 90 or shared)) then
                         Record(dock,now,unit == "player" and "Ride" or "Group ride",elapsed)
                     end
@@ -406,12 +463,40 @@ local function ObserveGroup(now, tick)
     end
 end
 
+local function WatchPlayer(x,y,space,now,tick)
+    if Blocked(UnitIsDeadOrGhost,"player") or Blocked(_G.IsMounted) or Blocked(IsSwimming)
+        or Blocked(IsFalling) or Blocked(IsFlying) or Blocked(UnitInVehicle,"player") or Blocked(UnitOnTaxi,"player") then
+        Ride.Clear()
+        riders.player = nil
+        return
+    end
+    local ok, speed
+    if GetUnitSpeed then ok, speed = pcall(GetUnitSpeed,"player") end
+    local dock, elapsed = Ride.Sample(visible,x,y,space,tick,ok and Number(speed) and speed >= 0 and speed)
+    if dock then Record(dock,now,"Ride",elapsed) end
+    if x and #visible > 0 and (not ok or not Number(speed) or speed < 1) then
+        ObserveRide("player","player",x,y,space,now,tick)
+    else riders.player = nil end
+end
+
 function Transit.Tick()
     if not options.transitTimers and count == 0 then return end
     local now, tick = Now(), GetTime()
     local x, y, space
     if options.transitTimers and now then
         x, y, space = Position()
+    end
+    if now and count > 0 and Sources.LayerChanged(space) then
+        layerChanged = now
+        Sources.Invalidate()
+        for _, route in ipairs(routes) do route.other, route.nextAsk = nil,nil end
+    end
+    local restart = now and Sources.Restart(now)
+    if restart and Clocks() and restart > (ResetTime() or 0) then
+        Ride.Clear()
+        clocks.restartAt = restart
+        for _, route in ipairs(routes) do route.other, route.nextAsk = nil,nil end
+        riders, pending = {}, {}
     end
     local n = 0
     if x then
@@ -425,8 +510,8 @@ function Transit.Tick()
         end
     end
     for i=n+1,count do visible[i] = nil end
+    if now and options.transitTimers then WatchPlayer(x,y,space,now,tick) else Ride.Clear() end
     if n > 0 then
-        ObserveRide("player","player",x,y,space,now,tick)
         for _, dock in ipairs(visible) do
             if not dock.source or dock.stale then
                 ObserveGroup(now,tick)
@@ -434,10 +519,10 @@ function Transit.Tick()
             end
         end
         for _, dock in ipairs(visible) do
-            local phase, source, age = Phase(dock.route,now)
+            local phase, source, age, _, approximate, conflict = Phase(dock,now)
             Ask(dock.route,now,age)
             dock.status, dock.docked = Status(dock,phase)
-            dock.source = source
+            dock.source, dock.approximate, dock.conflict = source, approximate, conflict
             dock.observed = age and AgeLabel(age)
             dock.stale = age and age >= FRESH_FOR
             if dock.stale then dock.status = dock.status .. " · older estimate" end
@@ -451,7 +536,10 @@ end
 
 function Transit.SettingsChanged()
     pending = {}
+    if not options.transitTimers then Ride.Clear() end
+    if options.transitTimers and options.transitPeers then Sources.Register(Transit.Register) end
     for _,route in ipairs(routes) do
+        if not options.transitTimers or not options.transitPeers then route.other = nil end
         route.nextAsk = nil
     end
     Transit.Tick()
@@ -505,7 +593,7 @@ local function Announcement(_, _, message, sender)
         end
     end
     if not match then return end
-    local _, source, age = Phase(match.route,now)
+    local _, source, age = Phase(match,now)
     if age and age < 5 and (source == "Manual" or source == "Dock announcement") then return end
     Record(match,now,"Dock announcement",left and match.dwell or 0)
     Transit.Tick()
@@ -523,12 +611,14 @@ function Transit.Report(kind)
     end
     for _, route in ipairs(routes) do
         if not kind or kind == route.kind then
-            local phase, source, age = Phase(route,now)
+            local phase, source, age, _, approximate, conflict = Phase(route.stops[1],now)
             local stops = {}
             for _, dock in ipairs(route.stops) do
                 stops[#stops+1] = dock.name .. (phase and " (" .. Status(dock,phase) .. ")" or "")
             end
             local detail = source and (source .. " · " .. AgeLabel(age)) or ("Every ~" .. route.interval .. " · Next arrival unknown")
+            if approximate then detail = detail .. " · approximate" end
+            if conflict then detail = "Conflicting observations · Watching for arrival" end
             print(route.kind .. " · " .. table.concat(stops," to ") .. " · " .. detail)
         end
     end
@@ -540,21 +630,32 @@ function Transit.Init(saved, settings, callback)
     if options.transitSharing == nil then options.transitSharing = true end
     local frame = CreateFrame("Frame")
     local chat = _G.C_ChatInfo
-    if chat and chat.RegisterAddonMessagePrefix and chat.SendAddonMessage then
-        local ok, result = pcall(chat.RegisterAddonMessagePrefix,PREFIX)
-        registered = ok and (Plain(result,"boolean") and result or Plain(result,"number") and (result == 0 or result == 1))
-        if not registered and chat.IsAddonMessagePrefixRegistered then
-            ok, result = pcall(chat.IsAddonMessagePrefixRegistered,PREFIX)
-            registered = ok and Plain(result,"boolean") and result
+    local function Register(prefix)
+        if not chat or not chat.RegisterAddonMessagePrefix then return false end
+        local ok, result = pcall(chat.RegisterAddonMessagePrefix,prefix)
+        local success = ok and (Plain(result,"boolean") and result or Plain(result,"number") and (result == 0 or result == 1))
+        if not success and chat.IsAddonMessagePrefixRegistered then
+            ok, result = pcall(chat.IsAddonMessagePrefixRegistered,prefix)
+            success = ok and Plain(result,"boolean") and result
         end
-        if registered then frame:RegisterEvent("CHAT_MSG_ADDON") end
+        if success then frame:RegisterEvent("CHAT_MSG_ADDON") end
+        return success
     end
+    Transit.Register = Register
+    registered = Register(PREFIX) and chat.SendAddonMessage ~= nil
+    if options.transitTimers and options.transitPeers then Sources.Register(Register) end
     for _, event in ipairs({"CHAT_MSG_MONSTER_YELL","CHAT_MSG_MONSTER_SAY","CHAT_MSG_MONSTER_EMOTE",
         "CHAT_MSG_RAID_BOSS_EMOTE","RAID_BOSS_EMOTE"}) do
         frame:RegisterEvent(event)
     end
+    frame:RegisterEvent("PLAYER_LEAVING_WORLD")
+    frame:RegisterEvent("PLAYER_ENTERING_WORLD")
     frame:SetScript("OnEvent", function(self,event,...)
-        if event == "CHAT_MSG_ADDON" then Receive(...) else Announcement(self,event,...) end
+        if event == "CHAT_MSG_ADDON" then Receive(...)
+        elseif event == "PLAYER_LEAVING_WORLD" or event == "PLAYER_ENTERING_WORLD" then
+            riders = {}
+            Ride.Transfer(event == "PLAYER_ENTERING_WORLD")
+        else Announcement(self,event,...) end
     end)
     C_Timer.NewTicker(1, Transit.Tick)
 end

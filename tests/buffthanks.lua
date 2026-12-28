@@ -154,3 +154,71 @@ combat = false
 events:OnEvent("PLAYER_REGEN_ENABLED")
 assert(not button.shown and not button.unit)
 print("Verified target-first thanks, stale targets, throttling, return buffs, expiration and combat cleanup")
+
+-- A passing druid can have a readable caster GUID but no friendly unit
+-- token. Resolve the emote by name while leaving an unrelated target alone.
+local druid, available, later = "Player-Druid",true,nil
+local thorns = {name="Thorns", auraInstanceID=51, duration=600, isHelpful=true}
+local mark = {name="Mark of the Wild", auraInstanceID=52, duration=1800, isHelpful=true}
+local list = {}
+_G.C_Timer = {After=function(_,fn) later=fn end}
+_G.C_UnitAuras.GetAuraDataByIndex=function(unit,i) if unit=="player" then return list[i] end end
+_G.C_UnitAuras.GetAuraCasterGUID=function(unit,id)
+    assert(unit=="player")
+    if id==51 or id==52 then return druid end
+end
+_G.UnitNameFromGUID=function(guid)
+    if guid=="Player-Druid" and available then return "Test Druid","Realm" end
+end
+_G.C_ChatInfo.PerformEmote=function(token, name, quiet)
+    assert(token=="THANK" and quiet)
+    emotes[#emotes+1]=name or "unexpected"
+    return false
+end
+current, now, options.autoThankBuffs = "Player-Unrelated",600,true
+thanks.SettingsChanged()
+local function pair()
+    thorns.expirationTime,mark.expirationTime=now+600,now+1800
+    list={thorns,mark}
+end
+pair()
+events:OnEvent("UNIT_AURA","player",{addedAuras={thorns}})
+events:OnEvent("UNIT_AURA","player",{addedAuras={mark}})
+assert(#emotes==9 and emotes[9]=="Test Druid" and current=="Player-Unrelated" and not button.shown)
+now=now+65
+events:OnEvent("UNIT_AURA","player",{isFullUpdate=true})
+assert(#emotes==9,"Old buffs on a full update must be silent")
+pair()
+events:OnEvent("UNIT_AURA","player",{updatedAuraInstanceIDs={51,52}})
+assert(#emotes==10 and emotes[10]=="Test Druid","Refresh an existing instance and thank once")
+now=now+65
+pair()
+events:OnEvent("PLAYER_ENTERING_WORLD")
+events:OnEvent("UNIT_AURA","player")
+assert(#emotes==10,"Entering the world must baseline existing buffs")
+now=now+65
+pair()
+events:OnEvent("UNIT_AURA","player")
+assert(#emotes==11 and emotes[11]=="Test Druid","A fresh buff is detectable without an incremental payload")
+now=now+65
+available=false
+pair()
+events:OnEvent("UNIT_AURA","player",{addedAuras=list})
+assert(later and #emotes==11)
+available=true
+later()
+assert(#emotes==12 and emotes[12]=="Test Druid","Retry a delayed player name once available")
+now=now+65
+for _,invalid in ipairs({"Player-1","Creature-Other","private"}) do
+    druid=invalid
+    events:OnEvent("UNIT_AURA","player",{addedAuras=list})
+end
+assert(#emotes==12)
+druid,available="Player-Druid",false
+events:OnEvent("UNIT_AURA","player",{addedAuras=list})
+options.autoThankBuffs=false
+thanks.SettingsChanged()
+available=true
+later()
+assert(#emotes==12,"Disabling thanks cancels pending lookups")
+print("Verified direct druid thanks without selection, refreshed buffs, silent baselines and name retries")

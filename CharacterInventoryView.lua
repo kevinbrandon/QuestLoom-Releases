@@ -4,7 +4,7 @@ addon.CharacterInventoryView = View
 
 local storage = addon.CharacterStorage
 local frame, selected, tabPage = nil, nil, 1
-local TITLE = "Characters bank and inventories"
+local TITLE = "Characters · Bank, bags and mail"
 local SLOT, GAP, TAB_WIDTH = 34, 5, 113
 local RECIPE_HEIGHT = 19
 local LIGHT = { .82, .86, .85 }
@@ -132,7 +132,7 @@ local function DrawSection(snapshot, title, missing, x, y, width, isLive)
         y = y + math.max(height, line:GetStringHeight() + 4)
     end
     Heading(title, "GameFontNormalLarge", GOLD, 23)
-    local status = snapshot and (isLive and "Live" or "Last seen " .. date("%b %d at %H:%M", snapshot.at)) or missing
+    local status = snapshot and snapshot.at and (isLive and "Live" or "Last seen " .. date("%b %d at %H:%M", snapshot.at)) or missing
     Heading(status, "GameFontHighlightSmall", LIGHT, snapshot and 22 or 38)
     for _, container in ipairs(snapshot and snapshot.containers or {}) do
         local count = SlotCount(container)
@@ -339,6 +339,12 @@ end
 local function DrawTabs(characters, width)
     local perPage = math.max(1, math.floor((width - 70) / (TAB_WIDTH + 3)))
     local pages = math.max(1, math.ceil(#characters / perPage))
+    if frame.locateCharacter then
+        for i,entry in ipairs(characters) do
+            if entry.key == selected then tabPage = math.ceil(i/perPage) break end
+        end
+        frame.locateCharacter = nil
+    end
     tabPage = math.max(1, math.min(pages, tabPage))
     for index = 1, math.max(#frame.tabs, perPage) do
         local entry = index <= perPage and characters[(tabPage - 1) * perPage + index]
@@ -382,6 +388,13 @@ Render = function()
     frame.character, frame.currentRealm = record, current and current.realm
     frame.characterKey = entry and entry.key
     local panelWidth = addon.WindowLayout.Fit(frame, 790, 543)
+    if frame.mailButton then
+        local narrow = panelWidth < 455
+        frame.mailButton:SetWidth(narrow and 92 or 125)
+        if frame.recipes then frame.recipes:SetWidth(narrow and 92 or 125) end
+        frame.questItems:SetWidth(narrow and 118 or 152)
+        frame.questItems:SetText(narrow and "Quest items" or "Current quest items")
+    end
     DrawTabs(characters, panelWidth)
     local nameInset = 14
     if frame.recipeSearch then
@@ -402,7 +415,13 @@ Render = function()
     frame.content:SetWidth(width)
     frame.slotCount, frame.headingCount, frame.recipeCount = 0, 0, 0
     local height
-    if frame.showRecipes then
+    if frame.mailButton then frame.mailButton:SetText(frame.showMail and "View inventory" or "View mail") end
+    if frame.recipes then frame.recipes:SetText(frame.showRecipes and "View inventory" or "View recipes") end
+    if frame.showMail then
+        local title = record.mail and record.mail.partial and "Mail · Partial inbox" or "Mail"
+        height = DrawSection(addon.CharacterMail.Snapshot(record), title,
+            "Open this character's mailbox to confirm the inbox.", 0, 0, width)
+    elseif frame.showRecipes then
         height = DrawProfessions(record, width)
     else
         local top = 0
@@ -473,6 +492,7 @@ local function CreatePanel()
         frame:Hide()
         addon.Tracker.ShowQuestItems()
     end)
+    frame.questItems = questItems
     questItems:SetPoint("BOTTOMLEFT", 15, 12)
     if addon.ProfessionKnowledge then
         local search = CreateFrame("EditBox", nil, frame, "SearchBoxTemplate")
@@ -490,15 +510,25 @@ local function CreatePanel()
         end)
         search:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
         search:Hide()
-        local recipes = Button(frame, "View recipes", 125, function(button)
+        local recipes = Button(frame, "View recipes", 125, function()
+            frame.showMail = false
             frame.showRecipes = not frame.showRecipes
             if not frame.showRecipes then search:ClearFocus() end
-            button:SetText(frame.showRecipes and "View inventory" or "View recipes")
             frame.scroll:SetVerticalScroll(0)
             Render()
         end)
         recipes:SetPoint("BOTTOMRIGHT", -20, 12)
         frame.recipes = recipes
+    end
+    if addon.CharacterMail then
+        frame.mailButton = Button(frame, "View mail", 125, function()
+            frame.showRecipes, frame.showMail = false, not frame.showMail
+            if frame.recipeSearch then frame.recipeSearch:ClearFocus() end
+            frame.scroll:SetVerticalScroll(0)
+            Render()
+        end)
+        if frame.recipes then frame.mailButton:SetPoint("RIGHT",frame.recipes,"LEFT",-6,0)
+        else frame.mailButton:SetPoint("BOTTOMRIGHT",-20,12) end
     end
     frame:SetScript("OnHide", function()
         if frame.recipeSearch then frame.recipeSearch:ClearFocus() end
@@ -516,9 +546,12 @@ function View.Show(character, recipes)
     if not frame:IsShown() then selected, tabPage = nil, 1 end
     if type(character) == "string" then
         selected, tabPage = character, 1
+        frame.locateCharacter = true
+        frame.showMail = recipes == "mail" and addon.CharacterMail ~= nil
+        if frame.recipeSearch and frame.showMail then frame.recipeSearch:ClearFocus() end
+        frame.scroll:SetVerticalScroll(0)
         if frame.recipes then
             frame.showRecipes = recipes == true
-            frame.recipes:SetText(frame.showRecipes and "View inventory" or "View recipes")
         end
     end
     frame:Show()
@@ -528,7 +561,7 @@ end
 
 function View.ToggleInventory()
     local current, key = storage.Current()
-    if frame and frame:IsShown() and frame.character == current and not frame.showRecipes then
+    if frame and frame:IsShown() and frame.character == current and not frame.showRecipes and not frame.showMail then
         frame:Hide()
         return
     end
@@ -537,3 +570,6 @@ function View.ToggleInventory()
 end
 
 storage.Listen(Render)
+if addon.CharacterMail then
+    addon.CharacterMail.Listen(function() if frame and frame.showMail then Render() end end)
+end

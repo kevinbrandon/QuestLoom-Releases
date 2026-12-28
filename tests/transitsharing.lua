@@ -38,6 +38,8 @@ CreateFrame = function()
 end
 local function client(saved,options)
     local addon, unit = {}, {saved=saved or {},options=options or {}}
+    assert(loadfile("TransitSources.lua"))("QuestLoom", addon)
+    assert(loadfile("TransitRide.lua"))("QuestLoom", addon)
     assert(loadfile("Transit.lua"))("QuestLoom",addon)
     unit.api = addon.Transit
     unit.api.Init(unit.saved,unit.options,function(rows) unit.rows = rows end)

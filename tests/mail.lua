@@ -1,0 +1,118 @@
+local addon = {}
+assert(loadfile("CharacterStorage.lua"))("QuestLoom",addon)
+assert(loadfile("CharacterMail.lua"))("QuestLoom",addon)
+local mail, storage = addon.CharacterMail,addon.CharacterStorage
+local now, key, name, surname, realm = 500000, "one", "Test", "One", "Realm"
+local secret = {}
+issecretvalue = function(v) return v == secret end
+GetServerTime = function() return now end
+UnitGUID = function() return key end
+UnitFullName = function() return name,surname end
+_G.GetRealmName = function() return realm end
+date = os.date
+local ticker, send, callback, before, work, address
+C_Timer = {
+    NewTicker=function(delay,fn) assert(delay==60) ticker=fn end,
+    After=function(_,fn) work=fn end,
+}
+CreateFrame=function()
+    return {RegisterEvent=function() end,SetScript=function(_,_,fn) callback=fn end}
+end
+_G.SendMail=function() end
+hooksecurefunc=function(target,fn) assert(target=="SendMail") send=fn end
+_G.SendMailMailButton={HookScript=function(_,kind,fn) assert(kind=="PreClick") before=fn end}
+_G.SendMailNameEditBox={GetText=function() return address end}
+local items, cod = true,0
+_G.GetSendMailItem=function(i)
+    if items and i==3 then return "Test bolt",42,31,2,1 end
+end
+_G.GetSendMailItemLink=function(i) if items and i==3 then return "item:42" end end
+_G.GetSendMailCOD=function() return cod end
+local inbox, total = {},0
+_G.GetInboxNumItems=function() return #inbox,total end
+_G.GetInboxHeaderInfo=function(i)
+    local m = inbox[i]
+    return nil,nil,secret,secret,m.money or 0,m.cod or 0,m.days,m.id and 1 or nil
+end
+_G.GetInboxItem=function(i,slot)
+    if slot==8 then return "Test bolt",inbox[i].id,31,2,1 end
+end
+local function fire(event) callback(nil,event) end
+local function update()
+    fire("MAIL_INBOX_UPDATE")
+    local fn = work
+    work=nil
+    fn()
+end
+local db = {characters={
+    two={name="Test",surname="Two",realm="Realm",realmVerified=true},
+    three={name="Test",surname="Two",realm="Other Realm",realmVerified=true},
+}}
+local alt, other = db.characters.two,db.characters.three
+local opts, refresh = {},0
+storage.Init(db)
+mail.Init(opts)
+mail.Listen(function() refresh=refresh+1 end)
+assert(mail.Hours()==72 and #mail.Warnings()==0)
+fire("MAIL_SHOW")
+local function post(to, success)
+    address,items=to,true
+    fire("MAIL_SEND_INFO_UPDATE")
+    before()
+    items=false
+    fire("MAIL_SEND_INFO_UPDATE")
+    send(address)
+    fire(success and "MAIL_SEND_SUCCESS" or "MAIL_FAILED")
+end
+post("Test Two",false)
+post("Stranger",true)
+post("Test",true)
+post(secret,true)
+assert(not alt.mail and not other.mail)
+post("Test Two",true)
+assert(alt.mail.messages[1].items[1].count==2 and alt.mail.messages[1].sent==now)
+assert(not other.mail and #mail.Warnings()==0)
+post("Test Two",true)
+cod=150
+post("Test Two-OtherRealm",true)
+assert(#mail.Warnings()==1 and mail.Warnings()[1].entry.record==other)
+assert(mail.Snapshot(other).containers[1].label:find("COD"))
+assert(mail.Snapshot(alt).containers[1].label:find("unconfirmed"))
+fire("MAIL_CLOSED")
+
+-- Switch to a character with pending packages. A single visible message
+-- consumes only one of two identical sends. A partial scan keeps the rest.
+key,surname="two","Two"
+storage.Init(db)
+fire("MAIL_SHOW")
+now=now+4000
+inbox,total={{id=42,days=.5}},2
+update()
+assert(alt.mail.partial and #alt.mail.messages==2 and not alt.mail.messages[1].sent)
+assert(not alt.mail.messages[1].sender and not alt.mail.messages[1].subject)
+assert(mail.Snapshot(alt).containers[1].items[1].id==42)
+assert(#mail.Warnings()==2 and mail.Warnings()[1].entry.key=="two")
+inbox[1].days=secret
+update()
+assert(#alt.mail.messages==2,"Do not replace a good scan on restricted data")
+inbox,total={{id=42,days=.5},{money=50,days=2}},2
+update()
+assert(not alt.mail.partial and #alt.mail.messages==2 and #mail.Warnings()==3)
+assert(mail.Snapshot(alt).containers[2].label:find("50c"))
+mail.SetHours(6)
+assert(#mail.Warnings()==0 and opts.mailWarningHours==6)
+local previous = refresh
+now=now+21600
+ticker()
+assert(refresh>previous and #mail.Warnings()==1 and mail.Warnings()[1].remaining=="6h 0m")
+mail.SetHours(0)
+assert(#mail.Warnings()==0)
+mail.SetHours(72)
+inbox,total={},0
+update()
+assert(#mail.Warnings()==1 and mail.Warnings()[1].entry.record==other)
+assert(#alt.mail.messages==0)
+fire("MAIL_CLOSED")
+now=now+4*86400
+assert(#mail.Warnings()==0 and mail.Snapshot(other).containers[1].label:find("No known"))
+print("Verified mail tracking, partial inboxes, delivery matching and account-wide expiry warnings")

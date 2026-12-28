@@ -1718,12 +1718,29 @@ do
         ShowSnapshot=function(_, item, cache) if item and cache then snapshotGlow = item.id end end,
         AddSnapshotPrices=function(_, item, faction) snapshotTooltip = item.id == 6443 and faction == "Horde" end}
     assert(loadfile("ProfessionKnowledge.lua"))("QuestLoom", addon)
+    assert(loadfile("CharacterMail.lua"))("QuestLoom", addon)
     assert(loadfile("CharacterInventoryView.lua"))("QuestLoom", addon)
     OpenSettings()
     context.children["Quest tools"].children["Characters bank and inventories"].action()
     local window
     for _, candidate in ipairs(created) do if candidate.name == "QuestLoomCharacterInventory" then window = candidate end end
     assert(window and window:IsShown() and window.tabs[1].entry.current)
+    do
+        local oldTime = GetServerTime
+        GetServerTime = function() return 90000 end
+        alt.mail = {at=89900,messages={{items=items,expires=93600,money=0,cod=0}}}
+        window.mailButton:Click()
+        assert(window.showMail and window.slotCount==0 and window.headings[2].text:find("mailbox"))
+        window.tabs[2]:Click()
+        assert(window.showMail and window.headings[3].text:find("expires in 1h") and window.slots[1].item.id==6443)
+        window.recipes:Click()
+        assert(not window.showMail and window.showRecipes)
+        addon.CharacterInventoryView.Show("alt","mail")
+        assert(window.showMail and window.character==alt and not window.recipeSearch:IsShown())
+        addon.CharacterInventoryView.ToggleInventory()
+        assert(window:IsShown() and not window.showMail and window.character==player)
+        GetServerTime = oldTime
+    end
     assert(window.headings[1].text:find("On hand · 1|T", 1, true))
     local total = window.headings[2].text
     assert(total:find("Account total · 1|T", 1, true) and total:find("1 of 2 characters recorded", 1, true))
@@ -1822,6 +1839,7 @@ do
     window:Hide()
     GameTooltip.SetHyperlink = hyperlink
     addon.CharacterInventoryView, addon.CharacterStorage, addon.BagAuctionHighlights = nil, nil, nil
+    addon.CharacterMail = nil
     addon.ProfessionKnowledge = nil
     inventory.items, inventory.questTitlesByItem = {update}, {[update.id]={"Shared quest"}}
     addon.Tracker.ShowQuestItems()
@@ -2721,7 +2739,16 @@ do
     }
     assert(loadfile("BagAuctionHighlights.lua"))("QuestLoom", addon)
     addon.BagAuctionHighlights.Init(saved)
+    local warning = 72
+    addon.CharacterMail = {Hours=function() return warning end, SetHours=function(hours) warning=hours end}
     local windows = assert(ConfigMenu().Windows).children
+    local mailSettings = windows["Mail expiration warning"].children
+    assert(mailSettings["3 days"].selected())
+    mailSettings.Off.click()
+    assert(warning==0)
+    mailSettings["12 hours"].click()
+    assert(warning==12)
+    addon.CharacterMail = nil
     local toggle = windows["Enable movable windows"]
     assert(not toggle.selected() and not context.children.Windows)
     toggle.click()
@@ -4305,7 +4332,12 @@ print("Verified hover previews, manual toggles, folding ready turn-ins, the save
 do
     local received, toggles, closes = nil, 0, 0
     local inventories = 0
-    addon.CharacterInventoryView = {ToggleInventory=function() inventories = inventories + 1 end}
+    local alertRows, alertChanged, opened = {}
+    local oldStorage = addon.CharacterStorage
+    addon.CharacterStorage = {CharacterName=function(record) return record.name end}
+    addon.CharacterMail = {Listen=function(fn) alertChanged=fn end, Warnings=function() return alertRows end}
+    addon.CharacterInventoryView = {ToggleInventory=function() inventories = inventories + 1 end,
+        Show=function(key,mode) opened=key..mode end}
     addon.GuildFinderView = {}
     addon.QuestLootDrawer = {Attach=function(owner)
         assert(owner.name == "QuestLoomTracker")
@@ -4325,6 +4357,18 @@ do
     flush()
     local lootTracker = currentTracker()
     local gear = assert(lootTracker.lootButton)
+    local letter = assert(lootTracker.mailAlert)
+    assert(not letter:IsShown())
+    alertRows[1]={entry={key="alt",record={name="Test alt",realm="Other Realm"}},
+        remaining="1h",message={items={{name="Bolt",count=2}}}}
+    alertChanged()
+    assert(letter:IsShown() and letter.tooltip:find("Test alt · Other Realm · Bolt ×2"))
+    letter:Click()
+    assert(opened=="altmail")
+    alertRows={}
+    alertChanged()
+    assert(not letter:IsShown())
+    addon.CharacterStorage,addon.CharacterMail=oldStorage,nil
     assert(gear.parent == lootTracker.header and gear.texture == "Interface\\Icons\\INV_Chest_Chain_04")
     assert(gear:IsShown() and lootTracker.title.anchors.RIGHT[2] == gear)
     local coins, bag, guild = lootTracker.bankButton, lootTracker.bagButton, lootTracker.guildButton

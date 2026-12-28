@@ -3242,6 +3242,7 @@ SlashCmdList.QUESTLOOM = function(message)
         else print("Restart WoW to load the new QuestLoom library catalog.") end
     elseif command == "review" or command == "abandon" then addon.Tracker.ShowQuestReview()
     elseif command == "flights" then ShowFlights()
+    elseif command == "thanks" and addon.BuffThanks then addon.BuffThanks.Report()
     elseif command == "transit" then addon.Transit.Report()
     elseif command == "boats" then addon.Transit.Report("Boat")
     elseif command == "zeppelins" or command == "zepplins" or command == "zeps" then addon.Transit.Report("Zeppelin")
@@ -3316,6 +3317,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         EnsureDB()
         if addon.BuffThanks then addon.BuffThanks.Init(DB.options) end
         addon.CharacterMoney.Init()
+        addon.CharacterMail.Init(DB.options)
         addon.ActionLog.Init(DB)
         addon.BankWindow.Init()
         if addon.WindowMover then addon.WindowMover.Init(DB.options) end

@@ -4020,9 +4020,11 @@ function Tracker.SetTransitRows(docks)
                 GameTooltip:AddLine("Runs about every " .. stop.interval)
                 if stop.source then
                     GameTooltip:AddLine("Estimated timing · " .. stop.source .. (stop.observed and " · " .. stop.observed or ""))
+                    if stop.approximate then GameTooltip:AddLine("Approximate third-party timing.", 1,.8,.35) end
                     if stop.stale then GameTooltip:AddLine("The schedule may have shifted since this observation.", 1, .8, .35, true) end
                     GameTooltip:AddLine("Shift-click on arrival to correct the timer.")
                 else
+                    if stop.conflict then GameTooltip:AddLine("Reports disagree. Waiting for a new sighting.", 1,.8,.35) end
                     GameTooltip:AddLine("Watching for dock calls and rides by you or your group.")
                     if options.transitSharing then GameTooltip:AddLine("Also checking guild and group timings.") end
                     GameTooltip:AddLine("You can also click the row on arrival.")
@@ -5130,6 +5132,16 @@ local function DescribeConfig(menu, actions)
         windows:CreateTitle("Ctrl-drag a game window by its title.")
         windows:CreateTitle("Positions are saved account-wide. Use the map in windowed mode.")
         windows:CreateButton("Reset window positions", mover.ResetPositions)
+        if addon.CharacterMail then
+            local mail = windows:CreateButton("Mail expiration warning")
+            mail:CreateTitle("Warn for all characters on this account")
+            for _, hours in ipairs({0,1,6,12,24,48,72,168,336}) do
+                local label = hours == 0 and "Off" or hours == 1 and "1 hour" or hours == 24 and "1 day"
+                    or hours < 24 and hours.." hours" or (hours/24).." days"
+                mail:CreateRadio(label, function(value) return addon.CharacterMail.Hours() == value end,
+                    function(value) addon.CharacterMail.SetHours(value) end, hours)
+            end
+        end
         if addon.LootSpace then
             windows:CreateTitle("Looting")
             ToggleOption(windows, "Open full bags and highlight suggested swaps", "lootSpaceHints", addon.LootSpace.Queue)
@@ -5177,6 +5189,7 @@ local function DescribeConfig(menu, actions)
     if addon.Transit then
         ToggleOption(travel, "Boat and zeppelin timers", "transitTimers", addon.Transit.SettingsChanged)
         ToggleOption(travel, "Share timers with guild and group", "transitSharing", addon.Transit.SettingsChanged)
+        ToggleOption(travel, "Listen for DockWatch and ForeverTransport reports", "transitPeers", addon.Transit.SettingsChanged)
     end
     ToggleOption(travel, "Add gathering detours", "gatheringDetours", actions.gatheringChanged, true)
     ToggleOption(travel, "Suggest when to hearth", "hearthstoneRouting", actions.hearthstoneChanged, true)
@@ -5215,7 +5228,7 @@ local function DescribeConfig(menu, actions)
 
     local social = menu:CreateButton("Social")
     ToggleOption(social, "Auto-thank players for buffs", "autoThankBuffs", addon.BuffThanks and addon.BuffThanks.SettingsChanged)
-    social:CreateTitle("Select the caster or click Target & thank")
+    social:CreateTitle("Thanks go to the caster by name when available")
     social:CreateTitle("Click the return buff when available")
     ToggleOption(social, "Dance on level up", "danceOnLevelUp")
     AddCompletionVoice(social, addon.QuestCompletionVoice)
@@ -5345,6 +5358,7 @@ function Tracker.LayoutHeader()
     end
     if panel.bagButton then Place(panel.bagButton) end
     if panel.recipeAlert then Place(panel.recipeAlert) end
+    if panel.mailAlert and panel.mailAlert:IsShown() then Place(panel.mailAlert) end
     for i = #panel.shortcuts, 1, -1 do
         local button = panel.shortcuts[i]
         if button:IsShown() then Place(button) end
@@ -5364,6 +5378,32 @@ function Tracker.LayoutHeader()
         end
     end
     TextColor(panel.title, "accent")
+end
+
+function Tracker.UpdateMailAlert()
+    local button = panel and panel.mailAlert
+    if not button then return end
+    local warnings = addon.CharacterMail.Warnings()
+    local visible = #warnings > 0
+    local changed = button:IsShown() ~= visible
+    button:SetShown(visible)
+    button.count:SetText(visible and #warnings or "")
+    button.earliest = visible and warnings[1].entry.key or nil
+    local lines = {"Mail expiring soon"}
+    for i,warning in ipairs(warnings) do
+        if i > 8 then lines[#lines+1] = "And "..(#warnings-8).." more" break end
+        local record, message = warning.entry.record,warning.message
+        local first = message.items[1]
+        local content = first and (first.name or ("Item "..first.id)) or (message.money > 0 and "Money" or "Letter")
+        if first and first.count > 1 then content = content.." ×"..first.count end
+        if #message.items > 1 then content = content.." +"..(#message.items-1) end
+        local realm = record.realm and record.realm ~= "" and " · "..record.realm or ""
+        lines[#lines+1] = addon.CharacterStorage.CharacterName(record)..realm.." · "..content.." · "
+            ..(message.sent and "~" or "")..warning.remaining
+    end
+    lines[#lines+1] = "Click to view the earliest expiry."
+    button.tooltip = table.concat(lines,"\n")
+    if changed then Tracker.LayoutHeader() end
 end
 
 function Tracker.UpdateQuestCount()
@@ -5600,6 +5640,19 @@ local function CreatePanel(actions)
         recipes.count:SetPoint("BOTTOMRIGHT", 1, -2)
         panel.recipeAlert = recipes
         Tracker.UpdateRecipeAlert()
+    end
+    if addon.CharacterMail then
+        local alert = IconButton(header, "Interface\\Icons\\INV_Letter_15", "", function(self)
+            HideTooltip(self)
+            if self.earliest then addon.CharacterInventoryView.Show(self.earliest,"mail") end
+        end)
+        alert:SetSize(18,18)
+        alert.count = NewText(alert, "NumberFontNormalSmall")
+        alert.count:SetPoint("BOTTOMRIGHT",1,-2)
+        alert.count:SetTextColor(1,.35,.12)
+        panel.mailAlert = alert
+        addon.CharacterMail.Listen(Tracker.UpdateMailAlert)
+        Tracker.UpdateMailAlert()
     end
     header:HookScript("OnSizeChanged", Tracker.LayoutHeader)
     Tracker.UpdateQuestCount()

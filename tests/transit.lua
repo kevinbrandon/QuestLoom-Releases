@@ -11,7 +11,8 @@ C_Timer = {NewTicker = function(interval, fn) assert(interval == 1) tick = fn en
 CreateFrame = function()
     return {
         RegisterEvent = function(_, name)
-            assert(name:match("^CHAT_MSG_MONSTER_") or name == "CHAT_MSG_RAID_BOSS_EMOTE" or name == "RAID_BOSS_EMOTE")
+            assert(name:match("^CHAT_MSG_MONSTER_") or name == "CHAT_MSG_RAID_BOSS_EMOTE" or name == "RAID_BOSS_EMOTE"
+                or name == "PLAYER_LEAVING_WORLD" or name == "PLAYER_ENTERING_WORLD")
         end,
         SetScript = function(_, name, fn) assert(name == "OnEvent") event = fn end,
     }
@@ -19,6 +20,8 @@ end
 local saved, options = {}, {}
 local function login()
     local addon = {}
+    assert(loadfile("TransitSources.lua"))("QuestLoom", addon)
+    assert(loadfile("TransitRide.lua"))("QuestLoom", addon)
     assert(loadfile("Transit.lua"))("QuestLoom", addon)
     rows = {}
     addon.Transit.Init(saved, options, function(docks) rows = docks end)
@@ -123,6 +126,10 @@ NauticusClassic = {
     GetKnownCycle = function() return 5 end,
 }
 tick()
+assert(rows[1].source == "Ride", "A conflicting Nauticus clock cannot override a recent ride")
+advance(21600)
+sync = time()
+tick()
 assert(rows[1].source == "Nauticus" and rows[1].status == "Leaves in ~55s")
 transit.Mark(rows[1])
 assert(rows[1].source == "Manual")
@@ -142,7 +149,7 @@ assert(rows[1].source=="Manual")
 local original, lines = print, {}
 print = function(line) lines[#lines+1] = line end
 transit.Report()
-assert(#lines == 14 and lines[7]:find("Southshore") and lines[7]:find("6h ago"))
+assert(#lines == 14 and lines[7]:find("Southshore") and lines[7]:find("12h ago"))
 lines = {}
 transit.Report("Boat")
 assert(#lines == 9 and lines[3]:find("Ratchet"))
