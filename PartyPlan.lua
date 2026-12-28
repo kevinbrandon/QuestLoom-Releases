@@ -89,13 +89,14 @@ local function EncodeSettings()
         elseif key == "other" or DungeonKey(key) then areas[#areas + 1] = "_" .. key end
     end
     table.sort(areas)
-    -- Older clients expect a single hex digit for trail length. New clients
-    -- use their own Waypoints slider, even while following the party leader.
-    local trail = router.NormalizeTrailLegs(options.trackerMapStops)
+    -- Preserve the old trail field ("all") without transmitting this character's map slider.
     if addon.Tracker and addon.Tracker.routeLock then professions = professions + LOCK_BIT end
     professions = professions + DIFFICULTY_BIT * router.DifficultyRank(options.questDifficulty)
-    return ("%x,%s,%d,%x,%x,%x,%s,%s"):format(flags, SORTS[options.partyQuestSort] and options.partyQuestSort or "route",
-        options.partyNearbyRange or 1000, trail == "all" and 11 or math.min(11, trail), professions, gathering,
+    -- Both b and B decode as "all" in older clients. Use uppercase for
+    -- area ordering so they can still read the leader's multipart settings.
+    local trail = options.partyQuestSort == "areas" and "B" or "b"
+    return ("%x,%s,%d,%s,%x,%x,%s,%s"):format(flags, SORTS[options.partyQuestSort] and options.partyQuestSort or "route",
+        options.partyNearbyRange or 1000, trail, professions, gathering,
         dungeon and DungeonKey(dungeon) or "", table.concat(areas, "/"))
 end
 
@@ -103,6 +104,7 @@ local function DecodeSettings(body)
     local flags, sort, range, trail, professions, gathering, dungeon, areas =
         body:match("^(%x+),(%a+),(%d+),(%x),(%x+),(%x),([^,]*),([^,]*)$")
     if not sort or not SORTS[sort] then return end
+    if sort == "route" and trail == "B" then sort = "areas" end
     flags, range, trail = tonumber(flags, 16), tonumber(range), tonumber(trail, 16)
     professions, gathering = tonumber(professions, 16), tonumber(gathering, 16)
     if flags >= 2 ^ #FLAGS or range < 250 or range > 5000 or trail > 11 or professions >= 0x10000
@@ -441,10 +443,15 @@ local function InSameSpace(a, b)
 end
 
 local function PlanLimit()
-    for _, offer in pairs(offers) do
-        if offer.kind ~= "X" then return LEGACY_STOPS end
-    end
-    return MAX_STOPS
+    local value = options.partyStopLimit
+    return ID(value) and value <= MAX_STOPS and value or MAX_STOPS
+end
+
+function PartyPlan.SetStopLimit(value)
+    if not Enabled() or not PartyPlan.IsLeader() or not ID(value) or value > MAX_STOPS then return end
+    if value == PlanLimit() then return end
+    options.partyStopLimit = value
+    refresh()
 end
 
 local function ValidGoal(stop, start)
@@ -622,7 +629,22 @@ local function ParentsIncluded(parents, included)
     return true
 end
 
-local function BuildOrder(start, own, manual, revision, context, lock, recalculate, limit)
+local function AreaOrder(wave, start, priorities)
+    local locations = addon.QuestieLocations
+    for _, stop in ipairs(wave) do
+        if stop.kind == "objective" then
+            local own = priorities[stop.questID]
+            stop.xpTurnIn = own and own.xpTurnIn
+            if not stop.xpTurnIn and locations and locations.FindTurnIn then
+                local hub = locations.FindTurnIn(stop.questID, stop, project)
+                if hub then stop.xpTurnIn = project(hub.mapID, hub.x, hub.y) end
+            end
+        end
+    end
+    return router.OrderByArea(wave, start, router.RouteDistance)
+end
+
+local function BuildOrder(start, own, manual, revision, context, lock, recalculate, limit, priorities)
     local distinct = CollectStops(start, own, context)
     local waiting, catchUp = CatchUpLinks(distinct, revision)
     local selected, admitted, route, placed = {}, {}, {}, {}
@@ -673,15 +695,18 @@ local function BuildOrder(start, own, manual, revision, context, lock, recalcula
 
     local previous = not recalculate and ordered and ordered[1]
     if not lock and customOrder then
-        customOrder = router.RemainingCustomOrder(selected, customOrder)
+        customOrder = router.RemainingCustomOrder(distinct, customOrder)
         if not customOrder then previous = nil end
     end
     local ranks = lock and lock.party or not recalculate and customOrder
+    local byArea = options.partyQuestSort == "areas"
     while #route < #selected do
         local wave, best = {}, math.huge
         for _, stop in ipairs(selected) do
             if not placed[stop] and ParentsIncluded(waiting[stop], placed) then
-                local priority = ranks and 1 or catchUp[stop] and 1 or waiting[stop] and 3 or 2
+                -- Once the prerequisite is placed, its follow-up can join
+                -- the rest of its area instead of requiring a final trip.
+                local priority = ranks and 1 or catchUp[stop] and 1 or waiting[stop] and not byArea and 3 or 2
                 if priority < best then wave, best = {}, priority end
                 if priority == best then wave[#wave + 1] = stop end
             end
@@ -701,7 +726,9 @@ local function BuildOrder(start, own, manual, revision, context, lock, recalcula
             router.ApplyCustomOrder(wave, ranks, nil, lock)
             route[#route + 1], placed[wave[1]] = wave[1], true
         else
-            for _, stop in ipairs(router.Optimize(wave, route[#route] or start, router.RouteDistance)) do
+            local origin = route[#route] or start
+            local sorted = byArea and AreaOrder(wave, origin, priorities) or router.Optimize(wave, origin, router.RouteDistance)
+            for _, stop in ipairs(sorted) do
                 route[#route + 1], placed[stop] = stop, true
             end
         end
@@ -790,7 +817,7 @@ function PartyPlan.Apply(route, priorities, start, lock, recalculate)
         local ceiling = options.questDifficulty
         local context = ceiling and router.DifficultyContext()
         local limit = PlanLimit()
-        local parts = { space, lock and "locked" or "", localStages, manual and StepKey(manual) or "",
+        local parts = { space, limit, options.partyQuestSort or "route", lock and "locked" or "", localStages, manual and StepKey(manual) or "",
             tostring(options.stickToRoads == true), tostring(options.terrainRouting ~= false), revision,
             ceiling or "", context and context.level or "", context and context.greenRange or "" }
         for _, member in ipairs(roster.members) do
@@ -799,7 +826,8 @@ function PartyPlan.Apply(route, priorities, start, lock, recalculate)
         end
         local key = table.concat(parts, ":")
         if recalculate or orderKey ~= key or lock and lock.partyChanged then
-            ordered = BuildOrder(start, Decode(localStages, 0, true), manual, revision, context, lock, recalculate, limit)
+            ordered = BuildOrder(start, Decode(localStages, 0, true), manual, revision, context, lock, recalculate,
+                limit, priorities)
             if lock then
                 router.ExtendLockedOrder(ordered, lock.party)
                 lock.partyChanged = nil
@@ -926,7 +954,8 @@ end
 local function RecordDiagnostics()
     if not (diagnostics and roster) then return end
     local body = published or (received and received.body)
-    local parts = { localStages or localOffer or "-", body or "-", tostring(sendFailure), sharedSettings and "S" or "-" }
+    local parts = { localStages or localOffer or "-", body or "-", tostring(sendFailure), sharedSettings and "S" or "-",
+        roster.player == roster.leader and PlanLimit() or "-" }
     for _, member in ipairs(roster.members) do
         local offer = offers[member.guid]
         parts[#parts + 1] = offer and offer.kind .. offer.body or "-"
@@ -941,6 +970,7 @@ local function RecordDiagnostics()
         ("%s · %s · You are member %d · Leader is member %d"):format(
             date("!%Y-%m-%d %H:%M:%S UTC", at), roster.channel, roster.player.slot, roster.leader.slot),
     }
+    if roster.player == roster.leader then lines[#lines + 1] = "Planned stop limit · " .. PlanLimit() end
     if sendFailure then lines[#lines + 1] = "Addon send result " .. sendFailure end
     local function AddRows(label, rows, plan)
         lines[#lines + 1] = label
@@ -971,7 +1001,10 @@ local function RecordDiagnostics()
         or localOffer and Decode(localOffer, 0) or EMPTY)
     for _, member in ipairs(roster.members) do
         local offer = offers[member.guid]
-        if offer then AddRows("Proposal from member " .. member.slot, offer.rows) end
+        if offer then
+            local format = offer.kind == "X" and "extended" or "eight-stop format"
+            AddRows("Proposal from member " .. member.slot .. " · " .. format, offer.rows)
+        end
     end
     AddRows("Leader's itinerary", body and Decode(body, 2 ^ #roster.members - 1) or EMPTY, true)
     if #diagnostics >= DIAGNOSTICS_LIMIT then table.remove(diagnostics, 1) end
@@ -1049,6 +1082,14 @@ function PartyPlan.Describe(_, party)
     local status, leader = PartyPlan.Status()
     if leader then AddItineraryRow(party, status, { leader }, true)
     else party:CreateTitle(status or "Left-click the party icon to pair routes.") end
+    if Enabled() and PartyPlan.IsLeader() then
+        local limits = party:CreateButton("Planned stops · " .. PlanLimit())
+        local function Selected(value) return value == PlanLimit() end
+        for value = 1, MAX_STOPS do
+            limits:CreateRadio(tostring(value), Selected, PartyPlan.SetStopLimit, value)
+        end
+        limits:SetScrollMode(math.min(320, .5 * UIParent:GetHeight()))
+    end
     party:CreateButton("Copy pairing debug", PartyPlan.ShowDiagnostics)
     local stops = PartyPlan.Current()
     if stops then
@@ -1058,6 +1099,31 @@ function PartyPlan.Describe(_, party)
         end
         party:SetScrollMode(math.min(380, .7 * UIParent:GetHeight()))
     end
+end
+
+local function LegacyRows(body)
+    local at = 0
+    for _ = 1, LEGACY_STOPS do
+        at = body:find(";", at + 1, true)
+        if not at then return body end
+    end
+    return body:sub(1, at - 1)
+end
+
+-- Compatibility only affects transmission. The leader always keeps the
+-- complete plan. All members receive the same party-channel broadcasts.
+local function BroadcastRows(body)
+    if not ordered or #ordered <= LEGACY_STOPS then return body end
+    local legacy, extended
+    for _, offer in pairs(offers) do
+        if offer.kind == "X" then extended = true else legacy = true end
+    end
+    if not legacy then return body end
+    local prefix = LegacyRows(body)
+    if not extended then return prefix end
+    -- Zero-pad the first hex quest ID on the compatibility copy. Old readers
+    -- parse the same numeric ID. New readers wait for the complete snapshot.
+    return body, "0" .. prefix
 end
 
 function PartyPlan.Tick()
@@ -1089,21 +1155,18 @@ function PartyPlan.Tick()
         if sharedSettings.values.extendedRoutes then
             kind, body = "X", localStages
         else
-            local legacy = localStages
-            local at = 0
-            for _ = 1, LEGACY_STOPS do
-                at = legacy:find(";", at+1, true)
-                if not at then break end
-            end
-            if at then legacy = legacy:sub(1, at-1) end
+            local legacy = LegacyRows(localStages)
             if #legacy <= MAX_MESSAGE - 10 then kind, body = "N", legacy end
         end
     end
     if not body then sendFailure = nil end
-    local snapshot = body and kind .. body
+    local compatibility
+    if leading and body then body, compatibility = BroadcastRows(body) end
+    local snapshot = body and (compatibility and "mixed" or "") .. kind .. body
     if body and now >= nextSend and (sendFailure or snapshot ~= lastSent or now - sentAt >= HEARTBEAT) then
         local wasBlocked = SendingBlocked()
-        local result = SendRoute(kind, body)
+        local result = compatibility and Send("P", compatibility) or SendResult.Success
+        if result == SendResult.Success then result = SendRoute(kind, body) end
         if result == SendResult.Success then
             lastSent, sentAt, sendFailure = snapshot, now, nil
         else
@@ -1136,6 +1199,7 @@ local function Receive(prefix, message, channel, sender)
     if not author or author == roster.player or author.offline then return end
     local kind, signature, body = message:match("^([QNXYPRLSF])(%x+):(.*)$")
     if signature ~= roster.signature then return end
+    if kind == "P" and body:sub(1, 1) == "0" then return end -- Mixed party compatibility copy.
 
     local leading = roster.player == roster.leader
     if (kind == "Y" and leading) or (kind == "R" and author == roster.leader) then

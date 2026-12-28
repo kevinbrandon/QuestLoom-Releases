@@ -1,6 +1,46 @@
 local QL = {}
 assert(loadfile("Router.lua"))("QuestLoom", QL)
 local QuestLoomRouter = QL.Router
+-- Directly exercise the solo sorter without QuestieDB or the party protocol.
+do
+    local R = QuestLoomRouter
+    local function Point(x)
+        return { mapID = 1413, continentID = 1, worldX = x, worldY = 0, label = tostring(x), turnInCount = 0 }
+    end
+    local start, town, farm, camp = Point(0), Point(850), Point(1800), Point(2000)
+    local stops = {town, farm, camp}
+    town.turnInCount = 1
+    assert(#R.OrderByArea({}, start) == 0 and R.OrderByArea({farm}, start)[1] == farm)
+    assert(R.OrderByArea(stops, start)[1] == town, "Use travel cost when no future hand-in is known")
+    farm.xpTurnIn = Point(880)
+    local result = R.OrderByArea(stops, start)
+    assert(#result == 3 and result[3] == town and stops[1] == town, "Save the hub trip even if it costs more")
+    assert(R.OrderForCompletion(stops, start, "areas")[1] == town, "Keep Completionist tiers")
+    farm.otherTurnIns, farm.xpTurnIn = {farm.xpTurnIn}, nil
+    assert(R.OrderByArea(stops, start)[3] == town, "Honor a second merged quest's hand-in")
+    assert(R.OrderByArea(stops, Point(845))[1] == town, "Take an immediate hand-in")
+
+    -- A sweep exits near another camp. Even if a shortcut makes it
+    -- cheaper to leave and return, finish both objectives together.
+    local a, b, c = Point(500), Point(750), Point(1900)
+    local exit = Point(1850)
+    a.spawnPlan = {exit=exit, seconds=1}
+    local function Travel(from, to)
+        assert(from ~= a, "Leave a sweep from its exit")
+        if from == start then return to == a and 10 or 2000 end
+        if from == exit then return to == c and 10 or 1000 end
+        return from == c and 10 or 1100
+    end
+    local wave = {a,b,c}
+    assert(R.Optimize(wave, start, Travel)[2] == c)
+    result = R.OrderByArea(wave, start, Travel)
+    assert(result[1] == a and result[2] == b and result[3] == c)
+    a.xpTurnIn, c.xpTurnIn = c, a
+    result = R.OrderByArea(wave, start, Travel)
+    assert(#result == 3 and result[1] == a and result[2] == b and result[3] == c, "Break cycles by travel")
+end
+print("Verified area routing, projected hand-ins, conflicting deliveries and directed sweep exits")
+
 assert(loadfile("Terrain.lua"))("QuestLoom", QL)
 assert(loadfile("Gathering.lua"))("QuestLoom", QL)
 C_QuestLog = {}

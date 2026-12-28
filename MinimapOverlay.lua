@@ -452,7 +452,7 @@ local function RecipePin(pool, used, site, parent)
     if not pin then
         pin = CreatePin(parent)
         pool[used] = pin
-        if not parent then pin:SetFrameStrata("HIGH") end
+        -- Keep the normal service layer below numbered waypoints.
         pin:SetSize(20, 20)
         pin.serviceIcon:SetSize(18, 18)
         pin.serviceIcon:Show()
@@ -471,35 +471,18 @@ end
 
 local recipePins = {}
 
--- Move only the shopping icon when the player or a numbered waypoint is
--- already at the merchant. Keep both numbers readable at the minimap edge.
-local function RecipePosition(x, y, hw, hh, occupied)
-    local function Fits(a, b)
-        return a*a + b*b >= 18^2 and (a/hw)^2 + (b/hh)^2 <= .90^2
-            and Overlay.HasSpace(a, b, occupied, 10)
-    end
-    if Fits(x, y) then return x, y end
-    for i = 0, 7 do
-        local angle = i * math.pi / 4
-        local a, b = x + 23 * math.cos(angle), y + 23 * math.sin(angle)
-        if Fits(a, b) then return a, b end
-    end
-end
-
 function Overlay.UpdateRecipes(sites, player, radius, cosine, sine, hw, hh, occupied)
     local used = 0
     for _, site in ipairs(sites or EMPTY) do
         local x, y = Overlay.Project(site, player, radius, cosine, sine)
         if x and x*x + y*y <= .90^2 then
-            x, y = RecipePosition(x * hw, y * hh, hw, hh, occupied)
-            if x then
-                used = used + 1
-                local pin = RecipePin(recipePins, used, site)
-                pin:ClearAllPoints()
-                pin:SetPoint("CENTER", Minimap, "CENTER", x, y)
-                pin:Show()
-                Overlay.Occupy(occupied, x, y, 11)
-            end
+            x, y = x * hw, y * hh
+            used = used + 1
+            local pin = RecipePin(recipePins, used, site)
+            pin:ClearAllPoints()
+            pin:SetPoint("CENTER", Minimap, "CENTER", x, y)
+            pin:Show()
+            Overlay.Occupy(occupied, x, y, 11)
         end
     end
     for i = used + 1, #recipePins do
@@ -785,54 +768,25 @@ function Overlay.HasSpace(x, y, occupied, padding)
     return true
 end
 
--- The world layer already compensates for zoom. Reserve room for the player
--- and route tokens first, then separate neighboring services in screen pixels.
-local function ServicePosition(x, y, w, h, occupied)
-    x, y = math.max(10, math.min(w-10, x)), math.max(10, math.min(h-10, y))
-    if Overlay.HasSpace(x, y, occupied, 10) then return x, y end
-    for ring = 1, 2 do
-        for i = 0, 8*ring-1 do
-            local angle = i * math.pi / (4*ring)
-            local a, b = x + 22*ring*math.cos(angle), y + 22*ring*math.sin(angle)
-            if a >= 10 and a <= w-10 and b >= 10 and b <= h-10 and Overlay.HasSpace(a, b, occupied, 10) then
-                return a, b
-            end
-        end
-    end
-    return x, y
-end
-
-function Overlay.WorldServices(map, services, recipes, project, markers, count)
+-- The layer already compensates for zoom. Only map geometry and the
+-- sites themselves affect placement, even when pins overlap.
+function Overlay.WorldServices(map, services, recipes, project)
     if not services and not recipes then
         local prior = map.serviceLayout
         if not prior or not prior.points and not prior.shops then return end
     end
-    local state = map.serviceLayout or {services={}, recipes={}, occupied={}}
+    local state = map.serviceLayout or {services={}, recipes={}}
     map.serviceLayout = state
     local w, h, id = map:GetWidth(), map:GetHeight(), map.art.id
-    local occupied = state.occupied
-    occupied.count = 0
-    local changed = state.id ~= id or state.w ~= w or state.h ~= h
-        or state.points ~= services or state.shops ~= recipes
-    local function Reserve(x, y, radius)
-        local old = occupied[occupied.count + 1]
-        if not old or old.x ~= x or old.y ~= y or old.spacing ~= radius then changed = true end
-        Overlay.Occupy(occupied, x, y, radius)
-    end
-    if map.playerX then Reserve(map.playerX*w, map.playerY*h, 17) end
-    for i = 1, count do
-        local token = markers[i]
-        if token.previewX then Reserve(token.previewX, token.previewY, token.diameter/2 + 1) end
-    end
-    if not changed and state.reserved == occupied.count then return end
-    state.id, state.w, state.h, state.reserved = id, w, h, occupied.count
+    if state.id == id and state.w == w and state.h == h
+        and state.points == services and state.shops == recipes then return end
+    state.id, state.w, state.h = id, w, h
     state.points, state.shops = services, recipes
     local function Draw(pool, sites)
         local used = 0
         for _, point in ipairs(sites or EMPTY) do
             local x, y = project(point, id)
             if Number(x) and Number(y) and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
-                x, y = ServicePosition(x*w, y*h, w, h, occupied)
                 used = used + 1
                 local pin = pool[used]
                 if point.recipeItems then
@@ -851,9 +805,8 @@ function Overlay.WorldServices(map, services, recipes, project, markers, count)
                     end
                 end
                 pin:ClearAllPoints()
-                pin:SetPoint("CENTER", map, "TOPLEFT", x, -y)
+                pin:SetPoint("CENTER", map, "TOPLEFT", x * w, -y * h)
                 pin:Show()
-                Overlay.Occupy(occupied, x, y, 10)
             end
         end
         for i = used+1, #pool do
@@ -1093,12 +1046,11 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
                 -- Show floor hints before ordinary interests in crowded hubs.
                 -- Directly overhead, leave the player arrow and numbered stops clear.
                 if elevated and point.questID then priority = 0 end
-                if elevated and pinX * pinX + pinY * pinY < 16 ^ 2 then
+                if elevated and not point.serviceKind and pinX * pinX + pinY * pinY < 16 ^ 2 then
                     pinX = x < 0 and -16 or 16
                     if not Overlay.HasSpace(pinX, pinY, occupied) then pinX = -pinX end
-                elseif not point.nodeKey and distance <= 0.025 ^ 2 then
-                    if not point.serviceKind then return end
-                    pinX = x < 0 and -14 or 14
+                elseif not point.nodeKey and not point.serviceKind and distance <= 0.025 ^ 2 then
+                    return
                 end
                 count = count + 1
                 local location = locations[count]

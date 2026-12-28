@@ -54,7 +54,9 @@ _G.C_ChatInfo = {
         return true
     end,
 }
-assert(loadfile("BuffThanks.lua"))("QuestLoom", addon)
+local mockMath = setmetatable({}, {__index = math})
+local chunk = assert(loadfile("BuffThanks.lua"))
+setfenv(chunk, setmetatable({math=mockMath}, {__index=_G}))("QuestLoom", addon)
 local thanks = addon.BuffThanks
 thanks.Init(options)
 assert(not events and not options.autoThankBuffs)
@@ -222,3 +224,104 @@ available=true
 later()
 assert(#emotes==12,"Disabling thanks cancels pending lookups")
 print("Verified direct druid thanks without selection, refreshed buffs, silent baselines and name retries")
+
+-- The same player can be a group member, a nameplate and a target.
+local levels = {["Player-Guest"]=17, ["Player-Friend"]=14, ["Player-Stranger"]=11}
+local range, groupRange, hidden = 1600, false, false
+local reactions = {}
+current, nameplate = "Player-Stranger", "Player-Guest"
+function _G.UnitGUID(unit)
+    if unit == "player" then return "Player-1" end
+    if unit == "nameplate1" then return nameplate end
+    if unit == "target" then return current end
+    if unit == "party1" then return "Player-Guest" end
+    if unit == "npc" then return "Creature-Other" end
+end
+function _G.UnitLevel(unit) return levels[UnitGUID(unit)] end
+function _G.UnitNameFromGUID(guid) if guid == "Player-Guest" then return "Test Guest" end end
+function _G.UnitDistanceSquared() return range, range ~= nil end
+function _G.UnitInRange() return groupRange, groupRange end
+function _G.UnitIsVisible() return not hidden end
+function _G.GetNumGroupMembers() return 2 end
+_G.C_NamePlate = {GetNamePlates=function() return {{namePlateUnitToken="nameplate1"}} end}
+_G.C_ChatInfo.PerformEmote = function(token, name, quiet)
+    assert(quiet and (token == "CLAP" or token == "CHEER"))
+    reactions[#reactions+1] = {token, name or current}
+    return true
+end
+local function Level(unit, value)
+    levels[UnitGUID(unit)] = value
+    events:OnEvent("UNIT_LEVEL", unit)
+end
+options.nearbyLevelEmote = "CLAP"
+thanks.SettingsChanged()
+assert(not events.UNIT_AURA and not options.autoThankBuffs)
+Level("nameplate1", 17)
+Level("player", 19)
+Level("npc", 15)
+events:OnEvent("UNIT_LEVEL", "private")
+assert(#reactions == 0, "Login, unchanged levels, self and non-players stay silent")
+Level("nameplate1", 18)
+Level("party1", 18)
+assert(#reactions == 1 and reactions[1][1] == "CLAP" and reactions[1][2] == "Test Guest")
+assert(current == "Player-Stranger", "The named emote must not use the unrelated target")
+range = 1601
+Level("nameplate1", 19)
+range, hidden = 400, true
+Level("nameplate1", 20)
+hidden, combat = false, true
+Level("nameplate1", 21)
+combat, chatLock = false, true
+Level("nameplate1", 22)
+chatLock, range = false, nil
+Level("nameplate1", 23)
+Level("nameplate1", "private")
+assert(#reactions == 1, "Skip distant, invisible, combat, locked and unknown-range players")
+options.nearbyLevelEmote = "CHEER"
+levels["Player-Guest"] = 23
+thanks.SettingsChanged()
+groupRange = true
+Level("party1", 24)
+assert(#reactions == 2 and reactions[2][1] == "CHEER" and reactions[2][2] == "Test Guest")
+nameplate = "Player-Friend"
+events:OnEvent("NAME_PLATE_UNIT_ADDED", "nameplate1")
+Level("nameplate1", 15)
+assert(button.shown and button.type == "target" and button.unit == "nameplate1" and #reactions == 2)
+nameplate = "Player-Guest"
+button:PreClick()
+assert(not button.shown and #reactions == 2, "A recycled nameplate cannot redirect a queued cheer")
+nameplate = "Player-Friend"
+Level("nameplate1", 16)
+assert(button.shown and #reactions == 2)
+current = nameplate
+events:OnEvent("PLAYER_TARGET_CHANGED")
+assert(not button.shown and #reactions == 3 and reactions[3][2] == "Player-Friend")
+Level("target", 17)
+assert(#reactions == 4 and reactions[4][2] == "Player-Friend")
+options.nearbyLevelEmote = nil
+thanks.SettingsChanged()
+Level("target", 18)
+assert(#reactions == 4)
+print("Verified nearby level-ups, named clap and cheer targets, secure selection, range and duplicate guards")
+
+local rolls = 0
+mockMath.random = function(n)
+    assert(n == 2)
+    rolls = rolls + 1
+    return rolls
+end
+options.nearbyLevelEmote = "RANDOM"
+thanks.SettingsChanged()
+Level("party1", 25)
+Level("party1", 25)
+assert(rolls == 1 and reactions[5][1] == "CLAP" and reactions[5][2] == "Test Guest")
+current = "Player-Stranger"
+Level("nameplate1", 19)
+assert(rolls == 2 and button.shown and button.label.text:find("Target & cheer", 1, true))
+button:PreClick()
+assert(button.shown)
+current = nameplate
+events:OnEvent("PLAYER_TARGET_CHANGED")
+assert(rolls == 2 and #reactions == 6 and reactions[6][1] == "CHEER" and reactions[6][2] == current)
+mockMath.random = nil
+print("Verified one random reaction per level-up, including during secure targeting")

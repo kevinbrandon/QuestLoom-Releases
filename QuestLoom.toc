@@ -4,7 +4,7 @@
 ## X-QuestAreaTextures: AreaTeal.tga AreaGreen.tga AreaGold.tga AreaOrange.tga AreaRed.tga AreaPink.tga AreaPurple.tga AreaWhite.tga
 ## Notes: Shortens backtracking through your active quests and points to the next stop.
 ## Author: OpenAI
-## Version: 0.43.0
+## Version: 0.44.0
 ## OptionalDeps: QuestieDB, AuctionDB, DropTables_Data, ForeverDB
 ## SavedVariables: QuestLoomAccount
 ## SavedVariablesPerCharacter: QuestLoomDB

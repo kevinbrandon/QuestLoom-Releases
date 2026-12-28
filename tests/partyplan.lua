@@ -8,6 +8,10 @@ local clients, packets = {}, {}
 local now, leader, instance = 100, 1, false
 
 local function Position(map, x, y)
+    if map == 1413 then
+        -- Approximate the Barrens in yards, preserving the 3:2 zone aspect.
+        return { mapID = map, x = x, y = y, continentID = 1, worldX = x * 10133, worldY = y * 6756 }
+    end
     return { mapID = map, x = x, y = y, continentID = map == 900 and 2 or 1, worldX = x * 2000, worldY = y * 2000 }
 end
 
@@ -527,14 +531,150 @@ do
     Step(8)
     CheckOrder(host, helper)
     assert(#host.plan.Current() == 35 and #Find(host, 11035).partyMemberDetails == 2)
-    -- A legacy proposal must immediately return the group to a compatible plan.
+    -- A legacy proposal only limits the transmitted prefix.
     host.event(nil, "CHAT_MSG_ADDON", unpack(bootstrap[1]))
     Render(host)
     Step(2)
-    CheckOrder(host, helper)
-    assert(#helper.plan.Current() == 8)
+    assert(#host.plan.Current() == 35 and #helper.plan.Current() == 8)
+    for i, entry in ipairs(helper.plan.Current()) do assert(host.plan.Current()[i].questID == entry.questID) end
 end
 print("Verified 35 shared quests, retry after throttling and fallback for older clients")
+
+do
+    local host, helper = Client(1), Client(2)
+    clients = {host, helper}
+    -- Two overlapping objectives in a 26 + 8 proposal pair. An older
+    -- party member can read the prefix without shortening the leader's route.
+    for i = 1, 26 do host.route[i] = Stop(20000+i, "objective", .1+i*.02) end
+    for i = 1, 8 do helper.route[i] = Stop(20024+i, "objective", .1+(24+i)*.02) end
+    host.options.trackerMapStops, helper.options.trackerMapStops = 2, 1
+    for _, client in ipairs(clients) do SetEnabled(client, true) end
+    Step(2)
+    Step(2)
+    assert(#host.plan.Current() == 32 and #helper.plan.Current() == 8)
+    Step(2)
+    Step(2)
+    CheckOrder(host, helper)
+    assert(#helper.plan.Current() == 32)
+    local before = host.plan.Current()
+    helper.plan.SetStopLimit(3)
+    host.plan.SetStopLimit(0)
+    host.plan.SetStopLimit(41)
+    assert(not helper.dirty and not host.dirty and not helper.options.partyStopLimit)
+    host.options.trackerMapStops, helper.options.trackerMapStops = 0, "all"
+    assert(#Step(1) == 0 and host.plan.Current() == before, "Sliders cannot change the plan or settings packet")
+    host.plan.SetStopLimit(21)
+    assert(host.dirty)
+    Render(host)
+    Step(2)
+    CheckOrder(host, helper)
+    assert(#host.plan.Current() == 21 and helper.options.trackerMapStops == "all")
+
+    local older = Client(3)
+    SetEnabled(older,true)
+    older.plan.Tick()
+    Deliver()
+    Step(2)
+    CheckOrder(host, helper)
+    assert(#host.plan.Current() == 21 and host.plan.Report():find("eight-stop format",1,true))
+    -- Even a repeat compatibility broadcast followed by a missing fragment
+    -- must leave an updated member's previous full itinerary intact.
+    now = now + 8
+    host.plan.Tick()
+    assert(packets[1][2]:match("^P%x+:0") and packets[2][2]:match("^R"))
+    helper.event(nil, "CHAT_MSG_ADDON", unpack(packets[1]))
+    assert(not helper.dirty and #helper.plan.Current() == 21)
+    Deliver()
+    host.plan.SetStopLimit(1)
+    Render(host)
+    Step(2)
+    CheckOrder(host, helper)
+    assert(#host.plan.Current() == 1)
+end
+print("Verified leader stop limits, independent map sliders and mixed party broadcasts")
+
+do
+    -- The Barrens, 26 + 8 proposals. Raptor Horns and Miner's Fortune
+    -- overlap. Chen's Empty Keg has different remaining objectives.
+    local host, helper = Client(1), Client(2)
+    clients = {host, helper}
+    local function Propose(client, rows)
+        client.start = Position(1413, .438, .122)
+        for i, row in ipairs(rows) do
+            local id, x, y, ready = unpack(row)
+            local stop = Position(1413, x/100, y/100)
+            stop.questID, stop.kind, stop.questIDs = id, ready and "turnIn" or "objective", {id}
+            stop.title = "Barrens " .. id
+            client.route[i] = stop
+            if not ready then client.objectives[id] = { {finished=false} } end
+        end
+        client.objectives[821] = { {finished=true}, {finished=client==host}, {finished=false} }
+    end
+    Propose(host, {
+        {870,45.1,22.5}, {865,44.1,14.4}, {95507,45.6,14.2}, {867,41.5,15.2},
+        {902,63,37.2,true}, {92706,65.9,40}, {903,52.2,31,true}, {1503,57.2,30.4,true},
+        {896,59.6,3.8}, {888,62.6,49.6}, {97253,61.7,46.2}, {891,61.6,55.1},
+        {3281,58,53.9}, {848,44.9,23.4}, {899,43.1,46.9}, {4921,49.3,50.3},
+        {821,46.2,44.8}, {872,56.7,24.6}, {93739,27,41.8}, {1069,30.9,4.4},
+        {1061,35.3,27.9,true}, {1483,22.3,10.9,true}, {6541,48.1,5.4,true},
+        {959,46.3,34.6}, {97003,57.5,27.1}, {868,45.2,70.9},
+    })
+    Propose(helper, {
+        {3922,56.2,8.3}, {95621,41.8,15.8}, {875,39.5,13.2}, {821,42.1,15.3},
+        {865,42.5,15.7}, {877,55.6,42.8}, {881,52.2,31,true}, {896,59.6,3.8},
+    })
+    -- Supply illustrative future hand-ins to the two existing hubs.
+    local hub = { [870]=903, [877]=903, [872]=903, [867]=903,
+        [888]=902, [891]=902, [865]=902, [896]=902, [959]=902 }
+    host.locations.FindTurnIn = function(id)
+        if hub[id] then return host.route[hub[id] == 903 and 7 or 5] end
+    end
+    for _, client in ipairs(clients) do SetEnabled(client, true) end
+    for _ = 1, 4 do Step(2) end
+    local function Measure()
+        CheckOrder(host, helper)
+        local tour, priorPoint, seen, early = host.plan.Current(), host.start, {}, {}
+        assert(#tour == 32 and #Find(host, 865).partyMemberDetails == 2 and #Find(host, 896).partyMemberDetails == 2)
+        local distance, north, south = 0, 0, 0
+        local northernVisits, inNorth = 0, false
+        for i, stop in ipairs(tour) do
+            local id = stop.questID
+            if id == 821 then
+                if stop.y < .2 then north = north + 1
+                else
+                    assert(north == 1, "The party must catch up on Chen's Empty Keg first")
+                    south = south + 1
+                end
+            end
+            local camp = stop.x >= .39 and stop.x <= .46 and stop.y >= .13 and stop.y <= .16
+            if camp and not inNorth then northernVisits = northernVisits + 1 end
+            inNorth = camp
+            distance = distance + host.router.Distance(priorPoint, stop)
+            priorPoint, seen[id] = stop, i
+            if seen[hub[id]] then early[hub[id]] = true end
+        end
+        assert(north == 1 and south == 1)
+        for _, client in ipairs(clients) do
+            for _, stop in ipairs(client.route) do assert(seen[stop.questID]) end
+        end
+        assert(math.abs(seen[870]-seen[848]) == 1)
+        return (early[903] and 1 or 0) + (early[902] and 1 or 0), distance, northernVisits
+    end
+    local returns, yards, camps = Measure()
+    host.options.partyQuestSort = "areas"
+    Render(host)
+    Step(2)
+    assert(helper.plan.LeaderOptions().partyQuestSort == "areas")
+    local after, travel, visits = Measure()
+    print(("Barrens, 32 stops: %d to %d early hubs, %.0f to %.0f direct yards"):format(returns, after, yards, travel))
+    assert(after < returns and after == 0)
+    assert(camps == 2 and visits == 1 and travel < yards)
+    host.lock = {party=host.router.WaypointOrder(host.plan.Current())}
+    host.router.OrderByArea = function() error("Reordered a locked Barrens route") end
+    Render(host)
+    Step(2)
+    CheckOrder(host, helper)
+end
 
 do
     local host, helper = Client(1), Client(2)
@@ -547,7 +687,7 @@ do
     for _, client in ipairs(clients) do SetEnabled(client, true) end
     Step(2)
     Step(2)
-    assert(#host.plan.Current() == 8, "Keep the legacy limit until the peer confirms support")
+    assert(#host.plan.Current() == 28 and #helper.plan.Current() == 8, "Only truncate the legacy broadcast")
     local fragments = Step(2)
     assert(#fragments > 1 and fragments[1][2]:sub(1,1) == "Y")
     local original = host.plan.Current()

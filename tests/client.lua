@@ -58,9 +58,10 @@ do
     main, alt = {options = {}}, {options = {}}
     a = login(main)
     assert(rawget(a, "trackerMapStops") == "all" and account.options.trackerMapStops == nil)
-    a.trackerMapStops, a.trailOpacity = 0, 45
+    a.trackerMapStops, a.trailOpacity, a.partyStopLimit = 0, 45, 19
     b = login(alt)
     assert(rawget(b, "trackerMapStops") == "all" and b.trailOpacity == 45)
+    assert(b.partyStopLimit == nil and login(main).partyStopLimit == 19)
     b.trackerMapStops = 3
     assert(login(main).trackerMapStops == 0 and login(alt).trackerMapStops == 3)
     assert(login({}).trackerMapStops == 2 and account.options.trackerMapStops == nil)
@@ -2018,6 +2019,8 @@ do
         if not maps[1458] then return {} end
         local banks = {}
         for i = 1, 8 do banks[i] = {name="Bank "..i, mapID=1458, x=i/10, y=.25} end
+        -- One on the city waypoint and one inside the old edge padding.
+        banks[7].y, banks[8].x = .5, .0025
         return banks
     end
     options.minimapServices.bank = true
@@ -2025,10 +2028,24 @@ do
     local pins = QL.Tracker.worldRouteMap.serviceLayout.services
     assert(#pins == 8 and pins[8].visible and pins[1].x == 80 and pins[1].point.label == "Bank 1")
     assert(pins[1].motion and pins[1].serviceIcon.path:find("INV_Misc_Bag"))
+    assert(pins[7].x == 560 and pins[7].y == -270 and pins[8].x == 2, "Exact coordinates near tokens and edges")
+    local layer = QL.Tracker.worldRouteMap
+    local crowded = {
+        {serviceKind="trainer", serviceIcon="Book", x=.5, y=.5},
+        {serviceKind="bank", serviceIcon="Bag", x=.51, y=.5},
+    }
+    local function project(point) return point.x, point.y end
+    layer.playerX, layer.playerY = .5, .5
+    QL.MinimapOverlay.WorldServices(layer, crowded, nil, project)
+    assert(pins[1].x == 400 and pins[2].x == 408 and pins[1].y == -270 and pins[2].y == -270)
+    layer.playerX, layer.playerY = .8, .8
+    QL.MinimapOverlay.WorldServices(layer, crowded, nil, project)
+    assert(pins[1].x == 400 and pins[2].x == 408 and pins[1].y == -270 and pins[2].y == -270)
     local lookups = calls
     canvasScale = 2
     WorldTrailOn(1458)
     assert(pins[1].x == 160 and pins[1].width == 16 and calls == lookups, "Browsing must not evict local services")
+    assert(pins[7].x == 1120 and pins[7].y == -540 and pins[8].x == 4)
     canvasScale = 1
     WorldTrailOn(1420)
     assert(not pins[1].visible and not pins[8].visible)
@@ -2037,6 +2054,7 @@ do
     options.worldMapWaypoints = false
     local hiddenDots, hiddenPins = WorldTrailOn(1458)
     assert(pins[1].visible and #hiddenDots == 0 and not next(hiddenPins))
+    assert(pins[7].x == 560 and pins[7].y == -270, "Waypoint visibility cannot change bank coordinates")
     options.worldMapWaypoints = true
     options.minimapServices.bank = nil
     WorldTrailOn(1458)
@@ -2504,7 +2522,7 @@ do
     end
     for _, completing in ipairs({false, true}) do
         QuestLoomDB.options.completionist = completing
-        for _, sort in ipairs({"xp", "gold", "route", "log", "distance", "name", "teammates"}) do
+        for _, sort in ipairs({"xp", "gold", "route", "areas", "log", "distance", "name", "teammates"}) do
             QuestLoomDB.options.partyQuestSort = sort
             TerrainActions.sortChanged()
             for i, expected in ipairs({92104, 92103, 92102, 92101}) do
@@ -2618,7 +2636,7 @@ QL.QuestieLocations.VisitPickupPoints = function(mapID, canInclude, _, visit)
         visit(92301, { mapID = mapID, x = .06, y = .49 })
         visit(92301, { mapID = mapID, x = .06, y = .51 })
     end
-    if canInclude(92302, false) then
+    if canInclude(92302, true) then
         visit(92302, { mapID = mapID, x = .52, y = .42 })
         if secondOffer then visit(92302, { mapID = mapID, x = .08, y = .50 }) end
     end
@@ -2629,7 +2647,9 @@ TerrainActions.sortChanged()
 assert(scannedRemote and TerrainRoute[1].questID == 92102 and not TerrainRoute[2].completionHub,
     "Duplicate sightings and distant offers aren't a hub")
 secondOffer = true
+QuestLoomDB.options.includeDungeonQuests = false
 TerrainActions.sortChanged()
+QuestLoomDB.options.includeDungeonQuests = true
 assert(#TerrainRoute == 2 and TerrainRoute[1].questID == 92102 and TerrainRoute[2].questID == 92104)
 assert(TerrainRoute[2].estimate.rate > TerrainRoute[1].estimate.rate and TerrainRoute[2].completionHub.possible == 2)
 assert(TerrainActions.inspectQuest(92102).reason == "Finish this before the pickup hub")
@@ -2983,7 +3003,7 @@ QL.QuestieLocations.GetPickups = function(start, canInclude)
     local offers = {}
     for _, entry in ipairs({ { 92501, .562, .092 }, { 92502, .85, .10 } }) do
         if canInclude(entry[1]) then
-            offers[#offers + 1] = { id = entry[1], title = "Travel offer",
+            offers[#offers + 1] = { id = entry[1], title = "Travel offer", isDungeonQuest = true,
                 point = { mapID = 1421, x = entry[2], y = entry[3] } }
         end
     end
@@ -2991,7 +3011,10 @@ QL.QuestieLocations.GetPickups = function(start, canInclude)
 end
 QuestLoomDB.options.minimapInterests = false
 IsInGroup = function() return false end
-for _, sort in ipairs({ "xp", "gold", "route", "distance", "log", "name", "teammates" }) do
+-- The dungeon toggle filters accepted work. A new dungeon quest on the way
+-- still gets a possible pickup pin, then a confirmed pin when the game reports it.
+QuestLoomDB.options.includeDungeonQuests = false
+for _, sort in ipairs({ "xp", "gold", "route", "areas", "distance", "log", "name", "teammates" }) do
     QuestLoomDB.options.partyQuestSort = sort
     QuestLoomDB.options.completionist = true
     TerrainActions.sortChanged()
@@ -3026,14 +3049,15 @@ TerrainTick()
 flush(Timers)
 assert(TerrainRoute[1].questID == 92501, "Reconsider offers on approach without a quest or settings event")
 C_QuestLog.GetQuestsOnMap = function()
-    return { { questID = 92501, x = .562, y = .092, isQuestStart = true },
+    return { { questID = 92501, x = .562, y = .092, isQuestStart = true, isDungeonQuest = true },
         { questID = 92502, x = .57, y = .103, isQuestStart = true, inProgress = true },
         { questID = 92503, x = .57, y = .103 } }
 end
 TerrainActions.sortChanged()
 assert(#TerrainRoute == 2 and TerrainRoute[1].questID == 92501 and TerrainRoute[1].possiblePickupCount == 0)
 assert(TerrainActions.inspectQuest(92501).source == "Game map · quest start")
-print("Verified opportunistic pickups as numbered stops, all Completionist sorts, movement refresh, capacity and native precedence")
+QuestLoomDB.options.includeDungeonQuests = true
+print("Verified dungeon pickups with accepted dungeon routing off, all sorts, movement, capacity and native precedence")
 
 -- An undiscovered station is never a travel instruction. After unlocking it,
 -- the character can use a ticket that the taxi UI actually offers.
@@ -4067,8 +4091,8 @@ do
     assert(viewedMap == 1415 and shop and shop.visible, "Keep active sellers on the continent overview")
     WorldTrailOn(map)
     assert(shop and shop.visible and shop.text.text == "2" and shop.serviceIcon.path == recipePin.serviceIcon.path)
-    assert((shop.x - worldPin.x)^2 + (shop.y - worldPin.y)^2 >= 20^2)
-    assert((recipePin.x - miniPin.x)^2 + (recipePin.y - miniPin.y)^2 >= 20^2)
+    assert(shop.x == .495 * 800 and shop.y == -.5 * 540, "Anchor the recipe icon at its merchant")
+    assert(recipePin.x == miniPin.x and recipePin.y == miniPin.y, "No minimap offset for a routed merchant")
     assert(TerrainRoute[1].elevation == 100, "A recipe stop reuses the merchant's measured height")
     local oldPosition = UnitPosition
     UnitPosition = function() return 30, 40, 125, 1 end
@@ -4420,6 +4444,9 @@ do
     C_QuestLog.GetNextWaypoint = function(id) return map, .04*(id-95000), .5 end
     preferences.partyQuestSort = "distance"
     rebuild()
+    assert(#plan.Current() == 13, "An eight-stop peer cannot cap the leader's itinerary")
+    plan.SetStopLimit(8)
+    flush(Timers)
     local originalPlan = plan.Current()
     assert(#originalPlan == 8)
     TerrainActions.toggleRouteLock()
@@ -4443,6 +4470,9 @@ do
     rebuild()
     assert(plan.Current()[1].questID == outside and QL.Tracker.routeLock, "Drag a zone quest onto the locked plan")
     relay:OnEvent("CHAT_MSG_ADDON", prefix, "X" .. header .. ":" .. row:sub(1,-2) .. "0", "PARTY", "Rowan Bark")
+    flush(Timers)
+    assert(#plan.Current() == 8, "A peer upgrade must respect the leader's limit")
+    plan.SetStopLimit(40)
     flush(Timers)
     assert(#plan.Current() == 13 and plan.Current()[1].questID == outside,
         "Expanded pairing keeps the leader's edit and admits the remaining Barrens quests")

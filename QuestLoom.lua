@@ -1080,7 +1080,7 @@ local function UpdateWorldMapRoute(pulse, preview)
         ReplaceWorldObjectives(mapFrame, numbered)
         if layer then
             local services, shops = addon.MinimapServices.WorldPoints(mapID, player, DB.options, MapPosition, routeEnabled)
-            addon.MinimapOverlay.WorldServices(layer, services, shops, CoordinatesOnMap, worldMapMarkers, stopCount)
+            addon.MinimapOverlay.WorldServices(layer, services, shops, CoordinatesOnMap)
         end
     end
     if showBind then
@@ -1613,7 +1613,8 @@ local function GetQuestStops(start, difficultyContext)
     local routing = PartyPlan.RouteOptions(DB.options)
     local xpRoute = routing.partyQuestSort == "xp"
     local rateRoute = xpRoute or routing.partyQuestSort == "gold"
-    local smartRoute = routing.partyQuestSort == "route" or rateRoute
+    local byArea = routing.partyQuestSort == "areas"
+    local smartRoute = routing.partyQuestSort == "route" or byArea or rateRoute
     local focus = DungeonFocus()
     local stops = {}
     local mapPOIs, nativePOIs = {}, GetQuestPOIs(currentMapID)
@@ -1716,7 +1717,7 @@ local function GetQuestStops(start, difficultyContext)
                 -- local spawns. Avoid decoding and projecting them in that case.
                 local objectives = locations.GetObjectives(questID, currentMapID, not xpGroup, objectiveCache)
                 if objectives and #objectives > 0 then
-                    if (rateRoute or routing.completionist) and not xpGroup then
+                    if (rateRoute or byArea or routing.completionist) and not xpGroup then
                         local turnIn = knownTurnIns[questID] or locations.FindTurnIn(questID, native or start, MapPosition)
                         if turnIn then xpTurnIn = MapPosition(turnIn.mapID, turnIn.x, turnIn.y) end
                     end
@@ -1815,7 +1816,7 @@ local function GetQuestStops(start, difficultyContext)
                     locations.DescribeGiverFloor(stop, key)
                     addon.MinimapOverlay.ApplyGiverElevation(stop, DB.questGiverElevations, key)
                 end
-                if (rateRoute or routing.completionist) and not completed then
+                if (rateRoute or byArea or routing.completionist) and not completed then
                     stop.xpTurnIn = xpTurnIn
                     if not xpGroup and not xpTurnIn then
                         local turnIn = knownTurnIns[questID]
@@ -1836,6 +1837,11 @@ local function AppendQuests(group, other)
     for index, id in ipairs(other.questIDs) do
         group.questIDs[#group.questIDs + 1] = id
         group.questNames[#group.questNames + 1] = other.questNames[index]
+    end
+    if PartyPlan.RouteOptions(DB.options).partyQuestSort == "areas" and (other.xpTurnIn or other.otherTurnIns) then
+        group.otherTurnIns = group.otherTurnIns or {}
+        if other.xpTurnIn then group.otherTurnIns[#group.otherTurnIns + 1] = other.xpTurnIn end
+        for _, point in ipairs(other.otherTurnIns or {}) do group.otherTurnIns[#group.otherTurnIns + 1] = point end
     end
     group.turnInCount = group.turnInCount + other.turnInCount
     group.completionStarted = group.completionStarted or other.completionStarted
@@ -1904,9 +1910,10 @@ local function GetPickupCandidates(start, nativePOIs, difficultyContext)
     local now = GetTime()
     local pickups, seen = {}, {}
     local focus, locations = DungeonFocus(), addon.QuestieLocations
-    local function Eligible(id, info)
-        return not seen[id] and CanPickUp(id) and (focus and locations.MatchesDungeon(focus, id)
-            or not focus and (PartyPlan.RouteOptions(DB.options).includeDungeonQuests or not IsDungeonQuest(info)))
+    -- A dungeon offer can be picked up while passing through town even
+    -- when routing accepted dungeon objectives is disabled.
+    local function Eligible(id)
+        return not seen[id] and CanPickUp(id) and locations.MatchesDungeon(focus, id)
     end
     local function Add(stop, suggestedLevel, destination)
         stop.difficulty, stop.level = QuestLoomRouter.QuestDifficulty(stop.questID, suggestedLevel, difficultyContext)
@@ -1924,7 +1931,7 @@ local function GetPickupCandidates(start, nativePOIs, difficultyContext)
     for id, offer in pairs(questOffers) do
         if offer.expiresAt <= now then
             questOffers[id] = nil
-        elseif Eligible(id, offer) then
+        elseif Eligible(id) then
             Add(offer, offer.offeredLevel)
             nextPickupExpiry = math.min(nextPickupExpiry, offer.expiresAt)
         end
@@ -1935,7 +1942,7 @@ local function GetPickupCandidates(start, nativePOIs, difficultyContext)
         local id, x, y, marked, active = poi.questID, poi.x, poi.y, poi.isQuestStart, poi.inProgress
         if IsQuestID(id) and (not issecretvalue or not (issecretvalue(marked) or issecretvalue(active)
             or issecretvalue(x) or issecretvalue(y))) and marked == true and active ~= true
-            and IsWaypoint(start.mapID, x, y) and Eligible(id, poi) then
+            and IsWaypoint(start.mapID, x, y) and Eligible(id) then
             local title = poi.title
             if (issecretvalue and issecretvalue(title)) or type(title) ~= "string" then
                 local getTitle = C_QuestLog.GetTitleForQuestID
@@ -1953,10 +1960,8 @@ local function GetPickupCandidates(start, nativePOIs, difficultyContext)
     local function Scan(anchor)
         if scanned[anchor.mapID] then return end
         scanned[anchor.mapID] = true
-        for _, pickup in ipairs(locations.GetPickups(anchor, function(id)
-            return not seen[id] and CanPickUp(id) and locations.MatchesDungeon(focus, id)
-        end, QueueRebuild)) do
-            if Eligible(pickup.id, { questID = pickup.id, title = pickup.title, isDungeonQuest = pickup.isDungeonQuest }) then
+        for _, pickup in ipairs(locations.GetPickups(anchor, Eligible, QueueRebuild)) do
+            if Eligible(pickup.id) then
                 local point = pickup.point
                 local stop = MakeQuestStop(point.mapID, point.x, point.y, pickup.id, pickup.title, "possiblePickup")
                 stop.pickupGiver = point.giver
@@ -1967,7 +1972,7 @@ local function GetPickupCandidates(start, nativePOIs, difficultyContext)
     Scan(start)
     if DB.options.minimapInterests and not focus then
         local offer = locations.IndoorPickup(start.mapID, difficultyContext.level)
-        if offer and Eligible(offer.id, offer) then
+        if offer and Eligible(offer.id) then
             local stop = MakeQuestStop(offer.mapID, offer.x, offer.y, offer.id, offer.title, "possiblePickup")
             Add(stop, offer.level, minimapInterests)
         end
@@ -2017,9 +2022,8 @@ local function MarkCompletionHubs(handIns)
         if pickup.kind == "pickup" then Record(pickup.questID, pickup, true) end
     end
     local focus = DungeonFocus()
-    local function CanCount(id, dungeon)
+    local function CanCount(id)
         return not questOffers[id] and CanPickUp(id) and locations.MatchesDungeon(focus, id)
-            and (focus or PartyPlan.RouteOptions(DB.options).includeDungeonQuests or not dungeon)
     end
     for mapID in pairs(handIns) do
         locations.VisitPickupPoints(mapID, CanCount, QueueRebuild, function(id, point)
@@ -2566,9 +2570,10 @@ end
 -- Plan each difficulty tier from the preceding tier's exit. Merging and XP
 -- lookahead stay inside the tier so they cannot promote a difficult objective.
 local function OrderTier(stops, origin, sort, completing, estimateOrigin)
-    if sort == "route" then
+    if sort == "route" or sort == "areas" then
         local merged = MergeNearbyStops(stops)
         if completing then return QuestLoomRouter.OrderForCompletion(merged, origin, sort) end
+        if sort == "areas" then return QuestLoomRouter.OrderByArea(merged, origin) end
         return QuestLoomRouter.Optimize(merged, origin)
     end
     if sort == "xp" then
@@ -2711,7 +2716,7 @@ function questLocations.PlanGoals(start, routing, recalculate)
                 origin = QuestLoomRouter.Exit(route[#route])
             end
         end
-        if not compareTravel and not manualNext and not continuation and not DungeonFocus() and #route > 1 then
+        if sort ~= "areas" and not compareTravel and not manualNext and not continuation and not DungeonFocus() and #route > 1 then
             if sort == "xp" or sort == "gold" and not completing or completing and route[1].kind == "objective" then
                 QuestLoomRouter.PromoteNearbyObjective(route, start, addon.MinimapOverlay.DifferentFloors, sort == "xp")
             end

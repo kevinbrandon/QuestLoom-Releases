@@ -843,6 +843,7 @@ function QuestLoomRouter.StopReason(stop, sort, completionist)
         return estimate and estimate.rate and ((estimate.partial and "At least " or "Estimated ")
             .. addon.QuestGold.Coins(estimate.rate) .. "/hr") or "Gold per hour unknown"
     end
+    if sort == "areas" then return "Finish nearby work in one visit" end
     if sort == "route" then return "Optimized travel order" end
     if sort == "distance" then return "Distance sort" end
     if sort == "teammates" then return "Shared quest order" end
@@ -1219,8 +1220,24 @@ local function Reverse(route, first, last)
     end
 end
 
-function QuestLoomRouter.Optimize(stops, start, legDistance)
+local function TourCost(legDistance)
     legDistance = legDistance or QuestLoomRouter.JourneyDistance
+    -- The optimizer revisits the same directed leg during refinement. Cache the
+    -- complete cost through the destination's work, including spawn sweep exits.
+    local rows = {}
+    return function(from, to)
+        local row = rows[from]
+        if not row then row = {} rows[from] = row end
+        if not row[to] then
+            local origin = QuestLoomRouter.Exit(from)
+            local distance = legDistance(origin, to)
+            row[to] = distance + (to.spawnPlan and to.spawnPlan.seconds * 7 / 1.25 or 0)
+        end
+        return row[to]
+    end
+end
+
+local function OptimizeTour(stops, start, Cost)
     local remaining, route, turnInWeights = {}, {}, {}
     local totalWeight = 0
     for _, stop in ipairs(stops) do
@@ -1234,20 +1251,6 @@ function QuestLoomRouter.Optimize(stops, start, legDistance)
     -- Keep the benefit of early turn-ins bounded even with many ready quests.
     if totalWeight > 0.65 then
         for stop, weight in pairs(turnInWeights) do turnInWeights[stop] = weight * 0.65 / totalWeight end
-    end
-
-    -- The optimizer revisits the same directed leg during refinement. Cache the
-    -- complete cost through the destination's work, including spawn sweep exits.
-    local rows = {}
-    local function Cost(from, to)
-        local row = rows[from]
-        if not row then row = {} rows[from] = row end
-        if not row[to] then
-            local origin = QuestLoomRouter.Exit(from)
-            local distance = legDistance(origin, to)
-            row[to] = distance + (to.spawnPlan and to.spawnPlan.seconds * 7 / 1.25 or 0)
-        end
-        return row[to]
     end
 
     local current = start
@@ -1341,6 +1344,150 @@ function QuestLoomRouter.Optimize(stops, start, legDistance)
         if not changed then break end
     end
     return route
+end
+
+function QuestLoomRouter.Optimize(stops, start, legDistance)
+    return OptimizeTour(stops, start, TourCost(legDistance))
+end
+
+-- Use the same local range as PairNearbyObjectives. Center each visit
+-- on a real stop with the most neighbors, breaking ties by total distance.
+-- Every member must be close to the center, so a chain cannot join a zone.
+local function GroupVisits(tour)
+    local centers, assigned, visits = {}, {}, {}
+    for i, stop in ipairs(tour) do
+        local center = { index = i, distance = 0 }
+        for _, other in ipairs(tour) do
+            local distance = Distance(stop, other)
+            if distance <= 400 and (stop == other or not terrain or not terrain.Blocks(stop, other)) then
+                center[#center + 1] = other
+                center.distance = center.distance + distance
+            end
+        end
+        centers[i] = center
+    end
+    table.sort(centers, function(a, b)
+        if #a ~= #b then return #a > #b end
+        if a.distance ~= b.distance then return a.distance < b.distance end
+        return a.index < b.index
+    end)
+    for _, center in ipairs(centers) do
+        if not assigned[tour[center.index]] then
+            local visit = { after = {} }
+            for _, stop in ipairs(center) do assigned[stop] = assigned[stop] or visit end
+        end
+    end
+    for _, stop in ipairs(tour) do
+        local visit = assigned[stop]
+        if #visit == 0 then visits[#visits + 1] = visit end
+        visit[#visit + 1] = stop
+    end
+    return visits
+end
+
+local function VisitNear(visits, point)
+    local best, closest
+    for _, visit in ipairs(visits) do
+        for _, stop in ipairs(visit) do
+            local distance = Distance(point, stop)
+            if distance <= POCKET_REACH and (not closest or distance < closest)
+                and (not terrain or not terrain.Blocks(point, stop)) then
+                best, closest = visit, distance
+            end
+        end
+    end
+    return best
+end
+
+local function RefineVisits(items, first, Leg)
+    -- Move whole visits. Crossing a camp changes only the two possible
+    -- delivery constraints between it and the moving visit. Minimize early
+    -- hub visits first, then directed travel cost. Bound work even for cycles.
+    for _ = 1, 4 do
+        local changed = false
+        for i = first, #items do
+            local moving, before, following = items[i], items[i-1], items[i+1]
+            local remove = Leg(before, following) - Leg(before, moving) - Leg(moving, following)
+            local best, minReturns, minCost = i, 0, 0
+            local function Scan(direction, last)
+                local returns = 0
+                for j = i + direction, last, direction do
+                    local other = items[j]
+                    if moving.after then
+                        returns = returns + direction * ((other.after[moving] or 0) - (moving.after[other] or 0))
+                    end
+                    if returns <= minReturns then
+                        local left = items[direction == 1 and j or j-1]
+                        local right = items[direction == 1 and j+1 or j]
+                        local delta = remove + Leg(left, moving) + Leg(moving, right) - Leg(left, right)
+                        if returns < minReturns or delta + .01 < minCost then
+                            best, minReturns, minCost = j, returns, delta
+                        end
+                    end
+                end
+            end
+            Scan(-1, first)
+            Scan(1, #items)
+            if best ~= i then
+                table.insert(items, best, table.remove(items, i))
+                changed = true
+            end
+        end
+        if not changed then break end
+    end
+end
+
+function QuestLoomRouter.OrderByArea(stops, start, legDistance)
+    local cost = TourCost(legDistance)
+    local tour = OptimizeTour(stops, start, cost)
+    if #tour < 2 then return tour end
+    local visits = GroupVisits(tour)
+    -- A predicted hand-in is a reason to postpone an existing visit, never
+    -- a new waypoint. Several quests from the same camp need only one trip.
+    for _, visit in ipairs(visits) do
+        for _, stop in ipairs(visit) do
+            local function Deliver(point)
+                local hub = VisitNear(visits, point)
+                if hub and hub ~= visit then hub.after[visit] = 1 end
+            end
+            if stop.xpTurnIn then Deliver(stop.xpTurnIn) end
+            if stop.otherTurnIns then
+                for _, point in ipairs(stop.otherTurnIns) do Deliver(point) end
+            end
+        end
+    end
+
+    -- Finish the current camp before leaving. Preserve an immediate hand-in.
+    local current = tour[1].nearbyTurnIn and visits[1] or VisitNear(visits, start)
+    if current then
+        for i, visit in ipairs(visits) do
+            if visit == current then table.insert(visits, 1, table.remove(visits, i)) break end
+        end
+    end
+    local first = current and 2 or 1
+    local function Leg(a, b)
+        if not b then return 0 end
+        return cost(a and a[#a] or start, b[1])
+    end
+    RefineVisits(visits, first, Leg)
+    -- A different approach to a camp can change which end to enter.
+    -- Optimize inside its boundaries with the preceding and following legs.
+    for i, visit in ipairs(visits) do
+        if #visit > 1 then
+            local previous, following = visits[i-1], visits[i+1]
+            local entry = previous and previous[#previous] or start
+            local exit = following and following[1]
+            RefineVisits(visit, i == 1 and tour[1].nearbyTurnIn and 2 or 1, function(a, b)
+                if not b and not exit then return 0 end
+                return cost(a or entry, b or exit)
+            end)
+        end
+    end
+    local ordered = {}
+    for _, visit in ipairs(visits) do
+        for _, stop in ipairs(visit) do ordered[#ordered + 1] = stop end
+    end
+    return ordered
 end
 
 local LOCAL_OBJECTIVE_REACH, MIN_TRAVEL_SAVING, MAX_COMPLETION_PASSES = 1100, 5, 4
@@ -1485,12 +1632,13 @@ function QuestLoomRouter.OrderForCompletion(stops, start, sort)
     for _, tier in ipairs(tiers) do
         if #tier > 0 then
             if sort == "route" then tier = QuestLoomRouter.Optimize(tier, current)
+            elseif sort == "areas" then tier = QuestLoomRouter.OrderByArea(tier, current)
             else table.sort(tier, function(a, b) return QuestLoomRouter.QuestLess(a, b, sort) end) end
             for _, stop in ipairs(tier) do ordered[#ordered + 1] = stop end
             current = CompletionExit(ordered[#ordered])
         end
     end
-    ImproveCompletionTravel(ordered, start)
+    if sort ~= "areas" then ImproveCompletionTravel(ordered, start) end
     return ordered
 end
 
@@ -1773,6 +1921,7 @@ function QuestLoomRouter.AddXPPickup(route, pickups, start, slots, sharesTargets
 end
 
 if addon.Profiler then
+    QuestLoomRouter.OrderByArea = addon.Profiler.Wrap("Plan area visits", QuestLoomRouter.OrderByArea)
     QuestLoomRouter.Optimize = addon.Profiler.Wrap("Optimize quest tour", QuestLoomRouter.Optimize)
     QuestLoomRouter.AddPickups = addon.Profiler.Wrap("Rank smart pickups", QuestLoomRouter.AddPickups)
     QuestLoomRouter.AddRoutePickups = addon.Profiler.Wrap("Check route pickups", QuestLoomRouter.AddRoutePickups)

@@ -26,7 +26,7 @@ end
 -- New preferences default to the account unless explicitly listed here.
 local personal = {
     customRoute = true, objectiveZones = true, preferGameWaypoints = true,
-    trackerMapStops = true, routePaused = true, xpPaused = true,
+    trackerMapStops = true, partyStopLimit = true, routePaused = true, xpPaused = true,
     guildFinderGuild = true, guildFinderQuests = true, guildFinderBattleTag = true, guildFinderAlts = true,
     guildMapGuild = true,
     guildProfiles = true, guildNotes = true, localRecovery = true, explainTransition = true,

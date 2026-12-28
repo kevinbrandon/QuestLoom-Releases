@@ -463,12 +463,16 @@ do
     assert(found[2] == "Prerequisite for Quest 22" and found[15] == "Prerequisite for Quest 34"
         and found[5] == "Gear upgrade · Reward boots" and found[10] == "Class quest")
     for _, id in ipairs({1,3,4,6,7,9,11,13,14,16,17}) do assert(not found[id], "Unexpected grey exception " .. id) end
-    assert(found[8] and found[12] and not scan(false)[2])
+    assert(found[8] and found[12] and scan(false)[2] == found[2],
+        "Keep possible pickups that unlock a dungeon when accepted dungeon routing is off")
     assert(not found[18] and not found[19] and not scan(true, "yellow")[19])
     assert(lib.RouteQuestReason(18, "yellow", nil, true), "Keep accepted donations eligible")
     rows[18].name = "A Donation of Mageweave"
     assert(scan(true)[18], "Other donations remain eligible")
     active[2] = true
+    lib.BeginPickupPass({level=30, greenRange=6}, false)
+    assert(not lib.RouteQuestReason(2, "grey", nil, true, function() end),
+        "Keep the existing dungeon preference for accepted grey chains")
     lib.BeginPickupPass({level=30, greenRange=6}, true)
     assert(lib.RouteQuestReason(2, "grey", nil, true, function() end) == "Prerequisite for Quest 22",
         "Already accepting a prerequisite doesn't invalidate the exception")

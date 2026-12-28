@@ -1375,7 +1375,7 @@ local function ReachableGoal(id, level)
     return true
 end
 
-local function NonGreyUnlock(root, onReady)
+local function NonGreyUnlock(root, active, onReady)
     if not UnitClass or not UnitRace then return end
     if Locations.PrepareQuestReview(onReady) ~= "ready" then return end
     local _, class = UnitClass("player")
@@ -1395,7 +1395,7 @@ local function NonGreyUnlock(root, onReady)
         index = index + 1
         local node = reviewNodes[id]
         if node and MatchesPlayer(node.classMask, classFlag) and MatchesPlayer(node.raceMask, raceFlag)
-            and (not node.classSort or node.classSort == class) and (allowDungeonGoal or not node.dungeon)
+            and (not node.classSort or node.classSort == class) and (not active or allowDungeonGoal or not node.dungeon)
             and ReachableGoal(id, pickupDifficulty.level) then
             local alreadyOpen
             for _, alt in ipairs(node.alternatives or EMPTY) do
@@ -1448,7 +1448,9 @@ local function GreyQuestReason(id, header, active, onReady)
         end
         if upgrade then return "Gear upgrade · " .. upgrade end
     end
-    return NonGreyUnlock(id, onReady)
+    -- An available prerequisite can lead to a dungeon pickup even if
+    -- accepted quests are currently being routed outdoors only.
+    return NonGreyUnlock(id, active, onReady)
 end
 
 function Locations.RouteQuestReason(id, band, header, active, onReady)

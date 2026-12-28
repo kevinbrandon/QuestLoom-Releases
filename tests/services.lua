@@ -87,6 +87,16 @@ local O = addon.MinimapOverlay
 O.Update(nil, player, 100, 1, 0, 100, 100, {}, {}, nil, nil, services)
 local pin = assert(frames[1])
 assert(pin.visible and pin.point == services[1] and pin.serviceIcon.visible and pin.serviceIcon.texture:find("INV_Misc_Bag", 1, true))
+local function CheckAtPlayer(y)
+    local at = project(91, .5, y)
+    O.Update(nil, at, 100, 1, 0, 100, 100, {}, {}, nil, nil, services)
+    assert(pin.visible and math.abs(pin.x - (at.worldY - services[1].worldY)) < .001 and pin.y == 0,
+        "Bank pin must stay at its projected location while the player passes it")
+end
+CheckAtPlayer(.39)
+CheckAtPlayer(.4)
+CheckAtPlayer(.41)
+O.Update(nil, player, 100, 1, 0, 100, 100, {}, {}, nil, nil, services)
 local sameSpot = { { x = pin.x, y = pin.y } }
 O.Update(nil, player, 100, 1, 0, 100, 100, sameSpot, {}, nil, nil, services)
 assert(not pin.visible, "A route or quest pin at the same screen position wins")

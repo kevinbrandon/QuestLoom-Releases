@@ -412,6 +412,7 @@ do
     local hints = {
         ["Quest log order"] = "your quest log",
         ["Route order"] = "several stops",
+        ["Avoid return trips"] = "one visit",
         ["Nearest first"] = "closest quest waypoints",
         ["XP per minute"] = "quest and kill XP",
         ["Gold per hour"] = "vendor value",
@@ -433,6 +434,7 @@ sorts.children["Most teammates"].click()
 assert(saved.partyQuestSort == "teammates" and sortChanged)
 assert(optionsButton and optionsButton.texture == "Interface\\Icons\\Trade_Engineering" and optionsButton.tooltip == "QuestLoom options")
 optionsButton:Click()
+assert(context.children["Route & map"].children["Include dungeon quests"].tooltip)
 context.children["Route & map"].children["Include dungeon quests"].click()
 ConfigMenu().Minimap.children["Show quest pickup and turn-in pins"].click()
 assert(not saved.includeDungeonQuests and dungeonChanged and not saved.minimapInterests and mapChanged)
@@ -2674,6 +2676,9 @@ assert(tracker.rows[1].header.label.text:find("10.|r",1,true))
 assert(tracker.rows[2].header.label.text:find("1.|r",1,true))
 assert(tracker.rows[3].visible and not tracker.rows[3].header.label.text:find("|r",1,true), "must not number an unrouted quest")
 local completionMenu = Routing("Sort")
+completionMenu.children["Avoid return trips"].click()
+assert(saved.partyQuestSort == "areas" and completionMenu.children["Avoid return trips"].selected())
+completionMenu.children["Quest log order"].click()
 local completionChoice = completionMenu.children.Completionist
 assert(completionChoice.selectionIgnored and not completionChoice.selected())
 sortChanged = false
@@ -3029,6 +3034,16 @@ do
     assert(saved.sayPickerFadeDelay == 0)
     assert(ConfigMenu().Social.children["Sayings picker fade · Never"].children.Never.selected())
     fade["15 sec"].click()
+    local reactions = assert(social["Nearby level-ups · Off"]).children
+    assert(reactions.Off.selected())
+    reactions.Clap.click()
+    assert(reactions.Clap.selected() and ConfigMenu().Social.children["Nearby level-ups · Clap"])
+    reactions.Cheer.click()
+    assert(saved.nearbyLevelEmote == "CHEER" and ConfigMenu().Social.children["Nearby level-ups · Cheer"])
+    reactions.Random.click()
+    assert(reactions.Random.selected() and ConfigMenu().Social.children["Nearby level-ups · Random"])
+    reactions.Off.click()
+    assert(not saved.nearbyLevelEmote)
     local dance = social["Dance on level up"]
     local thanks = social["Auto-thank players for buffs"]
     assert(not thanks.selected())
@@ -5126,6 +5141,21 @@ do
     assert(configured and options.partyRoute)
     pairing.scripts.OnClick(pairing, "RightButton")
     assert(options.partyRoute and context.children["Copy pairing debug"].action == partyPlan.ShowDiagnostics)
+    assert(not context.children["Planned stops · 40"])
+    local savedClock = _G.GetTime
+    _G.GetTime = function() return 100 end
+    partyPlan.IsLeader = function() return true end
+    partyPlan.SetActive(true)
+    pairing.scripts.OnClick(pairing, "RightButton")
+    local limits = assert(context.children["Planned stops · 40"]).children
+    assert(limits["40"].selected() and not limits["41"])
+    limits["26"].click()
+    assert(options.partyStopLimit == 26 and limits["26"].selected())
+    partyPlan.IsLeader = function() return false end
+    limits["3"].click()
+    assert(options.partyStopLimit == 26, "Old menu callbacks must recheck leadership")
+    partyPlan.SetActive(false)
+    _G.GetTime = savedClock
     following = true
     preferences = { partyQuestSort = "xp", partyNearbyOnly = true, partyNearbyRange = 2000, stickToRoads = true,
         areas = { [9020] = true }, ignoreGreenPriority = true, recipeProfessions = {},

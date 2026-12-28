@@ -64,6 +64,8 @@ local SORT_CHOICES = {
         description = "Follows the order of accepted quests in your quest log." },
     { id = "route", label = "Route order", short = "Route",
         description = "Plans several stops ahead to reduce travel. Favors nearby turn-ins and fits pickups along the way." },
+    { id = "areas", label = "Avoid return trips", short = "By area",
+        description = "Groups nearby quests into one visit and delays trips to town until you can turn in more quests. Some legs may be longer." },
     { id = "distance", label = "Nearest first", short = "Nearest",
         description = "Puts the closest quest waypoints first, even if the whole trip takes longer." },
     { id = "xp", label = "XP per minute", short = "XP/min",
@@ -712,7 +714,7 @@ function Tracker.LayoutMapRange(map, bottom)
         slider.label = TrackerText.New(slider, "GameFontHighlightSmall", "detail")
         slider.label:SetPoint("RIGHT", slider, "LEFT", -6, 0)
         ThemeText(slider.label, "detail")
-        SetControlHint(slider, "Waypoints for this character\nLeft · Hide all trails and keep only minimap tokens\nRight · Entire route")
+        SetControlHint(slider, "Waypoints for this character\nChanges the map display only. The full route stays planned.\nLeft · Hide all trails and keep only minimap tokens\nRight · Entire route")
         slider:SetScript("OnValueChanged", function(self, value)
             if self.syncing then return end
             value = math.floor(value + .5)
@@ -5241,7 +5243,7 @@ function Tracker.CreateAppearanceEditor(parent)
     return frame
 end
 
-local function ToggleOption(parent, label, key, changed, shared)
+local function ToggleOption(parent, label, key, changed, shared, hint)
     local item = parent:CreateCheckbox(label, function()
         return (shared and Tracker.RouteOptions() or options)[key] == true
     end, function()
@@ -5251,6 +5253,12 @@ local function ToggleOption(parent, label, key, changed, shared)
         if key == "vendorRouting" then Tracker.UpdateBagControl() end
     end)
     if shared then Tracker.RouteControl(item) end
+    if hint and item.SetTooltip then
+        item:SetTooltip(function(tooltip)
+            tooltip:SetText(label)
+            tooltip:AddLine(hint, 1, 1, 1, true)
+        end)
+    end
 end
 
 local function AddCompletionVoice(parent, voice)
@@ -5438,6 +5446,18 @@ local function DescribeConfig(menu, actions)
     social:CreateTitle("Thanks go to the caster by name when available")
     social:CreateTitle("Click the return buff when available")
     ToggleOption(social, "Dance on level up", "danceOnLevelUp")
+    local emotes = {CLAP = "Clap", CHEER = "Cheer", RANDOM = "Random"}
+    local reactions = social:CreateButton("Nearby level-ups · " .. (emotes[options.nearbyLevelEmote] or "Off"))
+    local function Selected(value) return (options.nearbyLevelEmote or false) == value end
+    local function Select(value)
+        options.nearbyLevelEmote = value or nil
+        if addon.BuffThanks then addon.BuffThanks.SettingsChanged() end
+    end
+    reactions:CreateTitle("Directed at the player who leveled up")
+    reactions:CreateRadio("Off", Selected, Select, false)
+    reactions:CreateRadio(emotes.CLAP, Selected, Select, "CLAP")
+    reactions:CreateRadio(emotes.CHEER, Selected, Select, "CHEER")
+    reactions:CreateRadio(emotes.RANDOM, Selected, Select, "RANDOM")
     AddCompletionVoice(social, addon.QuestCompletionVoice)
     local picker = addon.QuestSayPicker
     if picker then
@@ -5509,7 +5529,8 @@ local function DescribeOptions(menu, actions)
         function() Tracker.ToggleGreenPriority(actions) end))
     ToggleOption(routing, "Class and companion trainers", "classTrainerRouting", actions.sortChanged)
     ToggleOption(routing, "Bank stops for quest items", "bankRouting", actions.sortChanged)
-    ToggleOption(routing, "Include dungeon quests", "includeDungeonQuests", actions.dungeonsChanged, true)
+    ToggleOption(routing, "Include dungeon quests", "includeDungeonQuests", actions.dungeonsChanged, true,
+        "Route accepted dungeon quests. Eligible dungeon pickups still appear when this is off.")
     if actions.vendorRoutingChanged then
         ToggleOption(routing, "Vendor stops for bag space", "vendorRouting", actions.vendorRoutingChanged, true)
     end
@@ -5645,7 +5666,9 @@ function Tracker.PartySettingsChanged()
     button.tooltip = "Party quest pairing · " .. (selected and "On" or "Off")
         .. (status and ("\n" .. status .. (leader and (" " .. leader.name) or "")) or "")
         .. (locked and not settings and "\nWaiting for the leader's route settings." or "")
-        .. "\nLeft-click to toggle pairing.\nRight-click for the itinerary and pairing report."
+        .. "\nLeft-click to toggle pairing."
+        .. (selected and plan.IsLeader() and "\nRight-click to set planned stops or view the itinerary."
+            or "\nRight-click for the itinerary and pairing report.")
     if panel.partyControlsLocked == locked and panel.partySettings == settings then return end
     panel.partyControlsLocked, panel.partySettings = locked, settings
     Tracker.UpdateBagControl()
