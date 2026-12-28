@@ -4,10 +4,12 @@ addon.PartyPlan = PartyPlan
 
 local router = addon.Router
 local PREFIX = "QuestLoomPlan1"
-local MAX_STOPS, MAP_SCALE, MAX_MESSAGE = 8, 0xfff, 255
+local MAX_STOPS, LEGACY_STOPS, MAP_SCALE, MAX_MESSAGE = 40, 8, 0xfff, 255
 local SEND_INTERVAL, HEARTBEAT, EXPIRE_AFTER = 2, 8, 24
-local SETTINGS_FRAGMENT, MAX_FRAGMENTS = 233, 16
+local FRAGMENT_SIZE, MAX_FRAGMENTS = 233, 16
 -- The 16-bit recipe field already accepts these high bits. Older clients read only the recipe slots.
+local EXTENDED_BIT = 0x0800 -- Bit 11 advertises multipart routes.
+local LOCK_BIT = 0x1000 -- Bit 12, above the eleven recipe slots.
 local DIFFICULTY_BIT = 0x2000 -- Bits 13–15 are reserved for the ceiling.
 local CODES = { objective = "o", turnIn = "t", pickup = "p" }
 local KINDS = { o = "objective", t = "turnIn", p = "pickup" }
@@ -20,11 +22,11 @@ local EMPTY = {}
 local options, project, refresh, registered
 local active, roster, lastRosterCheck, sendFailure
 local offers, received, localOffer, localStages, ordered, orderKey, published, current
-local customOrder
+local customOrder, destinations
 local skipped, requested, difficultyPending = {}, {}, {}
 local lastSent, sentAt, nextSend
 local sharedSettings, settingsSent, settingsSentAt, nextSettingsSend
-local outgoingSettings, incomingSettings
+local outgoingSettings, incomingParts
 local refreshSettings, readSelections
 local diagnostics, diagnosticKey
 local DIAGNOSTICS_LIMIT = 12
@@ -68,7 +70,7 @@ local function DungeonKey(key)
 end
 
 local function EncodeSettings()
-    local flags, professions, gathering = 0, 0, 0
+    local flags, professions, gathering = 0, EXTENDED_BIT, 0
     for index, field in ipairs(FLAGS) do
         local value = options[field[1]]
         if value == true or (value == nil and field[2]) then flags = flags + 2 ^ (index - 1) end
@@ -90,6 +92,7 @@ local function EncodeSettings()
     -- Older clients expect a single hex digit for trail length. New clients
     -- use their own Waypoints slider, even while following the party leader.
     local trail = router.NormalizeTrailLegs(options.trackerMapStops)
+    if addon.Tracker and addon.Tracker.routeLock then professions = professions + LOCK_BIT end
     professions = professions + DIFFICULTY_BIT * router.DifficultyRank(options.questDifficulty)
     return ("%x,%s,%d,%x,%x,%x,%s,%s"):format(flags, SORTS[options.partyQuestSort] and options.partyQuestSort or "route",
         options.partyNearbyRange or 1000, trail == "all" and 11 or math.min(11, trail), professions, gathering,
@@ -109,7 +112,8 @@ local function DecodeSettings(body)
     if difficulty > 0 and not ceiling then return end
     local values = { partyQuestSort = sort, partyNearbyRange = range,
         dungeonFocus = dungeon ~= "" and dungeon or false, recipeProfessions = {}, gatheringTypes = {}, areas = {},
-        questDifficulty = ceiling }
+        questDifficulty = ceiling, routeLocked = Includes(professions, LOCK_BIT),
+        extendedRoutes = Includes(professions, EXTENDED_BIT) }
     for index, field in ipairs(FLAGS) do values[field[1]] = Includes(flags, 2 ^ (index - 1)) end
     for index, id in pairs(addon.ProfessionKnowledge and addon.ProfessionKnowledge.RecipeSkills or EMPTY) do
         if Includes(professions, 2 ^ (index - 1)) then values.recipeProfessions[id] = true end
@@ -171,9 +175,10 @@ function PartyPlan.ObjectiveMask(stop)
     return mask
 end
 
-local function Encode(stops, withObjectives)
+local function Encode(stops, withObjectives, limit)
     local rows = {}
     for index, stop in ipairs(stops) do
+        if limit and index > limit then break end
         rows[index] = string.format("%x,%x,%03x%03x,%s%x", stop.questID, stop.mapID,
             math.floor(stop.x * MAP_SCALE + .5), math.floor(stop.y * MAP_SCALE + .5), CODES[stop.kind],
             withObjectives and PartyPlan.ObjectiveMask(stop) or stop.owners or 0)
@@ -184,7 +189,7 @@ end
 local function Decode(body, maxOwners, withObjectives)
     local stops = {}
     if body == "" then return stops end
-    -- One packet carries a whole snapshot. Reject partial records and unsupported kinds.
+    -- Only decode a complete snapshot. Reject partial records and unsupported kinds.
     for row in (body .. ";"):gmatch("([^;]*);") do
         local id, map, x, y, code, mask = row:match("^(%x+),(%x+),(%x%x%x)(%x%x%x),([otp])(%x+)$")
         id, map, mask = id and tonumber(id, 16), map and tonumber(map, 16), mask and tonumber(mask, 16)
@@ -249,19 +254,35 @@ local function Send(kind, body)
     return SendResult.GeneralError
 end
 
+local function Fragment(body, checksum, index, count)
+    local part = body:sub((index - 1) * FRAGMENT_SIZE + 1, index * FRAGMENT_SIZE)
+    return ("%s%02x%02x%s"):format(checksum, index, count, part)
+end
+
+-- At most six messages for forty rows, including maximum-width IDs.
+-- A failed send retries the snapshot on the normal throttle timer.
+local function SendRoute(kind, body)
+    if #body <= MAX_MESSAGE - 10 then return Send(kind, body) end
+    local count, checksum = math.ceil(#body / FRAGMENT_SIZE), Checksum(body)
+    for index = 1, count do
+        local result = Send(kind == "P" and "R" or "Y", Fragment(body, checksum, index, count))
+        if result ~= SendResult.Success then return result end
+    end
+    return SendResult.Success
+end
+
 local function SendSettings(body)
     if #body <= MAX_MESSAGE - 10 then
         outgoingSettings = nil
         return Send("S", body), true
     end
-    local count = math.ceil(#body / SETTINGS_FRAGMENT)
+    local count = math.ceil(#body / FRAGMENT_SIZE)
     if count > MAX_FRAGMENTS then return SendResult.GeneralError end
     if not outgoingSettings or outgoingSettings.body ~= body then
         outgoingSettings = { body = body, checksum = Checksum(body), index = 1 }
     end
     local index = outgoingSettings.index
-    local fragment = body:sub((index - 1) * SETTINGS_FRAGMENT + 1, index * SETTINGS_FRAGMENT)
-    local result = Send("F", ("%s%02x%02x%s"):format(outgoingSettings.checksum, index, count, fragment))
+    local result = Send("F", Fragment(body, outgoingSettings.checksum, index, count))
     if result == SendResult.Success then
         if index == count then outgoingSettings = nil
         else outgoingSettings.index = index + 1 end
@@ -269,20 +290,20 @@ local function SendSettings(body)
     return result, index == count
 end
 
-local function CollectSettings(body)
+local function CollectParts(key, body)
     local checksum, index, count, part = body:match("^(%x%x%x%x%x%x%x%x)(%x%x)(%x%x)(.+)$")
     index, count = index and tonumber(index, 16), count and tonumber(count, 16)
     if not index or count < 2 or count > MAX_FRAGMENTS or index < 1 or index > count
-        or #part > SETTINGS_FRAGMENT or (index < count and #part ~= SETTINGS_FRAGMENT) then return end
-    local pending = incomingSettings
+        or #part > FRAGMENT_SIZE or (index < count and #part ~= FRAGMENT_SIZE) then return end
+    local pending = incomingParts[key]
     if not pending or pending.checksum ~= checksum or pending.count ~= count then
         pending = { checksum = checksum, count = count, parts = {}, received = 0 }
-        incomingSettings = pending
+        incomingParts[key] = pending
     end
     if not pending.parts[index] then pending.received = pending.received + 1 end
     pending.parts[index] = part
     if pending.received == count then
-        incomingSettings = nil
+        incomingParts[key] = nil
         local snapshot = table.concat(pending.parts)
         if Checksum(snapshot) == checksum then return snapshot end
     end
@@ -348,12 +369,12 @@ local function ReadRoster()
 end
 
 local function Reset()
-    customOrder = nil
+    customOrder, destinations = nil, {}
     offers, skipped, requested, difficultyPending = {}, {}, {}, {}
     received, localOffer, localStages, ordered, orderKey, published, current = nil, nil, nil, nil, nil, nil, nil
     lastSent, sentAt, nextSend, sendFailure = nil, nil, 0, nil
     settingsSent, settingsSentAt, nextSettingsSend = nil, nil, 0
-    outgoingSettings, incomingSettings = nil, nil
+    outgoingSettings, incomingParts = nil, {}
     diagnosticKey = nil
     SetSharedSettings(nil)
 end
@@ -386,7 +407,7 @@ local function UpdateRoster()
             -- A restricted or missing connection flag is not a reconnect.
             if offline ~= nil and offline ~= (member.offline == true) then
                 member.offline, changed = offline, true
-                if offline then offers[member.guid] = nil end
+                if offline then offers[member.guid], incomingParts[member.guid] = nil, nil end
             end
         end
         if not changed then return end
@@ -395,7 +416,7 @@ local function UpdateRoster()
         lastSent, settingsSent = nil, nil
         if roster.leader.offline then
             localOffer, localStages = nil, nil
-            received, incomingSettings = nil, nil
+            received, incomingParts = nil, {}
             SetSharedSettings(nil)
         elseif received then
             RemoveOfflineOwners(received)
@@ -419,15 +440,37 @@ local function InSameSpace(a, b)
         and a.worldX and a.worldY and b.worldX and b.worldY)
 end
 
-local function LocalGoals(route, priorities, start)
+local function PlanLimit()
+    for _, offer in pairs(offers) do
+        if offer.kind ~= "X" then return LEGACY_STOPS end
+    end
+    return MAX_STOPS
+end
+
+local function ValidGoal(stop, start)
+    return stop and CODES[stop.kind] and ID(stop.questID) and ID(stop.mapID)
+        and Coordinate(stop.x) and Coordinate(stop.y) and InSameSpace(start, stop)
+end
+
+local function LocalGoals(route, priorities, start, ranks)
     local needs, seen = {}, {}
     local function Add(stop)
-        if not (stop and CODES[stop.kind] and ID(stop.questID) and ID(stop.mapID) and Coordinate(stop.x)
-            and Coordinate(stop.y) and InSameSpace(start, stop)) then return end
+        if not ValidGoal(stop, start) then return end
         local key = StepKey(stop)
         if not seen[key] and #needs < MAX_STOPS then
             needs[#needs + 1], seen[key] = stop, true
         end
+    end
+    -- A dragged quest may be beyond even the personal proposal cutoff
+    -- when the log is full and pickup stops are interleaved.
+    if ranks then
+        local preferred = {}
+        for _, stop in pairs(priorities) do
+            local rank = CODES[stop.kind] and ranks["party:" .. StepKey(stop) .. ":" .. roster.player.bit]
+            if rank then preferred[#preferred + 1] = {rank = rank, stop = stop} end
+        end
+        table.sort(preferred, function(a, b) return a.rank < b.rank end)
+        for _, entry in ipairs(preferred) do Add(entry.stop) end
     end
     for _, stop in ipairs(route) do
         for _, id in ipairs(stop.questIDs) do Add(priorities[id]) end
@@ -437,8 +480,10 @@ local function LocalGoals(route, priorities, start)
     return needs
 end
 
-local function MakePoint(row)
-    local point = project(row.mapID, row.x, row.y)
+local function MakePoint(row, destination)
+    local site = destination or row
+    local point = project(site.mapID, site.x, site.y)
+    point.partyOrigin = destination and row or row.partyOrigin
     point.questID, point.kind, point.owners = row.questID, row.kind, row.owners
     point.objectives = row.objectives
     point.label = StepKey(point)
@@ -447,6 +492,8 @@ local function MakePoint(row)
 end
 
 local function NearbySameStep(a, b)
+    -- Compare the proposed sites even when the leader moved the shared pin.
+    a, b = a.partyOrigin or a, b.partyOrigin or b
     if a.questID ~= b.questID or a.kind ~= b.kind or a.mapID ~= b.mapID then return false end
     -- A sweep's entry can differ for two players working on the same objectives.
     if a.objectives and b.objectives then return a.objectives == b.objectives end
@@ -492,7 +539,7 @@ local function CollectStops(start, own, context)
     end
 
     -- Combine proposals in round-robin order. Keep the full set long enough
-    -- to find a prerequisite even when it falls beyond the first eight stops.
+    -- to find prerequisites beyond the combined itinerary limit.
     for index = 1, MAX_STOPS do
         for _, list in ipairs(lists) do
             local row = list.rows[index]
@@ -509,6 +556,18 @@ local function CollectStops(start, own, context)
                         point.owners = list.member.bit
                         distinct[#distinct + 1] = point
                     end
+                end
+            end
+        end
+    end
+    -- Merge the original proposals first so a manual move cannot split a
+    -- shared objective. Order and publish the adjusted coordinates together.
+    if next(destinations) then
+        for index, stop in ipairs(distinct) do
+            for origin, destination in pairs(destinations) do
+                if NearbySameStep(origin, stop) and InSameSpace(start, destination) then
+                    distinct[index] = MakePoint(stop, destination)
+                    break
                 end
             end
         end
@@ -563,7 +622,7 @@ local function ParentsIncluded(parents, included)
     return true
 end
 
-local function BuildOrder(start, own, manual, revision, context, lock, recalculate)
+local function BuildOrder(start, own, manual, revision, context, lock, recalculate, limit)
     local distinct = CollectStops(start, own, context)
     local waiting, catchUp = CatchUpLinks(distinct, revision)
     local selected, admitted, route, placed = {}, {}, {}, {}
@@ -575,13 +634,32 @@ local function BuildOrder(start, own, manual, revision, context, lock, recalcula
             end
         end
     end
+    -- Keep dragged and locked stops ahead of the cutoff, subject to prerequisites.
+    local saved = lock and lock.party or not recalculate and customOrder
+    if saved and next(saved) then
+        local ranks = router.ApplyCustomOrder(distinct, saved, nil, true)
+        local visiting = {}
+        local function Reserve(stop)
+            if admitted[stop] or visiting[stop] or #selected == limit then return end
+            visiting[stop] = true
+            for _, parent in ipairs(waiting[stop] or EMPTY) do Reserve(parent) end
+            visiting[stop] = nil
+            if #selected < limit and ParentsIncluded(waiting[stop], admitted) then
+                selected[#selected + 1], admitted[stop] = stop, true
+            end
+        end
+        for _, stop in ipairs(distinct) do
+            if ranks[stop] == math.huge or #selected == limit then break end
+            Reserve(stop)
+        end
+    end
     -- Give linked stages room in the itinerary before filling it with ordinary work.
     local function Admit(priority)
         local added
         repeat
             added = false
             for _, stop in ipairs(distinct) do
-                if #selected == MAX_STOPS then return end
+                if #selected == limit then return end
                 local tier = catchUp[stop] and 1 or waiting[stop] and 2 or 3
                 if tier == priority and not admitted[stop] and ParentsIncluded(waiting[stop], admitted) then
                     selected[#selected + 1], admitted[stop], added = stop, true, true
@@ -651,6 +729,9 @@ local function DisplayPlan(rows, localStops)
         local ok, map = pcall(C_Map.GetMapInfo, row.mapID)
         if not ok or not Readable(map, "table") then return end
         local stop = MakePoint(row)
+        if stop.partyOrigin then
+            stop.movedDestination, stop.locationSource = true, "Custom farming location"
+        end
         local names, members = {}, {}
         for _, member in ipairs(roster.members) do
             if Includes(row.owners, member.bit) then
@@ -687,8 +768,9 @@ function PartyPlan.Apply(route, priorities, start, lock, recalculate)
     current = nil
     if not (Enabled() and roster and not roster.leader.offline and RegisteredSender()) then return end
     if not start then localOffer, localStages, published, orderKey = "", nil, nil, nil return end
-    local own = LocalGoals(route, priorities, start)
-    localOffer = Encode(own)
+    local ranks = roster.player == roster.leader and not recalculate and (lock and lock.party or customOrder)
+    local own = LocalGoals(route, priorities, start, ranks)
+    localOffer = Encode(own, false, LEGACY_STOPS)
     localStages = Encode(own, true)
     local rows, manual
     if roster.player == roster.leader then
@@ -707,6 +789,7 @@ function PartyPlan.Apply(route, priorities, start, lock, recalculate)
         local revision = locations and locations.PrerequisiteRevision and locations.PrerequisiteRevision() or 0
         local ceiling = options.questDifficulty
         local context = ceiling and router.DifficultyContext()
+        local limit = PlanLimit()
         local parts = { space, lock and "locked" or "", localStages, manual and StepKey(manual) or "",
             tostring(options.stickToRoads == true), tostring(options.terrainRouting ~= false), revision,
             ceiling or "", context and context.level or "", context and context.greenRange or "" }
@@ -716,8 +799,11 @@ function PartyPlan.Apply(route, priorities, start, lock, recalculate)
         end
         local key = table.concat(parts, ":")
         if recalculate or orderKey ~= key or lock and lock.partyChanged then
-            ordered = BuildOrder(start, Decode(localStages, 0, true), manual, revision, context, lock, recalculate)
-            if lock then lock.party, lock.partyChanged = router.WaypointOrder(ordered), nil end
+            ordered = BuildOrder(start, Decode(localStages, 0, true), manual, revision, context, lock, recalculate, limit)
+            if lock then
+                router.ExtendLockedOrder(ordered, lock.party)
+                lock.partyChanged = nil
+            end
             published, orderKey = Encode(ordered), key
         end
         rows = ordered
@@ -751,12 +837,62 @@ function PartyPlan.SetCustomOrder(ranks)
     customOrder, orderKey = ranks, nil
 end
 
-function PartyPlan.CanSkip()
+function PartyPlan.IsLeader()
     return roster ~= nil and roster.player == roster.leader
 end
 
+-- Insert a log-backed quest that has a location but no shared row yet.
+-- The displaced last stop stays in the log and can fill a later opening.
+function PartyPlan.InsertQuest(candidate, target, after, start)
+    if not PartyPlan.IsLeader() or not current or not start or not ValidGoal(candidate, start)
+        or (candidate.kind ~= "objective" and candidate.kind ~= "turnIn") then return end
+    target = router.CurrentWaypoint(current, target)
+    if not target or not target.partyMembers then return end
+    local entry = MakePoint(candidate)
+    entry.owners, entry.objectives = roster.player.bit, PartyPlan.ObjectiveMask(candidate)
+    if entry.objectives == 0 then entry.objectives = nil end
+    local order, at = {}
+    for _, stop in ipairs(current) do
+        if stop.partyMembers then
+            if stop.partyForYou and StepKey(stop) == StepKey(entry) then return end
+            if NearbySameStep(stop, entry) then
+                entry.owners = entry.owners + stop.owners
+                if stop == target then at = #order + 1 end
+            else
+                order[#order + 1] = stop
+                if stop == target then at = #order + (after and 1 or 0) end
+            end
+        end
+    end
+    if not at then return end
+    if #order >= PlanLimit() then table.remove(order) end
+    table.insert(order, math.min(at, #order + 1), entry)
+    local removed = skipped[StepKey(entry)]
+    if removed then
+        for i = #removed, 1, -1 do
+            if NearbySameStep(removed[i], entry) then table.remove(removed, i) end
+        end
+    end
+    return router.WaypointOrder(order)
+end
+
+function PartyPlan.SetDestination(stop, point)
+    if not PartyPlan.IsLeader() or not stop.partyMembers or stop.kind ~= "objective" then return end
+    for origin in pairs(destinations) do
+        if NearbySameStep(origin, stop) then destinations[origin] = nil end
+    end
+    if point then
+        -- Render exactly the same location on the leader and on receivers.
+        local x = math.floor(point.x * MAP_SCALE + .5) / MAP_SCALE
+        local y = math.floor(point.y * MAP_SCALE + .5) / MAP_SCALE
+        destinations[stop.partyOrigin or stop] = project(point.mapID, x, y)
+    end
+    orderKey = nil
+    return true
+end
+
 function PartyPlan.Skip(stop)
-    if not PartyPlan.CanSkip() then return end
+    if not PartyPlan.IsLeader() then return end
     local key = StepKey(stop)
     local stops = skipped[key] or {}
     stops[#stops + 1] = stop
@@ -934,23 +1070,40 @@ function PartyPlan.Tick()
     if not (roster and not roster.leader.offline and RegisteredSender()) then return end
     local expired
     for guid, offer in pairs(offers) do
-        if now - offer.at >= EXPIRE_AFTER then offers[guid], expired = nil, true end
+        if now - offer.at >= EXPIRE_AFTER then offers[guid], incomingParts[guid], expired = nil, nil, true end
     end
-    if received and now - received.at >= EXPIRE_AFTER then received, expired = nil, true end
-    if sharedSettings and now - sharedSettings.at >= EXPIRE_AFTER then SetSharedSettings(nil) end
+    if received and now - received.at >= EXPIRE_AFTER then
+        received, incomingParts[roster.leader.guid], expired = nil, nil, true
+    end
+    if sharedSettings and now - sharedSettings.at >= EXPIRE_AFTER then
+        incomingParts.settings = nil
+        SetSharedSettings(nil)
+    end
     if expired then refresh() end
     local leading = roster.player == roster.leader
     local body = leading and published or not leading and localOffer
     local kind = leading and "P" or "Q"
-    -- Older leaders still read Q. A settings snapshot confirms N support.
-    if not leading and sharedSettings and localStages and #localStages <= MAX_MESSAGE - 10 then
-        kind, body = "N", localStages
+    -- Bootstrap with Q. Only expand proposals once the leader advertises
+    -- support. Earlier releases decode at most eight rows.
+    if not leading and sharedSettings and localStages then
+        if sharedSettings.values.extendedRoutes then
+            kind, body = "X", localStages
+        else
+            local legacy = localStages
+            local at = 0
+            for _ = 1, LEGACY_STOPS do
+                at = legacy:find(";", at+1, true)
+                if not at then break end
+            end
+            if at then legacy = legacy:sub(1, at-1) end
+            if #legacy <= MAX_MESSAGE - 10 then kind, body = "N", legacy end
+        end
     end
     if not body then sendFailure = nil end
     local snapshot = body and kind .. body
     if body and now >= nextSend and (sendFailure or snapshot ~= lastSent or now - sentAt >= HEARTBEAT) then
         local wasBlocked = SendingBlocked()
-        local result = Send(kind, body)
+        local result = SendRoute(kind, body)
         if result == SendResult.Success then
             lastSent, sentAt, sendFailure = snapshot, now, nil
         else
@@ -981,30 +1134,37 @@ local function Receive(prefix, message, channel, sender)
         if Readable(short, "string") then author = roster.aliases[short:lower()] end
     end
     if not author or author == roster.player or author.offline then return end
-    local kind, signature, body = message:match("^([QNPLSF])(%x+):(.*)$")
+    local kind, signature, body = message:match("^([QNXYPRLSF])(%x+):(.*)$")
     if signature ~= roster.signature then return end
 
     local leading = roster.player == roster.leader
+    if (kind == "Y" and leading) or (kind == "R" and author == roster.leader) then
+        body = CollectParts(author.guid, body)
+        if not body then return end
+        kind = leading and "X" or "P"
+    elseif kind == "Q" or kind == "N" or kind == "X" or kind == "P" or kind == "L" then
+        incomingParts[author.guid] = nil
+    end
     if kind == "L" and body == "" then
         if leading and offers[author.guid] then offers[author.guid] = nil refresh()
         elseif author == roster.leader then
-            received, incomingSettings = nil, nil
+            received, incomingParts = nil, {}
             SetSharedSettings(nil)
             refresh()
         end
     elseif (kind == "S" or kind == "F") and author == roster.leader then
         if kind == "F" then
-            body = CollectSettings(body)
+            body = CollectParts("settings", body)
             if not body then return end
-        else incomingSettings = nil end
+        else incomingParts.settings = nil end
         local now = GetTime()
         if sharedSettings and sharedSettings.body == body then sharedSettings.at = now return end
         local values = DecodeSettings(body)
         if values then SetSharedSettings({ body = body, values = values, at = now }) end
-    elseif ((kind == "Q" or kind == "N") and leading) or (kind == "P" and author == roster.leader) then
+    elseif ((kind == "Q" or kind == "N" or kind == "X") and leading) or (kind == "P" and author == roster.leader) then
         local prior = leading and offers[author.guid] or received
         if prior and prior.kind == kind and prior.body == body then prior.at = GetTime() return end
-        local rows = Decode(body, leading and 0 or 2 ^ #roster.members - 1, kind == "N")
+        local rows = Decode(body, leading and 0 or 2 ^ #roster.members - 1, kind == "N" or kind == "X")
         if rows then
             local snapshot = { kind = kind, body = body, rows = rows, at = GetTime() }
             if leading then

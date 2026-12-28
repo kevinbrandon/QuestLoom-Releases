@@ -222,6 +222,13 @@ function Tracker.RouteOptions()
     return addon.PartyPlan and addon.PartyPlan.RouteOptions(options) or options
 end
 
+function Tracker.RouteLocked()
+    if addon.PartyPlan and addon.PartyPlan.LeaderOptions and addon.PartyPlan.LeaderOptions() then
+        return Tracker.partyRouteLock ~= nil
+    end
+    return Tracker.routeLock ~= nil
+end
+
 function Tracker.CanChangeRoute()
     return not addon.PartyPlan or addon.PartyPlan.CanEdit()
 end
@@ -651,7 +658,7 @@ local function UpdateRouteControls()
         local enabled = (button.localOnly and options or routing)[key] == true
         if key == "ignoreGreenPriority" then enabled = not enabled end
         if key == "routeLock" then
-            enabled = Tracker.routeLock ~= nil
+            enabled = Tracker.RouteLocked()
             button.icon:SetTexture(enabled and 525906 or 525908)
             -- Both 32 px lock textures have a 19 × 18 px painted button.
             button.icon:SetTexCoord(6/32, 25/32, 7/32, 25/32)
@@ -1230,7 +1237,7 @@ end
 
 -- A session lock also controls row order without changing the saved sort.
 function RouteRows.Ordered()
-    return not bankOnly and (Tracker.routeLock ~= nil or RouteRows.Custom())
+    return not bankOnly and (Tracker.RouteLocked() or RouteRows.Custom())
 end
 
 function RouteRows.ClearCustom()
@@ -1241,7 +1248,40 @@ function RouteRows.ClearCustom()
     end
 end
 
+-- Unnumbered quests are personal rows. Moving one within its zone only
+-- affects this tracker. Dropping onto a party waypoint edits the shared plan.
+function RouteRows.MoveInZone(source, target, after)
+    local ids, at = {}
+    for _, row in ipairs(panel.rows) do
+        local entry = row.zoneEntry
+        if row:IsShown() and entry and entry.zone == source.zone and entry ~= source then
+            ids[#ids + 1] = entry.zoneQuestID
+            if entry == target then at = #ids + (after and 1 or 0) end
+        end
+    end
+    if not at then return end
+    table.insert(ids, at, source.zoneQuestID)
+    local ranks = {}
+    for i, id in ipairs(ids) do ranks[id] = i end
+    panel.zoneRanks = panel.zoneRanks or {}
+    panel.zoneRanks[source.zone] = ranks
+    QueueRefresh()
+end
+
+function RouteRows.OrderZone(group)
+    local ranks = panel.zoneRanks and panel.zoneRanks[group.key]
+    if not ranks then return end
+    local prior = {}
+    for i, quest in ipairs(group.quests) do prior[quest] = i end
+    table.sort(group.quests, function(a, b)
+        local left, right = ranks[a.id] or math.huge, ranks[b.id] or math.huge
+        if left == right then return prior[a] < prior[b] end
+        return left < right
+    end)
+end
+
 function RouteRows.Draggable(row)
+    if row.zoneEntry then return not bankOnly and panel.hasPartyRoute end
     return row.waypoint and not bankOnly and panel.moveWaypoint and Tracker.CanChangeRoute()
         and (not panel.hasPartyRoute or row.waypoint.partyMembers)
 end
@@ -1250,7 +1290,7 @@ function RouteRows.DragTarget(button, elapsed)
     local line, scroll = panel.dropLine, panel.scroll
     line:Hide()
     if not scroll:IsMouseOver() then
-        if panel.removeWaypoint and not GameTooltip:IsOwned(button) then
+        if not button.dragSource.zoneQuestID and panel.removeWaypoint and not GameTooltip:IsOwned(button) then
             GameTooltip:SetOwner(button, "ANCHOR_CURSOR")
             GameTooltip:SetText("Release to remove from route")
             GameTooltip:AddLine("Recalculate to restore.", .72, .80, .80)
@@ -1270,19 +1310,22 @@ function RouteRows.DragTarget(button, elapsed)
     end
     local function Find(rows)
         for i, row in ipairs(rows) do
-            if row:IsShown() and row:IsMouseOver() and RouteRows.Draggable(row) and row.waypoint ~= button.dragSource then
+            local source, target = button.dragSource, row.waypoint or row.zoneEntry
+            if row:IsShown() and row:IsMouseOver() and RouteRows.Draggable(row) and target ~= source
+                and (not row.zoneEntry or source.zoneQuestID and source.zone == row.zoneEntry.zone)
+                and (not source.zoneQuestID or row.zoneEntry or source.kind) then
                 local after = y < row:GetTop() - row:GetHeight() / 2
                 local edge = after and "BOTTOM" or "TOP"
                 local step = after and 1 or -1
                 local boundary, cursor = row, i + step
-                while rows[cursor] and rows[cursor]:IsShown() and rows[cursor].waypoint == row.waypoint do
+                while row.waypoint and rows[cursor] and rows[cursor]:IsShown() and rows[cursor].waypoint == row.waypoint do
                     boundary, cursor = rows[cursor], cursor + step
                 end
                 line:ClearAllPoints()
                 line:SetPoint("LEFT", boundary, edge .. "LEFT")
                 line:SetPoint("RIGHT", boundary, edge .. "RIGHT")
                 line:Show()
-                return row.waypoint, after
+                return target, after
             end
         end
     end
@@ -1298,7 +1341,7 @@ function RouteRows.EnableDrag(button, row)
         if not RouteRows.Draggable(row) then return end
         self.dragQuestID = row.header and row.header.questID
         HideTooltip(self)
-        panel.dragging, self.dragged, self.dragSource = self, true, row.waypoint
+        panel.dragging, self.dragged, self.dragSource = self, true, row.waypoint or row.zoneEntry
         if not panel.dropLine then
             panel.dropLine = panel.content:CreateTexture(nil, "OVERLAY")
             panel.dropLine:SetHeight(2)
@@ -1326,15 +1369,23 @@ function RouteRows.EnableDrag(button, row)
         local source, id = self.dragSource, self.dragQuestID
         local target, after = RouteRows.DragTarget(self)
         Finish(self)
-        if source ~= row.waypoint or not RouteRows.Draggable(row) then return end
-        if target then
+        if source ~= (row.waypoint or row.zoneEntry) or not RouteRows.Draggable(row) then return end
+        if target and target.zoneQuestID then
+            RouteRows.MoveInZone(source, target, after)
+        elseif target then
             panel.moveWaypoint(source, target, after)
-        elseif panel.removeWaypoint and not panel.scroll:IsMouseOver() then
+        elseif not source.zoneQuestID and panel.removeWaypoint and not panel.scroll:IsMouseOver() then
             panel.removeWaypoint(source, id)
         end
     end)
     button:HookScript("OnEnter", function(self)
         if panel.dragging then HideTooltip(self)
+        elseif row.zoneEntry then
+            GameTooltip:AddLine("Drag to reorder quests in this zone.", .72, .80, .80, true)
+            if row.zoneEntry.kind and Tracker.CanChangeRoute() then
+                GameTooltip:AddLine("Drop on a numbered party stop to add this quest.", .72, .80, .80, true)
+            end
+            GameTooltip:Show()
         elseif RouteRows.Draggable(row) then
             GameTooltip:AddLine("Drag to reorder waypoints · Custom route", .72, .80, .80, true)
             if panel.removeWaypoint then
@@ -2344,6 +2395,7 @@ local function Refresh(snapshot)
         if stop.partyMembers then hasPartyRoute = true end
     end
     panel.hasPartyRoute = hasPartyRoute
+    if not hasPartyRoute then panel.zoneRanks = nil end
     snapshot = snapshot or {}
     if panel.watchDirty then Tracker.SyncWatches(routePositions, snapshot) end
     if options.trackerCollapsed then return end
@@ -2403,7 +2455,7 @@ local function Refresh(snapshot)
     panel.expandedStops = {}
     local levelY
     panel.levelLine:Hide()
-    local function DrawRow(quest, index, partyStop)
+    local function DrawRow(quest, index, partyStop, zone)
         if levelY and index ~= levelStop then
             offset = math.max(offset, levelY + 2)
         end
@@ -2418,6 +2470,11 @@ local function Refresh(snapshot)
             panel.rows[usedRows] = row
         end
         row.waypoint = routeStops[index]
+        row.zoneEntry = nil
+        if zone and hasPartyRoute and not bankOnly and not index and quest.id and not quest.pickup then
+            local candidate = routePriorities and routePriorities[quest.id]
+            row.zoneEntry = {zoneQuestID = quest.id, zone = zone, kind = candidate and candidate.kind}
+        end
         row:ClearAllPoints()
         row:SetPoint("TOPLEFT", panel.content, "TOPLEFT", 0, -offset)
         row:SetWidth(width)
@@ -2518,6 +2575,7 @@ local function Refresh(snapshot)
     for _, group in ipairs(groups) do
         if not areas or areas[group.key] then
             local headed
+            if hasPartyRoute and not bankOnly then RouteRows.OrderZone(group) end
             for _, quest in ipairs(group.quests) do
                 local inRange = first and (quest.task == first or quest.id and quest.id == panel.focusID)
                     or not nearbyOnly or not regional or quest.dungeonContext
@@ -2530,7 +2588,7 @@ local function Refresh(snapshot)
                     end
                     local index = quest.task and quest.stopIndex or routePositions[quest.id]
                     local stop = routeStops[index]
-                    DrawRow(quest, index, stop and stop.partyMembers and stop)
+                    DrawRow(quest, index, stop and stop.partyMembers and stop, group.key)
                 end
             end
         end
@@ -5514,6 +5572,7 @@ function Tracker.LayoutHeader()
     end
     if panel.partyPairing and panel.partyPairing:IsShown() then
         Place(panel.partyPairing)
+        if panel.shareZone then Place(panel.shareZone) end
     end
     panel.title:SetPoint("RIGHT", edge, "LEFT", -3, 0)
     panel.title:SetFontObject("GameFontNormal")
@@ -5578,6 +5637,7 @@ function Tracker.PartySettingsChanged()
     local locked = not plan.CanEdit()
     local settings = plan.LeaderOptions()
     button:SetShown(grouped)
+    if panel.shareZone then panel.shareZone:SetShown(grouped) end
     Tracker.LayoutHeader()
     button.selectedWash:SetShown(selected)
     button.icon:SetAlpha(selected and 1 or .72)
@@ -5712,6 +5772,17 @@ local function CreatePanel(actions)
         SetControlHint(party, "")
         party:Hide()
         panel.partyPairing = party
+        if addon.PartyShare then
+            local share = IconButton(header, "Interface\\Icons\\INV_Scroll_03",
+                "Share current zone quests\nOpen quests an online party member is missing. Click Share for each offer.",
+                function(self)
+                    HideTooltip(self)
+                    addon.PartyShare.StartZone()
+                end)
+            share:SetSize(18, 18)
+            share:Hide()
+            panel.shareZone = share
+        end
     end
     local shortcuts = {}
     panel.shortcuts = shortcuts

@@ -180,6 +180,22 @@ end
 local TILE_YARDS = 1600 / 3
 local MAX_ZOOM, INTERIOR_ZOOM = 16, 64
 
+-- Tiny buildings obscure the surrounding streets with a mostly empty
+-- overlay. Measure the whole floor plan, including connected rooms, once
+-- per shared layout. Texture dimensions include padding and exaggerate it.
+local MIN_INTERIOR_SPAN = 40 -- yards
+local mappedRooms, noRooms = {}, {}
+local function InteriorRooms(rooms)
+    if mappedRooms[rooms] then return mappedRooms[rooms] end
+    local left, bottom, right, top = math.huge, math.huge, -math.huge, -math.huge
+    for _, room in ipairs(rooms) do
+        left, bottom = math.min(left, room[1]), math.min(bottom, room[2])
+        right, top = math.max(right, room[4]), math.max(top, room[5])
+    end
+    mappedRooms[rooms] = math.max(right-left, top-bottom) >= MIN_INTERIOR_SPAN and rooms or noRooms
+    return mappedRooms[rooms]
+end
+
 -- Resolve the player's room in the same world grid as the outdoor tiles.
 -- A building can span several cells and several floors at the same x,y.
 local function Interior(zone, player)
@@ -197,7 +213,7 @@ local function Interior(zone, player)
         local x, y = -c*north-s*west, s*north-c*west
         local z = player.elevationMap == zone.continentID and Number(player.elevation)
             and player.elevation-site[3] or nil
-        for _, room in ipairs(site[5]) do
+        for _, room in ipairs(InteriorRooms(site[5])) do
             local dx, dy = math.max(room[1]-x, x-room[4], 0), math.max(room[2]-y, y-room[5], 0)
             local dz = z and math.max(room[3]-z, z-room[6], 0) or 0
             local horizontal = dx*dx + dy*dy
@@ -1099,14 +1115,14 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
     detail.tiles = {}
     if not drawInspection or dungeonOwner then map.player, map.party = UnitPin(map, "player", 28), {} end
 
-    local lastX, lastY, dragged, panning, target, delay, returning
+    local lastX, lastY, dragged, dragging, target, delay, returning
     local pressed, source
     local function Stop()
         pressed, source, map.movingToken = nil, nil, nil
         view:SetScript("OnUpdate", nil)
         map:SetScript("OnUpdate", nil)
         delay, returning = nil, nil
-        panning, lastX, lastY, target = nil, nil, nil, nil
+        dragging, lastX, lastY, target = nil, nil, nil, nil
     end
     local function Position(frame, layer)
         frame:SetPoint("TOPLEFT", view, "TOPLEFT", (layer.x * map.zoom - map.panX) * view:GetWidth(),
@@ -1120,7 +1136,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         if detail:IsShown() then Position(detail, map.levels[map.layerIndex - 1]) end
     end
     local function CenterTarget()
-        if not map.playerX or not map.layer or panning or target or lastX then return end
+        if not map.playerX or not map.layer or dragging or target or lastX then return end
         local layer = map.layer
         local x = (layer.x + map.playerX * layer.w) * map.zoom
         local y = (layer.y + map.playerY * layer.h) * map.zoom
@@ -1289,7 +1305,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         return (x / scale - view:GetLeft()) / view:GetWidth(), (view:GetTop() - y / scale) / view:GetHeight()
     end
     -- Use the rendered center, including edge clamping and collision offsets.
-    function map:CursorToken()
+    function map:CursorToken(includeHitRect)
         if not self.tokenCount or self.tokenCount == 0 then return end
         local x, y = Cursor()
         if x < 0 or y < 0 or x > 1 or y > 1 then return end
@@ -1297,7 +1313,8 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         x, y = left + x * width, top + y * height
         for i = self.tokenCount, 1, -1 do
             local token = self.tokens[i]
-            if token.previewX and (x-token.previewX)^2 + (y-token.previewY)^2 <= (token.diameter/2)^2 then
+            if token.previewX and ((x-token.previewX)^2 + (y-token.previewY)^2 <= (token.diameter/2)^2
+                or includeHitRect and token:IsMouseOver()) then
                 return token
             end
         end
@@ -1334,7 +1351,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         Render(zoom, x, y)
     end
     local function Zoom(_, delta)
-        if panning or delta == 0 then return end
+        if dragging or pressed or delta == 0 then return end
         local previous = target and target.zoom or map.zoom
         local zoom = previous * 1.25 ^ delta
         if dungeonOwner and zoom < 1 then dungeonOwner:ShowDungeon(nil) return end
@@ -1391,18 +1408,12 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
     wheel:EnableMouse(false)
     wheel:EnableMouseWheel(true)
     wheel:SetScript("OnMouseWheel", Zoom)
-    local function MouseDown(buttonFrame, button)
-        dragged = false
-        if button ~= "LeftButton" then return end
-        Stop()
-        lastX, lastY = Cursor()
-        if buttonFrame ~= view and not IsControlKeyDown() then
-            pressed, source = buttonFrame, buttonFrame.stop
-        end
-    end
     local function Drag()
         local x, y = Cursor()
-        if map.movingToken then
+        -- Only a press on terrain owns a pan. A fixed or temporarily
+        -- unavailable waypoint still owns the entire gesture.
+        if pressed then
+            if not map.movingToken then return end
             local left, top, width, height = ViewportBounds(map)
             pressed:ClearAllPoints()
             pressed:SetPoint("CENTER", map, "TOPLEFT", left + x * width, -top - y * height)
@@ -1412,16 +1423,9 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         Pan(map.panX + lastX - x, map.panY + lastY - y)
         lastX, lastY = x, y
     end
-    local function DragStart()
-        dragged = true
-        if not lastX then return end
-        if source and addon.Tracker.CanMoveDestination(source) then map.movingToken = pressed end
-        panning = true
-        view:SetScript("OnUpdate", Drag)
-        Drag()
-    end
     local function DragStop()
-        if panning then Drag() end
+        if not dragging then return end
+        Drag()
         local moving = map.movingToken and source
         local id, x, y
         if moving then id, x, y = DropPoint() end
@@ -1432,9 +1436,59 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         end
         ResumeFollow(1)
     end
+    local function DragStart()
+        if not lastX or dragging then return end
+        dragged, dragging = true, true
+        if source and addon.Tracker.CanMoveDestination(source) then map.movingToken = pressed end
+        if not pressed then view:SetScript("OnUpdate", Drag) end
+        Drag()
+    end
+    -- A press on a small pin may reach the viewport or miss the native
+    -- drag callbacks. Use four UI pixels of motion to distinguish a click.
+    local function Moved()
+        local x, y = Cursor()
+        local dx, dy = (x-lastX)*view:GetWidth(), (y-lastY)*view:GetHeight()
+        return dx*dx + dy*dy >= 16
+    end
+    local function MouseUp(_, button)
+        if button ~= "LeftButton" or not lastX then return end
+        if pressed and not dragging and Moved() then DragStart() end
+        if dragging then
+            DragStop()
+        elseif pressed then
+            view:SetScript("OnUpdate", nil)
+            lastX, lastY = nil, nil
+            pressed, source = nil, nil
+        end
+    end
+    local function TrackPress()
+        if _G.IsMouseButtonDown and _G.IsMouseButtonDown("LeftButton") == false then
+            MouseUp(view, "LeftButton")
+        elseif dragging then
+            Drag()
+        elseif Moved() then
+            DragStart()
+        end
+    end
+    local function MouseDown(buttonFrame, button)
+        if dragging or pressed then return end
+        dragged = false
+        if button ~= "LeftButton" then return end
+        Stop()
+        lastX, lastY = Cursor()
+        if not drawInspection then
+            -- Ctrl modifies clicks for zoom, never the owner of a drag.
+            pressed = buttonFrame ~= view and buttonFrame or map:CursorToken(true)
+            if pressed then
+                source = pressed.stop
+                view:SetScript("OnUpdate", TrackPress)
+            end
+        end
+    end
     local function Click(buttonFrame, button)
-        if panning then return end
-        local token = buttonFrame ~= view and buttonFrame
+        if dragging then return end
+        local token = buttonFrame ~= view and buttonFrame or pressed or map:CursorToken()
+        if pressed then MouseUp(buttonFrame, button) end
         pressed, source = nil, nil
         lastX, lastY = nil, nil
         if not dragged and IsControlKeyDown() then
@@ -1456,6 +1510,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
     -- a click before it reaches the viewport, even when the cursor is still.
     local function Bind(button)
         button:SetScript("OnMouseDown", MouseDown)
+        button:SetScript("OnMouseUp", MouseUp)
         button:SetScript("OnDragStart", DragStart)
         button:SetScript("OnDragStop", DragStop)
         button:SetScript("OnClick", Click)

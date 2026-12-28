@@ -956,7 +956,74 @@ do
             x = 1.1
             token.scripts.OnDragStop(token)
             assert(not moved, "Dropping outside cancels")
-            x = .75
+            -- A viewport press on the rim must grab the pin even when the
+            -- native drag callbacks are missing or arrive after mouse-up.
+            x, y = .75 + 8.9/w, .25
+            view.scripts.OnMouseDown(view, "LeftButton")
+            x, y = .52, .38
+            assert(view.scripts.OnUpdate, "Track a pin press even when the viewport receives it")
+            view.scripts.OnUpdate(view, .01)
+            assert(map.movingToken == token and math.abs(map.panX-.1875)<.001)
+            assert(math.abs(token.anchor[4] - (map.panX+x)*w) < .001
+                and math.abs(token.anchor[5] + (map.panY+y)*h) < .001)
+            view.scripts.OnMouseUp(view, "LeftButton")
+            assert(moved and math.abs(moved[1] - (.52 + .1875)/1.25) < .001 and not map.movingToken)
+            moved = nil
+            view.scripts.OnDragStop(view)
+            view.scripts.OnClick(view, "LeftButton")
+            assert(not moved and not opened and not toggled and not view.scripts.OnUpdate)
+            x, y = .75, .25
+            token.scripts.OnMouseDown(token, "LeftButton")
+            x = .75 + 1/w
+            token.scripts.OnMouseUp(token, "LeftButton")
+            token.scripts.OnClick(token, "LeftButton")
+            assert(not moved and toggled == token and not view.scripts.OnUpdate, "Small motion still clicks")
+            toggled = nil
+            token.scripts.OnMouseDown(token, "LeftButton")
+            x = .45
+            token.scripts.OnMouseUp(token, "LeftButton")
+            token.scripts.OnClick(token, "LeftButton")
+            assert(moved and not toggled and math.abs(moved[1] - (.45 + .1875)/1.25) < .001, "Fast drop between frames")
+            local down = _G.IsMouseButtonDown
+            _G.IsMouseButtonDown = function(button) assert(button == "LeftButton") return false end
+            x, moved = .75, nil
+            token.scripts.OnMouseDown(token, "LeftButton")
+            token.scripts.OnDragStart(token)
+            x = .6
+            view.scripts.OnUpdate(view, .01)
+            _G.IsMouseButtonDown = down
+            assert(moved and not map.movingToken and not view.scripts.OnUpdate, "A missed release cannot leave the pin attached")
+            -- A drag starting on a number must never become a terrain pan.
+            local panX, panY = map.panX, map.panY
+            addon.Tracker.CanMoveDestination = function() return false end
+            moved, x, y = nil, .75, .25
+            token.scripts.OnMouseDown(token, "LeftButton")
+            token.scripts.OnDragStart(token)
+            x, y = .35, .6
+            view.scripts.OnUpdate(view, .01)
+            token.scripts.OnDragStop(token)
+            assert(not moved and map.panX == panX and map.panY == panY, "Fixed pins must not pan the map")
+            addon.Tracker.CanMoveDestination = function() return true end
+            x, y = .75, .25
+            Control(true, "LCTRL")
+            token.scripts.OnMouseDown(token, "LeftButton")
+            x, y = .3, .7
+            view.scripts.OnMouseDown(view, "LeftButton")
+            view.scripts.OnDragStart(view)
+            view.scripts.OnDragStop(view)
+            Control(false, "LCTRL")
+            assert(moved and map.panX == panX and map.panY == panY, "The original pin press wins over map input")
+            -- WoW includes the button's hit insets when a scaled position
+            -- rounds just outside the mathematical circle.
+            moved, x, y = nil, .75 + 9.5/w, .25
+            token.mouseOver = true
+            view.scripts.OnMouseDown(view, "LeftButton")
+            token.mouseOver = false
+            view.scripts.OnDragStart(view)
+            x, y = .5, .55
+            view.scripts.OnDragStop(view)
+            assert(moved and map.panX == panX and map.panY == panY, "The clickable rim also grabs the pin")
+            x, y = .75, .25
             map.tokens, map.tokenCount = nil, nil
             addon.Tracker.CanMoveDestination, addon.Tracker.MoveDestination = nil, nil
             addon.Tracker.ToggleTokenGlow, addon.Tracker.RedrawRouteMap = nil, nil
@@ -1173,6 +1240,28 @@ do
             assert(inside.used == 11 and inside[1].texture == 215383 and #inside[1].uv == 8
                 and inside.shade:IsShown(), "The Skittering Dark draws the rotated spider mine at full zoom")
             local firstTile = inside[1]
+            do
+                -- Ratchet has both a single-room shop and a small building
+                -- split over two floors. Neither warrants a dark overlay.
+                local ratchetBounds = addon.GroundPaths.ZoneBounds(map.art.id)
+                local continent, north, west = ratchetBounds.continentID, ratchetBounds.north, ratchetBounds.west
+                ratchetBounds.continentID = 1
+                for _, point in ipairs({{-912.4, -3725.2}, {-919.85, -3686.41}}) do
+                    ratchetBounds.north, ratchetBounds.west = point[1]+ratchetBounds.height/2, point[2]+ratchetBounds.width/2
+                    map:TrackUnits(.5, .5, {continentID=1, worldX=point[1], worldY=point[2], knownIndoors=true})
+                    assert(inside.used == 0 and not inside.shade:IsShown() and not firstTile:IsShown(),
+                        "Small Ratchet buildings keep the outdoor map")
+                end
+                Wheel(40)
+                map:TrackUnits(nil, nil)
+                assert(map.zoom == 64 and inside.used == 0 and not inside.shade:IsShown(),
+                    "Zooming over a small building keeps outdoor terrain")
+                ratchetBounds.continentID, ratchetBounds.north, ratchetBounds.west = continent, north, west
+                view.scripts.OnClick(view, "RightButton")
+                Wheel(40)
+                map:TrackUnits(.5, .5, cave)
+                assert(inside.used == 11 and firstTile:IsShown())
+            end
             Wheel(-1)
             map:TrackUnits(.5, .5, cave)
             assert(inside.used == 0 and not firstTile:IsShown() and not inside.shade:IsShown())
@@ -4873,18 +4962,24 @@ do
     assert(loadfile("PartyQuestChat.lua"))("QuestLoom", addon)
     assert(loadfile("PartyPlan.lua"))("QuestLoom", addon)
     local partyPlan = addon.PartyPlan
+    local zoneClicks = 0
+    assert(loadfile("PartyShare.lua"))("QuestLoom", addon)
+    addon.PartyShare.StartZone = function() zoneClicks = zoneClicks + 1 end
+    addon.PartyShare.Regions = function() return {} end
+    addon.PartyShare.OtherDungeons = function() return {} end
     partyPlan.Init(options, noop, noop)
     partyPlan.SettingsChanged = function() configured = true end
     partyPlan.Status = function() return "Plan led by", leader end
     partyPlan.Current = function() return { partyStop, shared } end
-    partyPlan.CanSkip = function() return false end
+    partyPlan.IsLeader = function() return false end
     partyPlan.ControlsLocked = function() return following and options.partyRoute == true end
     partyPlan.LeaderOptions = function() return following and options.partyRoute and preferences or nil end
     assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
     grouped = true
     quests = { { questID = 2, title = "Solo quest", level = 6 } }
     addon.VendorRoute = {FreeSlots=function() return 7 end}
-    InitManualDetails(options, { sortChanged = noop, terrainChanged = noop, gatheringChanged = noop, dungeonsChanged = noop, vendorRoutingChanged = noop })
+    InitManualDetails(options, { sortChanged = noop, terrainChanged = noop, gatheringChanged = noop, dungeonsChanged = noop,
+        vendorRoutingChanged = noop })
     local partyTracker = currentTracker()
     local route = { partyStop, personal, later }
     addon.Tracker.SetRouteState(true, route, 50, {}, {}, { [partyStop] = 50^2, [personal] = 75^2, [later] = 900^2 })
@@ -4948,7 +5043,48 @@ do
     assert(GameTooltip.lines[1] == "For Test member")
     OpenSettings()
     assert(not context.children["Party route"], "Party details are on the header icon only")
+    do
+        local dropped
+        partyTracker.moveWaypoint = function(...) dropped = {...} end
+        partyTracker.removeWaypoint = function() error("Dropping a zone row outside must cancel") end
+        local previousQuests, previousCursor = quests, GetCursorPosition
+        quests = {quests[1], {questID=98001, title="Samophlange", level=6},
+            {questID=98002, title="Stolen Silver", level=6}}
+        addon.Tracker.SetRouteState(true, {partyStop, personal, later}, 50,
+            {[98001]={kind="turnIn", difficultyTier=1, difficulty="yellow", level=6},
+             [98002]={kind="objective", difficultyTier=1, difficulty="yellow", level=6}}, {}, {})
+        flush()
+        local source, target = partyTracker.rows[4], partyTracker.rows[5]
+        assert(not source.waypoint and source.zoneEntry.zoneQuestID == 98001)
+        local function Drop(on)
+            local headerButton = source.header
+            partyTracker.scroll.mouseOver = on ~= nil
+            if on then
+                on.mouseOver = true
+                GetCursorPosition = function() return 1, on:GetBottom()+1 end
+            end
+            headerButton.scripts.OnDragStart(headerButton)
+            assert(partyTracker.dragging == headerButton)
+            headerButton.scripts.OnDragStop(headerButton)
+            if on then on.mouseOver = false end
+            flush()
+        end
+        Drop(nil)
+        assert(not dropped)
+        Drop(firstRow)
+        assert(dropped[1].zoneQuestID == 98001 and dropped[1].kind == "turnIn" and dropped[2] == partyStop and dropped[3])
+        dropped = nil
+        Drop(target)
+        assert(not dropped and source.header.questID == 98002 and target.header.questID == 98001)
+        partyTracker.moveWaypoint, partyTracker.removeWaypoint = nil, nil
+        GetCursorPosition, quests, partyTracker.scroll.mouseOver = previousCursor, previousQuests, false
+        addon.Tracker.SetRouteState(true, route, 50, {}, {}, {})
+        flush()
+    end
     local pairing = partyTracker.partyPairing
+    assert(partyTracker.shareZone:IsShown() and partyTracker.shareZone.anchors.RIGHT[2] == pairing)
+    partyTracker.shareZone:Click()
+    assert(zoneClicks == 1 and not options.partyRoute)
     assert(pairing:IsShown() and pairing.icon.atlas == "quickjoin-button-friendslist-up")
     assert(pairing.clicks[2] == "RightButtonUp" and pairing.tooltip:find("Right-click", 1, true))
     pairing.scripts.OnClick(pairing, "RightButton")
@@ -5004,6 +5140,8 @@ do
     partyTracker.bagButton:Click()
     assert(not options.vendorRouting)
     assert(not partyTracker.recalculate.enabled and not partyTracker.roadButton.enabled)
+    partyTracker.shareZone:Click()
+    assert(zoneClicks == 2 and options.partyRoute, "A follower can share quests without editing the plan")
     assert(partyTracker.roadButton.selectedWash:IsShown())
     assert(not partyTracker.greenButton.enabled and not partyTracker.greenButton.selectedWash:IsShown())
     assert(partyTracker.guildMapButton.enabled, "The guild overlay is personal even on a shared route")
@@ -5034,7 +5172,8 @@ do
     assert(context.children["Quest difficulty · Up to red"].children["Up to red"].enabled())
     grouped = false
     addon.Tracker.PartySettingsChanged()
-    assert(not pairing:IsShown())
+    assert(not pairing:IsShown() and not partyTracker.shareZone:IsShown())
+    addon.PartyShare = nil
     OpenSettings()
     assert(not context.children["Party route"])
 end

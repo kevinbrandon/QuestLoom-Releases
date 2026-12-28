@@ -700,6 +700,24 @@ function QuestLoomRouter.WaypointOrder(order, priorities)
     return ranks
 end
 
+-- Keep ranks through temporary quest-log and map gaps. Only a new stage
+-- needs a spot at the end of a locked route.
+function QuestLoomRouter.ExtendLockedOrder(order, ranks, priorities)
+    local last = 0
+    for _, rank in pairs(ranks) do last = math.max(last, rank) end
+    for _, stop in ipairs(order) do
+        local keys, rank = WaypointKeys(stop, priorities)
+        for _, key in ipairs(keys) do
+            if ranks[key] then rank = math.min(rank or math.huge, ranks[key]) end
+        end
+        if not rank then
+            last = last + 1
+            rank = last
+        end
+        for _, key in ipairs(keys) do ranks[key] = ranks[key] or rank end
+    end
+end
+
 -- Only the original steps keep Custom active. Do this once for the entire
 -- itinerary, before a party plan is split into prerequisite waves.
 function QuestLoomRouter.RemainingCustomOrder(stops, ranks, priorities, skipped, skippedPickups)
@@ -741,6 +759,7 @@ function QuestLoomRouter.ApplyCustomOrder(stops, ranks, priorities, locked)
         if rank[a] ~= rank[b] then return rank[a] < rank[b] end
         return previous[a] < previous[b]
     end)
+    return rank
 end
 
 -- A dragged shop keeps its place among the steps present at drop time.

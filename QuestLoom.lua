@@ -100,9 +100,13 @@ local function TokenInstructions(marker, stop)
     else
         GameTooltip:AddLine("Click to pin the highlight.", .72, .8, .8)
     end
-    if addon.Tracker.CanMoveDestination(stop) then
-        GameTooltip:AddLine("Drag to move this destination.", .72, .8, .8)
+    local movable, reason = addon.Tracker.CanMoveDestination(stop)
+    if movable then
+        GameTooltip:AddLine(stop.partyMembers and "Drag to move this destination for the party."
+            or "Drag to move this destination.", .72, .8, .8)
         if stop.movedDestination then GameTooltip:AddLine("Shift-click to restore the original spot.", 1, .84, .08) end
+    elseif reason then
+        GameTooltip:AddLine(reason, .72, .8, .8, true)
     end
 end
 
@@ -1020,8 +1024,16 @@ local function UpdateWorldMapRoute(pulse, preview)
     for index = 1, stopCount do
         local stop, marker = route[index], worldMapMarkers[index]
         if marker:GetParent() ~= canvas then
+            -- Header pins are pooled. A replacement viewport needs its own
+            -- input callbacks and camera coordinates on every reused pin.
+            if rawget(marker, "cancelDrag") then marker.cancelDrag() end
             marker:SetParent(canvas)
-            SetWorldLayer(marker, canvas, false)
+            if preview then
+                marker:SetFrameLevel(canvas:GetFrameLevel() + 5)
+                if preview.BindToken then preview:BindToken(marker) end
+            else
+                SetWorldLayer(marker, canvas, false)
+            end
         end
         local x, y = CoordinatesOnMap(stop, mapID, layer)
         if index <= trailLegs then points[index] = TrailPoint(stop, x, y) end
@@ -1575,14 +1587,20 @@ end
 
 ReadActiveQuestRows = Profiler.Wrap("Scan accepted quest log", ReadActiveQuestRows)
 
+function questLocations.ActiveLock()
+    if PartyPlan.LeaderOptions() then return addon.Tracker.partyRouteLock end
+    return addon.Tracker.routeLock
+end
+
 -- Reuse a chosen farming site while its unfinished objectives match.
 -- A changed stage or a manual map edit needs fresh coordinates.
 function questLocations.LockedObjective(id, mapID)
-    local lock = addon.Tracker.routeLock
+    local lock = questLocations.ActiveLock()
     if not lock or lock.refresh then return end
     local stop = routePriorities[id]
     local mask = lock.objectives[id]
-    if stop and mask and mask > 0 and mask == PartyPlan.ObjectiveMask(stop)
+    if stop and stop.kind == "objective" and not stop.fieldStep and mask ~= nil
+        and mask == PartyPlan.ObjectiveMask(stop)
         and stop.movedDestination == questLocations.moved[id]
         and not addon.QuestieLocations.RequiredItemStep(id, mapID) then
         return stop
@@ -2201,7 +2219,7 @@ local function UpdateTravelAdvice(player, previous)
         and QuestLoomRouter.Distance(player, travelOrigin) < 8 then return end
     local context = travelContext or walkingTravel
     travelAdvice = TravelPlanner.Plan(player, route, context, home)
-    local lock = addon.Tracker.routeLock
+    local lock = questLocations.ActiveLock()
     if (not lock or lock.refresh) and travelAdvice and travelAdvice.index == 1
         and travelAdvice.kind == "hearth" and home.mapID ~= player.mapID then
         local reordered = BeforeHearth(player, previous)
@@ -2585,15 +2603,18 @@ OrderTier = Profiler.Wrap("Order quest tier", OrderTier)
 
 -- Session-only. A fresh calculation replaces this snapshot without changing
 -- the lock or the user's saved Custom sort. Shops are live insertions.
-function questLocations.CaptureOrder()
-    local lock = { objectives = {}, ranks = QuestLoomRouter.WaypointOrder(route, routePriorities),
+function questLocations.SnapshotOrder()
+    -- Party rows use owner keys and contain only the shared shortlist. Keep
+    -- the full personal proposal, including its pickup hubs, independently.
+    local personal = questLocations.personalRoute or route
+    local lock = { objectives = {}, ranks = QuestLoomRouter.WaypointOrder(personal, routePriorities),
         party = QuestLoomRouter.WaypointOrder(PartyPlan.Current() or EMPTY), pickups = {}, nodes = {} }
-    for _, stop in ipairs(route) do
+    for _, stop in ipairs(personal) do
         for _, pickup in ipairs(stop.pickups or EMPTY) do lock.pickups[#lock.pickups + 1] = pickup end
         if stop.nodeKey then lock.nodes[#lock.nodes + 1] = stop end
     end
     for id, stop in pairs(routePriorities) do lock.objectives[id] = PartyPlan.ObjectiveMask(stop) end
-    addon.Tracker.routeLock = lock
+    return lock
 end
 
 function questLocations.MeasureGoal(stop, start, sort, counts)
@@ -2630,6 +2651,11 @@ function questLocations.LockedGoals(start, routing, lock)
     local counts = sort == "teammates" and addon.PartyProgress.SharedCounts(routeCandidates)
     for _, stop in ipairs(routeCandidates) do
         questLocations.MeasureGoal(stop, start, sort, counts)
+        -- A confirmed stage change retires the old rank even if the
+        -- objective later reopens (for example after spending an item).
+        local prefix = "quest:" .. stop.questID .. ":"
+        lock.ranks[prefix .. (stop.kind == "turnIn" and "objective" or "turnIn")] = nil
+        lock.ranks[prefix .. "pickup"] = nil
         Add(stop, stop.kind)
     end
     if hasQuestRoom then
@@ -2752,7 +2778,7 @@ local function ApplyRouteOrder(start, recalculate)
     lastSortRefresh = GetTime()
     lastOrderOrigin = start
     local previous = route
-    local lock = addon.Tracker.routeLock
+    local lock = questLocations.ActiveLock()
     if lock and not start then UpdateDisplay() return end
     if recalculate then lock = nil end
     route, routePriorities = {}, {}
@@ -2767,7 +2793,9 @@ local function ApplyRouteOrder(start, recalculate)
         questLocations.Shopping(start, outdoors, routing.partyQuestSort)
     end
     local partyRoute = PartyPlan.Apply(route, routePriorities, start, lock, recalculate)
+    questLocations.personalRoute = partyRoute and route or nil
     if partyRoute and lock then
+        QuestLoomRouter.ExtendLockedOrder(route, lock.ranks, routePriorities)
         -- Local shopping stops must never become part of the shared proposal.
         route = {}
         for i, stop in ipairs(partyRoute) do route[i] = stop end
@@ -2792,7 +2820,7 @@ local function ApplyRouteOrder(start, recalculate)
     if lock then
         if not partyRoute then
             QuestLoomRouter.ApplyCustomOrder(route, lock.ranks, routePriorities, true)
-            lock.ranks = QuestLoomRouter.WaypointOrder(route, routePriorities)
+            QuestLoomRouter.ExtendLockedOrder(route, lock.ranks, routePriorities)
         end
         questLocations.Shopping(start, outdoors, routing.partyQuestSort, lock)
         if lock.shopOrder and not partyRoute then
@@ -2801,7 +2829,7 @@ local function ApplyRouteOrder(start, recalculate)
     end
     RefreshRouteIndex()
     UpdateDisplay(start, previous)
-    if recalculate then questLocations.CaptureOrder() end
+    if recalculate then addon.Tracker.routeLock = questLocations.SnapshotOrder() end
 end
 
 ApplyRouteOrder = Profiler.Wrap("Rank route stops", ApplyRouteOrder)
@@ -2814,7 +2842,7 @@ local function Rebuild()
     -- from an intermediate position if the route timer fires first.
     if taxiIntent and not taxiIntent.landed then return end
     local start = PlayerPosition()
-    local lock = addon.Tracker.routeLock
+    local lock = questLocations.ActiveLock()
     local recalculate = lock and lock.refresh and start ~= nil
     if lock and not start then UpdateDisplay() return end
     if recentTurnIn and not NearRecentTurnIn(start, GetTime()) then recentTurnIn = nil end
@@ -2863,15 +2891,23 @@ end
 Rebuild = Profiler.Wrap("Rebuild route", Rebuild)
 
 function addon.Tracker.CanMoveDestination(stop)
-    if not routeEnabled or PlanningPaused() or PartyPlan.ControlsLocked() or PartyPlan.Current()
-        or taxiIntent and not taxiIntent.landed then return false end
+    if not routeEnabled then return false end
+    if PlanningPaused() then return false, "Wait until combat ends to move a destination." end
+    if PartyPlan.ControlsLocked() or (stop.partyMembers and not PartyPlan.IsLeader()) then
+        return false, "Only the party leader can move shared destinations."
+    end
+    if PartyPlan.Current() and not stop.partyMembers then return false, "This stop has a fixed location." end
+    if taxiIntent and not taxiIntent.landed then return false, "Wait until you land to move a destination." end
     if stop.kind == "gear" then return true end
-    if stop.kind ~= "objective" or stop.pickupCount > 0 or stop.turnInCount > 0 then return false end
+    if stop.kind ~= "objective" or stop.pickupCount > 0 or stop.turnInCount > 0 then
+        return false, "This stop has a fixed location."
+    end
     for _, id in ipairs(stop.questIDs) do
         local candidate = FindQuestCandidate(id)
-        if not candidate or candidate.fieldStep then return false end
+        if not candidate or candidate.fieldStep then return false, "This quest step has a fixed location." end
     end
-    return #stop.questIDs > 0
+    -- A teammate-only objective has no entry in our personal quest log.
+    return #stop.questIDs > 0 or stop.partyMembers ~= nil
 end
 
 function addon.Tracker.MoveDestination(source, mapID, x, y)
@@ -2883,6 +2919,12 @@ end
 function questLocations.SetDestination(source, point)
     local stop = QuestLoomRouter.CurrentWaypoint(route, source)
     if not stop or not addon.Tracker.CanMoveDestination(stop) then return end
+    if stop.partyMembers then
+        if source.objectives == stop.objectives and PartyPlan.SetDestination(stop, point) then
+            ApplyRouteOrder(PlayerPosition())
+        end
+        return
+    end
     if stop.kind == "gear" then
         questLocations.moved[stop.gearItems[1].key] = point
     else
@@ -2956,9 +2998,10 @@ local function UpdateRouteTick()
             return
         end
     end
-    if addon.Tracker.routeLock then
+    local lock = questLocations.ActiveLock()
+    if lock then
         player = player or PlayerPosition()
-        if addon.Tracker.routeLock.refresh and player and not refreshQueued then
+        if lock.refresh and player and not refreshQueued then
             Rebuild()
         elseif player and now - lastSortRefresh >= 3 and (routing.vendorRouting or addon.ProfessionRoutes.Enabled())
             and (not lastOrderOrigin or QuestLoomRouter.Distance(lastOrderOrigin, player) >= 20) then
@@ -3070,7 +3113,7 @@ end
 local function StopRoute()
     DB.options.routePaused = true
     resumePending = nil
-    routeEnabled, ridingTaxi = false, false
+    routeEnabled, ridingTaxi, questLocations.personalRoute = false, false, nil
     PartyPlan.SetActive(false)
     PrepareTravel(nil)
     if XPMonitor then XPMonitor.SetRouteEnabled(false) end
@@ -3221,7 +3264,7 @@ local function InspectQuest(id)
             details.reason = details.reason .. " · " .. (candidate.difficulty == "red" and "Red" or "Orange")
                 .. " objective, scheduled after easier work"
         end
-        if candidate and candidate.movedDestination then
+        if stop.movedDestination or (not stop.partyMembers and candidate and candidate.movedDestination) then
             details.prefer = false
             details.selection = "Custom farming location. Shift-click the map token to restore the original spot."
         elseif details.prefer and native then
@@ -3506,6 +3549,13 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         PartyPlan.Init(DB.options, MapPosition, function()
             if routeEnabled then QueueRouteRefresh("rank") end
         end, function(previous, current)
+            -- A follower must not optimize a different quest proposal
+            -- on each move. Keep the session's own lock separate.
+            if current.routeLocked then
+                addon.Tracker.partyRouteLock = addon.Tracker.partyRouteLock or questLocations.SnapshotOrder()
+            else
+                addon.Tracker.partyRouteLock = nil
+            end
             if Terrain and (previous.stickToRoads ~= current.stickToRoads
                 or previous.terrainRouting ~= current.terrainRouting) then Terrain.RoutingChanged() end
             addon.Tracker.PartySettingsChanged()
@@ -3538,7 +3588,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
                     addon.Tracker.routeLock = nil
                     if routeEnabled then Rebuild() end
                 else
-                    questLocations.CaptureOrder()
+                    addon.Tracker.routeLock = questLocations.SnapshotOrder()
                     if not route[1] then addon.Tracker.routeLock.refresh = true end
                 end
             end,
@@ -3567,10 +3617,17 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             moveWaypoint = function(source, target, after)
                 if not routeEnabled or PartyPlan.ControlsLocked() or taxiIntent and not taxiIntent.landed then return end
                 local party = PartyPlan.Current()
-                if party and not (source.partyMembers and target.partyMembers) then return end
-                local ranks = QuestLoomRouter.MoveWaypoint(route, source, target, after, routePriorities)
+                local ranks
+                if source.zoneQuestID then
+                    local candidate = routePriorities[source.zoneQuestID]
+                    if not party or not candidate or candidate.kind ~= source.kind or PlanningPaused() then return end
+                    ranks = PartyPlan.InsertQuest(candidate, target, after, PlayerPosition())
+                else
+                    if party and not (source.partyMembers and target.partyMembers) then return end
+                    ranks = QuestLoomRouter.MoveWaypoint(route, source, target, after, routePriorities)
+                end
                 if not ranks then return end
-                local lock = addon.Tracker.routeLock
+                local lock = questLocations.ActiveLock()
                 if lock then
                     if party then
                         lock.party, lock.partyChanged = ranks, true

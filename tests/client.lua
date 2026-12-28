@@ -1387,6 +1387,43 @@ QuestLoomDB.options.partyQuestSort = "log"
 rebuild()
 assert(TerrainRoute[1].questID == 99156)
 do
+    -- Use the same numbered marker pool, map camera, and destination handler as the header.
+    local oldCreate, oldCursor, oldControl = CreateFrame, GetCursorPosition, IsControlKeyDown
+    CreateFrame = function(...)
+        local f = oldCreate(...)
+        return setmetatable(f, {__index=function(_, key) if key:match("^[A-Z]") then return none end end})
+    end
+    local preview = QL.CreateRouteMap({})
+    local view = preview.viewport
+    QL.Tracker.routeMap = preview
+    view.GetLeft, view.GetTop, view.GetEffectiveScale = canvas.GetLeft, canvas.GetTop, canvas.GetEffectiveScale
+    preview:Fit({id=TerrainRoute[1].mapID, w=600, h=400, rows=1, cols=1, tw=600, th=400, files={1}}, .75)
+    local token = preview.tokens[1]
+    assert(token.stop == TerrainRoute[1] and token.dragButtons[1] == "LeftButton")
+    local x, y = token.previewX, token.previewY
+    IsControlKeyDown = function() return false end
+    GetCursorPosition = function()
+        return (view:GetLeft()+x)*view:GetEffectiveScale(), (view:GetTop()-y)*view:GetEffectiveScale()
+    end
+    assert(preview:CursorToken() == token)
+    token:OnMouseDown("LeftButton")
+    x, y = view:GetWidth()*.65, view:GetHeight()*.35
+    view:OnUpdate(.02)
+    assert(preview.movingToken == token, "A real objective pin should follow the mouse")
+    rebuild()
+    QL.Tracker.RedrawRouteMap(preview)
+    token:OnMouseUp("LeftButton")
+    assert(not preview.movingToken and math.abs(TerrainRoute[1].x-.65)<.0001 and math.abs(TerrainRoute[1].y-.35)<.0001)
+    assert(TerrainActions.inspectQuest(99156).source == "Custom farming location")
+    _G.IsShiftKeyDown = function() return true end
+    token:OnMouseDown("LeftButton")
+    token:OnMouseUp("LeftButton")
+    token:OnClick("LeftButton")
+    assert(not TerrainRoute[1].movedDestination)
+    _G.IsShiftKeyDown, QL.Tracker.routeMap = nil, nil
+    CreateFrame, GetCursorPosition, IsControlKeyDown = oldCreate, oldCursor, oldControl
+end
+do
     local original = TerrainRoute[1]
     local oldCursor, oldScroll = GetCursorPosition, WorldMapFrame.ScrollContainer
     local layer, token = QL.Tracker.worldRouteMap
@@ -4331,9 +4368,91 @@ do
     assert(world and mini, "The incoming party stop colors the trail on both maps")
     SlashCmdList.QUESTLOOM("next")
     assert(not QuestLoomDB.skipped[peerID] and TerrainRoute[1] == partyStop)
+    -- While the leader is locked, movement and log events must not
+    -- re-optimize the proposal we send back to the leader.
+    local originalOptimize = QL.Router.Optimize
+    QL.Router.Optimize = function() error("Follower replanned under the leader's lock") end
+    relay:OnEvent("CHAT_MSG_ADDON", prefix, "S" .. header .. ":80c,route,1500,1,1000,0,,", "PARTY", "Skye Vale")
+    flush(Timers)
+    assert(QL.Tracker.partyRouteLock and not QL.Tracker.routeLock)
+    position.x = .85
+    rebuild()
+    assert(TerrainRoute[1].questID == peerID)
+    position.x, QL.Router.Optimize = .5, originalOptimize
+    -- Switch to the leader's view of the same roster. The peer proposes
+    -- a hand-in while the leader still has an unfinished farming objective.
+    grouped = false
+    relay:OnEvent("GROUP_ROSTER_UPDATE")
+    flush(Timers)
+    assert(TerrainRoute[1].questID == ownID and not plan.Current() and not QL.Tracker.partyRouteLock)
+    grouped = true
+    local guid, name = UnitGUID, UnitFullName
+    local function swap(unit)
+        return unit == "player" and "party1" or unit == "party1" and "player" or unit
+    end
+    UnitGUID = function(unit) return guid(swap(unit)) end
+    UnitFullName = function(unit) return name(swap(unit)) end
+    _G.UnitIsGroupLeader = function(unit) return unit == "player" end
+    relay:OnEvent("PARTY_LEADER_CHANGED")
+    flush(Timers)
+    relay:OnEvent("CHAT_MSG_ADDON", prefix, "Q" .. header .. ":" .. row:sub(1,-2) .. "0", "PARTY", "Rowan Bark")
+    flush(Timers)
+    assert(plan.Current() and not plan.ControlsLocked())
+    local function own()
+        for _, partyPin in ipairs(TerrainRoute) do
+            if partyPin.questID == ownID then return partyPin end
+        end
+    end
+    assert(own().partyForYou and QL.Tracker.CanMoveDestination(own()))
+    QL.Tracker.MoveDestination(own(), map, .7, .6)
+    assert(own().movedDestination and math.abs(own().x-.7)<.001)
+    TerrainActions.toggleRouteLock()
+    assert(QL.Tracker.routeLock and QL.Tracker.CanMoveDestination(own()))
+    QL.Tracker.MoveDestination(own(), map, .63, .6)
+    TerrainActions.rebuild()
+    flush(Timers)
+    assert(own().movedDestination and math.abs(own().x-.63)<.001)
+    TerrainActions.toggleRouteLock()
+    -- The party shortlist must not replace the underlying personal order.
+    local oldInfo, oldCount, oldWaypoint = C_QuestLog.GetInfo, C_QuestLog.GetNumQuestLogEntries, C_QuestLog.GetNextWaypoint
+    C_QuestLog.GetNumQuestLogEntries = function() return 12, 12 end
+    C_QuestLog.GetInfo = function(i) return {questID = 95000+i, title = "Barrens "..i} end
+    C_QuestLog.GetNextWaypoint = function(id) return map, .04*(id-95000), .5 end
+    preferences.partyQuestSort = "distance"
+    rebuild()
+    local originalPlan = plan.Current()
+    assert(#originalPlan == 8)
+    TerrainActions.toggleRouteLock()
+    for _, x in ipairs({.05, .94, .32}) do
+        position.x = x
+        rebuild()
+        for i, prior in ipairs(originalPlan) do
+            assert(plan.Current()[i].questID == prior.questID, "Movement replaced a locked Barrens stop")
+        end
+    end
+    local outside
+    for i = 1, 12 do
+        local present
+        for _, entry in ipairs(plan.Current()) do if entry.questID == 95000+i then present = true end end
+        if not present then outside = 95000+i break end
+    end
+    assert(outside)
+    TerrainActions.moveWaypoint({zoneQuestID=outside, kind="turnIn"}, originalPlan[1], false)
+    assert(plan.Current()[1].questID == originalPlan[1].questID, "Cancel a stale stage")
+    TerrainActions.moveWaypoint({zoneQuestID=outside, kind="objective"}, originalPlan[1], false)
+    rebuild()
+    assert(plan.Current()[1].questID == outside and QL.Tracker.routeLock, "Drag a zone quest onto the locked plan")
+    relay:OnEvent("CHAT_MSG_ADDON", prefix, "X" .. header .. ":" .. row:sub(1,-2) .. "0", "PARTY", "Rowan Bark")
+    flush(Timers)
+    assert(#plan.Current() == 13 and plan.Current()[1].questID == outside,
+        "Expanded pairing keeps the leader's edit and admits the remaining Barrens quests")
+    C_QuestLog.GetInfo, C_QuestLog.GetNumQuestLogEntries, C_QuestLog.GetNextWaypoint = oldInfo, oldCount, oldWaypoint
+    position.x = .5
+    TerrainActions.toggleRouteLock()
     grouped = false
     relay:OnEvent("GROUP_ROSTER_UPDATE")
     flush(Timers)
     assert(TerrainRoute[1].questID == ownID and not plan.Current())
+    assert(TerrainRoute[1].x == .56 and not TerrainRoute[1].movedDestination, "Party moves stay out of the solo route")
 end
 print("Verified received party routes reach the tracker and both map trails, and leaving restores the solo route")

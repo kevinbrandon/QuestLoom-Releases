@@ -5,6 +5,8 @@ addon.PartyShare = Share
 -- Observe the player's native Share click. Only Blizzard sends the invitation.
 local pending, presented, batch, hooked = {}, nil, false, false
 local options, filters, recentAccepts = {}, {}, {}
+-- A header batch temporarily takes precedence over the saved-filter queue.
+local zoneQueue
 
 function addon.OpenQuestActions(id)
     if InCombatLockdown() then return false end
@@ -96,7 +98,8 @@ local function QuestHeader(id, header)
     end
 end
 
-local function Matches(id, header)
+local function Matches(id, header, regionID)
+    if regionID then return addon.QuestieLocations.QuestRegionMap(id, QuestHeader(id, header)) == regionID end
     if filters.all then return true end
     header = QuestHeader(id, header)
     local locations = addon.QuestieLocations
@@ -116,33 +119,45 @@ local function Matches(id, header)
     return false
 end
 
-local function Enqueue(id, header, missing)
-    if not CanShare(id) or not Matches(id, header) or not missing(id) then return false end
-    for _, quest in ipairs(pending) do if quest.id == id then return false end end
-    pending[#pending + 1] = { id = id, header = header }
+local function Enqueue(id, header, missing, queue)
+    queue = queue or pending
+    if not CanShare(id) or not Matches(id, header, queue.region) or not missing(id) then return false end
+    for _, quest in ipairs(queue) do if quest.id == id then return false end end
+    queue[#queue + 1] = { id = id, header = header }
     return true
 end
 
+local function RemoveFrom(queue, id)
+    for index, quest in ipairs(queue) do
+        if quest.id == id then table.remove(queue, index) return end
+    end
+end
+
 local function Remove(id)
-    for index, quest in ipairs(pending) do
-        if quest.id == id then table.remove(pending, index) return end
+    RemoveFrom(pending, id)
+    if zoneQueue then
+        RemoveFrom(zoneQueue, id)
+        if #zoneQueue == 0 then zoneQueue, batch = nil, false end
     end
 end
 
 function Share.Clear()
+    zoneQueue = nil
     pending, presented, batch, recentAccepts = {}, nil, false, {}
 end
 
 local function RefilterQueue()
     local previous, shown, wasBatch = pending, presented, batch
+    local wasZone = zoneQueue ~= nil
+    zoneQueue = nil
     pending, presented = {}, nil -- Invalidate any scheduled advancement for the previous batch.
     for _, quest in ipairs(previous) do
         if Matches(quest.id, quest.header) then
             pending[#pending + 1] = quest
-            if quest.id == shown then presented = shown end
+            if not wasZone and quest.id == shown then presented = shown end
         end
     end
-    batch = wasBatch and #pending > 0
+    batch = not wasZone and wasBatch and #pending > 0
     local frame = _G.QuestLogPopupDetailFrame
     if shown and not presented and frame and frame.questID == shown and not InCombatLockdown() then frame:Hide() end
 end
@@ -163,7 +178,7 @@ function Share.ToggleFilter(key)
 end
 
 function Share.Count()
-    return #pending
+    return #(zoneQueue or pending)
 end
 
 local function ActiveQuests()
@@ -231,14 +246,14 @@ function Share.OnEvent(event, id, autoQueue)
             if id == presented then presented = nil end
         end
     elseif (event == "ZONE_CHANGED_NEW_AREA" or event == "PLAYER_ENTERING_WORLD")
-        and not next(filters) and #pending > 0 then
+        and ((zoneQueue and CurrentRegion() ~= zoneQueue.region) or (not zoneQueue and not next(filters) and #pending > 0)) then
         RefilterQueue()
     elseif event == "GROUP_ROSTER_UPDATE" and not InParty() then
         Share.Clear()
     end
 end
 
-function Share.QueueActive()
+local function QueueActive(queue)
     if not InParty() then
         print("QuestLoom: Join a party to queue quests to share.")
         return 0
@@ -252,9 +267,13 @@ function Share.QueueActive()
     local count = 0
     local missing = addon.PartyProgress.MissingQuestCheck()
     for _, quest in ipairs(ordered) do
-        if Enqueue(quest.id, quest.header, missing) then count = count + 1 end
+        if Enqueue(quest.id, quest.header, missing, queue) then count = count + 1 end
     end
     return count
+end
+
+function Share.QueueActive()
+    return QueueActive(pending)
 end
 
 local function ObserveShares()
@@ -267,10 +286,10 @@ local function ObserveShares()
         if not IsID(id) or id ~= presented then return end
         Remove(id)
         presented = nil
-        if batch and #pending > 0 then
-            local queue = pending
+        local queue = zoneQueue or pending
+        if batch and #queue > 0 then
             C_Timer.After(0, function()
-                if batch and queue == pending and not presented then Share.OpenNext() end
+                if batch and queue == (zoneQueue or pending) and not presented then Share.OpenNext() end
             end)
         else
             batch = false
@@ -314,24 +333,41 @@ end
 function Share.OpenNext()
     if not InParty() then Share.Clear(); print("QuestLoom: Join a party to share quests."); return end
     if InCombatLockdown() then print("QuestLoom: Resume sharing after combat with /ql share."); return end
+    local queue = zoneQueue or pending
+    if queue.region and CurrentRegion() ~= queue.region then RefilterQueue() return end
     local missing = addon.PartyProgress.MissingQuestCheck()
-    while pending[1] do
-        local quest = pending[1]
-        if CanShare(quest.id) and Matches(quest.id, quest.header) and missing(quest.id) then break end
-        table.remove(pending, 1)
+    while queue[1] do
+        local quest = queue[1]
+        if CanShare(quest.id) and Matches(quest.id, quest.header, queue.region) and missing(quest.id) then break end
+        table.remove(queue, 1)
     end
-    if not pending[1] then
-        presented, batch = nil, false
-        local scope = filters.all and "" or " matching the share filter"
+    if not queue[1] then
+        presented, batch, zoneQueue = nil, false, nil
+        local scope = queue.region and (" in " .. RegionLabel(queue.region)) or filters.all and "" or " matching the share filter"
         print("QuestLoom: No queued quest" .. scope .. " is confirmed missing for an online party member.")
         return
     end
-    return Present(pending[1].id, #pending)
+    return Present(queue[1].id, #queue)
 end
 
 function Share.StartAll()
     if not InParty() then Share.Clear(); print("QuestLoom: Join a party to share quests."); return end
+    zoneQueue = nil
     Share.QueueActive()
     batch = true
+    return Share.OpenNext()
+end
+
+function Share.StartZone()
+    if not InParty() then Share.Clear() return end
+    if InCombatLockdown() then print("QuestLoom · Share zone quests after combat.") return end
+    local region = CurrentRegion()
+    if not region then print("QuestLoom · Current zone unavailable.") return end
+    local queue = { region = region }
+    if QueueActive(queue) == 0 then
+        print("QuestLoom · No shareable quests in " .. RegionLabel(region) .. " are missing for an online party member.")
+        return
+    end
+    zoneQueue, batch = queue, true
     return Share.OpenNext()
 end

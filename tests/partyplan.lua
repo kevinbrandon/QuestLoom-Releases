@@ -90,6 +90,7 @@ local function Client(index, prerequisites)
         "PartyQuestChat.lua", "PartyPlan.lua" }) do
         setfenv(assert(loadfile(file)), env)("QuestLoom", addon)
     end
+    addon.Tracker = client
     client.plan = addon.PartyPlan
     client.router = addon.Router
     client.locations = addon.QuestieLocations
@@ -108,6 +109,7 @@ local function Render(client)
     for _, stop in ipairs(client.route) do
         if stop.kind ~= "pickup" then priorities[stop.questID] = stop else stop.pickups = { stop } end
     end
+    client.routeLock = client.lock
     client.plan.Apply(client.route, priorities, client.start, client.lock)
     client.dirty = false
 end
@@ -297,7 +299,7 @@ assert(not beta.plan.LeaderOptions() and not alpha.plan.LeaderOptions())
 Step(2)
 Step(2)
 CheckOrder(alpha, beta)
-assert(beta.plan.CanSkip() and not alpha.plan.CanSkip())
+assert(beta.plan.IsLeader() and not alpha.plan.IsLeader())
 assert(alpha.plan.LeaderOptions().partyNearbyRange == 250)
 assert(beta.plan.RouteOptions(beta.options) == beta.options)
 
@@ -357,8 +359,7 @@ do
     Step(2)
     Step(2)
     assert(ahead.plan.Current()[1].questID == 451, "Start with the nearest shared objective")
-    -- Give the earlier stage the eighth slot in the member's proposal. It
-    -- would fall outside the eight-stop combined itinerary in round-robin order.
+    -- Even near the end of the member's proposal, a prerequisite takes priority.
     for id = 301, 306 do behind.route[#behind.route + 1] = Stop(id, "objective", .2) end
     behind.route[8] = Stop(424, "objective", .55)
     Render(behind)
@@ -511,6 +512,109 @@ print("Verified party disconnects, shared ownership, catch-up removal, offline l
 do
     local host, helper = Client(1), Client(2)
     clients = {host, helper}
+    for i = 1, 35 do
+        host.route[i] = Stop(11000+i, "objective", i*.02)
+        helper.route[i] = Stop(11000+i, "objective", i*.02)
+    end
+    for _, client in ipairs(clients) do SetEnabled(client, true) end
+    local bootstrap = Step(2)
+    Step(2)
+    Step(2)
+    host.sendResult = 3
+    Step(2)
+    assert(#helper.plan.Current() == 8, "Keep the last full plan when the larger update is throttled")
+    host.sendResult = nil
+    Step(8)
+    CheckOrder(host, helper)
+    assert(#host.plan.Current() == 35 and #Find(host, 11035).partyMemberDetails == 2)
+    -- A legacy proposal must immediately return the group to a compatible plan.
+    host.event(nil, "CHAT_MSG_ADDON", unpack(bootstrap[1]))
+    Render(host)
+    Step(2)
+    CheckOrder(host, helper)
+    assert(#helper.plan.Current() == 8)
+end
+print("Verified 35 shared quests, retry after throttling and fallback for older clients")
+
+do
+    local host, helper = Client(1), Client(2)
+    clients = {host, helper}
+    -- A full forty-stop route must stay stable as new proposals arrive.
+    for i = 1, 20 do
+        host.route[i] = Stop(700+i, "objective", .1+i*.02)
+        helper.route[i] = Stop(800+i, "objective", .5+i*.02)
+    end
+    for _, client in ipairs(clients) do SetEnabled(client, true) end
+    Step(2)
+    Step(2)
+    assert(#host.plan.Current() == 8, "Keep the legacy limit until the peer confirms support")
+    local fragments = Step(2)
+    assert(#fragments > 1 and fragments[1][2]:sub(1,1) == "Y")
+    local original = host.plan.Current()
+    assert(#original == 40)
+    -- Deliver the larger itinerary in reverse, including a duplicate.
+    local prior = helper.plan.Current()
+    now = now + 2
+    host.plan.Tick()
+    assert(#packets > 2 and packets[1][2]:sub(1,1) == "R")
+    for i = #packets, 2, -1 do helper.event(nil, "CHAT_MSG_ADDON", unpack(packets[i])) end
+    helper.event(nil, "CHAT_MSG_ADDON", unpack(packets[2]))
+    assert(not helper.dirty and helper.plan.Current() == prior and #prior == 8)
+    helper.event(nil, "CHAT_MSG_ADDON", unpack(packets[1]))
+    assert(helper.dirty)
+    Render(helper)
+    packets = {}
+    CheckOrder(host, helper)
+    host.lock = {party=host.router.WaypointOrder(original)}
+    local optimize = host.router.Optimize
+    host.router.Optimize = function() error("Replanned a full locked party route") end
+    Render(host)
+    Step(2)
+    assert(helper.plan.LeaderOptions().routeLocked, "Followers must receive the leader's lock")
+    for i = 1, 3 do
+        table.insert(helper.route, 1, Stop(900+i, "objective", .11))
+        Render(helper)
+        Step(2)
+        Step(2)
+        CheckOrder(host, helper)
+        for j, stop in ipairs(original) do
+            assert(host.plan.Current()[j].questID == stop.questID, "New proposal displaced locked party work")
+        end
+    end
+    host.route[1] = Stop(701, "turnIn", .9)
+    Render(host)
+    Step(2)
+    CheckOrder(host, helper)
+    local index = 1
+    for _, stop in ipairs(original) do
+        if stop.questID ~= 701 then
+            assert(host.plan.Current()[index].questID == stop.questID)
+            index = index + 1
+        end
+    end
+    assert(index == 40 and #host.plan.Current() == 40)
+    host.router.Optimize, host.lock = optimize, nil
+    Render(host)
+    Step(2)
+    assert(not helper.plan.LeaderOptions().routeLocked)
+    CheckOrder(host, helper)
+    -- A leader can bring a personal quest past the cutoff into the itinerary.
+    local extra = Stop(999, "turnIn", .22)
+    host.route[#host.route+1] = extra
+    local anchor = host.plan.Current()[3]
+    assert(not helper.plan.InsertQuest(extra, anchor, true, helper.start))
+    host.plan.SetCustomOrder(assert(host.plan.InsertQuest(extra, anchor, true, host.start)))
+    Render(host)
+    Step(2)
+    CheckOrder(host, helper)
+    assert(#host.plan.Current() == 40 and host.plan.Current()[4].questID == 999)
+    assert(host.plan.Current()[3].questID == anchor.questID)
+    assert(not host.plan.InsertQuest(extra, anchor, false, host.start), "Cannot duplicate a routed quest")
+end
+
+do
+    local host, helper = Client(1), Client(2)
+    clients = {host, helper}
     host.route = {Stop(601, "objective", .2), Stop(602, "objective", .5)}
     helper.route = {Stop(601, "objective", .2), Stop(603, "objective", .4)}
     for _, client in ipairs(clients) do SetEnabled(client, true) end
@@ -518,6 +622,19 @@ do
     Step(2)
     local original = host.plan.Current()
     assert(#original == 3)
+    local moved = Position(9000, .72, .36)
+    assert(not helper.plan.SetDestination(Find(helper, 601), moved), "Followers cannot redirect the leader's route")
+    assert(host.plan.SetDestination(Find(host, 601), moved))
+    Render(host)
+    Step(2)
+    CheckOrder(host, helper)
+    assert(#host.plan.Current() == 3 and #Find(host, 601).partyMemberDetails == 2)
+    assert(math.abs(Find(helper, 601).x - moved.x) < .001 and math.abs(Find(helper, 601).y - moved.y) < .001)
+    assert(host.plan.SetDestination(Find(host, 601), nil))
+    Render(host)
+    Step(2)
+    CheckOrder(host, helper)
+    assert(Find(helper, 601).x == .2 and not Find(host, 601).movedDestination)
     host.lock = {party=host.router.WaypointOrder(original)}
     host.router.Optimize = function() error("Locked leader ran the optimizer") end
     helper.route = {Stop(601, "turnIn", .11), Stop(603, "objective", .4)}
@@ -528,6 +645,25 @@ do
     local updated = host.plan.Current()
     for i, stop in ipairs(original) do assert(updated[i].questID == stop.questID and updated[i].kind == stop.kind) end
     assert(#Find(host, 601, "objective").partyMemberDetails == 1 and updated[4].kind == "turnIn")
+    -- One player still needs a drop while the other is ready to hand in.
+    assert(not host.plan.SetDestination(Find(host, 601, "turnIn"), moved))
+    assert(host.plan.SetDestination(Find(host, 601, "objective"), moved))
+    Render(host)
+    Step(2)
+    CheckOrder(host, helper)
+    assert(math.abs(Find(helper, 601, "objective").x - moved.x) < .001)
+    assert(math.abs(Find(helper, 601, "turnIn").x - .11) < .001)
+    assert(host.plan.SetDestination(Find(host, 603), moved), "The leader can move a teammate-only objective")
+    Render(host)
+    Step(2)
+    CheckOrder(host, helper)
+    assert(math.abs(Find(helper, 603).x - moved.x) < .001)
+    for i, stop in ipairs(updated) do assert(host.plan.Current()[i].questID == stop.questID) end
+    host.route[1] = Stop(601, "turnIn", .11)
+    Render(host)
+    Step(2)
+    CheckOrder(host, helper)
+    assert(not Find(host, 601, "objective") and math.abs(Find(host, 601).x - .11) < .001)
 end
 
 do

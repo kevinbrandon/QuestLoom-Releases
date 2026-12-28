@@ -151,6 +151,20 @@ playerMap = 22
 share.ToggleFilter(21)
 assert(opts.partyShareFilters[21] and share.FilterLabel()=="West Vale")
 assert(share.StartAll()==101 and share.Count()==2, "Exclude a different zone, a dungeon and an unknown region")
+combat = true
+assert(not share.StartZone() and share.Count()==2)
+combat, playerMap = false, nil
+assert(not share.StartZone() and share.Count()==2)
+playerMap = 22
+assert(share.StartZone()==102 and share.Count()==1 and share.FilterSelected(21))
+onNativeClick(1)
+assert(#deferred==0 and share.Count()==2, "Zone batch must stop before the regular queue")
+playerMap = 23
+assert(share.StartZone()==101 and share.Count()==2, "A camp shares its parent zone")
+playerMap = 22
+share.OnEvent("ZONE_CHANGED_NEW_AREA")
+assert(not QuestLogPopupDetailFrame:IsShown() and share.FilterSelected(21))
+assert(share.StartAll()==101 and share.Count()==2)
 onNativeClick(2)
 assert(#deferred==1)
 share.ToggleFilter(21)
