@@ -434,17 +434,33 @@ end
 sorts.children["Most teammates"].click()
 assert(saved.partyQuestSort == "teammates" and sortChanged)
 do
-    local function Priorities() return Routing("Sort").children["Combine strategies"].children end
-    Priorities()["Avoid return trips"].click()
+    local open = Routing("Sort").children["Combine strategies"]
+    assert(open.action and not next(open.children), "No fourth menu over the route controls")
+    open.action()
+    local owner = optionsButton.parent.parent
+    assert(not owner.strategyPicker)
+    flush()
+    local picker = assert(owner.strategyPicker)
+    assert(picker:IsShown() and picker.parent == UIParent and picker.background[4] == 1 and picker.mouseEnabled)
+    local choices = picker.rows
+    choices.areas:Click()
     assert(saved.partyQuestSort == "teammates" and saved.sortThen[1] == "areas")
-    Priorities()["XP per minute"].click()
-    Priorities()["Move up one place"].children["Avoid return trips"].action()
+    choices.xp:Click()
+    assert(choices.areas.up:IsShown() and picker:IsShown())
+    choices.areas.up:Click()
     assert(saved.partyQuestSort == "areas" and table.concat(saved.sortThen, ",") == "teammates,xp")
-    assert(Priorities()["1. Avoid return trips"].selected() and Priorities()["3. XP per minute"].selected())
-    Priorities()["1. Avoid return trips"].click()
+    assert(choices.areas.mark.text == "1." and choices.xp.mark.text == "3." and not choices.areas.up:IsShown())
+    choices.areas:Click()
     assert(saved.partyQuestSort == "teammates" and saved.sortThen[1] == "xp")
+    picker.done:Click()
+    assert(not picker:IsShown())
     Routing("Sort").children["Most teammates"].click()
-    Priorities()["1. Most teammates"].click()
+    open.action()
+    flush()
+    assert(picker:IsShown() and not choices.teammates.enabled)
+    choices.teammates:Click()
+    picker.scripts.OnEvent(picker, "GLOBAL_MOUSE_DOWN")
+    assert(not picker:IsShown())
     assert(saved.partyQuestSort == "teammates" and not saved.sortThen)
 end
 assert(optionsButton and optionsButton.texture == "Interface\\Icons\\Trade_Engineering" and optionsButton.tooltip == "QuestLoom options")
@@ -2431,8 +2447,7 @@ do
             function popup.ScrollBox:GetChildren() return self.entry end
             popup.ScrollBox.entry:SetFrameLevel(popup.level + 80)
         elseif depth >= 3 then
-            -- A late layout pass should not leave Combine strategies (4)
-            -- or Move up (5) underneath the Route & map list (2).
+            -- A late layout pass should still keep deeper menus above earlier rows.
             local watcher = created[#created-1]
             popup.level = 9500 + depth
             watcher.scripts.OnUpdate(watcher)
@@ -5236,8 +5251,13 @@ do
     local lockedSort = controls["Sort · XP/min"].children["XP per minute"]
     assert(lockedSort.selected() and not lockedSort.enabled())
     local combine = controls["Sort · XP/min"].children["Combine strategies"]
-    combine.children["Most teammates"].click()
-    assert(not combine.children["Most teammates"].enabled() and not options.sortThen and not preferences.sortThen)
+    combine.action()
+    flush()
+    local partyPicker = partyTracker.strategyPicker
+    assert(partyPicker.rows.xp.mark.text == "1." and not partyPicker.rows.teammates.enabled)
+    partyPicker.rows.teammates:Click()
+    assert(not options.sortThen and not preferences.sortThen)
+    partyPicker.done:Click()
     assert(not Routing("Area").enabled() and not controls.Nearby.enabled() and controls.Nearby.selected())
     assert(not partyTracker.bagButton.enabled and partyTracker.bagButton.count.text=="7")
     partyTracker.bagButton:Click()

@@ -67,7 +67,7 @@ Route order puts the closest ready turn-in within 30 yards first and updates as 
 
 Choose **Options → Route & map → Sort → Avoid return trips** to finish nearby work together. QuestLoom groups stops within 400 yards of a shared center, then looks for quests that will send you back to an existing stop. For example, it can save a trip to Ratchet until you finish the coastal quests that turn in there. It uses known turn-ins when available and adds no speculative waypoints. A single visit can take priority over the shortest path.
 
-To use more than one strategy, open **Options → Route & map → Sort → Combine strategies**. Your current sort starts at **1**. Check another strategy to add it last. Use **Move up one place** to change the order, or uncheck a strategy to remove it. Choosing a single sort under **Use one strategy** clears the combination.
+To use more than one strategy, go to **Options → Route & map → Sort** and click **Combine strategies**. A separate panel opens with your current sort at **1**. Click a **+** row to add it last. Click **Up** to raise its priority or click a numbered row to remove it. Changes apply immediately. Click **Done** to close the panel. Choosing a single sort under **Use one strategy** clears the combination.
 
 The first choice wins conflicts. **Avoid return trips → Most teammates** keeps a camp together and does shared work first within that visit. **Most teammates → Avoid return trips** groups quests by how many players need them, then plans visits within each group. That can mean returning to a camp.
 

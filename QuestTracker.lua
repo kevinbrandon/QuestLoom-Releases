@@ -4514,6 +4514,92 @@ local function CreateListControls(parent, actions)
     TextureColor(divider, "detail", 0.24)
 end
 
+-- Four cascading menus can fold back over the tracker options. Keep the
+-- priority editor independent of Blizzard's pooled menu frames and let the
+-- player make several adjustments without reopening the options each time.
+function Tracker.OpenStrategyPicker(apply)
+    local picker = panel.strategyPicker
+    if not picker then
+        picker = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+        panel.strategyPicker = picker
+        picker:SetSize(268, 96 + #SORT_CHOICES * 26)
+        picker:SetFrameStrata("FULLSCREEN_DIALOG")
+        picker:SetClampedToScreen(true)
+        picker:SetPoint("TOPRIGHT", panel.optionsButton, "BOTTOMRIGHT", 0, -4)
+        picker:EnableMouse(true)
+        picker:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+        picker:SetBackdropColor(.035, .04, .05, 1)
+        picker:SetBackdropBorderColor(.65, .48, .19, 1)
+        local heading = NewText(picker, "GameFontNormalLarge")
+        heading:SetPoint("TOPLEFT", 12, -12)
+        heading:SetText("Combine strategies")
+        picker.hint = NewText(picker, "GameFontHighlightSmall")
+        picker.hint:SetPoint("TOPLEFT", 12, -35)
+        picker.done = Button(picker, "Done", 76, function() picker:Hide() end)
+        picker.done:SetPoint("BOTTOMRIGHT", -10, 9)
+        picker:SetScript("OnEvent", function(self)
+            if self:IsShown() and not self:IsMouseOver() then self:Hide() end
+        end)
+        picker:RegisterEvent("GLOBAL_MOUSE_DOWN")
+
+        local function Change(id, move)
+            if not Tracker.CanChangeRoute() then return end
+            local order = QuestLoomRouter.Strategies(Tracker.RouteOptions())
+            local rank
+            for i, key in ipairs(order) do if key == id then rank = i end end
+            if move then
+                if not rank or rank == 1 then return end
+                order[rank], order[rank-1] = order[rank-1], id
+            elseif rank then
+                if #order == 1 then return end
+                table.remove(order, rank)
+            else
+                order[#order+1] = id
+            end
+            picker.apply(order)
+            picker:Refresh()
+        end
+        picker.rows = {}
+        for _, choice in ipairs(SORT_CHOICES) do
+            local id = choice.id
+            local row = HeaderButton(picker, "", 194, function() Change(id) end)
+            picker.rows[id] = row
+            row.mark = NewText(row, "GameFontNormal")
+            row.mark:SetPoint("LEFT", 6, 0)
+            row.label = NewText(row, "GameFontHighlight")
+            row.label:SetPoint("LEFT", 32, 0)
+            row.label:SetText(choice.label)
+            row.active = row:CreateTexture(nil, "BACKGROUND")
+            row.active:SetAllPoints()
+            row.active:SetColorTexture(.42, .31, .07, .56)
+            row.up = Button(picker, "Up", 46, function() Change(id, true) end)
+            row.up:SetPoint("LEFT", row, "RIGHT", 6, 0)
+            SetControlHint(row.up, "Move up one place")
+            SetControlHint(row, choice.description)
+        end
+        function picker:Refresh()
+            local editable = Tracker.CanChangeRoute()
+            self.hint:SetText(editable and "First choice wins conflicts." or "Party leader’s priorities")
+            local order = QuestLoomRouter.Strategies(Tracker.RouteOptions())
+            local ranks = {}
+            for rank, id in ipairs(order) do ranks[id] = rank end
+            local last = #order
+            for _, choice in ipairs(SORT_CHOICES) do
+                local row, rank = self.rows[choice.id], ranks[choice.id]
+                if not rank then last = last + 1 end
+                row:SetPoint("TOPLEFT", 11, -54 - ((rank or last) - 1) * 26)
+                row.mark:SetText(rank and (rank .. ".") or "+")
+                row.active:SetShown(rank ~= nil)
+                row:SetEnabled(editable and (not rank or #order > 1))
+                row.up:SetShown(editable and rank ~= nil and rank > 1)
+            end
+        end
+    end
+    picker.apply = apply
+    picker:Refresh()
+    picker:Show()
+end
+
 local function DescribeSort(menu, actions)
     local function Describe(item, title, description)
         if item.SetTooltip then
@@ -4535,55 +4621,12 @@ local function DescribeSort(menu, actions)
         RefreshList()
     end
     local function Select(choice) Apply({choice}) end
-    local function Priority(id)
-        for rank, key in ipairs(QuestLoomRouter.Strategies(Tracker.RouteOptions())) do
-            if id == key then return rank end
-        end
-    end
-    local function Toggle(id)
-        local order = QuestLoomRouter.Strategies(Tracker.RouteOptions())
-        local rank = Priority(id)
-        if rank then table.remove(order, rank) else order[#order+1] = id end
-        Apply(order)
+    menu:CreateButton("Combine strategies", function()
+        C_Timer.After(0, function()
+            if panel:IsShown() then Tracker.OpenStrategyPicker(Apply) end
+        end)
         return _G.MenuResponse and _G.MenuResponse.Close
-    end
-    local function Checked(id) return Priority(id) ~= nil end
-    local combine = menu:CreateButton("Combine strategies")
-    combine:CreateTitle("First choice wins conflicts")
-    local order, choices = QuestLoomRouter.Strategies(Tracker.RouteOptions()), {}
-    for _, choice in ipairs(SORT_CHOICES) do choices[choice.id] = choice end
-    local function Add(choice, rank)
-        local name = rank and (rank .. ". " .. choice.label) or choice.label
-        local item = Tracker.RouteControl(combine:CreateCheckbox(name, Checked, Toggle, choice.id))
-        item:SetSelectionIgnored()
-        if rank and #order == 1 then item:SetEnabled(false) end
-        local effect = choice.id == "areas" and "Lower priorities apply within each visit."
-            or choice.id == "route" and "Lower priorities can break ties in total travel and turn-in cost."
-            or "Lower priorities break ties."
-        Describe(item, choice.label, effect .. (rank and " Uncheck to remove. Keep at least one strategy."
-            or " Check to add this priority last."))
-    end
-    for rank, id in ipairs(order) do Add(choices[id], rank) end
-    if #order < #SORT_CHOICES then
-        combine:CreateDivider()
-        for _, choice in ipairs(SORT_CHOICES) do
-            if not Priority(choice.id) then Add(choice) end
-        end
-    end
-    if #order > 1 then
-        combine:CreateDivider()
-        local moves = Tracker.RouteControl(combine:CreateButton("Move up one place"))
-        for i = 2, #order do
-            local id = order[i]
-            Tracker.RouteControl(moves:CreateButton(choices[id].label, function()
-                local updated, rank = QuestLoomRouter.Strategies(Tracker.RouteOptions()), Priority(id)
-                if rank and rank > 1 then
-                    updated[rank-1], updated[rank] = updated[rank], updated[rank-1]
-                    Apply(updated)
-                end
-            end))
-        end
-    end
+    end)
     menu:CreateTitle("Use one strategy")
     if RouteRows.Custom() then menu:CreateTitle("Custom route · choose a sort to reset") end
     for _, choice in ipairs(SORT_CHOICES) do
@@ -5773,6 +5816,7 @@ end
 function Tracker.PartySettingsChanged()
     local plan = addon.PartyPlan
     if not panel or not panel.partyPairing or not panel.recalculate or not plan then return end
+    if panel.strategyPicker and panel.strategyPicker:IsShown() then panel.strategyPicker:Refresh() end
     local button = panel.partyPairing
     local grouped = addon.PartyQuestChat.PartyChannel() ~= nil
     local selected = options.partyRoute == true
@@ -6197,6 +6241,7 @@ function Tracker.Init(savedOptions, actions)
         SyncIdleUpdates()
         if panel.lootDrawer then panel.lootDrawer:Close() end
         if inspector then inspector:Hide() end
+        if panel.strategyPicker then panel.strategyPicker:Hide() end
         if rangeTicker then rangeTicker:Cancel() end
         rangeTicker = nil
     end)
