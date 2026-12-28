@@ -2007,6 +2007,38 @@ do
     rebuild()
 end
 
+do
+    local originalPoints, complete, follows = waypoints, C_QuestLog.IsComplete, QL.QuestieLocations.AcceptedFollowUps
+    waypoints = {{1420,.45,.5}, {1420,.75,.5}, {1420,.90,.5}, {1420,.32,.5}}
+    C_QuestLog.IsComplete = function(id) return id == 92004 end
+    QL.QuestieLocations.AcceptedFollowUps = function(previous, candidates)
+        return {[92005] = candidates[92005] and previous[92004]}
+    end
+    rebuild()
+    TerrainActions.toggleRouteLock()
+    events:OnEvent("QUEST_TURNED_IN", 92004)
+    local info = C_QuestLog.GetInfo
+    C_QuestLog.GetInfo = function(i) if i ~= 4 then return info(i) end end
+    waypoints[5], waypoints[6] = {1420,.60,.5}, {1420,.38,.5}
+    events:OnEvent("QUEST_ACCEPTED", 92005)
+    events:OnEvent("QUEST_ACCEPTED", 92006)
+    flush(Timers)
+    local function Check()
+        assert(#TerrainRoute == 5 and QL.Tracker.routeLock)
+        for i, id in ipairs({92001,92005,92002,92003,92006}) do
+            assert(TerrainRoute[i].questID == id, "Unexpected locked quest at " .. i .. ": " .. TerrainRoute[i].questID)
+        end
+    end
+    Check()
+    position.x = .65
+    rebuild()
+    Check()
+    position.x = .30
+    waypoints, C_QuestLog.IsComplete, QL.QuestieLocations.AcceptedFollowUps = originalPoints, complete, follows
+    C_QuestLog.GetInfo = info
+    TerrainActions.toggleRouteLock()
+end
+
 local function WorldTrailOn(id)
     viewedMap = id
     update(nil, .2)
@@ -2541,7 +2573,7 @@ do
     end
     for _, completing in ipairs({false, true}) do
         QuestLoomDB.options.completionist = completing
-        for _, sort in ipairs({"xp", "gold", "route", "areas", "log", "distance", "name", "teammates"}) do
+        for _, sort in ipairs({"xp", "gold", "route", "travel", "areas", "log", "distance", "name", "teammates"}) do
             QuestLoomDB.options.partyQuestSort = sort
             TerrainActions.sortChanged()
             for i, expected in ipairs({92104, 92103, 92102, 92101}) do
@@ -3033,7 +3065,7 @@ IsInGroup = function() return false end
 -- The dungeon toggle filters accepted work. A new dungeon quest on the way
 -- still gets a possible pickup pin, then a confirmed pin when the game reports it.
 QuestLoomDB.options.includeDungeonQuests = false
-for _, sort in ipairs({ "xp", "gold", "route", "areas", "distance", "log", "name", "teammates" }) do
+for _, sort in ipairs({ "xp", "gold", "route", "travel", "areas", "distance", "log", "name", "teammates" }) do
     QuestLoomDB.options.partyQuestSort = sort
     QuestLoomDB.options.completionist = true
     TerrainActions.sortChanged()
@@ -3530,14 +3562,14 @@ do
         end
         return count
     end
-    for _, primary in ipairs({"route", "areas", "xp", "gold", "teammates", "distance", "log", "name"}) do
+    for _, primary in ipairs({"route", "travel", "areas", "xp", "gold", "teammates", "distance", "log", "name"}) do
         opts.partyQuestSort, opts.sortThen = primary, {primary == "areas" and "teammates" or "areas", "distance"}
         if primary == "distance" then opts.sortThen[2] = "name" end
         rebuild()
         assert(#TerrainRoute == 3, "Combined strategies retain every mapped quest with " .. primary)
     end
     opts.sortThen = nil
-    for _, sort in ipairs({"route", "distance"}) do
+    for _, sort in ipairs({"route", "travel", "distance"}) do
         opts.partyQuestSort = sort
         rebuild()
         update(nil, .2)

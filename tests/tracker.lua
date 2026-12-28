@@ -413,6 +413,7 @@ do
     local hints = {
         ["Quest log order"] = "your quest log",
         ["Route order"] = "several stops",
+        ["Least travel"] = "estimated travel time",
         ["Avoid return trips"] = "one visit",
         ["Nearest first"] = "closest quest waypoints",
         ["XP per minute"] = "quest and kill XP",
@@ -442,9 +443,19 @@ do
     flush()
     local picker = assert(owner.strategyPicker)
     assert(picker:IsShown() and picker.parent == UIParent and picker.background[4] == 1 and picker.mouseEnabled)
+    assert(picker.anchor[1] == "TOPRIGHT" and picker.anchor[2] == owner and picker.anchor[3] == "TOPLEFT"
+        and picker.anchor[4] < 0, "Start just left of the tracker")
+    local drag = picker.dragHeader
+    drag.scripts.OnDragStart(drag)
+    assert(picker.gesture == "move")
+    drag.scripts.OnDragStop(drag)
+    assert(drag.detached and not picker.gesture)
     local choices = picker.rows
     choices.areas:Click()
     assert(saved.partyQuestSort == "teammates" and saved.sortThen[1] == "areas")
+    choices.travel:Click()
+    assert(saved.sortThen[2] == "travel" and choices.travel.mark.text == "3.")
+    choices.travel:Click()
     choices.xp:Click()
     assert(choices.areas.up:IsShown() and picker:IsShown())
     choices.areas.up:Click()
@@ -455,9 +466,13 @@ do
     picker.done:Click()
     assert(not picker:IsShown())
     Routing("Sort").children["Most teammates"].click()
-    open.action()
-    flush()
-    assert(picker:IsShown() and not choices.teammates.enabled)
+    owner.strategyButton:Click()
+    assert(owner.strategyPicker == picker and picker:IsShown() and drag.detached and not choices.teammates.enabled)
+    choices.areas:Click()
+    assert(saved.sortThen[1] == "areas")
+    choices.areas:Click()
+    drag.reset()
+    assert(not drag.detached and picker.anchor[3] == "TOPLEFT")
     choices.teammates:Click()
     picker.scripts.OnEvent(picker, "GLOBAL_MOUSE_DOWN")
     assert(not picker:IsShown())
@@ -972,7 +987,7 @@ do
             assert(map:CursorToken() == token, "Hit the outer rim at non-default UI scale and zoom")
             token.scripts.OnMouseDown(token, "LeftButton")
             token.scripts.OnClick(token, "LeftButton")
-            assert(toggled == token and not opened)
+            assert(toggled == token and not opened and not tracker.mapMaximized)
             toggled = nil
             token.scripts.OnMouseDown(token, "LeftButton")
             token.scripts.OnDragStart(token)
@@ -1069,7 +1084,7 @@ do
         x, y = -1, 2
         view.scripts.OnDragStop(view)
         view:Click()
-        assert(not opened and not view.scripts.OnUpdate and map.panX == .25 and map.panY == 0,
+        assert(not opened and not tracker.mapMaximized and not view.scripts.OnUpdate and map.panX == .25 and map.panY == 0,
             "Drag ends at the map edges without opening the world map")
         do
             local exists = UnitExists
@@ -1398,10 +1413,19 @@ do
         assert(wheel:IsVisible())
         assert(map.zoom == 1 and map.panX == 0 and map.panY == 0, "New regions start zoomed out")
         assert(not edge:IsShown() and not map.overlays[5]:IsShown(), "Reveals stay on their own map")
-        view.scripts.OnMouseDown(view, "LeftButton")
-        view:Click()
+        local function ClickTerrain()
+            view.scripts.OnMouseDown(view, "LeftButton")
+            view.scripts.OnClick(view, "LeftButton")
+            flush()
+            assert(not opened, "The header map must not open the world map")
+        end
+        assert(not tracker.mapMaximized and not map.grips[1]:IsVisible())
+        ClickTerrain()
+        assert(map:IsVisible() and view:GetWidth() > w and tracker.summary:GetWidth() == map.maxWidth)
+        assert(tracker:GetWidth() == 430 and not saved.trackerSummary and tracker.listHeight >= 100)
+        ClickTerrain()
+        assert(view:GetWidth() == w and tracker.listHeight == listHeight and reads == 2)
         GetCursorPosition = oldCursor
-        assert(map:IsVisible() and opened == zone and reads == 2)
         C_Map.GetMapInfo = function(id)
             if id == zone then return {mapType=3, parentMapID=1415} end
             if id == 1415 then return {mapType=2, parentMapID=947} end
@@ -1520,9 +1544,10 @@ do
             assert(not saved.showGuildLocations and not pin:IsShown())
             addon.GuildFinder, addon.GuildManifest, _G.GetTime, C_Map.GetMapInfo = finder, manifest, clock, info
         end
-        view.scripts.OnMouseDown(view, "LeftButton")
-        view:Click()
-        assert(opened == 947)
+        ClickTerrain()
+        assert(map.art.id == 947 and view:GetWidth() > w)
+        ClickTerrain()
+        assert(map.art.id == 947 and view:GetWidth() == w)
         x, y = worldX, worldY
         Wheel(60)
         assert(map.art.id == zone and map.zoom == 16 and reads == 4)
@@ -1534,13 +1559,15 @@ do
             return tracker.summary.anchors.TOP[4] == 0 and view.anchors.TOP[4] == 0
                 and view.anchors.TOP[2] == tracker.summary
         end
-        assert(left:IsVisible() and right:IsVisible() and left.anchor[1] == "BOTTOMLEFT" and right.anchor[1] == "BOTTOMRIGHT")
+        assert(not left:IsVisible() and not right:IsVisible())
         local mx, my = 500, 300
         GetCursorPosition = function() return mx * view.scale, my * view.scale end
         Wheel(-1)
         local width, oldZoom, oldX = view:GetWidth(), map.zoom, map.panX
+        ClickTerrain()
+        assert(left:IsVisible() and right:IsVisible() and left.anchor[1] == "BOTTOMLEFT" and right.anchor[1] == "BOTTOMRIGHT")
         left.scripts.OnDragStart(left)
-        mx = mx - 75
+        my = my + (view:GetWidth() - width - 150) / 1.5
         left.scripts.OnUpdate(left)
         assert(Aligned() and math.abs(view:GetWidth() - width - 150) < .001)
         left.scripts.OnDragStop(left)
@@ -1562,6 +1589,10 @@ do
         flush()
         assert(not right.scripts.OnUpdate and math.abs(view:GetWidth() - width - 75) < .001)
         assert(math.abs(view:GetWidth() / view:GetHeight() - 1.5) < .001)
+        ClickTerrain()
+        assert(view:GetWidth() == width and not right:IsVisible() and saved.trackerSummary.width == width + 99)
+        ClickTerrain()
+        assert(view:GetWidth() == width + 75 and map.zoom == oldZoom and map.panX == oldX)
         local oldLeft = tracker.left
         tracker.left = UIParent:GetWidth() - tracker:GetWidth()
         Redraw()
@@ -1571,7 +1602,7 @@ do
         tracker.left = UIParent:GetWidth() - 268
         tracker:SetWidth(268)
         tracker.scripts.OnSizeChanged(tracker)
-        assert(not saved.trackerSummary and Aligned() and view:GetWidth() == 268 - 24)
+        assert(saved.trackerSummary and Aligned() and view:GetWidth() == 268 - 24)
         tracker.left = 600
         tracker:SetWidth(580)
         tracker.scripts.OnSizeChanged(tracker)
@@ -1584,8 +1615,10 @@ do
         Control(false, "RCTRL")
         flush()
         addon.Tracker.PlaceBar(false)
+        ClickTerrain()
+        assert(view:GetWidth() == width + 75, "Tracker resizing preserves the custom maximum")
         right.scripts.OnDragStart(right)
-        mx = mx + 25
+        mx = mx - 12.5
         right.scripts.OnUpdate(right)
         right.scripts.OnDragStop(right)
         flush()
@@ -1627,9 +1660,10 @@ do
             assert(map.art.id == city and not map.overlays[1]:IsShown())
             Redraw()
             assert(map.art.id == city and map.homeArt.id == barrens)
-            view.scripts.OnMouseDown(view, "LeftButton")
-            view:Click()
-            assert(opened == city)
+            ClickTerrain()
+            assert(map.art.id == city and view:GetWidth() > w)
+            ClickTerrain()
+            assert(map.art.id == city and view:GetWidth() == w)
             Wheel(-60)
             assert(map.art.id == 947)
             view.scripts.OnClick(view, "RightButton")
@@ -2301,6 +2335,9 @@ do
     assert(lock.icon.texture == 525908 and not lock.selectedWash:IsShown())
     assert(roads:GetText() == "" and roads.icon:IsShown(), "Show the road icon on a wide tracker")
     SetWidth(268)
+    local shortcut = assert(tracker.strategyButton)
+    assert(shortcut.parent == tracker.summary and shortcut.tooltip == "Combine strategies")
+    assert(shortcut.anchors.RIGHT[2] == tracker.guildMapButton and shortcut.texture)
     assert(Routing()["Sort · XP/min"].children["XP per minute"].selected())
     assert(roads:GetText() == "" and roads.icon:IsShown(), "Keep the road icon on a narrow tracker")
     SetWidth(width)
@@ -2468,11 +2505,8 @@ do
     end
     local category = context.children["Dungeon filter"].children["Forever dungeons"]
     local alcaz = category.children["Alcaz Prison  ·  Lv 48–53"]
-    assert(alcaz.respond)
-    alcaz.children["Map & strategy"].action()
-    assert(preview == "alcazprison" and expanded and not saved.dungeonFocus)
-    alcaz.children["Potential drops"].action()
-    assert(preview == "alcazprison" and not expanded and not saved.dungeonFocus)
+    assert(alcaz.radio and not alcaz.respond and not next(alcaz.children))
+    assert(not preview and not expanded and not saved.dungeonFocus)
     tracker.lootDrawer = nil
 end
 OpenSettings()
@@ -2721,6 +2755,8 @@ assert(tracker.rows[1].header.label.text:find("10.|r",1,true))
 assert(tracker.rows[2].header.label.text:find("1.|r",1,true))
 assert(tracker.rows[3].visible and not tracker.rows[3].header.label.text:find("|r",1,true), "must not number an unrouted quest")
 local completionMenu = Routing("Sort")
+completionMenu.children["Least travel"].click()
+assert(saved.partyQuestSort == "travel" and completionMenu.children["Least travel"].selected())
 completionMenu.children["Avoid return trips"].click()
 assert(saved.partyQuestSort == "areas" and completionMenu.children["Avoid return trips"].selected())
 completionMenu.children["Quest log order"].click()
@@ -3882,6 +3918,8 @@ assert(appearance.themeButton.text == "Custom" and themeMenu().children["Pale Da
 assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
 local newCharacter = {}
 InitManualDetails(newCharacter, {})
+assert(newCharacter.partyQuestSort == "route" and table.concat(newCharacter.sortThen, ",") == "xp",
+    "Fresh settings use Route order first and XP per minute second")
 appearance = currentAppearance()
 assert(appearance.textSizeSlider:GetValue() == 100 and newCharacter.trackerTextSize == 100)
 assert(appearance.paddingSlider:GetValue() == 8 and appearance.fontButton.text == "Default" and not newCharacter.trackerFooter)
@@ -3923,6 +3961,8 @@ InitManualDetails(newCharacter, {})
 tracker = currentTracker()
 appearance = currentAppearance()
 assert(appearance.fade:GetChecked() and tracker.scripts.OnUpdate, "Idle fade should persist on reload")
+assert(newCharacter.partyQuestSort == "route" and table.concat(newCharacter.sortThen, ",") == "xp")
+addon.Router.SetStrategies(newCharacter, {"route"})
 appearance.fade:SetChecked(false)
 appearance.fade.scripts.OnClick(appearance.fade)
 assert(newCharacter.trackerFadeOnIdle == false and tracker.alpha == 1 and tracker.scripts.OnUpdate == nil)
@@ -3931,6 +3971,7 @@ InitManualDetails(newCharacter, {})
 tracker = currentTracker()
 appearance = currentAppearance()
 assert(not appearance.fade:GetChecked() and not tracker.scripts.OnUpdate, "Preserve an explicit fade opt-out")
+assert(newCharacter.partyQuestSort == "route" and not newCharacter.sortThen, "Keep an explicit single sort on reload")
 print("Verified idle fade delay, gradual fade, hover recovery, appearance protection, toggle and reload persistence")
 
 do
@@ -5257,6 +5298,9 @@ do
     assert(partyPicker.rows.xp.mark.text == "1." and not partyPicker.rows.teammates.enabled)
     partyPicker.rows.teammates:Click()
     assert(not options.sortThen and not preferences.sortThen)
+    partyPicker.done:Click()
+    partyTracker.strategyButton:Click()
+    assert(partyPicker:IsShown() and not partyPicker.rows.teammates.enabled, "The shortcut respects the leader's priorities")
     partyPicker.done:Click()
     assert(not Routing("Area").enabled() and not controls.Nearby.enabled() and controls.Nearby.selected())
     assert(not partyTracker.bagButton.enabled and partyTracker.bagButton.count.text=="7")

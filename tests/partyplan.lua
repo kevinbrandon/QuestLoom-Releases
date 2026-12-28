@@ -337,6 +337,43 @@ print("Verified opt-in party sync, roster and leader changes, member colors, sta
 
 do
     leader, instance = 1, false
+    local chains = { [404] = { preQuestSingle = { 403 } }, [405] = { nextQuestInChain = 406 } }
+    local host, helper = Client(1, chains), Client(2, chains)
+    clients = {host, helper}
+    host.options.partyStopLimit = 4
+    host.route = {Stop(401, "objective", .2), Stop(402, "objective", .8), Stop(407, "objective", .9)}
+    helper.route = {Stop(403, "turnIn", .12)}
+    SetEnabled(host, true)
+    SetEnabled(helper, true)
+    Step(2)
+    Step(2)
+    local original = host.plan.Current()
+    assert(#original == 4 and original[1].questID == 403)
+    host.lock = {party=host.router.WaypointOrder(original)}
+    host.router.Optimize = function() error("Replanned after a party follow-up") end
+    helper.route = {Stop(410, "objective", .14), Stop(404, "objective", .4)}
+    Render(helper)
+    Step(2)
+    Step(2)
+    CheckOrder(host, helper)
+    for i, id in ipairs({401,404,402,407}) do assert(host.plan.Current()[i].questID == id) end
+    assert(host.locations.AcceptedFollowUps({[405]=true}, {[406]=true})[406])
+    assert(not host.locations.AcceptedFollowUps({[403]=true}, {[406]=true})[406])
+    -- A teammate still needs the parent. The cheapest insertion before it
+    -- is illegal, even if the follow-up is right next to the player.
+    local route = {Stop(401,"objective",.2), Stop(403,"turnIn",.4), Stop(402,"objective",.8)}
+    local ranks = host.router.WaypointOrder(route)
+    route[4] = Stop(404,"objective",.11)
+    host.router.FitLockedFollowUps(route, host.start, ranks, {[404]=true}, nil, {[route[4]]={route[2]}})
+    assert(route[2].questID == 403 and route[3].questID == 404)
+    local manual = {Stop(411,"objective",.4), Stop(412,"objective",.8)}
+    local saved = host.router.WaypointOrder(manual)
+    manual[3] = Stop(404,"objective",.11)
+    host.router.FitLockedFollowUps(manual, host.start, saved, {[404]=true}, nil, {}, manual[1])
+    assert(manual[1].questID == 411 and manual[2].questID == 404, "Protect the leader's manual next stop")
+end
+
+do
     local chains = {
         [424] = { preQuestSingle = { 423 } },
         [99] = { preQuestSingle = { 424 } },
@@ -661,6 +698,18 @@ do
         return (early[903] and 1 or 0) + (early[902] and 1 or 0), distance, northernVisits
     end
     local returns, yards, camps = Measure()
+    host.options.partyQuestSort = "travel"
+    Render(host)
+    Step(2)
+    assert(helper.plan.LeaderOptions().partyQuestSort == "travel")
+    local _, shortest = Measure()
+    local nearest, from = 0, host.start
+    local byDistance = host.router.OrderByPriority({unpack(host.plan.Current())}, from, {"distance"})
+    for _, stop in ipairs(byDistance) do
+        nearest, from = nearest + host.router.Distance(from, stop), stop
+    end
+    print(("Barrens, 32 stops: Route order %.0f, Nearest first %.0f, Least travel %.0f direct yards")
+        :format(yards, nearest, shortest))
     host.options.partyQuestSort = "areas"
     Render(host)
     Step(2)
@@ -669,6 +718,7 @@ do
     print(("Barrens, 32 stops: %d to %d early hubs, %.0f to %.0f direct yards"):format(returns, after, yards, travel))
     assert(after < returns and after == 0)
     assert(camps == 2 and visits == 1 and travel < yards)
+    assert(shortest < travel and shortest < nearest, "Least travel shortens the Barrens trip without losing a step")
     assert(host.plan.Current()[5].questID == 865)
     host.options.sortThen = {"teammates"}
     Render(host)
@@ -697,6 +747,11 @@ do
     Render(host)
     Step(2)
     assert(not helper.plan.LeaderOptions().sortThen, "Clear secondary priorities even when the primary stayed the same")
+    host.options.sortThen = {"travel"}
+    Render(host)
+    Step(2)
+    assert(helper.plan.LeaderOptions().sortThen[1] == "travel")
+    CheckOrder(host, helper)
     host.options.sortThen = {"areas"}
     Render(host)
     Step(2)

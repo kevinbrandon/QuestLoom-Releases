@@ -619,6 +619,8 @@ do
     end
     assert(not next(visits()))
     while #pending > 0 do table.remove(pending, 1)() end
+    local linked = db.AcceptedFollowUps({[root]=true}, {[first]=true, [second]=true})
+    assert(linked[first] and linked[second] and not linked[other], "Only accept actual new steps of the chain")
     local chain = assert(visits()[handIn])
     assert(reported == 1 and #chain == 2 and chain[1].id == first and chain[2].id == second)
     assert(chain[1].target.x == .60 and chain[1].finish.x == .50 and chain[2].target == nil)

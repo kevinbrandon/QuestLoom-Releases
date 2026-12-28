@@ -64,6 +64,8 @@ local SORT_CHOICES = {
         description = "Follows the order of accepted quests in your quest log." },
     { id = "route", label = "Route order", short = "Route",
         description = "Plans several stops ahead to reduce travel. Favors nearby turn-ins and fits pickups along the way." },
+    { id = "travel", label = "Least travel",
+        description = "Minimizes estimated travel time across the whole route. A farther stop can come first if it shortens the trip." },
     { id = "areas", label = "Avoid return trips", short = "By area",
         description = "Groups nearby quests into one visit and delays trips to town until you can turn in more quests. Some legs may be longer." },
     { id = "distance", label = "Nearest first", short = "Nearest",
@@ -767,15 +769,26 @@ function Tracker.LayoutRouteMap(bottom)
     if not map then
         map = addon.CreateRouteMap(panel.summary)
         Tracker.routeMap = map
+        map.toggleSize = function()
+            if layoutGesture then return end
+            panel.mapMaximized = not panel.mapMaximized
+            QueueRefresh()
+        end
         map.showGuild = options.showGuildLocations == true
         map.grips = { Tracker.CreateSummaryGrip(map, true), Tracker.CreateSummaryGrip(map, false) }
     end
     local maxHeight = math.max(80, math.min(UIParent:GetHeight() * .6, UIParent:GetHeight() - bottom - 199))
     map.maxWidth = math.min(UIParent:GetWidth(), maxHeight * art.w / art.h + 24)
-    local custom = options.trackerSummary
-    local width = custom and math.min(custom.width, UIParent:GetWidth()) or panel:GetWidth()
+    -- The saved width belongs to the large view. Keep it intact when the
+    -- tracker is resized or this screen temporarily has less space.
+    local width = panel:GetWidth()
+    if panel.mapMaximized then
+        local custom = options.trackerSummary
+        width = custom and custom.width > width and math.min(custom.width, map.maxWidth) or map.maxWidth
+    end
+    for _, grip in ipairs(map.grips) do grip:SetShown(panel.mapMaximized == true) end
     local scale = math.min((width - 24) / art.w, maxHeight / art.h)
-    Tracker.SizeSummary(custom and math.max(MIN_WIDTH, art.w * scale + 24) or width)
+    Tracker.SizeSummary(math.max(panel:GetWidth(), width))
     bottom = Tracker.LayoutMapRange(map, bottom)
     local changed = map.homeArt ~= art
     if changed or map.tileScale ~= scale then map:Fit(art, scale) end
@@ -791,7 +804,7 @@ function Tracker.LayoutRouteMap(bottom)
 end
 
 local function UpdateHeaderLayout()
-    local titleInset = 36
+    local titleInset = 36 + (panel.strategyButton and panel.strategyButton:GetWidth() + 4 or 0)
     for _, button in pairs(panel.routeToggles or {}) do titleInset = titleInset + button:GetWidth() + 4 end
     panel.routeLabel:SetPoint("TOPLEFT", panel.summary, "TOPLEFT", 12, -5)
     panel.routeLabel:SetPoint("TOPRIGHT", panel.summary, "TOPRIGHT", -titleInset, -5)
@@ -3397,19 +3410,7 @@ local function AddDungeonEntries(menu, selected, selectDungeon)
             local key = row.key
             local guide = addon.DungeonGuides and addon.DungeonGuides[key]
             local label = guide and (row[1] .. "  ·  Lv " .. guide.levels) or row[1]
-            local entry = category:CreateRadio(label, selected, selectDungeon, key)
-            if guide and panel.lootDrawer then
-                -- Clicking the radio still selects the filter. Read-only previews
-                -- stay accessible to followers of a shared party route.
-                if entry.SetShouldRespondIfSubmenu then entry:SetShouldRespondIfSubmenu(true) end
-                entry:CreateTitle(guide.zone .. "  ·  Lv " .. guide.levels)
-                entry:CreateButton("Map & strategy", function() panel.lootDrawer:ShowDungeon(key, true) end)
-                entry:CreateButton("Potential drops", function() panel.lootDrawer:ShowDungeon(key, false) end)
-                entry:CreateDivider()
-                Tracker.RouteControl(entry:CreateButton("Filter quests", function() selectDungeon(key) end))
-            else
-                Tracker.RouteControl(entry)
-            end
+            Tracker.RouteControl(category:CreateRadio(label, selected, selectDungeon, key))
         end
     end
 end
@@ -3522,7 +3523,8 @@ function Tracker.LayoutSections()
     local below = footer and (TITLE_HEIGHT + height) or 0
     panel.summary:SetShown(expanded)
     panel.collapse.tooltip = options.trackerCollapsed and "Expand quest tracker"
-        or expanded and "Hide route controls\nScroll to zoom, drag to pan, right-click to reset."
+        or expanded and "Hide route controls\nClick terrain to switch map sizes. Drag a corner of the larger map to resize it."
+            .. "\nScroll to zoom, drag to pan, right-click to reset."
             .. "\nCtrl-left-click to zoom in or Ctrl-right-click to zoom out."
         or "Show route controls"
     panel.listShift = TITLE_HEIGHT + height - LIST_OFFSET
@@ -3562,14 +3564,14 @@ local function FinishLayoutGesture()
     panel:StopMovingOrSizing()
     panel:SetUserPlaced(false)
     if gesture == "resize" then
-        if panel.resizeWidth ~= panel:GetWidth() then options.trackerSummary = nil end
+        if panel.resizeWidth ~= panel:GetWidth() then panel.mapMaximized = false end
         panel.resizeWidth = nil
         options.trackerWidth = panel:GetWidth()
         options.trackerHeight = panel:GetHeight()
         QueueRefresh()
     end
     SavePosition()
-    if options.trackerSummary then QueueRefresh() end
+    if panel.mapMaximized then QueueRefresh() end
     if panel.lootDrawer then panel.lootDrawer:Place() end
 end
 
@@ -3577,7 +3579,7 @@ function Tracker.ResetPosition()
     if not panel then return end
     FinishLayoutGesture()
     options.trackerPosition, options.trackerWidth, options.trackerHeight = nil, nil, nil
-    options.trackerSummary = nil
+    options.trackerSummary, panel.mapMaximized = nil, false
     panel:SetWidth(WIDTH)
     QueueRefresh()
     panel:ClearAllPoints()
@@ -4283,34 +4285,24 @@ function Tracker.Toggle()
 end
 
 function Tracker.ResizeHandle(parent, flip, hint)
-    local grip = CreateFrame("Button", nil, parent)
-    grip:SetSize(16, 16)
+    local grip = addon.WindowLayout.ResizeGrip(parent, flip)
     grip:SetFrameLevel(math.max(panel.scroll:GetFrameLevel(), parent:GetFrameLevel()) + 5)
-    grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
-    grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
-    grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
-    if flip then
-        grip:GetNormalTexture():SetTexCoord(1, 0, 0, 1)
-        grip:GetHighlightTexture():SetTexCoord(1, 0, 0, 1)
-        grip:GetPushedTexture():SetTexCoord(1, 0, 0, 1)
-    end
     SetControlHint(grip, hint)
-    grip:RegisterForDrag("LeftButton")
     return grip
 end
 
 function Tracker.CreateSummaryGrip(map, flip)
     local view = map.viewport
-    local grip = Tracker.ResizeHandle(view, flip, "Drag to resize the expanded header. Right-click for automatic sizing.")
+    local grip = Tracker.ResizeHandle(view, flip, "Drag to set the larger map size. Right-click to reset it and return to tracker width.")
     grip:SetPoint(flip and "BOTTOMLEFT" or "BOTTOMRIGHT")
     grip:RegisterForClicks("RightButtonUp")
     grip:SetScript("OnClick", function()
         if layoutGesture then return end
-        options.trackerSummary = nil
+        options.trackerSummary, panel.mapMaximized = nil, false
         QueueRefresh()
     end)
     grip:SetScript("OnDragStart", function(self)
-        if layoutGesture or options.trackerCollapsed or panel.summaryFolded then return end
+        if layoutGesture or options.trackerCollapsed or panel.summaryFolded or not panel.mapMaximized then return end
         HideTooltip(self)
         layoutGesture, panel.summarySizer, panel.ctrlMove = self, self, false
         local x, y = GetCursorPosition()
@@ -4327,7 +4319,7 @@ function Tracker.CreateSummaryGrip(map, flip)
             local reach = radius + dx
             local horizontal = reach + math.min(reach, opposite)
             local size = math.abs(horizontal - width) > math.abs(dy) and horizontal or width + dy
-            size = math.max(144, math.min(map.maxWidth, size))
+            size = math.min(map.maxWidth, math.max(panel:GetWidth() + 24, size))
             if options.trackerSummary and options.trackerSummary.width == size then return end
             options.trackerSummary = {width = size}
             UpdateHeaderLayout()
@@ -4403,7 +4395,7 @@ local function CreateListControls(parent, actions)
     end
     if actions.toggleRouteLock then
         RouteToggle("routeLock", 525908, "Lock route",
-            "Keep unfinished stops in order this session. Progress, sales and recipes still update.\nDrag to adjust the plan or Recalculate to replace it and stay locked.",
+            "Keep unfinished stops in order this session. Accepted chain quests fit along the route. Progress, sales and recipes still update.\nDrag to adjust the plan or Recalculate to replace it and stay locked.",
             function()
                 if not Tracker.CanChangeRoute() then return end
                 actions.toggleRouteLock()
@@ -4430,6 +4422,15 @@ local function CreateListControls(parent, actions)
                 map:RefreshGuild()
             end
         end, true)
+    if actions.sortChanged then
+        local button = IconButton(parent, "Interface\\AddOns\\QuestLoom\\Strategy", "Combine strategies", function(self)
+            HideTooltip(self)
+            Tracker.OpenStrategyPicker(actions)
+        end)
+        button:SetPoint("RIGHT", anchor, "LEFT", -4, 0)
+        button:GetNormalTexture():SetTexCoord(6/64, 53/64, 2/64, 49/64)
+        panel.strategyButton = button
+    end
     UpdateRouteControls()
 
     panel.partyProgress = TrackerText.New(panel.content, "GameFontHighlightSmall", "party")
@@ -4514,18 +4515,29 @@ local function CreateListControls(parent, actions)
     TextureColor(divider, "detail", 0.24)
 end
 
+function Tracker.ApplyStrategies(actions, order)
+    if not Tracker.CanChangeRoute() or #order == 0 then return end
+    RouteRows.ClearCustom()
+    QuestLoomRouter.SetStrategies(options, order)
+    actions.sortChanged()
+    RefreshList()
+end
+
 -- Four cascading menus can fold back over the tracker options. Keep the
 -- priority editor independent of Blizzard's pooled menu frames and let the
 -- player make several adjustments without reopening the options each time.
-function Tracker.OpenStrategyPicker(apply)
+function Tracker.OpenStrategyPicker(actions)
     local picker = panel.strategyPicker
     if not picker then
         picker = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
         panel.strategyPicker = picker
         picker:SetSize(268, 96 + #SORT_CHOICES * 26)
         picker:SetFrameStrata("FULLSCREEN_DIALOG")
-        picker:SetClampedToScreen(true)
-        picker:SetPoint("TOPRIGHT", panel.optionsButton, "BOTTOMRIGHT", 0, -4)
+        local function Dock()
+            picker:SetPoint("TOPRIGHT", panel, "TOPLEFT", -6, 0)
+        end
+        Dock()
+        picker.dragHeader = addon.DragWindow(picker, "StrategyPicker", 50, 0, Dock)
         picker:EnableMouse(true)
         picker:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
         picker:SetBackdropColor(.035, .04, .05, 1)
@@ -4556,7 +4568,7 @@ function Tracker.OpenStrategyPicker(apply)
             else
                 order[#order+1] = id
             end
-            picker.apply(order)
+            Tracker.ApplyStrategies(picker.actions, order)
             picker:Refresh()
         end
         picker.rows = {}
@@ -4595,7 +4607,7 @@ function Tracker.OpenStrategyPicker(apply)
             end
         end
     end
-    picker.apply = apply
+    picker.actions = actions
     picker:Refresh()
     picker:Show()
 end
@@ -4613,17 +4625,10 @@ local function DescribeSort(menu, actions)
         local routing = Tracker.RouteOptions()
         return not RouteRows.Custom() and not routing.sortThen and routing.partyQuestSort == choice
     end
-    local function Apply(order)
-        if not Tracker.CanChangeRoute() or #order == 0 then return end
-        RouteRows.ClearCustom()
-        QuestLoomRouter.SetStrategies(options, order)
-        actions.sortChanged()
-        RefreshList()
-    end
-    local function Select(choice) Apply({choice}) end
+    local function Select(choice) Tracker.ApplyStrategies(actions, {choice}) end
     menu:CreateButton("Combine strategies", function()
         C_Timer.After(0, function()
-            if panel:IsShown() then Tracker.OpenStrategyPicker(Apply) end
+            if panel:IsShown() then Tracker.OpenStrategyPicker(actions) end
         end)
         return _G.MenuResponse and _G.MenuResponse.Close
     end)
@@ -6146,7 +6151,7 @@ local function CreatePanel(actions)
     panel.summary:SetWidth(panel:GetWidth())
     panel:HookScript("OnSizeChanged", function()
         if layoutGesture ~= "resize" then return end
-        if panel.resizeWidth ~= panel:GetWidth() then options.trackerSummary = nil end
+        if panel.resizeWidth ~= panel:GetWidth() then panel.mapMaximized = false end
         if not panel.summaryFolded then UpdateHeaderLayout() end
     end)
     CreateListControls(panel.summary, actions)
@@ -6215,7 +6220,12 @@ function Tracker.Init(savedOptions, actions)
         size.offset = nil
     else options.trackerSummary = nil end
     if options.trackerEnabled == nil then options.trackerEnabled = true end
-    QuestLoomRouter.SetStrategies(options, QuestLoomRouter.Strategies(options))
+    -- A saved primary with no secondary is an explicit single-strategy choice.
+    if options.partyQuestSort == nil and options.sortThen == nil then
+        QuestLoomRouter.SetStrategies(options, {"route", "xp"})
+    else
+        QuestLoomRouter.SetStrategies(options, QuestLoomRouter.Strategies(options))
+    end
     CreatePanel(actions)
     if addon.SettingsPanel then
         addon.SettingsPanel.Init(options, function(menu) DescribeConfig(menu, actions) end)

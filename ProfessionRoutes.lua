@@ -102,7 +102,7 @@ local function SelectedTargets()
     for _, entry in ipairs(storage.Characters()) do
         local selected = settings.recipeCharacters[entry.key]
         if storage.SameRealm(entry.key, entry.record.realm) and ((entry.current and selected ~= false) or selected == true) then
-            local target = { name = storage.CharacterName(entry.record), current = entry.current, skills = {} }
+            local target = { key = entry.key, name = storage.CharacterName(entry.record), current = entry.current, skills = {} }
             for id, skill in pairs(entry.record.professions or EMPTY) do
                 if professions[id] then
                     local names, spells = {}, {}
@@ -173,7 +173,8 @@ local function MissingCopies(item, targets, carried, now)
         if skill then
             local known = skill.names[short] or skill.names[full] or (item.spell and skill.spells[item.spell])
             local canPlan = trainingCap and skill.cap and skill.cap < trainingCap or not trainingCap and skill.scanned
-            if canPlan and not known then
+            -- A mailed copy covers only its recipient. It cannot supply another alt.
+            if canPlan and not known and not (addon.CharacterMail and addon.CharacterMail.HasItem(target.key, item.id, now)) then
                 local stock = target.owned[item.id]
                 if target.current and stock and stock.bound == 0 then reserve = 1 end
                 if not stock and WithinRange(item, skill, now) then
@@ -720,6 +721,11 @@ function Recipes.Init(saved, options, mapPosition, position, changed)
     requiredRanks, retryRankAt = {}, {}
     merchantOpen, merchantScan, pendingMerchantItems = nil, nil, {}
     Recipes.EnableLearnedProfessions(storage.Current())
+    if addon.CharacterMail then
+        addon.CharacterMail.Listen(function(kind)
+            if kind == "attachments" and Recipes.Enabled() then rerank() end
+        end)
+    end
     storage.Listen(function(kind)
         if kind == "professions" and Recipes.EnableLearnedProfessions(storage.Current()) and addon.SettingsPanel then
             addon.SettingsPanel.RefreshTab("Professions")

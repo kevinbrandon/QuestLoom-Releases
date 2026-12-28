@@ -195,7 +195,7 @@ function Layout.SetTextSize(percent)
 end
 
 -- Keep automatic sizing until the player actually resizes this window.
-function Layout.Fit(frame, width, height)
+function Layout.Fit(frame, width, height, adjust)
     local header = addonWindows[frame]
     if header.resizing then return frame:GetWidth(), frame:GetHeight() end
     local maxW, maxH = math.max(1, UIParent:GetWidth() - 20), math.max(1, UIParent:GetHeight() - 20)
@@ -203,6 +203,8 @@ function Layout.Fit(frame, width, height)
     frame:SetResizeBounds(minW, minH, maxW, maxH)
     width = math.min(maxW, math.max(minW, header.customWidth or width))
     height = math.min(maxH, math.max(minH, header.customHeight or height))
+    -- Temporary views can grow around content without changing the saved window.
+    if adjust then width, height = adjust(width, height, maxW, maxH) end
     if frame:GetWidth() ~= width or frame:GetHeight() ~= height then frame:SetSize(width, height) end
     return width, height
 end
@@ -242,7 +244,12 @@ function addon.DragWindow(frame, key, height, rightInset, reset)
         header.moving, header.resizing = false, false
         frame:StopMovingOrSizing()
         frame:SetUserPlaced(false)
-        if resized then header.customWidth, header.customHeight = frame:GetWidth(), frame:GetHeight() end
+        if resized then
+            -- An expanded view can remember its dimensions separately from the normal window.
+            local target = header.resizeTarget
+            if target then target.width, target.height = frame:GetWidth(), frame:GetHeight()
+            else header.customWidth, header.customHeight = frame:GetWidth(), frame:GetHeight() end
+        end
         if options then
             local x, y = Bounds(frame)
             if x then
@@ -272,18 +279,28 @@ function addon.DragWindow(frame, key, height, rightInset, reset)
     return header
 end
 
+function Layout.ResizeGrip(parent, flip)
+    local grip = CreateFrame("Button", nil, parent)
+    grip:SetSize(16, 16)
+    grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+    grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+    grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+    if flip then
+        grip:GetNormalTexture():SetTexCoord(1, 0, 0, 1)
+        grip:GetHighlightTexture():SetTexCoord(1, 0, 0, 1)
+        grip:GetPushedTexture():SetTexCoord(1, 0, 0, 1)
+    end
+    grip:RegisterForDrag("LeftButton")
+    return grip
+end
+
 function Layout.Resizable(frame, minWidth, minHeight, redraw)
     local header = addonWindows[frame]
     header.minW, header.minH, header.redraw = minWidth, minHeight, redraw
     frame:SetResizable(true)
-    local grip = CreateFrame("Button", nil, frame)
+    local grip = Layout.ResizeGrip(frame)
     header.grip = grip
-    grip:SetSize(16, 16)
     grip:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, 1)
-    grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
-    grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
-    grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
-    grip:RegisterForDrag("LeftButton")
     grip:SetScript("OnDragStart", function()
         if header.moving then return end
         header.moving, header.detached, header.resizing = true, true, true

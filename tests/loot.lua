@@ -3,7 +3,7 @@ assert(loadfile("WindowMover.lua"))("QuestLoom", addon)
 local windowSettings = {}
 addon.WindowMover.Init(windowSettings)
 assert(loadfile("MenuStyle.lua"))("QuestLoom", addon)
-for _, file in ipairs({"Router", "LootAvailability", "ForeverDropData", "DropRates", "QuestieLocations", "DungeonGuides", "GearPlanner", "GearRoute", "QuestLootDrawer"}) do
+for _, file in ipairs({"Router", "LootAvailability", "ForeverDropData", "DropRates", "QuestieLocations", "MonsterIcons", "DungeonGuides", "TrackerMap", "GearPlanner", "GearRoute", "QuestLootDrawer"}) do
     assert(loadfile(file .. ".lua"))("QuestLoom", addon)
 end
 do
@@ -40,8 +40,17 @@ MenuUtil = {CreateContextMenu=function(owner, build)
         CreateRadio=function(_, label, selected, pick) group[label] = {selected=selected, pick=pick} end,
     })
 end}
+IsControlKeyDown = function() return false end
 local widget = {}
 function widget:SetScript(event, handler) self.scripts[event] = handler end
+function widget:HookScript(event, handler)
+    assert(not self.scripts[event])
+    self.scripts[event] = handler
+end
+function widget:SetCreature(id) self.creature = id end
+function widget:ClearModel() self.creature = nil end
+function widget:GetModelFileID() return self.creature end
+function widget:SetPortraitZoom(zoom) self.portraitZoom = zoom end
 function widget:SetText(text) self.text = text end
 function widget:GetText() return self.text or "" end
 function widget:SetSize(w, h) self.width, self.height = w, h end
@@ -49,6 +58,9 @@ function widget:SetHeight(h) self.height = h end
 function widget:SetWidth(w) self.width = w end
 function widget:GetWidth() return rawget(self, "width") or 1280 end
 function widget:GetHeight() return rawget(self, "height") or 350 end
+function widget.GetFrameLevel() return 1 end
+function widget:GetNormalTexture() return self:CreateTexture() end
+widget.GetHighlightTexture, widget.GetPushedTexture = widget.GetNormalTexture, widget.GetNormalTexture
 function widget:GetLeft() return self.left end
 function widget:GetTop() return self.top end
 function widget.GetEffectiveScale() return 1 end
@@ -66,7 +78,10 @@ function widget:SetShown(value)
 end
 function widget:Show() self:SetShown(true) end
 function widget:Hide() self:SetShown(false) end
-function widget:SetVerticalScroll(value) self.scroll = value end
+function widget:SetVerticalScroll(value)
+    self.scroll = value
+    if self.scripts.OnVerticalScroll then self.scripts.OnVerticalScroll(self, value) end
+end
 function widget:GetVerticalScroll() return rawget(self, "scroll") or 0 end
 function widget:IsMouseOver() return rawget(self, "hover") == true end
 function widget:SetOwner(owner) self.owner = owner end
@@ -76,7 +91,7 @@ function widget:AddLine(text) self.lines[#self.lines + 1] = text end
 local function noop() end
 local function New(kind, name, parent)
     local new = setmetatable({kind=kind, name=name or false, parent=parent or false, text=false, scripts={}, shown=true},
-        {__index = function(_, field) return widget[field] or noop end})
+        {__index = function(_, field) return widget[field] or (field:match("^[A-Z]") and noop or nil) end})
     widgets[#widgets + 1] = new
     return new
 end
@@ -131,7 +146,7 @@ end
 
 local owner = New("Frame", "Tracker", UIParent)
 owner.left, owner.right = 910, 1250
-local controller = addon.QuestLootDrawer.Attach(owner, noop)
+local controller = addon.QuestLootDrawer.Attach(owner, noop, windowSettings)
 assert(not find("Loot") and not find(nil, "QuestLoomLootDrawer"), "The drawer no longer makes a separate launcher")
 controller:SetQuest(101, "First quest", "objective")
 assert(#tasks == 0, "No loot scans until the drawer opens")
@@ -209,6 +224,30 @@ assert(dropRateReads == 0, "Don't decode the drop rate data during the initial d
 assert(find("[Quest] Sample keepsake").text == "|cff91f5bf[Quest]|r |cff1eff00Sample keepsake|r",
     "The quest badge keeps its own color, and the name uses the native quality palette")
 assert(drain() >= 3 and find("Captain's belt") and not find("Guard's tabard"))
+do
+    local slot = assert(frame.portraits[1])
+    local portrait = assert(slot.stopPortrait)
+    local captain = find("-  Test captain").parent
+    assert(slot.shown and slot.anchor[2] == captain and portrait.creature == 11)
+    assert(portrait.portraitZoom == 1 and not slot.fallback.shown and captain.height > 44)
+    frame.scroll:SetVerticalScroll(captain.portraitTop + captain.height)
+    assert(not slot.shown and not portrait.creature, "Scroll out of view to release the model")
+    frame.scroll:SetVerticalScroll(0)
+    assert(slot.stopPortrait == portrait and portrait.creature == 11 and #frame.portraits == 1)
+    captain.scripts.OnClick()
+    assert(not slot.shown and not portrait.creature and find("+  Test captain").parent.height == 20)
+    portrait.GetModelFileID = function() return 0 end
+    captain.scripts.OnClick()
+    local late = portrait.scripts.OnModelLoaded
+    assert(slot.fallback.shown, "An uncached model has a sword fallback")
+    captain.scripts.OnClick()
+    portrait.GetModelFileID = nil
+    late(portrait)
+    drain()
+    assert(not slot.shown and not portrait.creature, "A late load must not reopen a collapsed portrait")
+    captain.scripts.OnClick()
+    assert(portrait.creature == 11 and not slot.fallback.shown)
+end
 local belt = find("Captain's belt")
 local keepsake = find("[Quest] Sample keepsake").parent
 assert(find("Test captain") and not find("From Test captain"), "Show the source in the heading only")
@@ -239,6 +278,7 @@ local function chooseRank(label) rarity("Creature rank", label).pick() end
 search:SetText("chest contents")
 search.scripts.OnTextChanged(search, true)
 assert(find("Sample chest") and find("Chest contents") and not find("Captain's belt"))
+assert(not frame.portraits[1].shown and find("Sample chest").parent.height == 20, "Objects never show a creature model")
 assert(find("Chest contents").text == "|cffa335eeChest contents|r")
 local contents = find("Chest contents").parent
 assert(not find("From Sample chest") and contents.rate.text == "—",
@@ -312,15 +352,82 @@ do
     frame:SetSize(540, 500)
     header.grip.scripts.OnDragStop(header.grip)
     assert(frame.content.width == 499 and map.height > 200, "Widening a guide expands its map and content")
-    map.scripts.OnClick()
-    assert(opened == 1436)
-    find("Next map").parent.scripts.OnClick()
-    map.scripts.OnClick()
-    assert(opened == 201 and find("Dungeon map"))
+    local small = map.width
+    assert(not map.grips[1].shown and not map.grips[2].shown)
+    map.scripts.OnClick(map, "LeftButton")
+    local large = map.width
+    assert(not opened and large > small and frame.height <= UIParent.height - 20)
+    assert(map.grips[1].shown and map.grips[2].shown and header.grip.shown)
+    frame.nextMap.scripts.OnClick()
+    assert(map.width == large and find("Dungeon map"))
+    local grip, previousCursor = map.grips[1], _G.GetCursorPosition
+    _G.GetCursorPosition = function() return 100, 200 end
+    grip.scripts.OnDragStart(grip)
+    _G.GetCursorPosition = function() return 175, 200 end
+    grip.scripts.OnUpdate(grip)
+    grip.scripts.OnDragStop(grip)
+    _G.GetCursorPosition = previousCursor
+    assert(map.width == large - 75 and windowSettings.dungeonMapWidth == map.width)
+    map.scripts.OnClick(map, "LeftButton")
+    assert(not opened and map.width == small and frame.width == 540 and frame.height == 500 and header.grip.shown)
+    assert(map.canvas.art.id == 201 and not grip.shown)
+    map.scripts.OnClick(map, "LeftButton")
+    assert(map.width == large - 75 and map.canvas.art.id == 201)
+    local right = map.grips[2]
+    _G.GetCursorPosition = function() return 500, 160 end
+    right.scripts.OnDragStart(right)
+    _G.GetCursorPosition = function() return 500, 140 end
+    right.scripts.OnUpdate(right)
+    right.scripts.OnMouseUp(right, "LeftButton")
+    _G.GetCursorPosition = previousCursor
+    assert(not right.scripts.OnUpdate and map.width == large - 45)
+    UIParent.height = 640
+    addon.WindowLayout.Refresh()
+    assert(frame.height <= 620 and map.width < large - 45 and windowSettings.dungeonMapWidth == large - 45)
+    UIParent.height = 720
+    addon.WindowLayout.Refresh()
+    assert(map.width == large - 45, "A smaller screen must not erase the preferred size")
+    local function ResizeWindow(w, h)
+        assert(header.grip.shown)
+        header.grip.scripts.OnDragStart(header.grip)
+        frame:SetSize(w, h)
+        header.grip.scripts.OnDragStop(header.grip)
+        assert(frame.width == w and frame.height == h and frame.content.width == w - 41)
+        assert(windowSettings.dungeonWindow.width == w and windowSettings.dungeonWindow.height == h)
+        assert(windowSettings.windowPositions["QuestLoom:LootDrawer"].width == 540)
+    end
+    ResizeWindow(810, 695)
+    assert(map.width == large - 45 and map.canvas.art.id == 201, "Extra window space leaves the map size alone")
+    ResizeWindow(490, 480)
+    assert(map.width <= 490 - 47 and map.height <= 480 - 274, "A smaller window must still leave room for drops")
+    map.scripts.OnClick(map, "LeftButton")
+    assert(frame.width == 540 and frame.height == 500 and map.width == small)
+    map.scripts.OnClick(map, "LeftButton")
+    assert(frame.width == 490 and frame.height == 480 and map.canvas.art.id == 201)
+    local before = map.width
+    _G.GetCursorPosition = function() return 500, 160 end
+    right.scripts.OnDragStart(right)
+    _G.GetCursorPosition = function() return 500, 130 end
+    right.scripts.OnUpdate(right)
+    right.scripts.OnMouseUp(right, "LeftButton")
+    _G.GetCursorPosition = previousCursor
+    assert(map.width == before + 45 and frame.height == 510, "Map grips can still grow the window when needed")
+    ResizeWindow(810, 695)
+    grip.scripts.OnClick(grip, "RightButton")
+    assert(not windowSettings.dungeonMapWidth and map.width == small)
     find("Browse drops by enemy").parent.scripts.OnClick()
-    assert(not map.shown and not find("Strategy"))
+    assert(map.shown and frame.scroll.scroll > 0 and map.parent == frame)
     drain()
     assert(find("Dungeon guard") and not find("Other zone wolf"))
+    local guard = find("Dungeon guard").parent
+    guard.scripts.OnEnter(guard)
+    assert(map.pins[1]:IsShown() and map.pins[1].anchor[4] == map.canvas.width * .4)
+    guard.scripts.OnLeave(guard)
+    assert(not map.pins[1]:IsShown(), "A hover preview clears on leave")
+    guard.scripts.OnClick()
+    assert(map.pins[1]:IsShown(), "The native floor keeps the open enemy marked")
+    find("-  Dungeon guard").parent.scripts.OnClick()
+    assert(not map.pins[1]:IsShown())
     controller:ShowDungeon("wailingcaverns", true)
     assert(find("15–25") and not find("Dungeon guard"))
     assert(frame.width == 540 and frame.height == 500)
@@ -329,7 +436,129 @@ do
     drain()
     assert(frame.anchor[2] == owner and frame.anchor[4] == -4, "Reset docks the drawer to its tracker again")
     assert(frame.width == 342)
+    frame.area.scripts.OnClick()
+    drain()
+    assert(find("Sample Fields") and not map.shown and frame.picker.shown)
+    frame.picker.scripts.OnClick(frame.picker)
+    local menu = rarityMenu
+    assert(menu["Forever dungeons"] and menu["Classic dungeons"] and menu["Alcaz Prison  ·  Lv 48–53"])
+    assert(loadfile("DungeonTiles.lua"))("QuestLoom", addon)
+    assert(loadfile("DungeonSpawns.lua"))("QuestLoom", addon)
+    local ids, zone, drops = LibQuestieDB.Npc.GetAllIds, LibQuestieDB.Npc.zoneID, LibQuestieDB.Item.npcDrops
+    npcNames[4829], npcNames[4805], npcNames[4977] = "Aku'mai", "Other enemy", "Unknown site"
+    LibQuestieDB.Npc.GetAllIds = function() return {4829,4805,4977} end
+    LibQuestieDB.Npc.zoneID = function() return 719 end
+    LibQuestieDB.Item.npcDrops = function(id) if id == 56 then return {4829,4805,4977} end end
+    menu["Blackfathom Deeps  ·  Lv 24–32"]()
+    drain()
+    assert(frame:IsShown() and find("24–32") and find("Zoom in on the entrance"))
+    local canvas, cursor = map.canvas, _G.GetCursorPosition
+    assert(canvas.art.id == 1440 and canvas.entrance.shown and canvas.zoom == 1 and canvas.interior.used == 0,
+        "Blackfathom Deeps starts in Ashenvale even after the first enemy expands automatically")
+    assert(math.abs(canvas.entrance.anchor[4] / canvas.width - .145) < .001)
+    assert(math.abs(canvas.entrance.anchor[5] / canvas.height + .142) < .001)
+    map.left, map.top = 0, 300
+    local function Wheel(x, y, delta)
+        _G.GetCursorPosition = function() return map.width * x, 300 - map.height * y end
+        map.scripts.OnMouseWheel(map, delta)
+        if map.scripts.OnUpdate then map.scripts.OnUpdate(map, .2) end
+    end
+    Wheel(.145, .142, 20)
+    Wheel(.75, .7, 1)
+    assert(canvas.art.id == 1440 and canvas.zoom == 16, "Only zoom through the marked entrance")
+    local px, py = canvas.panX, canvas.panY
+    Wheel(.145, .142, 1)
+    assert(canvas.art.dungeon.instance == 48 and canvas.zoom == 1 and not canvas.entrance.shown)
+    assert(canvas.interior.used > 0 and map.pins[1].shown and not map.pins[2])
+    Wheel(.5, .5, -1)
+    assert(canvas.art.id == 1440 and canvas.entrance.shown and canvas.interior.used == 0 and not map.pins[1].shown)
+    assert(canvas.zoom == 16 and math.abs(canvas.panX-px) < .0001 and math.abs(canvas.panY-py) < .0001)
+    Wheel(.145, .142, 1)
+    assert(canvas.art.dungeon.instance == 48 and map.pins[1].shown)
+    local boss, second = find("-  Aku'mai").parent, find("+  Other enemy").parent
+    second.scripts.OnEnter(second)
+    assert(map.pins[2].shown and map.pins[1].shown)
+    second.scripts.OnLeave(second)
+    assert(map.pins[1].shown and not map.pins[2].shown)
+    local missing = find("+  Unknown site").parent
+    missing.scripts.OnEnter(missing)
+    assert(find("No mapped sites") and map.pins[1].shown and not map.pins[2].shown)
+    missing.scripts.OnLeave(missing)
+    local original = map.pins[1].anchor[4]
+    Wheel(.5, .5, 1)
+    assert(map.canvas.zoom > 1 and map.pins[1].anchor[4] > original)
+    map.scripts.OnMouseDown(map, "LeftButton")
+    map.scripts.OnDragStart(map)
+    _G.GetCursorPosition = function() return 2, 270 end
+    map.scripts.OnDragStop(map)
+    assert(map.canvas.panX > .125)
+    local compact, pan, zoom = map.width, canvas.panX, canvas.zoom
+    map.scripts.OnClick(map, "LeftButton")
+    assert(map.width == compact, "A pan does not expand the map")
+    local glow = map.pins[1].questGlow:GetWidth()
+    second.scripts.OnEnter(second)
+    second.scripts.OnLeave(second)
+    assert(not map.pins[2].shown)
+    map.scripts.OnMouseDown(map, "LeftButton")
+    map.scripts.OnClick(map, "LeftButton")
+    assert(map.pins[1].questGlow:GetWidth() > glow and map.pins[2].shown and map.pins[2].questGlow.shown)
+    second.scripts.OnEnter(second)
+    second.scripts.OnLeave(second)
+    addon.WindowLayout.Refresh()
+    assert(map.pins[1].shown and map.pins[2].shown, "Keep the open enemy and last hover glowing on the expanded map")
+    missing.scripts.OnEnter(missing)
+    missing.scripts.OnLeave(missing)
+    assert(map.pins[2].shown, "An unmapped enemy does not erase the last mapped preview")
+    local outer = frame.dragHeader.grip
+    outer.scripts.OnDragStart(outer)
+    frame:SetSize(750, 670)
+    outer.scripts.OnMouseUp(outer, "LeftButton")
+    assert(frame.width == 750 and frame.height == 670 and map.pins[1].shown and map.pins[2].shown)
+    assert(map.width > compact and canvas.panX == pan and canvas.zoom == zoom)
+    assert(map.pins[1].shown and canvas.art.dungeon.instance == 48 and canvas.interior.used > 0)
+    map.scripts.OnClick(map, "LeftButton")
+    assert(map.width == compact and canvas.panX == pan and canvas.zoom == zoom and map.pins[1].shown)
+    assert(not map.pins[2].shown and map.pins[1].questGlow:GetWidth() == glow)
+    map.scripts.OnClick(map, "RightButton")
+    assert(map.canvas.zoom == 1)
+    _G.GetCursorPosition = cursor
+    boss.scripts.OnClick()
+    assert(not map.pins[1].shown)
+    frame.nextMap.scripts.OnClick()
+    assert(map.canvas.art.id == 1440 and map.canvas.interior.used == 0)
+    boss.scripts.OnEnter(boss)
+    assert(map.canvas.art.dungeon.instance == 48 and map.pins[1].shown)
+    boss.scripts.OnLeave(boss)
+    assert(not map.pins[1].shown)
+    controller:ShowDungeon("blackfathomdeeps", true)
+    assert(canvas.art.id == 1440 and canvas.zoom == 1 and canvas.entrance.shown, "Reopening starts on the region")
+    find("+  Aku'mai").parent.scripts.OnClick()
+    assert(canvas.art.dungeon.instance == 48 and map.pins[1].shown, "Explicitly opening an enemy shows its sites")
+    assert(frame.portraits[1].stopPortrait.creature == 4829, "The open boss has its own animated model")
+    map.scripts.OnClick(map, "LeftButton")
+    second.scripts.OnEnter(second)
+    second.scripts.OnLeave(second)
+    assert(map.pins[2].shown and map.pins[1].shown)
+    assert(frame.width == 750 and frame.height == 670, "Reopening restores the expanded window size")
+    assert(frame.portraits[1].stopPortrait.creature == 4829, "Hovering another spawn leaves the open portrait alone")
+    frame.nextMap.scripts.OnClick()
+    assert(canvas.art.id == 1440 and not map.pins[1].shown, "Retained sites stay off the entrance map")
+    second.scripts.OnEnter(second)
+    second.scripts.OnLeave(second)
+    assert(canvas.art.dungeon.instance == 48 and map.pins[2].shown)
+    frame.search:SetText("Aku'mai")
+    frame.search.scripts.OnTextChanged(frame.search, true)
+    assert(map.pins[1].shown and not map.pins[2].shown, "A filter removes stale previews")
+    find("-  Aku'mai").parent.scripts.OnClick()
+    assert(not map.pins[1].shown, "Closing the enemy clears its glow")
+    assert(not frame.portraits[1].shown, "Folding the boss hides the portrait")
+    frame.search:SetText("")
+    LibQuestieDB.Npc.GetAllIds, LibQuestieDB.Npc.zoneID, LibQuestieDB.Item.npcDrops = ids, zone, drops
+    addon.DungeonTiles, addon.DungeonSpawns = nil, nil
+    npcNames[4829], npcNames[4805], npcNames[4977] = nil, nil, nil
     controller:Close()
+    addon.WindowMover.ResetPositions()
+    assert(not windowSettings.dungeonWindow and not windowSettings.dungeonMapWidth)
     drain()
     C_Map.GetMapChildrenInfo, C_Map.GetMapArtLayers, C_Map.GetMapArtLayerTextures = nil, nil, nil
     _G.OpenWorldMap = nil
@@ -344,6 +573,7 @@ do
     npcReads = 0
 end
 
+local previousTabardRequests = requests[57] or 0
 instance = "The Deadmines"
 controller:Toggle()
 assert(find("The Deadmines") and npcReads == 0)
@@ -355,7 +585,7 @@ assert(not find("From Dungeon guard") and tabard.rate.text == "<0.01%" and tabar
 assert(find("Captain's belt").parent.rate.text == "5%", "One item can have different rates on different creatures")
 assert(dropRateReads == 1, "Quest and dungeon loot share one decoded rate table")
 drain()
-assert(requests[57] == 1)
+assert(requests[57] == previousTabardRequests + 1)
 qualities[57] = 0
 frame.scripts.OnEvent(frame, "GET_ITEM_INFO_RECEIVED", 57, true)
 assert(find("Guard's tabard").text == "|cff9e9e9eGuard's tabard|r", "Poor quality is a valid quality")
@@ -403,6 +633,9 @@ assert(not frame.shown)
 controller:ShowCreature(12)
 drain()
 assert(search:GetText() == "Dungeon guard" and find("Guard's tabard") and not find("Sample keepsake"))
+assert(frame.portraits[1].stopPortrait.creature == 12)
+controller:Close()
+assert(not frame.portraits[1].shown and not frame.portraits[1].stopPortrait.creature)
 controller:ShowCreature(11)
 drain()
 assert(search:GetText() == "Test captain" and find("Captain's belt") and not find("Guard's tabard"))

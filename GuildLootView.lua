@@ -696,6 +696,14 @@ function View.Init(options)
     settings = options
     if registered then return end
     registered = true
+    if addon.CharacterMail then
+        addon.CharacterMail.Listen(function(kind)
+            if kind == "attachments" or kind == "guildRecipes" then
+                View.UpdateRoster()
+                if ui.Current() == "Loot" then ui.Refresh() end
+            end
+        end)
+    end
     if hooksecurefunc and _G.ChatFrameUtil and _G.ChatFrameUtil.InsertLink then
         hooksecurefunc(_G.ChatFrameUtil, "InsertLink", function(link)
             if ui.PickerLink(link) or not ui.SearchVisible() then return end

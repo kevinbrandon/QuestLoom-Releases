@@ -3,7 +3,8 @@ local Drawer = {}
 addon.QuestLootDrawer = Drawer
 
 local WIDTH, HEIGHT, ROW = 342, 440, 20
-local RATE_WIDTH = 66
+local RATE_WIDTH, PORTRAIT_SIZE = 66, 44
+local MAP_INSET, GUIDE_SPACE, MIN_GUIDE_HEIGHT = 47, 274, 340
 local AUCTION_PAGE = 40
 local EMPTY = {}
 local ranks = {[1] = "Elite", [2] = "Rare elite", [3] = "Boss", [4] = "Rare"}
@@ -288,7 +289,7 @@ local function UpgradeTip(pick)
     end
 end
 
-local function CreateRow(content)
+local function CreateRow(content, hoverUnit)
     local row = CreateFrame("Button", nil, content)
     local label = Label(row, "GameFontHighlightSmall")
     label:SetPoint("LEFT", 3, 0)
@@ -300,6 +301,7 @@ local function CreateRow(content)
     hover:SetAllPoints()
     hover:SetColorTexture(.43, .70, .66, .12)
     row:SetScript("OnEnter", function(self)
+        if self.mapUnit then hoverUnit(self, true) end
         local item = self.lootItem
         if not item then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
@@ -321,6 +323,7 @@ local function CreateRow(content)
         if self.upgrade and _G.GameTooltip_ShowCompareItem then pcall(_G.GameTooltip_ShowCompareItem, GameTooltip) end
     end)
     local function HideTip(self)
+        if self.mapUnit then hoverUnit(self, false) end
         if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
     end
     row:SetScript("OnLeave", HideTip)
@@ -337,7 +340,46 @@ local function CreateRow(content)
     return row
 end
 
-local function LayoutLootRow(row, item)
+local function PreparePortrait(model)
+    model:SetAllPoints()
+end
+
+local function PortraitChanged(owner)
+    owner.fallback:SetShown(not owner.portraitReady)
+end
+
+-- An item search can expand hundreds of sources. Only keep models for
+-- headings inside the scroll viewport, and reuse them as the list moves.
+local function UpdatePortraits(frame)
+    local scroll, pool = frame.scroll, frame.portraits
+    local top, used = scroll:GetVerticalScroll(), 0
+    local bottom = top + scroll:GetHeight()
+    for _, row in ipairs(frame.portraitRows) do
+        if row.portraitTop >= bottom then break end
+        if row.portraitTop + row:GetHeight() > top then
+            used = used + 1
+            local owner = pool[used]
+            if not owner then
+                owner = CreateFrame("Frame", nil, frame.content)
+                owner:SetSize(PORTRAIT_SIZE, PORTRAIT_SIZE)
+                owner:EnableMouse(false)
+                owner.fallback = owner:CreateTexture(nil, "ARTWORK")
+                owner.fallback:SetAllPoints()
+                owner.fallback:SetTexture(addon.MonsterIcons.sword)
+                pool[used] = owner
+            end
+            owner:SetPoint("LEFT", row, "LEFT", 3, 0)
+            owner:Show()
+            addon.MonsterIcons.BindModel(owner, row.creatureID, false, PreparePortrait, PortraitChanged)
+        end
+    end
+    for i = used + 1, #pool do
+        addon.MonsterIcons.BindModel(pool[i], nil, false, PreparePortrait, PortraitChanged)
+        pool[i]:Hide()
+    end
+end
+
+local function LayoutLootRow(row, item, portrait)
     if item and not item.auctionLink then
         if not row.rate then
             row.rate = Label(row, "GameFontHighlightSmall")
@@ -361,6 +403,10 @@ local function LayoutLootRow(row, item)
         row.rate:Hide()
         row.lootLayout = false
     end
+    if portrait ~= row.hasPortrait then
+        row.hasPortrait = portrait
+        row.label:SetPoint("LEFT", portrait and PORTRAIT_SIZE + 9 or 3, 0)
+    end
 end
 
 function Drawer.Attach(owner, keepVisible, options)
@@ -369,7 +415,9 @@ function Drawer.Attach(owner, keepVisible, options)
     local controller = {}
     local frame, model, dungeon, dungeonName, dungeonMap, areaMap, areaName
     local questID, questName, questAction
-    local guideOpen, guideMap
+    local guideOpen, guideMap, openUnit, hoverRow, previewKey
+    local mapSettings, mapExpanded, sizing = options or {}, false
+    local previewUnit, previewVisible
     local models, rows = {}, {}
     local nearby, nearbyCatalog = {units = EMPTY}, {}
     local nearbyScan, nearbyRefresh
@@ -722,7 +770,7 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     function controller.IsMouseOver(_)
-        return frame and frame:IsShown() and (frame.dragHeader.moving or frame:IsMouseOver())
+        return frame and frame:IsShown() and (sizing ~= nil or frame.dragHeader.moving or frame:IsMouseOver())
     end
 
     local function SelectMode(selected)
@@ -1047,6 +1095,87 @@ function Drawer.Attach(owner, keepVisible, options)
         end
     end
 
+    -- Leave space for the controls and a scrollable section of the enemy list.
+    -- The guide uses the same 3:2 bounds for the entrance and interior pages.
+    local function ExpandedSize(width, height, maxW, maxH)
+        if maxH < MIN_GUIDE_HEIGHT then return width, height end
+        local compact = math.min(width - MAP_INSET, (height - GUIDE_SPACE) * 1.5)
+        local limit = math.min(maxW - MAP_INSET, (maxH - GUIDE_SPACE) * 1.5)
+        local saved = mapSettings.dungeonMapWidth
+        local default = math.min(limit, math.max(compact + 24, UIParent:GetHeight() * .6 * 1.5))
+        local window = frame.dragHeader.resizeTarget
+        local custom = type(window.width) == "number" and type(window.height) == "number"
+        local minimum = custom and (MIN_GUIDE_HEIGHT - GUIDE_SPACE) * 1.5 or compact + 24
+        guideMap.minSize, guideMap.maxSize = math.min(minimum, limit), limit
+        local size = type(saved) == "number" and (custom or saved > compact) and math.min(saved, limit) or default
+        if custom then
+            -- The outer grip sets the available space. Leave extra height for loot.
+            width = math.min(maxW, math.max(WIDTH, window.width))
+            height = math.min(maxH, math.max(MIN_GUIDE_HEIGHT, window.height))
+            size = math.min(math.max(size, guideMap.minSize), width - MAP_INSET, (height - GUIDE_SPACE) * 1.5)
+        end
+        guideMap.largeWidth = size
+        return math.max(width, size + MAP_INSET), math.max(height, size / 1.5 + GUIDE_SPACE)
+    end
+
+    local function MapGrip(flip)
+        local grip = addon.WindowLayout.ResizeGrip(guideMap, flip)
+        grip:SetFrameLevel(guideMap:GetFrameLevel() + 6)
+        grip:SetPoint(flip and "BOTTOMLEFT" or "BOTTOMRIGHT")
+        grip:RegisterForClicks("RightButtonUp")
+        grip:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+            GameTooltip:SetText("Drag to resize the larger map. Right-click to reset its size.")
+            GameTooltip:Show()
+        end)
+        local function Leave()
+            if GameTooltip:IsOwned(grip) then GameTooltip:Hide() end
+        end
+        grip:SetScript("OnLeave", Leave)
+        grip:SetScript("OnClick", function()
+            if sizing then return end
+            mapSettings.dungeonMapWidth, mapExpanded = nil, false
+            Render()
+        end)
+        grip:SetScript("OnDragStart", function(self)
+            if sizing or not mapExpanded then return end
+            Leave()
+            sizing = self
+            local x, y = GetCursorPosition()
+            local scale, width = guideMap:GetEffectiveScale(), guideMap.largeWidth
+            self:SetScript("OnUpdate", function()
+                local u, v = GetCursorPosition()
+                local dx, dy = (u - x) * (flip and -1 or 1), (y - v) * 1.5
+                local size = width + (math.abs(dx) > math.abs(dy) and dx or dy) / scale
+                size = math.min(guideMap.maxSize, math.max(guideMap.minSize, size))
+                if size == guideMap.largeWidth then return end
+                mapSettings.dungeonMapWidth = size
+                local window = frame.dragHeader.resizeTarget
+                if type(window.width) == "number" and type(window.height) == "number" then
+                    window.width = math.max(window.width, size + MAP_INSET)
+                    window.height = math.max(window.height, size / 1.5 + GUIDE_SPACE)
+                end
+                -- Resize only the map during the drag. Rewrap loot rows on release.
+                local w = addon.WindowLayout.Fit(frame, WIDTH, 650, ExpandedSize)
+                guideMap:Display(dungeon, addon.DungeonGuides[dungeon], dungeonMap, size, size / 1.5)
+                frame.scroll:SetPoint("TOPLEFT", guideMap, "BOTTOM", 10 - w/2, -5)
+            end)
+        end)
+        local function Finish(self)
+            if sizing ~= self then return end
+            self:SetScript("OnUpdate", nil)
+            sizing = nil
+            Render()
+        end
+        grip:SetScript("OnMouseUp", Finish)
+        grip:SetScript("OnDragStop", Finish)
+        grip:SetScript("OnHide", function(self)
+            Leave()
+            if sizing == self then self:SetScript("OnUpdate", nil) sizing = nil end
+        end)
+        return grip
+    end
+
     local function ToggleGuide()
         guideOpen = not guideOpen
         frame.scroll:SetVerticalScroll(0)
@@ -1058,17 +1187,24 @@ function Drawer.Attach(owner, keepVisible, options)
         Render()
     end
 
-    local function DrawGuide(guide, Line, Reserve)
+    local function HoverUnit(row, enter)
+        if enter then
+            hoverRow = row
+        elseif hoverRow == row then hoverRow = nil
+        else return end
+        if guideMap and guideMap:IsShown() then
+            guideMap:SetSources(openUnit, hoverRow and hoverRow.mapUnit, nil, mapExpanded and previewUnit)
+            if enter and guideMap.HasSites(row.mapUnit) then
+                previewUnit = row.mapUnit ~= openUnit and row.mapUnit or nil
+            end
+        end
+    end
+
+    local function DrawGuide(guide, Line)
         Line((guideOpen and "-  " or "+  ") .. "Map & strategy  ·  Lv " .. guide.levels, "heading", 0, ToggleGuide)
         if not guideOpen then return end
         Line(("%s  ·  %.1f, %.1f"):format(guide.zone, guide.x, guide.y))
-        if not guideMap then guideMap = addon.CreateDungeonMap(frame.content, WIDTH - 47) end
-        local height, nextMap = guideMap:Display(dungeon, guide, dungeonMap, frame:GetWidth() - 47)
-        if nextMap then Line(nextMap, "heading", 0, NextMap) end
-        if height then
-            guideMap:ClearAllPoints()
-            guideMap:SetPoint("TOP", frame.content, "TOP", 0, -Reserve(height + 4))
-        elseif _G.OpenWorldMap then
+        if not (guideMap and guideMap:IsShown()) and _G.OpenWorldMap then
             Line("Open zone map", "heading", 0, function() _G.OpenWorldMap(guide.mapID) end)
         end
         Line(guide.approach, "muted", 0, nil, nil, true)
@@ -1128,12 +1264,21 @@ function Drawer.Attach(owner, keepVisible, options)
                         if unit.searchLoot then
                             switch = function()
                                 entry[expansion] = entry[expansion] ~= unit.key and unit.key or false
-                                Render()
+                                Render(unit)
                             end
                         end
                         local count = qualityFilter and ("  ·  " .. matches .. (matches == 1 and " drop" or " drops")) or ""
                         local prefix = switch and (expanded and "-  " or "+  ") or ""
-                        Line(prefix .. UnitLabel(unit) .. count, "heading", 0, switch)
+                        local portrait = expanded and switch and unit.kind == 1
+                        local heading = Line(prefix .. UnitLabel(unit) .. count, portrait and "creature" or "heading", 0, switch)
+                        if portrait then heading.creatureID = unit.id end
+                        if guideMap and guideMap:IsShown() and unit.kind == 1 then
+                            heading.mapUnit = unit
+                            if unit == previewUnit then previewVisible = true end
+                            heading:EnableMouse(true)
+                            if frame.scroll:IsMouseOver() and heading:IsMouseOver() then hoverRow = heading end
+                            if entry[expansion] == unit.key then openUnit = unit end
+                        end
                         if expanded and unit.searchLoot then
                             if #items == 0 then
                                 if not entry.loading and (entry ~= nearby or unit.items) then
@@ -1167,7 +1312,7 @@ function Drawer.Attach(owner, keepVisible, options)
         end
     end
 
-    Render = function()
+    Render = function(clicked)
         if not frame or not frame:IsShown() or not (gearSource or model) then return end
         visiblePicks = {}
         local auctions = gearSource == "auction"
@@ -1180,10 +1325,7 @@ function Drawer.Attach(owner, keepVisible, options)
             or (qualityFilter or rank) and "Rarity · 1" or "Rarity")
         frame.loadout:SetShown(gearSource == "quests")
         frame.classPicker:SetShown(not upgrades)
-        frame.quest:SetText(upgrades and "Quest" or "Current quest")
-        frame.quest:SetWidth(upgrades and 56 or 104)
-        frame.area:SetWidth(upgrades and 64 or 78)
-        frame.dungeon:SetWidth(upgrades and 64 or 78)
+        frame.picker:SetShown(not upgrades)
         frame.questGear:SetEnabled(gearSource ~= "quests")
         frame.questGear:ClearAllPoints()
         if upgrades then frame.questGear:SetPoint("RIGHT", frame.auction, "LEFT", -4, 0)
@@ -1196,16 +1338,19 @@ function Drawer.Attach(owner, keepVisible, options)
         frame.waypoints:SetEnabled(not protectedLoadout)
         frame.quest:SetEnabled(gearSource ~= nil or mode ~= "quest")
         frame.area:SetEnabled(gearSource ~= nil or mode ~= "area")
-        frame.area:SetShown(dungeon == nil)
+        frame.area:SetShown(dungeon == nil or (previewKey ~= nil and not upgrades))
+        frame.dungeon:SetText(upgrades and "Dungeon" or "Local")
         frame.dungeon:SetEnabled(gearSource ~= nil or mode ~= "dungeon")
-        frame.dungeon:SetShown(dungeon ~= nil)
+        frame.dungeon:SetShown(dungeon ~= nil and (not previewKey or upgrades))
         local query = (frame.search:GetText() or ""):lower():match("^%s*(.-)%s*$")
         frame.hint:SetShown(query == "")
         local used, height = 0, 2
+        frame.portraitRows = {}
         local function Line(text, style, inset, action, item, wrap, pick)
             used = used + 1
             local row = rows[used]
-            if not row then row = CreateRow(frame.content) rows[used] = row end
+            if not row then row = CreateRow(frame.content, HoverUnit) rows[used] = row end
+            row.mapUnit = nil
             local itemID = item and item.id
             if GameTooltip:IsOwned(row) and (row.lootItem ~= item or row.upgrade and not pick) then GameTooltip:Hide() end
             row.itemID, row.lootItem, row.upgrade = itemID, item, pick or false
@@ -1215,33 +1360,69 @@ function Drawer.Attach(owner, keepVisible, options)
             row:ClearAllPoints()
             row:SetPoint("TOPLEFT", frame.content, "TOPLEFT", inset or 0, -height)
             row:SetPoint("TOPRIGHT", frame.content, "TOPRIGHT", 0, -height)
-            LayoutLootRow(row, item)
-            local multiline = wrap == true or addon.WindowLayout.scale > 1
+            local portrait = style == "creature"
+            LayoutLootRow(row, item, portrait)
+            local multiline = portrait or wrap == true or addon.WindowLayout.scale > 1
             row.label:SetWordWrap(multiline)
             row.label:SetText(item and ItemText(item, pick) or text)
-            if style == "heading" then row.label:SetTextColor(.96, .80, .45)
+            if portrait or style == "heading" then row.label:SetTextColor(.96, .80, .45)
             elseif style == "muted" then row.label:SetTextColor(.68, .77, .78)
             else row.label:SetTextColor(.93, .95, .95) end
             local rowHeight = multiline and math.max(ROW, row.label:GetStringHeight() + 5) or ROW
+            if portrait then
+                rowHeight = math.max(rowHeight, PORTRAIT_SIZE + 4)
+                row.portraitTop = height
+                frame.portraitRows[#frame.portraitRows + 1] = row
+            end
             row:SetHeight(rowHeight)
             row:Show()
             height = height + rowHeight
+            return row
         end
-        if guideMap then guideMap:Hide() end
+        openUnit, hoverRow, previewVisible = nil, nil, nil
         local guide = mode == "dungeon" and addon.DungeonGuides and addon.DungeonGuides[dungeon]
-        local showGuide = guide and not upgrades and not gearSource and query == ""
-        local width = addon.WindowLayout.Fit(frame, WIDTH, showGuide and guideOpen and 650 or HEIGHT)
+        local showGuide = guide and not upgrades and not gearSource
+        if not showGuide or not guideOpen then mapExpanded = false end
+        if mapExpanded and type(mapSettings.dungeonWindow) ~= "table" then mapSettings.dungeonWindow = {} end
+        frame.dragHeader.resizeTarget = mapExpanded and mapSettings.dungeonWindow or nil
+        frame.dragHeader.minH = mapExpanded and MIN_GUIDE_HEIGHT or 240
+        local width = addon.WindowLayout.Fit(frame, WIDTH, showGuide and guideOpen and 650 or HEIGHT,
+            mapExpanded and ExpandedSize)
         frame.content:SetWidth(width - 41)
-        if showGuide then
-            DrawGuide(guide, Line, function(space)
-                local top = height
-                height = top + space
-                return top
-            end)
+        local mapHeight, multiple
+        if showGuide and guideOpen and frame:GetHeight() >= MIN_GUIDE_HEIGHT then
+            if not guideMap then
+                guideMap = addon.CreateDungeonMap(frame)
+                guideMap:SetPoint("TOP", frame, "TOP", 0, -151)
+                guideMap.caption = frame.mapTitle
+                guideMap.canvas.toggleSize = function()
+                    if sizing or frame.dragHeader.moving then return end
+                    mapExpanded = not mapExpanded
+                    Render()
+                end
+                guideMap.grips = {MapGrip(true), MapGrip(false)}
+            end
+            guideMap.expanded = mapExpanded
+            for _, grip in ipairs(guideMap.grips) do grip:SetShown(mapExpanded) end
+            local large = mapExpanded and guideMap.largeWidth
+            mapHeight, multiple = guideMap:Display(dungeon, guide, dungeonMap, large or width - MAP_INSET,
+                large and large / 1.5 or math.min(width * .67, frame:GetHeight() - GUIDE_SPACE))
+        end
+        if guideMap and not mapHeight then guideMap:Hide() end
+        frame.nextMap:SetShown(multiple == true)
+        frame.mapTitle:SetShown(mapHeight ~= nil)
+        -- Floors can change height on wheel or hover without rebuilding the list.
+        if mapHeight then frame.scroll:SetPoint("TOPLEFT", guideMap, "BOTTOM", 10 - width/2, -5)
+        else frame.scroll:SetPoint("TOPLEFT", 10, -130) end
+        if showGuide and query == "" then
+            DrawGuide(guide, Line)
             if guideOpen or (model.notice and not model.loading) then
                 Line("Featured drops  ·  Hover for source", "heading")
                 for _, item in ipairs(guide.drops) do Line(nil, nil, 6, nil, item, true) end
-                if guideOpen then Line("Browse drops by enemy  >", "heading", 0, ToggleGuide) end
+                if guideOpen then
+                    local offset = height + ROW
+                    Line("Browse drops by enemy  >", "heading", 0, function() frame.scroll:SetVerticalScroll(offset) end)
+                end
             end
         end
         if auctions then DrawAuctions(Line, query)
@@ -1252,6 +1433,15 @@ function Drawer.Attach(owner, keepVisible, options)
         frame.content:SetHeight(math.max(viewHeight, height))
         frame.scroll:SetVerticalScroll(math.min(frame.scroll:GetVerticalScroll(), math.max(0, height - viewHeight)))
         for i = used + 1, #rows do rows[i]:Hide() end
+        UpdatePortraits(frame)
+        -- Remember the preview across the trip from the enemy list to the map.
+        -- Clear it on a deliberate row toggle or when filtering out that enemy.
+        if not previewVisible or clicked or not mapHeight then previewUnit = nil end
+        if mapHeight then
+            guideMap:SetSources(openUnit, hoverRow and hoverRow.mapUnit, clicked, mapExpanded and previewUnit)
+        elseif showGuide and guideOpen and frame:GetHeight() < MIN_GUIDE_HEIGHT then
+            frame.footer:SetText("Make the window taller to see the map.")
+        end
     end
 
     local function StartDrops(entry)
@@ -1426,6 +1616,7 @@ function Drawer.Attach(owner, keepVisible, options)
 
     local function UpdateLocation(onOpen, preview)
         local current = locations.CurrentDungeon()
+        previewKey = preview and preview ~= current and preview or nil
         local key = preview or current
         local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
         map = Readable(map) and type(map) == "number" and map or nil
@@ -1447,11 +1638,42 @@ function Drawer.Attach(owner, keepVisible, options)
         end
     end
 
+    local function CloseDrawer(self)
+        self.portraitRows = {}
+        UpdatePortraits(self)
+        mapExpanded, previewUnit = false, nil
+        self:SetScript("OnUpdate", nil)
+        self:UnregisterAllEvents()
+        RestoreGearSetProtection()
+        frame.plan, frame.requests, visiblePicks, routeMessage = nil, nil, {}, nil
+        if gearSource then SetUpgrades(false) end
+        if model and model.loading then models[model.mode] = nil end
+        model = nil
+        ClearNearby()
+        dataQueue, pendingData = nil, {}
+        gearTypes, classLimits = {}, {}
+        gearItems, equipmentPending = {}, {}
+        for id, quality in pairs(itemQualities) do if quality == false then itemQualities[id] = nil end end
+    end
+
     local function Build()
         frame = CreateFrame("Frame", "QuestLoomLootDrawer", owner, "BackdropTemplate")
         frame:Hide()
-        frame.dragHeader = addon.DragWindow(frame, "LootDrawer", 36, 36, function() controller:Place() end)
+        frame.dragHeader = addon.DragWindow(frame, "LootDrawer", 36, 36, function()
+            mapSettings.dungeonMapWidth, mapSettings.dungeonWindow, mapExpanded = nil, nil, false
+            controller:Place()
+        end)
         addon.WindowLayout.Resizable(frame, WIDTH, 240, Render)
+        local grip = frame.dragHeader.grip
+        grip:SetSize(20, 20)
+        grip:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+            GameTooltip:SetText("Drag to resize the entire window.")
+            GameTooltip:Show()
+        end)
+        grip:SetScript("OnLeave", function(self)
+            if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+        end)
         addon.WindowLayout.Fit(frame, WIDTH, HEIGHT)
         frame:EnableMouse(true)
         frame:SetBackdrop({bgFile="Interface\\Buttons\\WHITE8X8"})
@@ -1466,13 +1688,41 @@ function Drawer.Attach(owner, keepVisible, options)
         local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
         close:SetPoint("TOPRIGHT", -3, -3)
         close:SetScript("OnClick", function() controller:Close() end)
-        frame.quest = Button(frame, "Current quest", 104, function() SelectMode("quest") end)
+        frame.quest = Button(frame, "Quest", 56, function() SelectMode("quest") end)
         frame.quest:SetPoint("TOPLEFT", 10, -39)
-        frame.area = Button(frame, "Area", 78, function() SelectMode("area") end)
-        frame.area:SetPoint("LEFT", frame.quest, "RIGHT", 5, 0)
-        frame.dungeon = Button(frame, "Dungeon", 78, function() SelectMode("dungeon") end)
-        frame.dungeon:SetPoint("LEFT", frame.quest, "RIGHT", 5, 0)
-        frame.classPicker = Button(frame, "Class", 124, ClassMenu)
+        frame.area = Button(frame, "Area", 64, function()
+            if previewKey then
+                UpdateLocation(true)
+                Refresh()
+                UpdateNearby()
+            else SelectMode("area") end
+        end)
+        frame.area:SetPoint("LEFT", frame.quest, "RIGHT", 3, 0)
+        frame.dungeon = Button(frame, "Dungeon", 64, function() SelectMode("dungeon") end)
+        frame.dungeon:SetPoint("LEFT", frame.quest, "RIGHT", 3, 0)
+        frame.picker = Button(frame, "Dungeons", 81, function(button)
+            addon.CreateContextMenu(button, function(_, menu)
+                if menu.SetScrollMode then menu:SetScrollMode(390) end
+                for _, group in ipairs(locations.DungeonGroups) do
+                    menu:CreateTitle(group.name)
+                    for _, row in ipairs(group.entries) do
+                        local key = row.key
+                        local guide = addon.DungeonGuides[key]
+                        menu:CreateButton(row[1] .. "  ·  Lv " .. guide.levels, function()
+                            controller:ShowDungeon(key, true)
+                        end)
+                    end
+                end
+            end)
+        end)
+        frame.picker:SetPoint("LEFT", frame.quest, "RIGHT", 70, 0)
+        frame.nextMap = Button(frame, "Next map", 84, NextMap)
+        frame.nextMap:SetPoint("TOPRIGHT", -12, -127)
+        frame.mapTitle = Label(frame, "GameFontHighlightSmall")
+        frame.mapTitle:SetPoint("TOPLEFT", 12, -132)
+        frame.mapTitle:SetPoint("TOPRIGHT", -100, -132)
+        frame.mapTitle:SetWordWrap(false)
+        frame.classPicker = Button(frame, "Class", 110, ClassMenu)
         frame.classPicker:SetPoint("TOPRIGHT", -12, -39)
         frame.rarity = Button(frame, "Rarity", 80, RarityMenu)
         frame.rarity:SetPoint("TOPRIGHT", -12, -69)
@@ -1549,25 +1799,14 @@ function Drawer.Attach(owner, keepVisible, options)
         scroll:SetPoint("BOTTOMRIGHT", -31, 27)
         frame.content = CreateFrame("Frame", nil, scroll)
         frame.content:SetSize(WIDTH - 41, 1)
+        frame.portraits, frame.portraitRows = {}, {}
         scroll:SetScrollChild(frame.content)
+        scroll:HookScript("OnVerticalScroll", function() UpdatePortraits(frame) end)
         frame.footer = Label(frame, "GameFontDisableSmall")
         frame.footer:SetPoint("BOTTOMLEFT", 12, 10)
         frame.footer:SetPoint("BOTTOMRIGHT", -20, 10)
         frame.footer:SetWordWrap(false)
-        frame:SetScript("OnHide", function(self)
-            self:SetScript("OnUpdate", nil)
-            self:UnregisterAllEvents()
-            RestoreGearSetProtection()
-            frame.plan, frame.requests, visiblePicks, routeMessage = nil, nil, {}, nil
-            if gearSource then SetUpgrades(false) end
-            if model and model.loading then models[model.mode] = nil end
-            model = nil
-            ClearNearby()
-            dataQueue, pendingData = nil, {}
-            gearTypes, classLimits = {}, {}
-            gearItems, equipmentPending = {}, {}
-            for id, quality in pairs(itemQualities) do if quality == false then itemQualities[id] = nil end end
-        end)
+        frame:SetScript("OnHide", CloseDrawer)
         frame:SetScript("OnEvent", function(_, event, name, success)
             if event == "CALENDAR_UPDATE_EVENT_LIST" then
                 local active = availability.NoblegardenActive()
@@ -1649,13 +1888,17 @@ function Drawer.Attach(owner, keepVisible, options)
 
     function controller:ShowDungeon(key, expand)
         if not locations.DungeonLabel(key) then return end
-        self:Close()
         if not frame then Build() end
         if upgrades then SetUpgrades(false) end
-        guideOpen = expand
+        if guideMap then guideMap:Hide() end
+        guideOpen, mapExpanded, previewUnit = expand, false, nil
         qualityFilter, rankFilter = nil, nil
         frame.rarity:SetText("Rarity")
-        self:Toggle(key)
+        if frame:IsShown() then
+            ClearNearby()
+            UpdateLocation(true, key)
+            Refresh()
+        else self:Toggle(key) end
     end
 
     function controller:ShowCreature(id)

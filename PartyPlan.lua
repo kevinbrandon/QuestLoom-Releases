@@ -92,9 +92,9 @@ local function EncodeSettings()
     -- Preserve the old trail field ("all") without transmitting this character's map slider.
     if addon.Tracker and addon.Tracker.routeLock then professions = professions + LOCK_BIT end
     professions = professions + DIFFICULTY_BIT * router.DifficultyRank(options.questDifficulty)
-    -- Both b and B decode as "all" in older clients. Use uppercase for
-    -- area ordering so they can still read the leader's multipart settings.
-    local trail = options.partyQuestSort == "areas" and "B" or "b"
+    -- Older clients read these as Route order. The retired trail field
+    -- used lowercase hex, leaving uppercase codes for new travel strategies.
+    local trail = options.partyQuestSort == "areas" and "B" or options.partyQuestSort == "travel" and "A" or "b"
     return ("%x,%s,%d,%s,%x,%x,%s,%s"):format(flags, SORTS[options.partyQuestSort] and options.partyQuestSort or "route",
         options.partyNearbyRange or 1000, trail, professions, gathering,
         dungeon and DungeonKey(dungeon) or "", table.concat(areas, "/"))
@@ -105,6 +105,7 @@ local function DecodeSettings(body)
         body:match("^(%x+),(%a+),(%d+),(%x),(%x+),(%x),([^,]*),([^,]*)$")
     if not sort or not SORTS[sort] then return end
     if sort == "route" and trail == "B" then sort = "areas" end
+    if sort == "route" and trail == "A" then sort = "travel" end
     flags, range, trail = tonumber(flags, 16), tonumber(range), tonumber(trail, 16)
     professions, gathering = tonumber(professions, 16), tonumber(gathering, 16)
     if flags >= 2 ^ #FLAGS or range < 250 or range > 5000 or trail > 11 or professions >= 0x10000
@@ -684,6 +685,7 @@ local function BuildOrder(start, own, manual, revision, context, lock, recalcula
         end
     end
     -- Keep dragged and locked stops ahead of the cutoff, subject to prerequisites.
+    local followUps = lock and router.LockedFollowUps(distinct, lock.party, lock.turnedIn)
     local saved = lock and lock.party or not recalculate and customOrder
     if saved and next(saved) then
         local ranks = router.ApplyCustomOrder(distinct, saved, nil, true)
@@ -700,6 +702,11 @@ local function BuildOrder(start, own, manual, revision, context, lock, recalcula
         for _, stop in ipairs(distinct) do
             if ranks[stop] == math.huge or #selected == limit then break end
             Reserve(stop)
+        end
+        if followUps and next(followUps) then
+            for _, stop in ipairs(distinct) do
+                if followUps[stop.questID] and stop.kind ~= "pickup" then Reserve(stop) end
+            end
         end
     end
     -- Give linked stages room in the itinerary before filling it with ordinary work.
@@ -720,14 +727,15 @@ local function BuildOrder(start, own, manual, revision, context, lock, recalcula
     Admit(2)
     Admit(3)
 
-    local previous = not recalculate and not options.sortThen and ordered and ordered[1]
+    local strategies = (options.sortThen or options.partyQuestSort == "travel") and router.Strategies(options)
+    local previous = not recalculate and not strategies and ordered and ordered[1]
     if not lock and customOrder then
         customOrder = router.RemainingCustomOrder(distinct, customOrder)
         if not customOrder then previous = nil end
     end
     local ranks = lock and lock.party or not recalculate and customOrder
-    local strategies = options.sortThen and router.Strategies(options)
     local byArea = router.UsesSort(options, "areas")
+    local groupFollowUps = byArea or options.partyQuestSort == "travel"
     local needsHubs = byArea or router.UsesSort(options, "xp") or router.UsesSort(options, "gold")
     while #route < #selected do
         local wave, best = {}, math.huge
@@ -735,7 +743,7 @@ local function BuildOrder(start, own, manual, revision, context, lock, recalcula
             if not placed[stop] and ParentsIncluded(waiting[stop], placed) then
                 -- Once the prerequisite is placed, its follow-up can join
                 -- the rest of its area instead of requiring a final trip.
-                local priority = ranks and 1 or catchUp[stop] and 1 or waiting[stop] and not byArea and 3 or 2
+                local priority = ranks and 1 or catchUp[stop] and 1 or waiting[stop] and not groupFollowUps and 3 or 2
                 if priority < best then wave, best = {}, priority end
                 if priority == best then wave[#wave + 1] = stop end
             end
@@ -763,6 +771,7 @@ local function BuildOrder(start, own, manual, revision, context, lock, recalcula
             end
         end
     end
+    if lock then router.FitLockedFollowUps(route, start, lock.party, followUps, nil, waiting, manual) end
     return route
 end
 

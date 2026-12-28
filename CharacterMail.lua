@@ -5,8 +5,8 @@ addon.CharacterMail = Mail
 local DAY = 86400
 local listeners = {}
 function Mail.Listen(callback) listeners[#listeners+1] = callback end
-local function Changed()
-    for _,listener in ipairs(listeners) do listener() end
+local function Changed(kind)
+    for _,listener in ipairs(listeners) do listener(kind) end
 end
 local options, opened, sending, draft, queued, hookedButton
 local function Plain(v, kind)
@@ -20,6 +20,64 @@ end
 local function Now()
     local stamp = GetServerTime and GetServerTime()
     if Number(stamp) and stamp > 0 then return stamp end
+end
+
+-- Account inboxes already contain sent and observed items. Guildmates have
+-- no readable inbox, so keep only recipe IDs and their estimated deadlines.
+local guildRecipes, guildExpiry, inboxExpiry = {}, math.huge, math.huge
+local inboxIndex = setmetatable({}, {__mode="k"})
+
+local function Prune(now)
+    if not now then return end
+    guildExpiry = math.huge
+    for identity, items in pairs(guildRecipes) do
+        for id, expires in pairs(items) do
+            if expires <= now then items[id] = nil
+            else guildExpiry = math.min(guildExpiry, expires) end
+        end
+        if not next(items) then guildRecipes[identity] = nil end
+    end
+end
+
+local function InboxItems(mail)
+    local index = inboxIndex[mail]
+    if not index then
+        index = {}
+        for _, message in ipairs(mail.messages) do
+            for _, item in ipairs(message.items) do
+                index[item.id] = math.max(index[item.id] or 0, message.expires)
+            end
+        end
+        inboxIndex[mail] = index
+    end
+    return index
+end
+
+function Mail.HasItem(identity, id, now)
+    if not identity or not id then return false end
+    local items = guildRecipes[identity]
+    local account = storage.Account()
+    local record = account and account.characters[identity]
+    local mail = record and record.mail
+    local expires = mail and InboxItems(mail)[id]
+    if not expires and not (items and items[id]) then return false end
+    now = now or Now()
+    if not now then return false end
+    if expires and expires > now then
+        inboxExpiry = math.min(inboxExpiry, expires)
+        return true
+    end
+    return (items and items[id] or 0) > now
+end
+
+local function AttachmentsChanged(previous, current)
+    local old, new = previous and InboxItems(previous) or {}, InboxItems(current)
+    for id, expires in pairs(new) do
+        if old[id] ~= expires then return true end
+    end
+    for id in pairs(old) do
+        if not new[id] then return true end
+    end
 end
 
 local function Item(link,name,id,icon,count,quality)
@@ -89,9 +147,10 @@ local function Scan()
         if not message then return end
         if message.expires > now then messages[#messages+1] = message end
     end
-    Reconcile(record.mail and record.mail.messages,messages,partial,now)
+    local previous = record.mail
+    Reconcile(previous and previous.messages,messages,partial,now)
     record.mail = {at=now, messages=messages, partial=partial}
-    Changed()
+    Changed(AttachmentsChanged(previous, record.mail) and "attachments" or nil)
     return true
 end
 
@@ -150,15 +209,54 @@ local function Amount(fn)
     return Number(value) and value or 0
 end
 
+local function GuildRecipient(address)
+    local finder, roster = addon.GuildFinder, addon.GuildRoster
+    if not (finder and finder.GuildRoster and roster) then return end
+    local _, members = finder.GuildRoster()
+    if not members then return end
+    local member = members[roster.Key(address)]
+    if not member then
+        local name, realm = address:match("^(.+)%-(.-)$")
+        local current = realm and storage.Current()
+        if current and current.realmVerified and Normalize(current.realm) == Normalize(realm) then
+            member = members[roster.Key(name)]
+        end
+    end
+    if member and not member.ambiguous and not member.current then return member.identity end
+end
+
+local function RecipeIDs(items)
+    local ids
+    local instant = C_Item and C_Item.GetItemInfoInstant
+    if not instant then return end
+    for _, item in ipairs(items or {}) do
+        local class = select(6, instant(item.id))
+        if Number(class) and class == 9 then
+            ids = ids or {}
+            ids[item.id] = true
+        end
+    end
+    return ids
+end
+
 local function Capture(address)
     sending = nil
-    local recipient, now = Recipient(address),Now()
-    if not recipient or not now then return end
-    local items = Attachments() or draft
+    if not Plain(address,"string") then return end
+    address = address:match("^%s*(.-)%s*$")
+    local now = Now()
+    if address == "" or not now then return end
+    local recipient, items = Recipient(address), Attachments() or draft
     local money, cod = Amount(_G.GetSendMailMoney), Amount(_G.GetSendMailCOD)
-    if not items and money == 0 then return end
-    sending = {to=recipient, message={items=items or {}, money=money, cod=cod, sent=now,
-        expires=now+(cod > 0 and 3 or 30)*DAY}}
+    local expires = now+(cod > 0 and 3 or 30)*DAY
+    if recipient then
+        if not items and money == 0 then return end
+        sending = {address=address, to=recipient, message={items=items or {}, money=money, cod=cod, sent=now,
+            expires=expires}}
+    else
+        local ids = RecipeIDs(items)
+        local identity = ids and GuildRecipient(address)
+        if identity then sending = {address=address, identity=identity, recipes=ids, expires=expires} end
+    end
 end
 
 local function BeforeSend()
@@ -171,7 +269,7 @@ end
 local function AfterSend(address)
     -- The default send button can clear its attachments before this hook.
     -- Keep its pre-click copy only when the actual recipient agrees.
-    if sending and Recipient(address) == sending.to then return end
+    if sending and Plain(address,"string") and address:match("^%s*(.-)%s*$"):lower() == sending.address:lower() then return end
     pcall(Capture,address)
 end
 
@@ -198,18 +296,26 @@ local function OnEvent(_, event)
         local ok, items = pcall(Attachments)
         draft = ok and items or nil
     else
-        if event == "MAIL_SEND_SUCCESS" and sending then
-            local record = sending.to
+        local sent = event == "MAIL_SEND_SUCCESS" and sending
+        sending, draft = nil,nil
+        if sent and sent.identity then
+            local items = guildRecipes[sent.identity] or {}
+            guildRecipes[sent.identity] = items
+            for id in pairs(sent.recipes) do items[id] = math.max(items[id] or 0, sent.expires) end
+            guildExpiry = math.min(guildExpiry, sent.expires)
+            Changed("guildRecipes")
+        elseif sent then
+            local record = sent.to
             record.mail = record.mail or {messages={}}
             local list = record.mail.messages
             for i=#list,1,-1 do
-                if list[i].expires <= sending.message.sent then table.remove(list,i) end
+                if list[i].expires <= sent.message.sent then table.remove(list,i) end
             end
-            list[#list+1] = sending.message
+            list[#list+1] = sent.message
             table.sort(list,Earlier)
-            Changed()
+            inboxIndex[record.mail] = nil
+            Changed(#sent.message.items > 0 and "attachments" or nil)
         end
-        sending, draft = nil,nil
     end
 end
 
@@ -266,6 +372,10 @@ end
 
 function Mail.Init(settings)
     options = settings
+    local account = storage.Account()
+    account.mailedGuildRecipes = account.mailedGuildRecipes or {}
+    guildRecipes = account.mailedGuildRecipes
+    Prune(Now())
     local frame = CreateFrame("Frame")
     for _,event in ipairs({"MAIL_SHOW","MAIL_CLOSED","MAIL_INBOX_UPDATE","MAIL_SEND_INFO_UPDATE",
         "MAIL_SEND_SUCCESS","MAIL_FAILED"}) do
@@ -274,5 +384,16 @@ function Mail.Init(settings)
     frame:SetScript("OnEvent",OnEvent)
     if hooksecurefunc and _G.SendMail then hooksecurefunc("SendMail",AfterSend) end
     if hooksecurefunc and _G.C_Mail and _G.C_Mail.SendMail then hooksecurefunc(_G.C_Mail,"SendMail",AfterSend) end
-    C_Timer.NewTicker(60,Changed)
+    C_Timer.NewTicker(60,function()
+        local now = Now()
+        local kind
+        if now and now >= guildExpiry then
+            Prune(now)
+            kind = "guildRecipes"
+        end
+        if now and now >= inboxExpiry then
+            inboxExpiry, kind = math.huge, "attachments"
+        end
+        Changed(kind)
+    end)
 end

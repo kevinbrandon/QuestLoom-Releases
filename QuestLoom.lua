@@ -1651,7 +1651,7 @@ local function GetQuestStops(start, difficultyContext)
     -- Lower priorities may need delivery estimates, but must not choose
     -- different objective sites before the primary sort gets to compare them.
     local xpRoute = routing.partyQuestSort == "xp"
-    local smartRoute = xpRoute or routing.partyQuestSort == "route"
+    local smartRoute = xpRoute or routing.partyQuestSort == "route" or routing.partyQuestSort == "travel"
         or routing.partyQuestSort == "gold" or routing.partyQuestSort == "areas"
     local needsHub = routing.completionist or QuestLoomRouter.UsesSort(routing, "xp")
         or QuestLoomRouter.UsesSort(routing, "gold") or QuestLoomRouter.UsesSort(routing, "areas")
@@ -2613,10 +2613,11 @@ local function OrderTier(stops, origin, sort, completing, estimateOrigin, strate
     if strategies then
         return MergeNearbyStops(QuestLoomRouter.OrderByPriority(stops, origin, strategies, nil, completing, estimateOrigin), true)
     end
-    if sort == "route" or sort == "areas" then
+    if sort == "route" or sort == "areas" or sort == "travel" then
         local merged = MergeNearbyStops(stops)
         if completing then return QuestLoomRouter.OrderForCompletion(merged, origin, sort) end
         if sort == "areas" then return QuestLoomRouter.OrderByArea(merged, origin) end
+        if sort == "travel" then return QuestLoomRouter.OrderByTravel(merged, origin) end
         return QuestLoomRouter.Optimize(merged, origin)
     end
     if sort == "xp" then
@@ -2682,7 +2683,8 @@ end
 
 function questLocations.LockedGoals(start, routing, lock)
     -- Reconcile each original hub separately so new goals cannot pull later
-    -- visits forward. New stages have no rank and follow the remaining plan.
+    -- visits forward. Fit accepted chain steps after restoring the old order.
+    local followUps = QuestLoomRouter.LockedFollowUps(routeCandidates, lock.ranks, lock.turnedIn)
     local groups, byRank = {}, {}
     local function Add(stop, kind)
         local rank = lock.ranks["quest:" .. stop.questID .. ":" .. kind]
@@ -2720,6 +2722,7 @@ function questLocations.LockedGoals(start, routing, lock)
     end
     QuestLoomRouter.ApplyCustomOrder(route, lock.ranks, routePriorities, true)
     PrioritizeManualStop(start)
+    QuestLoomRouter.FitLockedFollowUps(route, start, lock.ranks, followUps, routePriorities)
 end
 
 function questLocations.PlanGoals(start, routing, recalculate)
@@ -2759,7 +2762,7 @@ function questLocations.PlanGoals(start, routing, recalculate)
                 origin = QuestLoomRouter.Exit(route[#route])
             end
         end
-        if not strategies and sort ~= "areas" and not compareTravel and not manualNext and not continuation and not DungeonFocus() and #route > 1 then
+        if not strategies and sort ~= "areas" and sort ~= "travel" and not compareTravel and not manualNext and not continuation and not DungeonFocus() and #route > 1 then
             if sort == "xp" or sort == "gold" and not completing or completing and route[1].kind == "objective" then
                 QuestLoomRouter.PromoteNearbyObjective(route, start, addon.MinimapOverlay.DifferentFloors, sort == "xp")
             end
@@ -3903,6 +3906,12 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             if event == "QUEST_ACCEPTED" then
                 if addon.QuestItems then addon.QuestItems.RememberStart(arg1, KnownQuestOffer(arg1)) end
                 questOffers[arg1] = nil
+            elseif event == "QUEST_TURNED_IN" then
+                local lock = questLocations.ActiveLock()
+                if lock then
+                    lock.turnedIn = lock.turnedIn or {}
+                    lock.turnedIn[arg1] = true
+                end
             end
             if (event == "QUEST_ACCEPTED" or event == "QUEST_TURNED_IN")
                 and manualNext and manualNext.restart and manualNext.id == arg1 then manualNext = nil end

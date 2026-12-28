@@ -14,7 +14,7 @@ function QuestLoomRouter.NormalizeTrailLegs(value)
     return 2
 end
 
-local validSort = { route=true, areas=true, distance=true, xp=true, gold=true, name=true, teammates=true, log=true }
+local validSort = { route=true, travel=true, areas=true, distance=true, xp=true, gold=true, name=true, teammates=true, log=true }
 
 -- The primary field remains readable by older clients and single-sort saves.
 function QuestLoomRouter.Strategies(options)
@@ -731,8 +731,8 @@ function QuestLoomRouter.WaypointOrder(order, priorities)
     return ranks
 end
 
--- Keep ranks through temporary quest-log and map gaps. Only a new stage
--- needs a spot at the end of a locked route.
+-- Keep ranks through temporary quest-log and map gaps. Append any new
+-- stages that did not get an explicit place in the locked route.
 function QuestLoomRouter.ExtendLockedOrder(order, ranks, priorities)
     local last = 0
     for _, rank in pairs(ranks) do last = math.max(last, rank) end
@@ -876,6 +876,7 @@ function QuestLoomRouter.StopReason(stop, sort, completionist)
     end
     if sort == "areas" then return "Finish nearby work in one visit" end
     if sort == "route" then return "Optimized travel order" end
+    if sort == "travel" then return "Least travel across planned stops" end
     if sort == "distance" then return "Distance sort" end
     if sort == "teammates" then return "Shared quest order" end
     if sort == "name" then return "Quest name order" end
@@ -920,6 +921,66 @@ end
 function QuestLoomRouter.InsertPersonalStop(route, start, stop, first, distance)
     local _, index = QuestLoomRouter.PersonalStopCost(route, start, stop, first, distance)
     table.insert(route, index, stop)
+end
+
+-- Read the old stages before retiring them. A pickup is still just an
+-- offer, and an existing objective becoming a turn-in is not a new quest.
+function QuestLoomRouter.LockedFollowUps(stops, ranks, turnedIn)
+    local previous, candidates = {}, {}
+    for key in pairs(ranks) do
+        local id, kind = key:match("^quest:(%d+):(%a+)")
+        if not id then id, kind = key:match("^party:(%d+):(%a+):") end
+        if kind == "objective" or kind == "turnIn" then previous[tonumber(id)] = true end
+    end
+    for id in pairs(turnedIn or {}) do previous[id] = true end
+    if not next(previous) then return candidates end
+    for _, stop in ipairs(stops) do
+        if (stop.kind == "objective" or stop.kind == "turnIn") and not previous[stop.questID] then
+            candidates[stop.questID] = true
+        end
+    end
+    return addon.QuestieLocations.AcceptedFollowUps(previous, candidates)
+end
+
+-- Insert each new step once, without optimizing the locked route. Make room
+-- in the rank table too, preserving hidden stops through temporary map gaps.
+function QuestLoomRouter.FitLockedFollowUps(route, start, ranks, followUps, priorities, waiting, manual)
+    if not next(followUps) then return end
+    local distance = waiting and QuestLoomRouter.RouteDistance or QuestLoomRouter.JourneyDistance
+    local function Leg(from, to) return distance(QuestLoomRouter.Exit(from), to) end
+    local first = manual and 2 or QuestLoomRouter.PersonalStopStart(route, start)
+    for i, stop in ipairs(route) do
+        if i > first and followUps[stop.questID] and (stop.kind == "objective" or stop.kind == "turnIn") then
+            local earliest = first
+            for _, parent in ipairs(waiting and waiting[stop] or {}) do
+                for j = earliest, i - 1 do
+                    if route[j] == parent then earliest = j + 1 break end
+                end
+            end
+            -- The original slot remains a candidate. Never move a prerequisite
+            -- later than the dependent that caused it to be admitted.
+            table.remove(route, i)
+            local _, at = QuestLoomRouter.PersonalStopCost(route, start, stop, earliest, Leg, i)
+            table.insert(route, at, stop)
+            if at < i then
+                local before = math.huge
+                -- A newly admitted party prerequisite can itself be unranked.
+                -- Anchor to the first saved stop after the insertion.
+                for j = at + 1, #route do
+                    for _, key in ipairs(WaypointKeys(route[j], priorities)) do
+                        before = math.min(before, ranks[key] or math.huge)
+                    end
+                    if before < math.huge then break end
+                end
+                if before < math.huge then
+                    for key, rank in pairs(ranks) do
+                        if rank >= before then ranks[key] = rank + 1 end
+                    end
+                    for _, key in ipairs(WaypointKeys(stop, priorities)) do ranks[key] = before end
+                end
+            end
+        end
+    end
 end
 
 local function AccessibleJourney(from, to, travel)
@@ -1251,10 +1312,10 @@ local function Reverse(route, first, last)
     end
 end
 
-local function TourCost(legDistance)
+local function TourCost(legDistance, travelOnly)
     legDistance = legDistance or QuestLoomRouter.JourneyDistance
     -- The optimizer revisits the same directed leg during refinement. Cache the
-    -- complete cost through the destination's work, including spawn sweep exits.
+    -- trip from each sweep exit, including work time only for weighted tours.
     local rows = {}
     return function(from, to)
         local row = rows[from]
@@ -1262,18 +1323,20 @@ local function TourCost(legDistance)
         if not row[to] then
             local origin = QuestLoomRouter.Exit(from)
             local distance = legDistance(origin, to)
-            row[to] = distance + (to.spawnPlan and to.spawnPlan.seconds * 7 / 1.25 or 0)
+            row[to] = distance + (not travelOnly and to.spawnPlan and to.spawnPlan.seconds * 7 / 1.25 or 0)
         end
         return row[to]
     end
 end
 
-local function OptimizeTour(stops, start, Cost, prefer)
+local RefineVisits
+
+local function OptimizeTour(stops, start, Cost, prefer, travelOnly)
     local remaining, route, turnInWeights = {}, {}, {}
     local totalWeight = 0
     for _, stop in ipairs(stops) do
         remaining[#remaining + 1] = stop
-        if stop.turnInCount > 0 then
+        if not travelOnly and stop.turnInCount > 0 then
             local weight = math.min(0.12 + 0.06 * stop.turnInCount, 0.36)
             turnInWeights[stop] = weight
             totalWeight = totalWeight + weight
@@ -1285,7 +1348,8 @@ local function OptimizeTour(stops, start, Cost, prefer)
     end
 
     local current = start
-    local nearby, nearbyIndex = QuestLoomRouter.FindNearbyTurnIn(remaining, start)
+    local nearby, nearbyIndex
+    if not travelOnly then nearby, nearbyIndex = QuestLoomRouter.FindNearbyTurnIn(remaining, start) end
     if nearby then
         route[1] = table.remove(remaining, nearbyIndex)
         nearby.nearbyTurnIn = true
@@ -1398,7 +1462,19 @@ local function OptimizeTour(stops, start, Cost, prefer)
         end
         if not changed then break end
     end
+    if travelOnly then
+        -- A single stop can still have a cheaper position even when no
+        -- reversal improves the trip. Reuse the directed camp insertion pass.
+        RefineVisits(route, 1, function(from, to)
+            return to and Cost(from or start, to) or 0
+        end)
+        best = Index()
+    end
     return Resolve()
+end
+
+function QuestLoomRouter.OrderByTravel(stops, start, legDistance, prefer)
+    return OptimizeTour(stops, start, TourCost(legDistance, true), prefer, true)
 end
 
 function QuestLoomRouter.Optimize(stops, start, legDistance)
@@ -1454,7 +1530,7 @@ local function VisitNear(visits, point)
     return best
 end
 
-local function RefineVisits(items, first, Leg)
+RefineVisits = function(items, first, Leg)
     -- Move whole visits. Crossing a camp changes only the two possible
     -- delivery constraints between it and the moving visit. Minimize early
     -- hub visits first, then directed travel cost. Bound work even for cycles.
@@ -1642,6 +1718,7 @@ function QuestLoomRouter.OrderByPriority(stops, start, order, legDistance, compl
         local function Next(subset, from) return Rank(subset, from, level + 1) end
         local more = order[level + 1] and Next
         if id == "areas" then return QuestLoomRouter.OrderByArea(group, origin, legDistance, more) end
+        if id == "travel" then return QuestLoomRouter.OrderByTravel(group, origin, legDistance, more) end
         if id == "route" then return OptimizeTour(group, origin, TourCost(legDistance), more) end
 
         local values, positions = {}, {}
@@ -1731,6 +1808,7 @@ end
 
 function QuestLoomRouter.OrderForCompletion(stops, start, sort)
     if sort == "xp" then return QuestLoomRouter.OrderForXP(stops, start, true, start) end
+    if sort == "travel" then return QuestLoomRouter.OrderByPriority(stops, start, {"travel"}, nil, true) end
     -- Start with the chosen sort inside each tier. Only override it when the
     -- travel comparison finds a shorter sequence of the same accepted work.
     local tiers, ordered = { {}, {}, {} }, {}
@@ -2036,6 +2114,7 @@ end
 if addon.Profiler then
     QuestLoomRouter.OrderByArea = addon.Profiler.Wrap("Plan area visits", QuestLoomRouter.OrderByArea)
     QuestLoomRouter.Optimize = addon.Profiler.Wrap("Optimize quest tour", QuestLoomRouter.Optimize)
+    QuestLoomRouter.OrderByTravel = addon.Profiler.Wrap("Minimize quest travel", QuestLoomRouter.OrderByTravel)
     QuestLoomRouter.AddPickups = addon.Profiler.Wrap("Rank smart pickups", QuestLoomRouter.AddPickups)
     QuestLoomRouter.AddRoutePickups = addon.Profiler.Wrap("Check route pickups", QuestLoomRouter.AddRoutePickups)
     QuestLoomRouter.PlanSpawnSweep = addon.Profiler.Wrap("Model objective sweep", QuestLoomRouter.PlanSpawnSweep)

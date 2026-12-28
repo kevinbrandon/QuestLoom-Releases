@@ -164,52 +164,177 @@ function addon.DrawMapTiles(map, tiles, art, scale, scaleY)
     for i = art.cols * art.rows + 1, #tiles do tiles[i]:Hide() end
 end
 
-function addon.CreateDungeonMap(parent, width)
-    local map = CreateFrame("Button", nil, parent)
-    local pin = map:CreateTexture(nil, "OVERLAY")
-    pin:SetTexture("Interface\\WorldMap\\WorldMapPartyIcon")
-    pin:SetSize(18, 18)
-    local tiles, pages, selected, page, currentMap = {}, {}
-    local function ShowPage()
-        local art = pages[page]
-        pin:Hide()
-        if not art then map:Hide() return end
-        local scale = math.min(width / art.w, math.max(200, width * .67) / art.h)
-        addon.DrawMapTiles(map, tiles, art, scale)
-        if art.id == selected.mapID then
-            pin:ClearAllPoints()
-            pin:SetPoint("CENTER", map, "TOPLEFT", selected.x * art.w * scale / 100, -selected.y * art.h * scale / 100)
-            pin:Show()
+-- Classic references are world coordinates, while provider coordinates are
+-- relative to a specific native map. Never place either on the entrance map.
+local function CreatureSites(art, key, unit)
+    local points, zone = {}, art.dungeon
+    if zone then
+        local db = addon.DungeonSpawns and addon.DungeonSpawns[zone.instance]
+        local pairsText = db and db[unit.id]
+        if pairsText then
+            for n, w in pairsText:gmatch("(-?%d+),(-?%d+)") do
+                local x, y = (zone.west-tonumber(w))/zone.width, (zone.north-tonumber(n))/zone.height
+                if x >= 0 and x <= 1 and y >= 0 and y <= 1 then points[#points+1] = {x=x, y=y} end
+            end
         end
-        map:Show()
+    else
+        for _, point in ipairs(addon.QuestieLocations.GearSpawns(1, unit.id, nil, key)) do
+            if point.mapID == art.id then points[#points+1] = point end
+        end
     end
-    function map:Display(key, guide, playerMap, availableWidth)
-        local resized = availableWidth and availableWidth ~= width
-        if resized then width = availableWidth end
-        if selected ~= guide or playerMap ~= currentMap then
-            currentMap = playerMap
-            selected, pages, page = guide, {}, 1
-            local function Add(id)
-                local ok, art = pcall(addon.MapArt, id)
-                if ok and art then pages[#pages + 1] = art end
+    return points
+end
+
+function addon.CreateDungeonMap(parent)
+    local pages, page, selected, currentMap, key = {}, 1
+    local held, hovered, cache, pins = nil, nil, {}, {}
+    local function Sites(art, unit)
+        if not unit or art.id == selected.mapID then return end
+        cache[art] = cache[art] or {}
+        if not cache[art][unit.id] then cache[art][unit.id] = CreatureSites(art, key, unit) end
+        return cache[art][unit.id]
+    end
+    local function Draw(map)
+        local art, w, h = map.art, map:GetWidth(), map:GetHeight()
+        if art.dungeon then
+            addon.DrawDungeonRooms(map, art.dungeon)
+        elseif map.interior.zone then
+            for i = 1, map.interior.used do map.interior[i]:Hide() end
+            map.interior.zone, map.interior.used = nil, 0
+        end
+        local pin = map.entrance
+        pin:SetShown(art.id == selected.mapID)
+        if pin:IsShown() then pin:SetPoint("CENTER", map, "TOPLEFT", selected.x*w/100, -selected.y*h/100) end
+        local used = 0
+        local function Mark(unit, preview)
+            local sites = Sites(art, unit)
+            if not sites then return end
+            for _, point in ipairs(sites) do
+                if used >= 192 then break end
+                used = used + 1
+                local dot = pins[used]
+                if not dot then
+                    dot = CreateFrame("Frame", nil, map)
+                    dot:SetSize(10, 10)
+                    dot:EnableMouse(false)
+                    dot.core = dot:CreateTexture(nil, "OVERLAY")
+                    dot.core:SetAllPoints()
+                    dot.core:SetTexture("Interface\\WorldMap\\WorldMapPartyIcon")
+                    pins[used] = dot
+                end
+                local r, g, b = preview and .15 or 1, preview and .95 or .67, preview and 1 or .1
+                if not dot.questGlow or dot.expanded ~= map.viewport.expanded then
+                    dot.expanded = map.viewport.expanded
+                    addon.SetTrackerGlow(dot, true, dot.expanded and 16 or 11)
+                end
+                dot.questGlow:SetVertexColor(r, g, b, .95)
+                dot.core:SetVertexColor(r, g, b)
+                dot:SetPoint("CENTER", map, "TOPLEFT", point.x*w, -point.y*h)
+                dot:Show()
+            end
+        end
+        if held ~= hovered then Mark(held, false) end
+        Mark(hovered, true)
+        for i = used + 1, #pins do pins[i]:Hide() end
+    end
+    local map = addon.CreateRouteMap(parent, Draw)
+    local view = map.viewport
+    map.entrance = map:CreateTexture(nil, "OVERLAY")
+    map.entrance:SetTexture("Interface\\WorldMap\\WorldMapPartyIcon")
+    map.entrance:SetSize(18, 18)
+    local bg = view:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(.02, .025, .025, 1)
+    view.canvas, view.pins = map, pins
+
+    local function Caption()
+        local art, unit = pages[page], hovered or held
+        if art.id == selected.mapID then
+            view.caption:SetText(map.entranceGuide and "Zoom in on the entrance" or "Entrance map")
+            return
+        end
+        local label = "Dungeon map"
+        if unit then
+            local count = #Sites(art, unit)
+            label = count == 0 and "No mapped sites" or (art.dungeon and "Classic" or "Recorded") .. " ×" .. count
+        end
+        view.caption:SetText(label .. (unit and (" · " .. unit.name) or ""))
+    end
+    local function ShowPage(focus)
+        local art = pages[page]
+        map:Fit(art, math.min(view.maxWidth/art.w, view.maxHeight/art.h), focus)
+        Caption()
+    end
+    local returnFocus
+    function map.changeFloor(enter)
+        if enter then
+            returnFocus = {zoom=map.zoom, x=(map.panX+.5)/map.zoom, y=(map.panY+.5)/map.zoom}
+            page = 2
+            ShowPage()
+        else
+            page = 1
+            ShowPage(returnFocus)
+            returnFocus = nil
+        end
+    end
+    function view:Display(id, guide, playerMap, width, height)
+        local changed = selected ~= guide or playerMap ~= currentMap
+        local resized = width ~= self.maxWidth or height ~= self.maxHeight
+        self.maxWidth, self.maxHeight = width, height
+        if changed then
+            key, selected, currentMap, pages, page = id, guide, playerMap, {}, 1
+            cache, held, hovered = {}, nil, nil
+            local function Add(native)
+                local ok, art = pcall(addon.MapArt, native)
+                if ok and art then pages[#pages+1] = art end
             end
             Add(guide.mapID)
-            for _, id in ipairs(addon.QuestieLocations.DungeonMaps(key)) do Add(id) end
-            ShowPage()
-        elseif resized then
-            ShowPage()
+            local zone = addon.DungeonTiles and addon.DungeonTiles[key]
+            if zone then
+                -- Probe the client textures before offering the interior.
+                page = #pages + 1
+                pages[page] = {dungeon=zone, w=zone.width, h=zone.height, cols=0, rows=0}
+                ShowPage()
+                if map.interior.used == 0 and not map.terrain.loaded then pages[page] = nil end
+                page = 1
+            end
+            for _, native in ipairs(addon.QuestieLocations.DungeonMaps(key)) do
+                if native ~= guide.mapID then Add(native) end
+            end
+            map.entranceGuide = #pages > 1 and pages[1].id == guide.mapID and guide or nil
         end
-        if not pages[page] then return end
+        if not pages[page] then self:Hide() return end
+        if changed or not self:IsShown() then
+            page, returnFocus = 1, nil
+            ShowPage({zoom=1, x=.5, y=.5})
+        elseif resized then ShowPage() end
         self:Show()
-        local title = pages[page].id == guide.mapID and "Entrance map" or "Dungeon map"
-        return self:GetHeight(), #pages > 1 and (title .. "  " .. page .. "/" .. #pages .. "  ·  Next map >")
+        return self:GetHeight(), #pages > 1
     end
-    function map.NextPage()
+    function view.NextPage()
+        returnFocus = nil
         page = page % #pages + 1
         ShowPage()
     end
-    map:SetScript("OnClick", function()
-        if pages[page] and _G.OpenWorldMap then _G.OpenWorldMap(pages[page].id) end
-    end)
-    return map
+    function view.HasSites(unit)
+        return pages[page] and #(Sites(pages[page], unit) or {}) > 0
+    end
+    function view.SetSources(_, open, hover, clicked, remembered)
+        -- A retained preview redraws on this floor without overriding Next map.
+        local preview = hover or remembered or nil
+        if held == open and hovered == preview and not clicked and (not hover or view.HasSites(hover)) then return end
+        -- The first loot row opens automatically after the scan. Only
+        -- deliberate browsing should take the player off the entrance map.
+        local focus = hover or (open == clicked and open)
+        held, hovered = open, preview
+        if not pages[page] then return end
+        if focus and #(Sites(pages[page], focus) or {}) == 0 then
+            for i, art in ipairs(pages) do
+                if #(Sites(art, focus) or {}) > 0 then page = i ShowPage() return end
+            end
+        end
+        Draw(map)
+        Caption()
+    end
+    return view
 end

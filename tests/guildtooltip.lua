@@ -56,6 +56,11 @@ local spare = roster[8].snapshot
 spare.active, spare.builds[2] = 2, spare.builds[1]
 spare.exact[2] = { at=now-120, value={[5]=falcon} }
 addon.GuildFinder = { GuildScope = function() return "Fixture" end, Profiles = function() scans = scans + 1 return roster end }
+local mailed, mailChanged = {}, nil
+addon.CharacterMail = {
+    Listen=function(fn) mailChanged=fn end,
+    HasItem=function(identity, id) return mailed[identity] and mailed[identity] == id end,
+}
 local view, options = addon.GuildLootView, {}
 view.Init(options)
 local attachments, recipient, open = {}, "", true
@@ -283,6 +288,28 @@ do
     assert(learners[1].name == "Fern" and learners[1].canLearn)
     assert(learners[2].name == "Live" and not learners[2].canLearn and learners[3].name == "Taylor")
     assert(view.WaypointLearners(2409, redraw) == learners and #timers == 0)
+    eligible.identity, mailed.fern = "fern", 2409
+    mailChanged("guildRecipes")
+    assert(redraws == 2 and not view.WaypointLearners(2409, redraw))
+    Tick()
+    Tick()
+    local remaining = view.WaypointLearners(2409, redraw)
+    assert(#remaining == 3 and remaining[1].name == "Live" and remaining[2].name == "Taylor"
+        and remaining[3].name == "Partial", "Refill the list from remaining eligible guildmates")
+    PatternHover(requirement)
+    Tick()
+    Tick()
+    assert(#lines == 0, "A sent recipe clears its tooltip recommendation")
+    Attach(pattern)
+    Tick()
+    Tick()
+    assert(recipient == "", "Do not autofill the same recipe recipient twice")
+    Attach(nil)
+    mailed.fern = nil
+    mailChanged("attachments")
+    PatternHover(requirement)
+    Tick()
+    Tick()
 end
 PatternHover(requirement)
 assert(#lines == 2 and #timers == 0)

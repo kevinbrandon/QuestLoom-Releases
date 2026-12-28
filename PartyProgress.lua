@@ -427,7 +427,7 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
             local bUnknown = b.distanceSq == nil and routePositions[b.id] == nil
             if aUnknown ~= bUnknown then return bUnknown end
         end
-        if sort == "route" or sort == "areas" or sort == "xp" or sort == "gold" then
+        if sort == "route" or sort == "travel" or sort == "areas" or sort == "xp" or sort == "gold" then
             local aStop, bStop = routePositions[a.id] or math.huge, routePositions[b.id] or math.huge
             if aStop ~= bStop then return aStop < bStop end
         end

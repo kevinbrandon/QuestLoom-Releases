@@ -241,7 +241,7 @@ function Crafting.RecipeItem(item, data)
     if not rank then return end
     local spell = locations and locations.RecipeSpell and locations.RecipeSpell(item.id)
     if not Number(spell) or spell == 0 then spell = nil end
-    return { skill=skill, label=label, localized=localized, rank=rank, required=item.required, restricted=restricted, spell=spell,
+    return { itemID=item.id, skill=skill, label=label, localized=localized, rank=rank, required=item.required, restricted=restricted, spell=spell,
         short=knowledge.ShortRecipeName(item.name), full=knowledge.RecipeName(item.name) }
 end
 
@@ -280,6 +280,7 @@ function Crafting.RecipeLearner(recipe, row)
     if row.ambiguous or row.current or row.left or (profile and profile.unverified) then return end
     local level = row.facts and row.facts.level and row.facts.level.value or row.level
     if Number(recipe.required) and recipe.required > 1 and (not Number(level) or level < recipe.required) then return end
+    if addon.CharacterMail and addon.CharacterMail.HasItem(row.identity, recipe.itemID) then return end
     local rank = SkillRank(row, recipe.skill, recipe.label, recipe.localized)
     if not Number(rank) or rank < recipe.rank or rank >= 511 then return end
 

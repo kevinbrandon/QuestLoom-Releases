@@ -1,5 +1,5 @@
 local addon = {}
-for _, module in ipairs({ "Router", "QuestieLocations", "TravelPlanner", "CharacterStorage", "ProfessionKnowledge",
+for _, module in ipairs({ "Router", "QuestieLocations", "TravelPlanner", "CharacterStorage", "CharacterMail", "ProfessionKnowledge",
     "VendorRoute", "ProfessionRoutes" }) do
     assert(loadfile(module .. ".lua"))("QuestLoom", addon)
 end
@@ -124,6 +124,11 @@ assert(crafting.materials[1].items[1] == 701 and crafting.materials[1].quantity 
 fire("TRADE_SKILL_CLOSE")
 
 local options, updates = {}, 0
+local send, tickMail
+_G.SendMail = function() end
+hooksecurefunc = function(fn, hook) assert(fn == "SendMail") send = hook end
+C_Timer.NewTicker = function(_, tick) tickMail = tick end
+addon.CharacterMail.Init(options)
 addon.VendorRoute.Init({}, options, point, function() end)
 recipes.Init(account, options, point, function() return point(10,.24,.2) end, function() updates=updates+1 end)
 local function plan(protect)
@@ -248,6 +253,31 @@ assert(#recipes.MinimapSites(player,true)==0 and #recipes.MinimapSites(player,fa
 account.characters.alt.bank = inventory(102, false)
 assert(plan()[1] == objective, "Use the selected alt's own bank to prevent duplicate purchases")
 account.characters.alt.bank = nil
+do
+    local before = updates
+    _G.GetSendMailItem = function(i) if i == 1 then return names[102],102,123,1,1 end end
+    send("Alt")
+    assert(plan()[1].kind == "recipe", "An unsent draft does not cover a purchase")
+    fire("MAIL_FAILED")
+    assert(plan()[1].kind == "recipe" and updates == before)
+    send("Alt")
+    fire("MAIL_SEND_SUCCESS")
+    assert(updates > before and plan()[1] == objective and recipes.Nearby(player) == 0,
+        "A mailed copy clears the last alt's vendor stop and alert")
+    options.recipeCharacters.current = true
+    local needs = plan()[1].recipeItems
+    assert(#needs == 2)
+    for _, item in ipairs(needs) do
+        assert(#item.recipients == 1 and item.recipients[1] == "Player")
+    end
+    options.recipeCharacters.current = false
+    local old = now
+    now = now + 30*86400
+    before = updates
+    tickMail()
+    assert(updates > before and plan()[1].kind == "recipe", "An expired package no longer covers the recipe")
+    now, account.characters.alt.mail, _G.GetSendMailItem = old, nil, nil
+end
 recipes.Skip(route[1])
 assert(plan()[1] == objective)
 recipes.ResetSkip()

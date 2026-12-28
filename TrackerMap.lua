@@ -360,7 +360,7 @@ end
 local function TrimTerrain(pool, used)
     for i = used + 1, pool.used do pool[i]:Hide() end
     pool.used = used
-    if used == 0 then pool.zone = nil end
+    if used == 0 then pool.zone, pool.loaded = nil, false end
 end
 
 local function DrawTerrain(map)
@@ -1006,6 +1006,12 @@ end
 
 -- Preserve the outdoor camera while inspecting an instance. Some entrances
 -- share the same approach, so allow switching between their two layouts.
+local function EntranceDistance(map, guide, x, y)
+    local dx, dy = (x-guide.x/100)*map:GetWidth(), (y-guide.y/100)*map:GetHeight()
+    local d = dx*dx + dy*dy
+    if d <= 48*48 then return d end
+end
+
 local function DungeonEntrance(map, cx, cy)
     if not addon.DungeonTiles then return end
     local layer = map.layer
@@ -1013,9 +1019,8 @@ local function DungeonEntrance(map, cx, cy)
     local nearest, distance
     for key, guide in pairs(addon.DungeonGuides) do
         if guide.mapID == map.art.id and addon.DungeonTiles[key] then
-            local dx, dy = (x-guide.x/100)*map:GetWidth(), (y-guide.y/100)*map:GetHeight()
-            local d = dx*dx + dy*dy
-            if d <= 48*48 and (not distance or d < distance or d == distance and key < nearest) then
+            local d = EntranceDistance(map, guide, x, y)
+            if d and (not distance or d < distance or d == distance and key < nearest) then
                 nearest, distance = key, d
             end
         end
@@ -1023,14 +1028,8 @@ local function DungeonEntrance(map, cx, cy)
     return nearest
 end
 
-local function DrawDungeon(map)
-    local zone, pool = map.art.dungeon, map.interior
-    local x, y, z = DungeonPosition(zone, "player")
-    if x then
-        map.player:SetPoint("CENTER", map, "TOPLEFT", x*map:GetWidth(), -y*map:GetHeight())
-        map.player:Show()
-    else map.player:Hide() end
-    map:TrackUnits(x, y)
+function addon.DrawDungeonRooms(map, zone, z)
+    local pool = map.interior
     if pool.zone == zone and pool.level == z and pool.width == map:GetWidth() and pool.height == map:GetHeight() then return end
     pool.zone, pool.level, pool.width, pool.height = zone, z, map:GetWidth(), map:GetHeight()
     local used = 0
@@ -1052,6 +1051,17 @@ local function DrawDungeon(map)
     end
     for i=used+1,pool.used do pool[i]:Hide() end
     pool.used = used
+end
+
+local function DrawDungeon(map)
+    local zone = map.art.dungeon
+    local x, y, z = DungeonPosition(zone, "player")
+    if x then
+        map.player:SetPoint("CENTER", map, "TOPLEFT", x*map:GetWidth(), -y*map:GetHeight())
+        map.player:Show()
+    else map.player:Hide() end
+    map:TrackUnits(x, y)
+    addon.DrawDungeonRooms(map, zone, z)
 end
 
 local function ShowDungeon(owner, key)
@@ -1250,6 +1260,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
             RefreshUnitPortraits(map, event, unit)
             return
         end
+        if not map.levels then return end
         for _, layer in ipairs(map.levels) do layer.explored = nil end
         for _, layer in ipairs(map.homeLevels) do layer.explored = nil end
         RefreshExploration()
@@ -1363,9 +1374,18 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         if zoom < 1 and not drawInspection and not map.levels.minimum then LoadParents(map) end
         local x, y = Cursor()
         local cx, cy = (map.panX + x) / map.zoom, (map.panY + y) / map.zoom
-        if not drawInspection and delta > 0 and map.zoom * math.min(map.layer.w, map.layer.h) >= MAX_ZOOM - .00001 then
-            local key = DungeonEntrance(map, cx, cy)
-            if key then map:ShowDungeon(key) return end
+        if map.entranceGuide and zoom < 1 and previous <= 1 and map.art.id ~= map.entranceGuide.mapID then
+            map.changeFloor(false)
+            return
+        end
+        if delta > 0 and map.zoom * math.min(map.layer.w, map.layer.h) >= MAX_ZOOM - .00001 then
+            if map.entranceGuide and map.art.id == map.entranceGuide.mapID and EntranceDistance(map, map.entranceGuide, cx, cy) then
+                map.changeFloor(true)
+                return
+            elseif not drawInspection then
+                local key = DungeonEntrance(map, cx, cy)
+                if key then map:ShowDungeon(key) return end
+            end
         end
         zoom = math.max(map.levels.minimum or 1, zoom)
         local branch, adjacent
@@ -1498,17 +1518,20 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         lastX, lastY = nil, nil
         if not dragged and IsControlKeyDown() then
             Zoom(view, button == "RightButton" and -1 or 1)
-        elseif dungeonOwner then
-            if button == "RightButton" then dungeonOwner:ShowDungeon(nil)
-            elseif not dragged and map.alternate then dungeonOwner:ShowDungeon(map.alternate) end
+        elseif dungeonOwner and button == "RightButton" then
+            dungeonOwner:ShowDungeon(nil)
+        elseif dungeonOwner and not dragged and map.alternate then
+            dungeonOwner:ShowDungeon(map.alternate)
         elseif button == "RightButton" then
             Stop()
             map.levels = map.homeLevels
             Render(1, 0, 0)
         elseif not dragged and token and button == "LeftButton" then
             addon.Tracker.ToggleTokenGlow(map, token)
-        elseif not dragged and not token and _G.OpenWorldMap then
-            _G.OpenWorldMap(map.art.id)
+        elseif not dragged and not token then
+            local owner = dungeonOwner or map
+            if owner.toggleSize then owner.toggleSize()
+            elseif map.art.id and _G.OpenWorldMap then _G.OpenWorldMap(map.art.id) end
         end
     end
     -- Bind directly to the numbered buttons. A hoverable child can consume

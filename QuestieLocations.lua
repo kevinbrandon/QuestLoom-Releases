@@ -766,6 +766,36 @@ function Locations.PrerequisiteRevision()
     return indexed and 2 or 1
 end
 
+-- An accepted follow-up may have several alternative starters. Any positive
+-- link to a previous step is enough here, unlike a mandatory party dependency.
+local NEXT_QUEST = { "nextQuestInChain" }
+function Locations.AcceptedFollowUps(previous, candidates)
+    local found = {}
+    if not next(candidates) or not LoadProvider() or not provider.Quest.GetAll then return found end
+    if indexed then
+        for parent in pairs(previous) do
+            for id in pairs(successors[parent] or EMPTY) do
+                if candidates[id] then found[id] = true end
+            end
+        end
+    else
+        -- The pickup index may still be warming up, or disabled while locked.
+        for id in pairs(candidates) do
+            local fields = provider.Quest.GetAll(id, PREREQUISITE_FIELDS)
+            for i = 1, 2 do
+                for _, parent in ipairs(fields and fields[i] or EMPTY) do
+                    if previous[parent] then found[id] = true end
+                end
+            end
+        end
+        for parent in pairs(previous) do
+            local row = provider.Quest.GetAll(parent, NEXT_QUEST)
+            if row and candidates[row[1]] then found[row[1]] = true end
+        end
+    end
+    return found
+end
+
 -- Party plans need completion dependencies that hold for every member.
 -- Multiple alternatives and active quest gates do not prove a prerequisite.
 function Locations.RequiredQuestAncestors(id, revision)

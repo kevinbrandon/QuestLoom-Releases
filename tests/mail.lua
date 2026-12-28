@@ -89,6 +89,7 @@ now=now+4000
 inbox,total={{id=42,days=.5}},2
 update()
 assert(alt.mail.partial and #alt.mail.messages==2 and not alt.mail.messages[1].sent)
+assert(mail.HasItem("two",42) and not mail.HasItem("two",43))
 assert(not alt.mail.messages[1].sender and not alt.mail.messages[1].subject)
 assert(mail.Snapshot(alt).containers[1].items[1].id==42)
 assert(#mail.Warnings()==2 and mail.Warnings()[1].entry.key=="two")
@@ -111,8 +112,44 @@ mail.SetHours(72)
 inbox,total={},0
 update()
 assert(#mail.Warnings()==1 and mail.Warnings()[1].entry.record==other)
-assert(#alt.mail.messages==0)
+assert(#alt.mail.messages==0 and not mail.HasItem("two",42))
 fire("MAIL_CLOSED")
 now=now+4*86400
 assert(#mail.Warnings()==0 and mail.Snapshot(other).containers[1].label:find("No known"))
 print("Verified mail tracking, partial inboxes, delivery matching and account-wide expiry warnings")
+
+do
+    assert(loadfile("GuildRoster.lua"))("QuestLoom",addon)
+    local roster = {["fern leaf"]={identity="fern"}, ["fern other"]={identity="other"},
+        ["ambiguous"]={identity="ambiguous",ambiguous=true}}
+    addon.GuildFinder = { GuildRoster=function() return "guild", roster end }
+    C_Item = {GetItemInfoInstant=function(id) return id,nil,nil,nil,nil,id==42 and 7 or 9 end}
+    local oldItem = _G.GetSendMailItem
+    _G.GetSendMailItem = function(i)
+        if items and (i==1 or i==5) then return "Recipe",100+i,31,1,1 end
+        return oldItem(i)
+    end
+    fire("MAIL_SHOW")
+    cod = 0
+    post("Fern Leaf",false)
+    post("Ambiguous",true)
+    post("Fern Leaf-WrongRealm",true)
+    assert(not next(db.mailedGuildRecipes))
+    post("Fern Leaf-Realm",true)
+    assert(mail.HasItem("fern",101) and mail.HasItem("fern",105) and not mail.HasItem("fern",42))
+    assert(not mail.HasItem("other",101) and #mail.Warnings()==0)
+    -- A final address change must not credit the original suggestion.
+    address,items,cod = "Fern Leaf",true,100
+    fire("MAIL_SEND_INFO_UPDATE")
+    before()
+    send("Fern Other")
+    fire("MAIL_SEND_SUCCESS")
+    assert(mail.HasItem("other",101))
+    now = now + 3*86400
+    ticker()
+    assert(not mail.HasItem("other",101) and mail.HasItem("fern",101))
+    now = now + 27*86400
+    ticker()
+    assert(not next(db.mailedGuildRecipes))
+    print("Verified recipe-only guild mail, multiple attachments, recipient edits, failures and expiry")
+end

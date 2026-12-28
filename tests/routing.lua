@@ -36,6 +36,37 @@ do
     assert(R.OrderByPriority({far, near, shared}, start, {"teammates","name"}, nil, true)[1] == near)
 end
 
+do
+    local R = QuestLoomRouter
+    local function Stop(x, name, ready)
+        return {mapID=1413, continentID=1, worldX=x, worldY=0, label=name, turnInCount=ready and 1 or 0}
+    end
+    local start, west, ready, east = Stop(0), Stop(-35, "West"), Stop(10, "Delivery", true), Stop(100, "East")
+    local stops = {ready, east, west}
+    local path = R.OrderByTravel(stops, start)
+    assert(path[1] == west and path[2] == ready and path[3] == east and not ready.nearbyTurnIn,
+        "170 yards via the farther stop beats 190 via the nearby hand-in")
+    assert(stops[1] == ready and R.StopReason(west, "travel"):find("Least travel"))
+    assert(R.OrderByPriority(stops, start, {"travel","name"})[1] == west)
+    assert(R.OrderByPriority(stops, start, {"travel","name"}, function() return 10 end)[1] == ready)
+    assert(R.OrderForCompletion(stops, start, "travel")[1] == ready, "Completionist still controls its tiers")
+    assert(R.Optimize(stops, start)[1] == ready, "Route order keeps its immediate hand-in")
+    local exit = Stop(999)
+    east.spawnPlan = {exit=exit, seconds=600}
+    local quotes = {}
+    R.SetTravelContext({TravelSeconds=function(_, from, to)
+        assert(from ~= east, "Start the next leg from the sweep exit")
+        quotes[from] = quotes[from] or {}
+        assert(not quotes[from][to], "Quote each directed leg at most once")
+        quotes[from][to] = true
+        if from == start and to == east or from == exit and to == west then return 1 end
+        return 100
+    end})
+    path = R.OrderByTravel({west,east}, start)
+    R.SetTravelContext(nil)
+    assert(path[1] == east and path[2] == west, "Use directed journey estimates and ignore combat duration")
+end
+
 -- Directly exercise the solo sorter without QuestieDB or the party protocol.
 do
     local R = QuestLoomRouter

@@ -2,9 +2,10 @@
 ## Title: QuestLoom
 ## IconTexture: Interface\AddOns\QuestLoom\QuestLoom.png
 ## X-QuestAreaTextures: AreaTeal.tga AreaGreen.tga AreaGold.tga AreaOrange.tga AreaRed.tga AreaPink.tga AreaPurple.tga AreaWhite.tga
+## X-StrategyIcon: Strategy.tga
 ## Notes: Shortens backtracking through your active quests and points to the next stop.
 ## Author: OpenAI
-## Version: 0.45.0
+## Version: 0.46.0
 ## OptionalDeps: QuestieDB, AuctionDB, DropTables_Data, ForeverDB
 ## SavedVariables: QuestLoomAccount
 ## SavedVariablesPerCharacter: QuestLoomDB
@@ -18,6 +19,7 @@ RoadTiles.lua
 MinimapTiles.lua
 InteriorTiles.lua
 DungeonTiles.lua
+DungeonSpawns.lua
 GroundPaths.lua
 Terrain.lua
 Hearthstone.lua
