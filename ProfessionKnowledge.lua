@@ -11,6 +11,23 @@ local SKILLS = {
     [794] = "Archaeology",
 }
 
+-- QuestieDB uses both skill names ("Mining Trainer") and job titles
+-- ("Journeyman Blacksmith"). Match complete words in ranked titles.
+local trainerSkills = {
+    blacksmith=164, armorsmith=164, weaponsmith=164, leatherworker=165, alchemist=171,
+    herbalist=182, cook=185, miner=186, tailor=197, engineer=202, enchanter=333,
+    fisherman=356, skinner=393, jewelcrafter=755, scribe=773, archaeologist=794,
+}
+for id, name in pairs(SKILLS) do trainerSkills[name:lower()] = id end
+
+function Knowledge.TrainerSkill(title)
+    local name = title:lower()
+    if name:find("%f[%a]first aid%f[%A]") then return 129 end
+    for word in name:gmatch("%a+") do
+        if trainerSkills[word] then return trainerSkills[word] end
+    end
+end
+
 Knowledge.RecipeSkills = { [1] = 165, [2] = 197, [3] = 202, [4] = 164, [5] = 185, [6] = 171,
     [7] = 129, [8] = 333, [9] = 356, [10] = 755, [11] = 773 }
 

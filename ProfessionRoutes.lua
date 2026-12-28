@@ -11,8 +11,8 @@ local NEARBY_RECIPE_SECONDS, DEPARTURE_YARDS = 30, 200
 local settings, merchants, project, playerPosition, rerank
 local skipped, itemBindings, waiting
 local requiredRanks, retryRankAt = {}, {}
-local alertSites = EMPTY
-local pausedMap, pausedSites, pausedGold
+local alertSites, mapSites = EMPTY, EMPTY
+local paused, viewed = {}, {}
 local ALERT_DISTANCES = { 50, 100, 150, 250, 500, 1000, 1500, 2000, 3000, 5000 }
 local merchantOpen, merchantScan, pendingMerchantItems
 
@@ -167,7 +167,7 @@ local function MissingCopies(item, targets, carried, now)
     local short = knowledge.ShortRecipeName(name)
     local full = knowledge.RecipeName(name)
     local trainingCap = knowledge.TrainingCaps[item.id]
-    local offeredTo, spare, reserve = {}, nil, 0
+    local offeredTo, spare, reserve, personal = {}, nil, 0, false
     for _, target in ipairs(targets) do
         local skill = target.skills[item.skill]
         if skill then
@@ -178,6 +178,7 @@ local function MissingCopies(item, targets, carried, now)
                 if target.current and stock and stock.bound == 0 then reserve = 1 end
                 if not stock and WithinRange(item, skill, now) then
                     if target.current then
+                        personal = true
                         offeredTo[#offeredTo + 1] = target.name
                     elseif CanTransfer(item.id) then
                         if spare == nil then
@@ -190,7 +191,7 @@ local function MissingCopies(item, targets, carried, now)
             end
         end
     end
-    return offeredTo
+    return {recipients=offeredTo, personal=personal}
 end
 
 local function NeedsAt(site, targets, carried, gold, now, missing, buyer, observedIDs)
@@ -216,8 +217,8 @@ local function NeedsAt(site, targets, carried, gold, now, missing, buyer, observ
                 needs = MissingCopies(recipe, targets, carried, now)
                 missing[recipe.id] = needs
             end
-            if #needs > 0 then
-                offers[#offers + 1] = { id = recipe.id, name = recipe.name, recipients = needs, price = recipe.price, extended = recipe.extended,
+            if #needs.recipients > 0 then
+                offers[#offers + 1] = { id = recipe.id, name = recipe.name, recipients = needs.recipients, price = recipe.price, extended = recipe.extended,
                     stock = supplyIsRecent and recipe.stock or nil, quantity = recipe.quantity }
             end
         end
@@ -281,7 +282,7 @@ local function CandidateSites(player, route, targets, carried)
     table.sort(sightings, function(a, b) return a.at > b.at end)
     for _, site in ipairs(sightings) do Add(site) end
     for _, site in ipairs(locations.GetRecipeVendors(maps, rerank) or EMPTY) do Add(site) end
-    local available = {}
+    local available, pins = {}, {}
     for _, point in ipairs(points) do
         if #point.recipeItems > 0 then
             -- Multiple stock entries or recipients still represent one recipe.
@@ -292,26 +293,42 @@ local function CandidateSites(player, route, targets, carried)
             end
             table.sort(point.recipeItems, function(a, b) return a.name < b.name end)
             available[#available + 1] = point
+            -- Keep alt shopping on the itinerary. A standalone pin counts
+            -- only recipes the logged-in character still needs.
+            local personal = {}
+            for _, item in ipairs(point.recipeItems) do
+                if missing[item.id].personal then personal[#personal + 1] = item end
+            end
+            if #personal == #point.recipeItems then
+                pins[#pins + 1] = point
+            elseif #personal > 0 then
+                local pin = {}
+                for key, value in pairs(point) do pin[key] = value end
+                pin.recipeItems = personal
+                pins[#pins + 1] = pin
+            end
         end
     end
-    return available
+    return available, pins
 end
 
 -- A pin represents a shopping opportunity, independent of the chosen detour.
 -- During a route, reuse the complete vendor scan from Insert. When paused,
 -- cache the local zone until inventory, vendor data or preferences change.
-function Recipes.MinimapSites(player, active)
+function Recipes.MinimapSites(player, active, worldMap)
     if not settings or not player or not player.mapID then return end
-    if active then return alertSites end
+    if active then return mapSites end
     if not Recipes.Enabled() or (IsInInstance and IsInInstance()) then return end
     local gold = CurrentMoney()
-    if pausedMap ~= player.mapID or pausedGold ~= gold then
+    local cache = worldMap and viewed or paused
+    if cache.map ~= player.mapID or cache.gold ~= gold then
         local current = storage.Current()
         if not current then return end
-        pausedMap, pausedGold = player.mapID, gold
-        pausedSites = CandidateSites(player, EMPTY, SelectedTargets(), Owned(current))
+        cache.map, cache.gold = player.mapID, gold
+        local _, pins = CandidateSites(player, EMPTY, SelectedTargets(), Owned(current))
+        cache.sites = pins
     end
-    return pausedSites
+    return cache.sites
 end
 
 local function BestGap(sites, from, to, limit)
@@ -393,8 +410,8 @@ function Recipes.ToggleWaypoints()
 end
 
 function Recipes.Insert(route, player, protectFirst)
-    pausedMap, pausedSites = nil, nil
-    alertSites = EMPTY
+    paused.map, viewed.map = nil, nil
+    alertSites, mapSites = EMPTY, EMPTY
     if not (Recipes.Enabled() and player and player.continentID) then return end
     local current = storage.Current()
     if not current then return end
@@ -406,8 +423,8 @@ function Recipes.Insert(route, player, protectFirst)
     for i = 1, #route do
         if route[i].kind == "vendor" then cleanup = i break end
     end
-    local sites = CandidateSites(player, route, targets, Owned(current))
-    alertSites = sites
+    alertSites, mapSites = CandidateSites(player, route, targets, Owned(current))
+    local sites = alertSites
     if #sites == 0 or settings.recipeWaypoints == false or (free == 0 and not cleanup) then return end
     if next(skipped) then
         sites = {}
@@ -688,15 +705,15 @@ function Recipes.Init(saved, options, mapPosition, position, changed)
         if distance == yards then options.recipeAlertDistance = yards break end
     end
     options.recipeWaypoints = options.recipeWaypoints ~= false
-    alertSites = EMPTY
+    alertSites, mapSites = EMPTY, EMPTY
     local range = options.recipeSkillRange
     if not (Valid(range, "number") and range >= 0 and range <= 999 and range == math.floor(range)) then
         options.recipeSkillRange = nil
     end
     settings, merchants, project, playerPosition = options, saved.recipeMerchants, mapPosition, position
-    pausedMap, pausedSites = nil, nil
+    paused.map, viewed.map = nil, nil
     rerank = function()
-        pausedMap, pausedSites = nil, nil
+        paused.map, viewed.map = nil, nil
         changed()
     end
     skipped, itemBindings, waiting = {}, {}, {}

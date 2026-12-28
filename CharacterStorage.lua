@@ -22,21 +22,34 @@ function Storage.Init(saved)
     if type(account.characters) ~= "table" then account.characters = {} end
 end
 
--- These entries describe a character's unfinished work or guild identity.
+-- These entries belong to a character's route, progress or guild identity.
 -- New preferences default to the account unless explicitly listed here.
 local personal = {
     customRoute = true, objectiveZones = true, preferGameWaypoints = true,
-    routePaused = true, xpPaused = true,
+    trackerMapStops = true, routePaused = true, xpPaused = true,
     guildFinderGuild = true, guildFinderQuests = true, guildFinderBattleTag = true, guildFinderAlts = true,
     guildMapGuild = true,
     guildProfiles = true, guildNotes = true, localRecovery = true, explainTransition = true,
 }
 
 function Storage.BindOptions(character)
-    local options = type(character.options) == "table" and character.options or {}
+    local existing = type(character.options) == "table"
+    local options = existing and character.options or {}
     local first = type(account.options) ~= "table"
     if first then account.options = {} end
     local shared = account.options
+
+    -- Only the logged-in character's saved variables are available. Keep the
+    -- pre-upgrade value for existing alts until they get their own first login.
+    local oldLimit = shared.trackerMapStops or shared.routeTrailLegs
+    if oldLimit ~= nil then
+        account.legacyWaypointLimit = addon.Router.NormalizeTrailLegs(oldLimit)
+        shared.trackerMapStops, shared.routeTrailLegs = nil, nil
+    end
+    local limit = rawget(options, "trackerMapStops") or rawget(options, "routeTrailLegs")
+    if existing and limit == nil then limit = account.legacyWaypointLimit end
+    rawset(options, "trackerMapStops", addon.Router.NormalizeTrailLegs(limit))
+    rawset(options, "routeTrailLegs", nil)
 
     -- Import the first login once. Later characters may contribute named themes,
     -- but even an absent option can be an intentional reset to the default.

@@ -114,6 +114,7 @@ end
 
 local function ExploredTiles(art)
     local tiles = {}
+    if art.dungeon then return tiles end
     local api = _G.C_MapExplorationInfo
     if not api or not api.GetExploredMapTextures then return tiles end
     local ok, regions = pcall(api.GetExploredMapTextures, art.id)
@@ -230,23 +231,46 @@ local function PlaceRoom(tile, map, zone, site, room, c, s)
     tile:SetTexCoord(.5-u-v, .5+r-t, .5-u+v, .5+r+t, .5+u-v, .5-r-t, .5+u+v, .5-r+t)
 end
 
--- The Undercity and the ruins above it share one building. Use the
--- underground groups for the city overview, independent of player height.
-local function Undercity()
+-- The surface grid shows the ruins above Undercity and the mountain
+-- over Ironforge. Select the playable rooms by their local height.
+local undergroundCities = {
+    [1458] = {north=1647.72, west=239.83, visible=function(room) return room[3] < -80 end},
+    [1455] = {north=-5008.53, west=-849.43, visible=function(room) return room[3] <= 0 and room[6] >= 0 end},
+}
+local surfaceCities = {
+    [1453] = true, -- Stormwind
+    [1454] = true, -- Orgrimmar
+    [1456] = true, -- Thunder Bluff
+    [1457] = true, -- Darnassus
+}
+
+local function CitySite(city)
     local grid = addon.InteriorTiles and addon.InteriorTiles[0]
-    local sites = grid and grid[28*64+31]
+    local row, col = math.floor(32-city.north/TILE_YARDS), math.floor(32-city.west/TILE_YARDS)
+    local sites = grid and grid[row*64+col]
     for _, site in ipairs(sites or {}) do
-        if site[1] == 1647.72 and site[2] == 239.83 then return site end
+        if site[1] == city.north and site[2] == city.west then return site end
     end
+end
+
+local function RoomTile(map, pool, index, file)
+    local tile = pool[index] or map:CreateTexture(nil, "ARTWORK", nil, 4)
+    pool[index] = tile
+    if tile.interiorFile ~= file then
+        local ok, loaded = pcall(tile.SetTexture, tile, file, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        if not ok or loaded == false then ok, loaded = pcall(tile.SetTexture, tile, file) end
+        tile.interiorFile = ok and loaded ~= false and file or nil
+    end
+    return tile
 end
 
 local function DrawInterior(map, player)
     local pool = map.interior
     local zoom = map.layer and map.zoom * math.min(map.layer.w, map.layer.h) or 0
-    local city = map.art.id == 1458
+    local city = undergroundCities[map.art.id]
     local zone = (city or zoom >= MAX_ZOOM - .00001) and addon.GroundPaths.ZoneBounds(map.art.id)
     local site, level, inside
-    if zone and city then site, inside = Undercity(), true
+    if zone and city then site, inside = CitySite(city), true
     elseif zone then site, level, inside = Interior(zone, player) end
     -- Beyond the outdoor scale, inspect the point under the last zoom
     -- gesture. Reproject after panning so a remote room never follows us.
@@ -273,16 +297,9 @@ local function DrawInterior(map, player)
         local c, s = math.cos(angle), math.sin(angle)
         for _, room in ipairs(site[5]) do
             local visible = not level or (level >= math.floor(room[3]-4) and level <= room[6]+4)
-            -- Room bounds are relative to the building origin at elevation 62.55.
-            if city then visible = room[3] < -80 end
+            if city then visible = city.visible(room) end
             if visible then
-                local tile = pool[used+1] or map:CreateTexture(nil, "ARTWORK", nil, 4)
-                pool[used+1] = tile
-                if tile.interiorFile ~= room[7] then
-                    local ok, loaded = pcall(tile.SetTexture, tile, room[7], "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-                    if not ok or loaded == false then ok, loaded = pcall(tile.SetTexture, tile, room[7]) end
-                    tile.interiorFile = ok and loaded ~= false and room[7] or nil
-                end
+                local tile = RoomTile(map, pool, used+1, room[7])
                 if tile.interiorFile then
                     PlaceRoom(tile, map, zone, site, room, c, s)
                     tile:Show()
@@ -321,6 +338,7 @@ local function TerrainTile(map, index, file, x, y)
     tile:SetSize(pool.tw, pool.th)
     tile:SetAlpha(pool.alpha)
     tile:Show()
+    return true
 end
 
 local function TrimTerrain(pool, used)
@@ -332,15 +350,17 @@ end
 local function DrawTerrain(map)
     local pool = map.terrain
     local zoom = math.min(map.layer.w, map.layer.h) * map.zoom
-    local zone = zoom > 3 and addon.MinimapTiles and addon.GroundPaths.ZoneBounds(map.art.id)
-    local files = zone and addon.MinimapTiles[zone.continentID]
+    local city = surfaceCities[map.art.id]
+    local dungeon = map.art.dungeon
+    local zone = dungeon or (city or zoom > 3) and addon.MinimapTiles and addon.GroundPaths.ZoneBounds(map.art.id)
+    local files = dungeon and dungeon.tiles or zone and addon.MinimapTiles[zone.continentID]
     if not files then return TrimTerrain(pool, 0) end
 
     local left, top, w, h = ViewportBounds(map)
     local tw, th = TILE_YARDS * map:GetWidth() / zone.width, TILE_YARDS * map:GetHeight() / zone.height
     if tw <= 0 or th <= 0 then return TrimTerrain(pool, 0) end
     -- Fade a little later in very large zones to bound the visible grid to 7 by 7.
-    local alpha = math.min(1, (zoom - 3) / 2, 6 - math.max(w / tw, h / th))
+    local alpha = dungeon and 1 or math.min(1, city and 1 or (zoom - 3) / 2, 6 - math.max(w / tw, h / th))
     if alpha <= 0 then return TrimTerrain(pool, 0) end
     local west, north = 32 - zone.west / TILE_YARDS, 32 - zone.north / TILE_YARDS
     local x0, y0 = math.max(0, math.floor(west + left / tw)), math.max(0, math.floor(north + top / th))
@@ -351,16 +371,17 @@ local function DrawTerrain(map)
         and pool.x0 == x0 and pool.y0 == y0 and pool.x1 == x1 and pool.y1 == y1 then return end
     pool.zone, pool.tw, pool.th, pool.alpha = zone, tw, th, alpha
     pool.x0, pool.y0, pool.x1, pool.y1 = x0, y0, x1, y1
-    local used = 0
+    local used, loaded = 0, false
     for row = y0, y1 do
         for col = x0, x1 do
             local file = files[row * 64 + col]
             if file then
                 used = used + 1
-                TerrainTile(map, used, file, col - west, row - north)
+                if TerrainTile(map, used, file, col - west, row - north) then loaded = true end
             end
         end
     end
+    pool.loaded = loaded
     TrimTerrain(pool, used)
 end
 
@@ -621,7 +642,19 @@ local function UnitMapPoint(map, unit)
     return {mapID=id, x=x, y=y}
 end
 
+-- Instance coordinates belong to a separate world. Never project outdoor
+-- waypoints into a dungeon or pass synthetic map IDs to the native map API.
+local function DungeonPosition(zone, unit)
+    if not UnitPosition then return end
+    local ok, north, west, height, instance = pcall(UnitPosition, unit)
+    if not ok or not Number(instance) or instance ~= zone.instance or not Number(north)
+        or not Number(west) or (north == 0 and west == 0) then return end
+    local x, y = (zone.west-west)/zone.width, (zone.north-north)/zone.height
+    if x >= 0 and x <= 1 and y >= 0 and y <= 1 then return x, y, Number(height) and math.floor(height) or nil end
+end
+
 local function PartyPosition(map, unit)
+    if map.art.dungeon then return DungeonPosition(map.art.dungeon, unit) end
     local point = UnitMapPoint(map, unit)
     if point then return map:Project(point) end
 end
@@ -849,7 +882,7 @@ end
 local function RefreshUnitPortraits(map, event, unit)
     if event == "GROUP_ROSTER_UPDATE" then unit = nil end
     if issecretvalue and issecretvalue(unit) then return end
-    if not unit or unit == "player" then addon.PartyProgress.DrawPortrait(map.player.icon, "player") end
+    if map.player and (not unit or unit == "player") then addon.PartyProgress.DrawPortrait(map.player.icon, "player") end
     for token, pin in pairs(map.party) do
         if not unit or unit == token then pin.dirty = true end
     end
@@ -939,7 +972,7 @@ function addon.CreateWorldRouteLayer(canvas)
     map:EnableMouse(false)
     map.viewport, map.art, map.rects, map.Project = map, {}, {}, Project
     map.BindToken = BindWorldToken
-    map.player, map.party = UnitPin(map, "player", 28), {}
+    map.party = {} -- Blizzard already draws the player and heading on this canvas.
     map:RegisterEvent("UNIT_PORTRAIT_UPDATE")
     map:RegisterEvent("GROUP_ROSTER_UPDATE")
     map:SetScript("OnEvent", RefreshUnitPortraits)
@@ -950,9 +983,107 @@ function addon.CreateWorldRouteLayer(canvas)
     return map
 end
 
--- An inspection uses the same camera and terrain, with a fixed objective
--- zone and its own pin pool. Only the route view follows player events.
-function addon.CreateRouteMap(summary, drawInspection)
+-- Preserve the outdoor camera while inspecting an instance. Some entrances
+-- share the same approach, so allow switching between their two layouts.
+local function DungeonEntrance(map, cx, cy)
+    if not addon.DungeonTiles then return end
+    local layer = map.layer
+    local x, y = (cx-layer.x)/layer.w, (cy-layer.y)/layer.h
+    local nearest, distance
+    for key, guide in pairs(addon.DungeonGuides) do
+        if guide.mapID == map.art.id and addon.DungeonTiles[key] then
+            local dx, dy = (x-guide.x/100)*map:GetWidth(), (y-guide.y/100)*map:GetHeight()
+            local d = dx*dx + dy*dy
+            if d <= 48*48 and (not distance or d < distance or d == distance and key < nearest) then
+                nearest, distance = key, d
+            end
+        end
+    end
+    return nearest
+end
+
+local function DrawDungeon(map)
+    local zone, pool = map.art.dungeon, map.interior
+    local x, y, z = DungeonPosition(zone, "player")
+    if x then
+        map.player:SetPoint("CENTER", map, "TOPLEFT", x*map:GetWidth(), -y*map:GetHeight())
+        map.player:Show()
+    else map.player:Hide() end
+    map:TrackUnits(x, y)
+    if pool.zone == zone and pool.level == z and pool.width == map:GetWidth() and pool.height == map:GetHeight() then return end
+    pool.zone, pool.level, pool.width, pool.height = zone, z, map:GetWidth(), map:GetHeight()
+    local used = 0
+    for _, site in ipairs(zone.sites) do
+        local c, s = math.cos(math.rad(site[4])), math.sin(math.rad(site[4]))
+        local height = z and z-site[3]
+        for _, room in ipairs(site[5]) do
+            local tile = RoomTile(map, pool, used+1, room[7])
+            if tile.interiorFile then
+                -- Keep the whole route through the dungeon visible, with
+                -- rooms on the player's floor above overlapping levels.
+                local here = height and height >= room[3]-4 and height <= room[6]+4
+                tile:SetDrawLayer("ARTWORK", here and 6 or 4)
+                PlaceRoom(tile, map, zone, site, room, c, s)
+                tile:Show()
+                used = used+1
+            else tile:Hide() end
+        end
+    end
+    for i=used+1,pool.used do pool[i]:Hide() end
+    pool.used = used
+end
+
+local function ShowDungeon(owner, key)
+    local zone = key and addon.DungeonTiles and addon.DungeonTiles[key]
+    local map = owner.dungeonView
+    if not zone then
+        if map then map.viewport:Hide() end
+        owner:Show()
+        return
+    end
+    if not map then
+        map = addon.CreateRouteMap(owner.viewport, DrawDungeon, owner)
+        owner.dungeonView = map
+        map.viewport:SetPoint("CENTER", owner.viewport)
+        local background = map:CreateTexture(nil, "BACKGROUND")
+        background:SetAllPoints(map)
+        background:SetColorTexture(.025, .025, .025, 1)
+        local banner = CreateFrame("Frame", nil, map.viewport)
+        banner:SetFrameLevel(map:GetFrameLevel()+5)
+        banner:SetAllPoints(map.viewport)
+        map.caption = banner:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        map.caption:SetPoint("TOPLEFT", 6, -6)
+        map.caption:SetPoint("TOPRIGHT", -6, -6)
+        map.caption:SetJustifyH("LEFT")
+        map.RefreshDungeon = DrawDungeon
+    end
+    local base = owner.homeArt
+    if not map.homeArt or map.homeArt.dungeon ~= zone or map.homeArt.w ~= base.w or map.homeArt.h ~= base.h then
+        local guide = addon.DungeonGuides[key]
+        map.alternate = nil
+        for other, entry in pairs(addon.DungeonGuides) do
+            if key ~= other and entry.mapID == guide.mapID and entry.x == guide.x and entry.y == guide.y
+                and addon.DungeonTiles[other] then map.alternate = other break end
+        end
+        local label = addon.QuestieLocations.DungeonLabel(key)
+        if map.alternate then label = label .. " · Click for " .. addon.QuestieLocations.DungeonLabel(map.alternate) end
+        map.caption:SetText(label .. " · Right-click to return")
+        map:Fit({dungeon=zone, w=base.w, h=base.h, cols=0, rows=0}, owner.tileScale)
+    else
+        map:Fit(map.homeArt, owner.tileScale, {zoom=1, x=.5, y=.5})
+    end
+    if map.interior.used == 0 and not map.terrain.loaded then
+        map.viewport:Hide()
+        owner:Show()
+        return
+    end
+    owner:Hide()
+    map.viewport:Show()
+end
+
+-- The header and its dungeon view follow player events. The objective
+-- inspector uses the same camera with a fixed zone and its own pin pool.
+function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
     local view = CreateFrame("Button", nil, summary)
     view:SetClipsChildren(true)
     view:EnableMouse(true)
@@ -966,7 +1097,7 @@ function addon.CreateRouteMap(summary, drawInspection)
     local detail = CreateFrame("Frame", nil, map)
     detail:SetFrameLevel(map:GetFrameLevel() + 1)
     detail.tiles = {}
-    if not drawInspection then map.player, map.party = UnitPin(map, "player", 28), {} end
+    if not drawInspection or dungeonOwner then map.player, map.party = UnitPin(map, "player", 28), {} end
 
     local lastX, lastY, dragged, panning, target, delay, returning
     local pressed, source
@@ -1024,7 +1155,7 @@ function addon.CreateRouteMap(summary, drawInspection)
     end
     function map:TrackUnits(x, y, player)
         self.playerX, self.playerY = x, y
-        DrawInterior(self, player)
+        if not dungeonOwner then DrawInterior(self, player) end
         local occupied = DrawParty(self)
         if self.showGuild then DrawGuild(self, occupied) end
         ResumeFollow()
@@ -1062,7 +1193,9 @@ function addon.CreateRouteMap(summary, drawInspection)
             detail:SetAlpha(math.min(1, alpha))
             detail:Show()
         else detail:Hide() end
-        if drawInspection then drawInspection(map)
+        if drawInspection then
+            if undergroundCities[map.art.id] or map.interior.site then DrawInterior(map) end
+            drawInspection(map)
         elseif addon.Tracker.RedrawRouteMap then addon.Tracker.RedrawRouteMap(map) end
     end
     local function RefreshExploration()
@@ -1101,7 +1234,7 @@ function addon.CreateRouteMap(summary, drawInspection)
         RefreshExploration()
     end)
     pcall(view.RegisterEvent, view, "MAP_EXPLORATION_UPDATED")
-    if not drawInspection then
+    if not drawInspection or dungeonOwner then
         pcall(view.RegisterEvent, view, "UNIT_PORTRAIT_UPDATE")
         pcall(view.RegisterEvent, view, "GROUP_ROSTER_UPDATE")
         pcall(view.RegisterEvent, view, "PLAYER_DEAD")
@@ -1204,9 +1337,14 @@ function addon.CreateRouteMap(summary, drawInspection)
         if panning or delta == 0 then return end
         local previous = target and target.zoom or map.zoom
         local zoom = previous * 1.25 ^ delta
+        if dungeonOwner and zoom < 1 then dungeonOwner:ShowDungeon(nil) return end
         if zoom < 1 and not drawInspection and not map.levels.minimum then LoadParents(map) end
         local x, y = Cursor()
         local cx, cy = (map.panX + x) / map.zoom, (map.panY + y) / map.zoom
+        if not drawInspection and delta > 0 and map.zoom * math.min(map.layer.w, map.layer.h) >= MAX_ZOOM - .00001 then
+            local key = DungeonEntrance(map, cx, cy)
+            if key then map:ShowDungeon(key) return end
+        end
         zoom = math.max(map.levels.minimum or 1, zoom)
         local branch, adjacent
         if delta > 0 and not drawInspection then branch, adjacent = CursorBranch(map, cx, cy) end
@@ -1301,6 +1439,9 @@ function addon.CreateRouteMap(summary, drawInspection)
         lastX, lastY = nil, nil
         if not dragged and IsControlKeyDown() then
             Zoom(view, button == "RightButton" and -1 or 1)
+        elseif dungeonOwner then
+            if button == "RightButton" then dungeonOwner:ShowDungeon(nil)
+            elseif not dragged and map.alternate then dungeonOwner:ShowDungeon(map.alternate) end
         elseif button == "RightButton" then
             Stop()
             map.levels = map.homeLevels
@@ -1328,6 +1469,12 @@ function addon.CreateRouteMap(summary, drawInspection)
             end
         end
         Bind(token)
+    end
+    if not drawInspection then
+        function map:ShowDungeon(key)
+            Stop()
+            ShowDungeon(self, key)
+        end
     end
     Bind(view)
     view:SetScript("OnHide", Stop)

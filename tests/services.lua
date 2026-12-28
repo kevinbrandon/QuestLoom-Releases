@@ -20,13 +20,25 @@ addon.FlightNetwork = {
     Snapshot = function() return { nodes = { learned, duplicate, undisc } } end,
 }
 addon.Hearthstone = { KnownInns = function() return { row("Recorded inn", .20) } end }
+local class, current = "HUNTER", {professions={[186]={rank=12}}}
+UnitClass = function() return class, class end
+UnitLevel = function() return 17 end
+addon.CharacterStorage = {Current=function() return current end}
+assert(loadfile("ProfessionKnowledge.lua"))("QuestLoom", addon)
+assert(loadfile("TrainerRoute.lua"))("QuestLoom", addon)
 addon.QuestieLocations = {
     GetBindInns = function(maps) assert(maps[90]) return { row("Duplicate innkeeper", .22) } end,
     GetTownService = function(flag, maps, cb)
         if flag == "TRAINER" then
             local a, b, c = row("Scout", .1), row("Smith", .14), row("Teacher", .85)
             a.specialty, b.specialty = "Hunter Trainer", "Mining Trainer"
-            return {a, b, a, c}
+            local sites = {a, b, a, c}
+            for _, title in ipairs({"Pet Trainer", "Warlock Trainer", "Demon Master", "Journeyman Blacksmith", "First Aid Trainer"}) do
+                local site = row("Other", .85)
+                site.specialty = title
+                sites[#sites+1] = site
+            end
+            return sites
         end
         assert(flag == "BANKER" and maps[90])
         if pending then return { row("DB banker", .5) } end
@@ -83,7 +95,7 @@ assert(not pin.visible, "Out-of-range locations must not stick to the edge")
 options.minimapServices = { trainer = true }
 assert(S.Enabled(options))
 local trainers = S.Get(player, options, project)
-assert(#trainers == 2 and trainers[1].serviceKind == "trainer" and trainers[2].label == "Teacher")
+assert(#trainers == 2 and trainers[1].serviceKind == "trainer" and trainers[2].label == "Other · Pet Trainer")
 local tooltip = trainers[1].label .. trainers[1].detail
 assert(tooltip:find("Hunter Trainer") and tooltip:find("Smith") and tooltip:find("Mining Trainer"))
 assert(not tooltip:find("Scout.*Scout"), "duplicate locations should not repeat a trainer")
@@ -91,4 +103,13 @@ O.Update(nil, player, 100, 1, 0, 100, 100, {}, {}, nil, nil, trainers)
 assert(pin.visible and pin.point.serviceKind == "trainer" and pin.serviceIcon.texture:find("INV_Misc_Book"))
 O.Update()
 assert(not pin.visible)
+local remote = S.WorldPoints(90, player, options, project)
+assert(#remote==2 and remote[2].label == trainers[2].label)
+class, current.professions = "WARLOCK", {[164]={rank=1}, [129]={rank=12}, [186]={rank=0}}
+S.Invalidate()
+for _, pins in ipairs({S.Get(player, options, project), S.WorldPoints(90, player, options, project)}) do
+    assert(#pins==1 and pins[1].detail:find("Warlock Trainer") and pins[1].detail:find("Demon Master"))
+    assert(pins[1].detail:find("Journeyman Blacksmith") and pins[1].detail:find("First Aid Trainer"))
+    assert(not pins[1].detail:find("Pet Trainer") and not pins[1].detail:find("Teacher"))
+end
 print("Verified optional service pins, cached discovery, deduplication, clipping and route priority")

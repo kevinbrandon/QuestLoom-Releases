@@ -32,6 +32,46 @@ class GroundMapTests(unittest.TestCase):
         self.assertFalse(walkable(40, 24))
         self.assertFalse(walkable(23, 40))
 
+    def test_dungeon_global_building_at_instance_origin(self):
+        from scripts.build_dungeon_tiles import layout
+
+        def chunk(name, data):
+            return name[::-1] + struct.pack("<I", len(data)) + data
+
+        files = {
+            1: chunk(b"MODF", struct.pack("<I", 2)),
+            2: chunk(b"MOGI", struct.pack("<I6fi", 0x2000, 30, -150, -8, 130, -110, 4, 0)),
+            3: struct.pack("<4s8xII", b"BLP2", 256, 128),
+        }
+        bounds, tiles, sites = layout(files.__getitem__, {2: [(0, 0, 0, 3)]}, 1, None)
+        north, west, width, height = bounds
+        self.assertEqual((north-height/2, west-width/2), (-80, 130))
+        self.assertEqual(width, height*1.5)
+        self.assertFalse(tiles)
+        self.assertEqual(sites[0][0], (0, 0, 0, 0))
+        self.assertEqual(sites[0][1][0][6:], (3, 128, 64))
+
+    def test_streaming_dungeon_map_column_row(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from scripts.build_dungeon_tiles import layout, named_tiles, TILE
+
+        def missing(_):
+            raise ValueError("Incomplete map")
+
+        with TemporaryDirectory() as folder:
+            source = Path(folder) / "list.csv"
+            source.write_text("102;world/minimaps/2970/map24_37.blp\n")
+            fallback = named_tiles(source)[2970]
+        bounds, tiles, sites = layout(missing, {}, 1, fallback)
+        self.assertEqual(tiles, {37*64+24: 102})
+        self.assertFalse(sites)
+        north, west, width, height = bounds
+        self.assertAlmostEqual(north-height/2, -5.5*TILE)
+        self.assertAlmostEqual(west-width/2, 7.5*TILE)
+        with self.assertRaises(ValueError):
+            layout(missing, {}, 1, None)
+
     def test_tile_run_length_encoding(self):
         from scripts.build_ground_map import pack_tile
 

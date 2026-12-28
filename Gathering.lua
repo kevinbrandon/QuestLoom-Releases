@@ -13,7 +13,7 @@ Gathering.Types = { "herb", "ore", "fish" } -- Stable order for older party plan
 Gathering.ArrivalDistance = 10
 Gathering.RevisitDelay = 15 * 60
 
-local QUEST_COLOR = { 0.15, 0.95, 1 }
+Gathering.QuestColor = { 0.15, 0.95, 1 }
 local empty = {}
 local maps = {}
 local recorded = {}
@@ -684,7 +684,7 @@ end
 
 function Gathering.LegColor(previous, nextStop)
     local profession = nextStop.profession or (previous and previous.profession)
-    return Gathering.Styles[profession] or QUEST_COLOR
+    return Gathering.Styles[profession] or Gathering.QuestColor
 end
 
 function Gathering.AddDetours(questRoute, nodes, start, visited, now, keepFirst)

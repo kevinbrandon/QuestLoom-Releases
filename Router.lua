@@ -670,6 +670,10 @@ function QuestLoomRouter.MoveWaypoint(stops, source, target, after, priorities)
     end
     if not from or not to or from == to then return end
     table.insert(order, to, source)
+    return QuestLoomRouter.WaypointOrder(order, priorities)
+end
+
+function QuestLoomRouter.WaypointOrder(order, priorities)
     local ranks = {}
     for i, stop in ipairs(order) do
         for _, key in ipairs(WaypointKeys(stop, priorities)) do ranks[key] = i end
@@ -703,7 +707,7 @@ function QuestLoomRouter.RemainingCustomOrder(stops, ranks, priorities, skipped,
     return remaining
 end
 
-function QuestLoomRouter.ApplyCustomOrder(stops, ranks, priorities)
+function QuestLoomRouter.ApplyCustomOrder(stops, ranks, priorities, locked)
     local rank, previous = {}, {}
     for i, stop in ipairs(stops) do
         local best = math.huge
@@ -711,13 +715,29 @@ function QuestLoomRouter.ApplyCustomOrder(stops, ranks, priorities)
             if type(ranks[key]) == "number" then best = math.min(best, ranks[key]) end
         end
         rank[stop], previous[stop] = stop.manualNext and 0 or best, i
-        stop.customOrder = best < math.huge or nil
+        if not locked then stop.customOrder = best < math.huge or nil end
     end
     -- Unseen waypoints follow the user's list in their automatic order.
     table.sort(stops, function(a, b)
         if rank[a] ~= rank[b] then return rank[a] < rank[b] end
         return previous[a] < previous[b]
     end)
+end
+
+-- A dragged shop keeps its place among the steps present at drop time.
+-- Leave newly inserted shops in their live slots, especially a full-bag sale.
+function QuestLoomRouter.RestoreDraggedShops(stops, ranks, priorities)
+    local slots, known = {}, {}
+    for index, stop in ipairs(stops) do
+        for _, key in ipairs(WaypointKeys(stop, priorities)) do
+            if ranks[key] then
+                slots[#slots + 1], known[#known + 1] = index, stop
+                break
+            end
+        end
+    end
+    QuestLoomRouter.ApplyCustomOrder(known, ranks, priorities, true)
+    for i, stop in ipairs(known) do stops[slots[i]] = stop end
 end
 
 function QuestLoomRouter.StopReason(stop, sort, completionist)

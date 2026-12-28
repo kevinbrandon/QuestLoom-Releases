@@ -31,6 +31,19 @@ local function Match(title, specialty, companion)
     if companion and Trainer.CompanionKind(title) == companion then return companion end
 end
 
+-- Build once per service collection, before grouping nearby trainers.
+function Trainer.MapFilter()
+    local _, specialty, companion = Player()
+    local current = addon.CharacterStorage.Current()
+    local skills = current and current.professions
+    return function(title)
+        if type(title) ~= "string" then return false end
+        if Match(title, specialty, companion) then return true end
+        local skill = skills and skills[addon.ProfessionKnowledge.TrainerSkill(title)]
+        return skill and (skill.rank or 0) > 0
+    end
+end
+
 -- A filtered or partially loaded list cannot prove that a purchase was made.
 local function Services(level, kind)
     if not _G.GetNumTrainerServices or not _G.GetTrainerServiceInfo then return end

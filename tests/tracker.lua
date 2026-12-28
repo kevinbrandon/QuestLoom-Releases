@@ -15,6 +15,7 @@ date = os.date
 assert(loadfile("QuestItems.lua"))("QuestLoom", addon)
 addon.QuestItems.Get = function() return inventory end
 assert(loadfile("Router.lua"))("QuestLoom", addon)
+assert(loadfile("BankRoute.lua"))("QuestLoom", addon)
 assert(loadfile("QuestGold.lua"))("QuestLoom", addon)
 assert(loadfile("Gathering.lua"))("QuestLoom", addon)
 assert(loadfile("MonsterIcons.lua"))("QuestLoom", addon)
@@ -347,6 +348,8 @@ local function InitManualDetails(state, actions)
 end
 InitManualDetails(saved, {
     rebuild=noop,skip=noop,
+    withdrawBank=function(stop) addon.withdrawn = stop end,
+    toggleRouteLock=function() addon.Tracker.routeLock = not addon.Tracker.routeLock and {} or nil end,
     showFlights=function() flightCalls.list=flightCalls.list+1 end,
     flightsChanged=function() flightCalls.changed=flightCalls.changed+1 end,
     vendorRoutingChanged=function() vendorChanges=vendorChanges+1 end,
@@ -576,6 +579,12 @@ do
         end,
     }
     local choices = ConfigMenu().Minimap.children
+    local waypoints = choices["Show waypoints on the world map"]
+    assert(waypoints.selected())
+    waypoints.click()
+    assert(saved.worldMapWaypoints == false and not waypoints.selected())
+    waypoints.click()
+    assert(waypoints.selected())
     local trainer, target = choices.Trainers, choices["Show current target"]
     assert(not trainer.selected() and not target.selected())
     trainer.click()
@@ -616,7 +625,7 @@ local tracker, events
 for _, f in ipairs(created) do
     if f.name == "QuestLoomTracker" then tracker = f end
     if f.events and f.events.MODIFIER_STATE_CHANGED then events = f end
-    assert(not (f.texture and f.texture:find("LockButton", 1, true) and f.scripts.OnClick), "No tracker padlock")
+    assert(not (type(f.texture) == "string" and f.texture:find("LockButton", 1, true) and f.scripts.OnClick), "No frame movement padlock")
 end
 assert(tracker and events)
 do
@@ -1042,6 +1051,93 @@ do
             assert(loadfile("GroundPaths.lua"))("QuestLoom", addon)
             Enum.UIMapType = {Zone=3}
             C_Map.GetMapInfo = function() return {mapType=3} end
+            local cityMap = addon.CreateRouteMap(tracker.summary)
+            for _, city in ipairs({
+                {1453,0,-8830,640,204413}, {1454,1,1540,-4400,208333},
+                {1456,1,-1275,100,207936}, {1457,1,9950,2200,207727},
+            }) do
+                addon.GroundPaths.Init(function(_, u, v)
+                    return {continentID=city[2], worldX=city[3]+(.5-v)*800, worldY=city[4]+(.5-u)*1200}
+                end)
+                local art = {}
+                for k,v in pairs(map.art) do art[k]=v end
+                art.id = city[1]
+                for zoom=1,2 do
+                    cityMap:Fit(art, map.tileScale, {zoom=zoom, x=.5, y=.5})
+                    local center
+                    for i=1,cityMap.terrain.used do
+                        local tile = cityMap.terrain[i]
+                        local dx = cityMap:GetWidth()/2-tile.anchor[4]
+                        local dy = cityMap:GetHeight()/2+tile.anchor[5]
+                        if dx>=0 and dx<tile:GetWidth() and dy>=0 and dy<tile:GetHeight() then center=tile end
+                    end
+                    assert(center and center.texture==city[5] and center.alpha==1, "City terrain "..city[1])
+                end
+            end
+            cityMap:Fit(map.art, map.tileScale)
+            assert(cityMap.terrain.used==0)
+            do
+                local original, position = addon.QuestieLocations, UnitPosition
+                addon.QuestieLocations = {DungeonLabel=function(key) return key end}
+                assert(loadfile("DungeonTiles.lua"))("QuestLoom", addon)
+                local art = {}
+                for k,v in pairs(map.art) do art[k]=v end
+                art.id = 1413
+                cityMap:Fit(art, map.tileScale, {zoom=16, x=.46, y=.365})
+                local frame = cityMap.viewport
+                frame.left, frame.top, frame.scale = view.left, view.top, view.scale
+                frame.scripts.OnMouseWheel(frame, 1)
+                local dungeon = assert(cityMap.dungeonView)
+                local inner = dungeon.viewport
+                inner.left, inner.top, inner.scale = view.left, view.top, view.scale
+                assert(not cityMap:IsVisible() and dungeon:IsVisible() and dungeon.art.dungeon.instance==43)
+                assert(dungeon.interior.used==50 and dungeon.terrain.used==0 and not dungeon.player:IsShown())
+                local width = dungeon.interior[1]:GetWidth()
+                inner.scripts.OnMouseWheel(inner, 1)
+                inner.scripts.OnUpdate(inner,.2)
+                assert(dungeon.zoom==1.25 and math.abs(dungeon.interior[1]:GetWidth()-width*1.25)<.001)
+                local instance = 43
+                UnitPosition = function(unit)
+                    if unit=="player" then return -163, 132, -72, instance end
+                    if unit=="party1" then return -140, 100, -72, instance end
+                end
+                dungeon:RefreshDungeon()
+                assert(dungeon.player:IsShown() and dungeon.playerX > .44 and dungeon.playerX < .46)
+                assert(dungeon.party.party1:IsShown())
+                instance = 0
+                dungeon:RefreshDungeon()
+                assert(not dungeon.party.party1:IsShown())
+                assert(not dungeon.player:IsShown(), "No outside player on a dungeon preview")
+                inner.scripts.OnMouseWheel(inner, -3)
+                assert(not inner:IsShown() and cityMap:IsVisible() and cityMap.zoom==16)
+                for key in pairs(addon.DungeonGuides) do
+                    cityMap:ShowDungeon(key)
+                    assert(dungeon.art.dungeon == addon.DungeonTiles[key] and dungeon:IsVisible(), key)
+                    assert(dungeon.interior.used + dungeon.terrain.used > 0, key)
+                end
+                cityMap:ShowDungeon("blackrockdepths")
+                inner.scripts.OnClick(inner, "LeftButton")
+                assert(dungeon.art.dungeon.instance==229 and dungeon.alternate=="blackrockdepths")
+                inner.scripts.OnClick(inner, "RightButton")
+                assert(not inner:IsShown() and cityMap:IsVisible())
+                local tile = dungeon.terrain[1]
+                tile.SetTexture = function() return false end
+                cityMap:ShowDungeon("alcazprison")
+                assert(cityMap:IsVisible() and not inner:IsShown(), "Keep the entrance when no dungeon tiles load")
+                tile.SetTexture = nil
+                local savedArea, beforeReads, beforeSurveys = tracker.currentArea, reads, surveys
+                tracker.currentArea = "wailingcaverns"
+                addon.Tracker.LayoutRouteMap(25)
+                assert(map.dungeonView:IsVisible() and map.dungeonView.art.dungeon.instance==43)
+                map:ShowDungeon(nil)
+                addon.Tracker.LayoutRouteMap(25)
+                assert(map:IsVisible() and map.art.id==1413, "Keep the entrance open across refreshes")
+                tracker.currentArea = savedArea
+                addon.Tracker.LayoutRouteMap(25)
+                assert(map:IsVisible() and not map.dungeonView:IsVisible())
+                reads, surveys = beforeReads, beforeSurveys
+                addon.QuestieLocations, UnitPosition = original, position
+            end
             -- Center this six by four tile zone on the corner of map32_27.
             addon.GroundPaths.Init(function(_, u, v)
                 return {continentID=0, worldX=(7-4*v)*1600/3, worldY=(3-6*u)*1600/3}
@@ -1055,6 +1151,13 @@ do
             assert(map.zoom==1 and map.interior.used>100 and map.interior.shade:IsShown())
             for i=1,map.interior.used do
                 assert(map.interior[i].texture~=7755931, "Omit the ruins above Undercity")
+            end
+            map.art = {id=1455}
+            map:TrackUnits(nil,nil)
+            assert(map.interior.used>90 and map.interior[1].texture==8113065, "Ironforge main floor")
+            for i=1,map.interior.used do
+                local file = map.interior[i].texture
+                assert(file~=8113682 and file~=8113270, "Omit lower and upper rooms in Ironforge")
             end
             map.art = normal
             map:TrackUnits(nil,nil)
@@ -2061,6 +2164,19 @@ do
     local roads = assert(tracker.roadButton)
     assert(not tracker.listControls and not tracker.nearby and not tracker.sortDropdown and not tracker.locationButton)
     SetWidth(380)
+    local lock = assert(tracker.routeToggles.routeLock)
+    local function CheckLockSize()
+        assert(lock.icon.allPoints == lock and lock.icon.uv[1] == 6/32 and lock.icon.uv[2] == 25/32
+            and lock.icon.uv[3] == 7/32 and lock.icon.uv[4] == 25/32, "Lock artwork fills the button in either state")
+        assert(roads.icon:GetWidth() == 16 and roads.icon:GetHeight() == 16)
+    end
+    assert(lock.icon.texture == 525908 and not lock.selectedWash:IsShown())
+    CheckLockSize()
+    lock:Click()
+    assert(lock.icon.texture == 525906 and lock.selectedWash:IsShown() and tracker.recalculate.enabled ~= false)
+    CheckLockSize()
+    lock:Click()
+    assert(lock.icon.texture == 525908 and not lock.selectedWash:IsShown())
     assert(roads:GetText() == "" and roads.icon:IsShown(), "Show the road icon on a wide tracker")
     SetWidth(268)
     assert(Routing()["Sort · XP/min"].children["XP per minute"].selected())
@@ -2447,6 +2563,16 @@ do
     flush()
     assert(task.label.text:find("Bank pickup", 1, true) and task.detail.text == bank.detail)
     assert(task.stopPortrait.creature == 456 and task.stopPortrait:IsShown())
+    local button = task.bankPickup
+    assert(button:IsShown() and button.icon.texture == addon.BankRoute.WorldMarker.fallback and button:GetWidth() == 32)
+    task.disclosure:Click()
+    flush()
+    assert(not task.detail:IsShown() and button:IsShown() and task:GetHeight() >= button:GetHeight())
+    button:Click()
+    assert(addon.withdrawn == bank and not task.expanded)
+    addon.Tracker.SetRouteState(true, {trainer, tokens}, 100, {})
+    flush()
+    assert(not button:IsShown() and task.label.anchors.TOPRIGHT[2] == -4, "Recycled task rows release the bag slot")
     quests, C_QuestLog.GetNumQuestWatches = priorQuests, priorWatches
     UnitGUID = oldGUID
 end
@@ -3308,6 +3434,23 @@ local function openAppearance()
     return editor
 end
 local appearance=openAppearance()
+do
+    local trail = appearance.trail
+    assert(saved.trailSize == 100 and saved.trailSpacing == 100 and saved.trailOpacity == 100 and saved.trailPulse)
+    trail.color:Click()
+    assert(config.r == .15 and config.g == .95 and config.b == 1)
+    rgb = {.9, .5, .4}
+    config.swatchFunc()
+    assert(saved.trailColor[1] == .9)
+    config.cancelFunc()
+    assert(saved.trailColor[1] == .15)
+    trail.size:SetValue(200)
+    trail.spacing:SetValue(125)
+    trail.opacity:SetValue(30)
+    trail.pulse:SetChecked(false)
+    trail.pulse.scripts.OnClick()
+    assert(saved.trailSize == 200 and saved.trailSpacing == 125 and saved.trailOpacity == 30 and not saved.trailPulse)
+end
 assert(saved.monsterIcon == "portrait")
 appearance.questIcons.monster:Click()
 assert(context.children["Creature portrait"].selected())
@@ -3378,6 +3521,7 @@ appearance.fade:SetChecked(false)
 appearance.fade.scripts.OnClick(appearance.fade)
 assert(saved.trackerFadeOnIdle==false)
 reset.scripts.OnClick(reset)
+assert(saved.trailSize == 100 and saved.trailSpacing == 100 and saved.trailOpacity == 100 and saved.trailPulse)
 assert(saved.monsterIcon == "portrait")
 assert(saved.questAreaColor == "Blue" and saved.questAreaOpacity == 50)
 assert(saved.trackerTextSize == 100 and tracker.routeLabel.fontSize == 16 and appearance.textSizeSlider:GetValue() == 100)

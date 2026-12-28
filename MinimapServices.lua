@@ -11,7 +11,7 @@ Services.Kinds = {
     { key = "trainer", label = "Trainers", title = "Trainer", flag = "TRAINER", icon = "INV_Misc_Book_09" },
 }
 
-local cached, lastMap, lastMask, refreshAt
+local nearby, viewed = {}, {}
 local EMPTY = {}
 
 local function EnabledMask(options)
@@ -28,7 +28,7 @@ function Services.Enabled(options)
 end
 
 function Services.Invalidate()
-    cached = nil
+    nearby.points, viewed.points = nil, nil
 end
 
 local function LocalMaps(mapID)
@@ -68,6 +68,7 @@ local function Collect(player, choices, project)
         end
         points[#points + 1] = {
             serviceKind = kind.key, label = label,
+            mapID = position.mapID, x = position.x, y = position.y,
             trainers = trainer and { [label] = true } or nil,
             serviceIcon = "Interface\\Icons\\" .. kind.icon,
             serviceKey = string.format("%s:%s:%.2f:%.2f", kind.key, row.name, position.worldX, position.worldY),
@@ -76,8 +77,11 @@ local function Collect(player, choices, project)
         }
     end
     local function AddSites(kind, sites, detail)
+        local filter = kind.key == "trainer" and addon.TrainerRoute.MapFilter()
         for _, site in ipairs(sites or EMPTY) do
-            Add(kind, site, project(site.mapID, site.x, site.y), detail)
+            if not filter or filter(site.specialty) then
+                Add(kind, site, project(site.mapID, site.x, site.y), detail)
+            end
         end
     end
     for _, kind in ipairs(Services.Kinds) do
@@ -109,13 +113,44 @@ end
 
 if addon.Profiler then Collect = addon.Profiler.Wrap("Collect minimap services", Collect) end
 
-function Services.Get(player, options, project)
+function Services.Get(player, options, project, worldMap)
     local mask = EnabledMask(options)
     if mask == 0 then return end
     local now = GetTime()
-    if not cached or lastMap ~= player.mapID or lastMask ~= mask or now >= refreshAt then
-        cached = Collect(player, options.minimapServices, project)
-        lastMap, lastMask, refreshAt = player.mapID, mask, now + 10
+    -- Browsing another zone must not evict the minimap's collection on every redraw.
+    local cache = worldMap and viewed or nearby
+    if not cache.points or cache.map ~= player.mapID or cache.mask ~= mask or now >= cache.refreshAt then
+        cache.points = Collect(player, options.minimapServices, project)
+        cache.map, cache.mask, cache.refreshAt = player.mapID, mask, now + 10
     end
-    return cached
+    return cache.points
+end
+
+-- Use the browsed zone, even if the player is elsewhere. The anchor only
+-- establishes its coordinate space and never participates in route ranking.
+function Services.WorldPoints(mapID, player, options, project, active)
+    local recipes = addon.ProfessionRoutes
+    local showRecipes = recipes and recipes.Enabled()
+    if not Services.Enabled(options) and not showRecipes then return end
+    if viewed.id ~= mapID then
+        local info = C_Map.GetMapInfo(mapID)
+        local zone = Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3
+        viewed.id, viewed.anchor = mapID, nil
+        viewed.overview = info and info.mapType and info.mapType < zone
+    end
+    -- On an overview keep the current services and itinerary sellers in
+    -- context without loading every town on the continent.
+    local here = player and player.continentID and (player.mapID == mapID or viewed.overview)
+    if not here then
+        if viewed.overview then return end
+        if not viewed.anchor then
+            local anchor = project(mapID, .5, .5)
+            if not anchor or not anchor.continentID then return end
+            viewed.anchor = anchor
+        end
+    end
+    local anchor = here and player or viewed.anchor
+    local points = Services.Get(anchor, options, project, not here)
+    local shops = showRecipes and recipes.MinimapSites(anchor, here and active, not here) or nil
+    return points, shops
 end

@@ -228,11 +228,23 @@ assert(plan(true)[1] == ready and plan(true)[2].kind == "recipe")
 assert(plan()[1].recipeItems[1].recipients[1] == "Player")
 current.bank = inventory(102, false)
 assert(#plan()[1].recipeItems == 1, "Do not buy a copy already in your bank")
-options.recipeCharacters.current, options.recipeCharacters.alt = false, true
+options.recipeCharacters.alt = true
+current.bank = nil
+current.professions[185].recipes[999] = {name="Red Tea", learned=true}
+assert(#plan()[1].recipeItems == 2, "Keep the selected alt on the shopping list")
+for _, pins in ipairs({recipes.MinimapSites(player,true), recipes.MinimapSites(player,false),
+    recipes.MinimapSites(player,false,true)}) do
+    assert(#pins == 1 and #pins[1].recipeItems == 1 and pins[1].recipeItems[1].id == 103)
+end
+current.professions[185].recipes[999] = nil
+current.bank = inventory(102, false)
+options.recipeCharacters.current = false
 assert(plan()[1] == objective, "An owned transferable copy can supply the alt, and a bind-on-pickup one cannot")
 current.bank = nil
 route = plan()
 assert(#route[1].recipeItems == 1 and route[1].recipeItems[1].recipients[1] == "Alt")
+assert(#recipes.MinimapSites(player,true)==0 and #recipes.MinimapSites(player,false)==0
+    and #recipes.MinimapSites(player,false,true)==0, "Hide alt-only sellers on both maps")
 account.characters.alt.bank = inventory(102, false)
 assert(plan()[1] == objective, "Use the selected alt's own bank to prevent duplicate purchases")
 account.characters.alt.bank = nil

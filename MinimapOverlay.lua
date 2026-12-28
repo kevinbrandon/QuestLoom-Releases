@@ -447,6 +447,28 @@ local function CreatePin(parent)
     return pin
 end
 
+local function RecipePin(pool, used, site, parent)
+    local pin = pool[used]
+    if not pin then
+        pin = CreatePin(parent)
+        pool[used] = pin
+        if not parent then pin:SetFrameStrata("HIGH") end
+        pin:SetSize(20, 20)
+        pin.serviceIcon:SetSize(18, 18)
+        pin.serviceIcon:Show()
+        pin.text:ClearAllPoints()
+        pin.text:SetPoint("BOTTOMRIGHT", pin, "BOTTOMRIGHT", 1, -1)
+        pin.text:SetFontObject("NumberFontNormalSmall")
+    end
+    if pin.point ~= site then
+        if GameTooltip:IsOwned(pin) then GameTooltip:Hide() end
+        pin.point = site
+        pin.serviceIcon:SetTexture(addon.ProfessionRoutes.ItemIcon(site))
+        pin.text:SetText(tostring(#site.recipeItems))
+    end
+    return pin
+end
+
 local recipePins = {}
 
 -- Move only the shopping icon when the player or a numbered waypoint is
@@ -472,24 +494,7 @@ function Overlay.UpdateRecipes(sites, player, radius, cosine, sine, hw, hh, occu
             x, y = RecipePosition(x * hw, y * hh, hw, hh, occupied)
             if x then
                 used = used + 1
-                local pin = recipePins[used]
-                if not pin then
-                    pin = CreatePin()
-                    recipePins[used] = pin
-                    pin:SetFrameStrata("HIGH")
-                    pin:SetSize(20, 20)
-                    pin.serviceIcon:SetSize(18, 18)
-                    pin.serviceIcon:Show()
-                    pin.text:ClearAllPoints()
-                    pin.text:SetPoint("BOTTOMRIGHT", pin, "BOTTOMRIGHT", 1, -1)
-                    pin.text:SetFontObject("NumberFontNormalSmall")
-                end
-                if pin.point ~= site then
-                    if GameTooltip:IsOwned(pin) then GameTooltip:Hide() end
-                    pin.point = site
-                    pin.serviceIcon:SetTexture(addon.ProfessionRoutes.ItemIcon(site))
-                    pin.text:SetText(tostring(#site.recipeItems))
-                end
+                local pin = RecipePin(recipePins, used, site)
                 pin:ClearAllPoints()
                 pin:SetPoint("CENTER", Minimap, "CENTER", x, y)
                 pin:Show()
@@ -778,6 +783,86 @@ function Overlay.HasSpace(x, y, occupied, padding)
         if dx * dx + dy * dy < ((point.spacing or 10) + (padding or 0)) ^ 2 then return false, point end
     end
     return true
+end
+
+-- The world layer already compensates for zoom. Reserve room for the player
+-- and route tokens first, then separate neighboring services in screen pixels.
+local function ServicePosition(x, y, w, h, occupied)
+    x, y = math.max(10, math.min(w-10, x)), math.max(10, math.min(h-10, y))
+    if Overlay.HasSpace(x, y, occupied, 10) then return x, y end
+    for ring = 1, 2 do
+        for i = 0, 8*ring-1 do
+            local angle = i * math.pi / (4*ring)
+            local a, b = x + 22*ring*math.cos(angle), y + 22*ring*math.sin(angle)
+            if a >= 10 and a <= w-10 and b >= 10 and b <= h-10 and Overlay.HasSpace(a, b, occupied, 10) then
+                return a, b
+            end
+        end
+    end
+    return x, y
+end
+
+function Overlay.WorldServices(map, services, recipes, project, markers, count)
+    if not services and not recipes then
+        local prior = map.serviceLayout
+        if not prior or not prior.points and not prior.shops then return end
+    end
+    local state = map.serviceLayout or {services={}, recipes={}, occupied={}}
+    map.serviceLayout = state
+    local w, h, id = map:GetWidth(), map:GetHeight(), map.art.id
+    local occupied = state.occupied
+    occupied.count = 0
+    local changed = state.id ~= id or state.w ~= w or state.h ~= h
+        or state.points ~= services or state.shops ~= recipes
+    local function Reserve(x, y, radius)
+        local old = occupied[occupied.count + 1]
+        if not old or old.x ~= x or old.y ~= y or old.spacing ~= radius then changed = true end
+        Overlay.Occupy(occupied, x, y, radius)
+    end
+    if map.playerX then Reserve(map.playerX*w, map.playerY*h, 17) end
+    for i = 1, count do
+        local token = markers[i]
+        if token.previewX then Reserve(token.previewX, token.previewY, token.diameter/2 + 1) end
+    end
+    if not changed and state.reserved == occupied.count then return end
+    state.id, state.w, state.h, state.reserved = id, w, h, occupied.count
+    state.points, state.shops = services, recipes
+    local function Draw(pool, sites)
+        local used = 0
+        for _, point in ipairs(sites or EMPTY) do
+            local x, y = project(point, id)
+            if Number(x) and Number(y) and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
+                x, y = ServicePosition(x*w, y*h, w, h, occupied)
+                used = used + 1
+                local pin = pool[used]
+                if point.recipeItems then
+                    pin = RecipePin(pool, used, point, map)
+                else
+                    if not pin then
+                        pin = CreatePin(map)
+                        pool[used] = pin
+                        pin:SetSize(16, 16)
+                        pin.serviceIcon:Show()
+                    end
+                    if pin.point ~= point then
+                        if GameTooltip:IsOwned(pin) then GameTooltip:Hide() end
+                        pin.point = point
+                        pin.serviceIcon:SetTexture(point.serviceIcon)
+                    end
+                end
+                pin:ClearAllPoints()
+                pin:SetPoint("CENTER", map, "TOPLEFT", x, -y)
+                pin:Show()
+                Overlay.Occupy(occupied, x, y, 10)
+            end
+        end
+        for i = used+1, #pool do
+            pool[i]:Hide()
+            pool[i].point = nil
+        end
+    end
+    Draw(state.services, services)
+    Draw(state.recipes, recipes)
 end
 
 local function NearerInterest(a, b)

@@ -97,7 +97,7 @@ local function ScanContainer(id, label, size, carried)
     return container
 end
 
-local function ScanBags()
+local function ScanBags(withIDs)
     if not ContainerApis() then return end
     local indices = Enum and Enum.BagIndex or {}
     local snapshot = {}
@@ -106,6 +106,7 @@ local function ScanBags()
         if not IsNumber(size, id == 0 and 1 or 0) then return false end
         local view = ScanContainer(id, label, size, true)
         if not view then return false end
+        if withIDs then view.bagID = id end
         if size > 0 then snapshot[#snapshot + 1] = view end
         return true
     end
@@ -120,7 +121,7 @@ local function ScanBags()
     return snapshot
 end
 
-local function ScanBank()
+local function ScanBank(withIDs)
     if not BankWindow.GetFrame() or not ContainerApis() then return end
     local bankType = Enum and Enum.BankType and Enum.BankType.Character
     local bank = C_Bank
@@ -142,6 +143,7 @@ local function ScanBank()
             local label = index == 1 and "Main bank" or ("Bank bag " .. (index - 1))
             local view = ScanContainer(id, label, size)
             if not view then return end
+            if withIDs then view.bagID = id end
             snapshot[#snapshot + 1] = view
         elseif Readable(size) and size == 0 and index > 1 and bank.ShouldUsePlayerBagsInBank
             and bank.BankBagTypeAndIDToInvSlot and GetInventoryItemID then
@@ -166,9 +168,9 @@ local function BankSnapshot()
     end
 end
 
-local function OwnedItems()
+local function OwnedItems(carried, snapshot)
     local items, names = {}, {}
-    local snapshot = BankSnapshot()
+    snapshot = snapshot or BankSnapshot()
     local function Add(containers, where)
         for order, container in ipairs(containers) do
             for slot, stored in pairs(container.items) do
@@ -184,11 +186,11 @@ local function OwnedItems()
                 item.name = item.name or stored.name
                 item[where] = item[where] + stored.count
                 local locations = item[where .. "Slots"]
-                locations[#locations + 1] = { bag = container.label, slot = slot, count = stored.count, order = order }
+                locations[#locations + 1] = { bag = container.label, bagID = container.bagID, slot = slot, count = stored.count, order = order }
             end
         end
     end
-    Add(bags or {}, "bags")
+    Add(carried or bags or {}, "bags")
     if snapshot then Add(snapshot.containers, "bank") end
     waitingNames = {}
     local function LocationLess(a, b)
@@ -457,6 +459,17 @@ function QuestItems.PickupCount(item, skipped)
         end
     end
     return math.max(0, math.min(item.bank, math.max(collectionCount, reusableCount) - item.bags))
+end
+
+-- Saved slot numbers are only for display. Resolve both sides of a transfer
+-- from the open character bank and bags, with transient container IDs.
+function QuestItems.LiveBankInventory()
+    if not BankWindow.GetPersonalPanel() then return end
+    local carried, snapshot = ScanBags(true), ScanBank(true)
+    if not carried or not snapshot then return end
+    local items, names = OwnedItems(carried, snapshot)
+    MatchQuestItems(items, names)
+    return items, carried
 end
 
 local function BuildResult()

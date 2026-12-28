@@ -253,6 +253,70 @@ do
     LibQuestieDB, C_QuestLog.IsComplete = oldProvider, oldComplete
     fire("QUEST_LOG_UPDATE")
 end
+do
+    assert(loadfile("BankRoute.lua"))("QuestLoom", addon)
+    local oldBags, oldSlots = bags, bagSlots
+    local cursor, rejected, combat, moves = nil, false, false, 0
+    local stop = {bankItems={{id=ids.hide,count=10},{id=ids.use,count=1}}}
+    _G.InCombatLockdown = function() return combat end
+    _G.GetCursorInfo = function() if cursor then return "item", cursor.id end end
+    _G.ClearCursor = function()
+        local src = bags[cursor.bag]
+        src[cursor.slot] = {cursor.id, cursor.original}
+        cursor = nil
+    end
+    C_Item.GetItemInfo = function() return nil,nil,nil,nil,nil,nil,nil,20 end
+    C_Container.GetContainerNumFreeSlots = function(bag) return 0, bag == 1 and 32 or 0 end
+    local function Take(bag, slot, count)
+        assert(bag == 6 or bag == 7)
+        local src = bags[bag][slot]
+        cursor = {id=src[1], count=count, original=src[2], bag=bag, slot=slot}
+        if count == src[2] then bags[bag][slot] = nil else src[2] = src[2] - count end
+    end
+    C_Container.SplitContainerItem = Take
+    C_Container.PickupContainerItem = function(bag, slot)
+        if not cursor then return Take(bag, slot, bags[bag][slot][2]) end
+        assert(bag == 0, "Never use a specialized bag as an empty destination")
+        if rejected then return end
+        local item = bags[bag][slot] or {cursor.id,0}
+        assert(item[1] == cursor.id and item[2] + cursor.count <= 20)
+        item[2] = item[2] + cursor.count
+        bags[bag][slot], cursor, moves = item, nil, moves+1
+    end
+    local function withdraw(skips) return addon.BankRoute.Withdraw(stop, skips) end
+    bags = {[0]={[2]={ids.hide,12}}, [1]={}, [6]={[12]={ids.hide,5},[25]={ids.normal,4}},
+        [7]={[6]={ids.hide,9},[3]={ids.use,1}}}
+    bagSlots = {[0]=2,[1]=6,[6]=48,[7]=8,[8]=0}
+    bankPanel.bankType = Enum.BankType.Account
+    assert(withdraw():find("personal bank"))
+    bankPanel.bankType = Enum.BankType.Character
+    combat = true
+    assert(withdraw():find("combat"))
+    combat, cursor = false, {id=ids.normal}
+    assert(withdraw():find("cursor") and cursor.id == ids.normal)
+    cursor, unreadable = nil, true
+    assert(withdraw():find("loading"))
+    unreadable, rejected = false, true
+    assert(withdraw():find("interrupted") and not cursor and bags[6][12][2]==5 and moves==0)
+    rejected = false
+    assert(not withdraw({[1486]=true}) and moves == 1 and bags[0][1][1] == ids.use)
+    assert(not withdraw() and moves==3 and not cursor)
+    assert(bags[0][2][2] == 20 and bags[7][6][2] == 6 and not bags[6][12] and bags[6][25][2] == 4,
+        "Rescan live slots, merge stacks and leave the surplus in the bank")
+    assert(not withdraw() and moves==3, "Repeated clicks cannot overdraw a stale waypoint")
+    bags[7][3], bags[0][1] = {ids.use,1}, {ids.normal,1}
+    assert(withdraw():find("room") and moves==3 and not cursor)
+    bags[0][2], bags[6][12] = nil, {ids.hide, 5}
+    assert(not withdraw({[999001]=true}) and moves == 5 and not cursor)
+    assert(bags[0][2][1] == ids.hide and bags[0][2][2] == 10 and bags[7][6][2] == 1,
+        "Two bank stacks can fill a single free bag slot without exceeding the listed quantity")
+    bags, bagSlots = oldBags, oldSlots
+    C_Container.SplitContainerItem, C_Container.PickupContainerItem, C_Container.GetContainerNumFreeSlots = nil,nil,nil
+    C_Item.GetItemInfo, _G.InCombatLockdown, _G.GetCursorInfo, _G.ClearCursor = nil,nil,nil,nil
+    flush()
+    print("Verified personal bank pickup, exact stack splits, blocked transfers, stale slots and repeat clicks")
+end
+
 local last = storage.bank
 unreadable = true
 timestamp = timestamp + 1

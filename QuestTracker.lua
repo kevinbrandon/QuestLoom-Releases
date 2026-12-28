@@ -650,6 +650,12 @@ local function UpdateRouteControls()
     for key, button in pairs(panel.routeToggles) do
         local enabled = (button.localOnly and options or routing)[key] == true
         if key == "ignoreGreenPriority" then enabled = not enabled end
+        if key == "routeLock" then
+            enabled = Tracker.routeLock ~= nil
+            button.icon:SetTexture(enabled and 525906 or 525908)
+            -- Both 32 px lock textures have a 19 × 18 px painted button.
+            button.icon:SetTexCoord(6/32, 25/32, 7/32, 25/32)
+        end
         button.selectedWash:SetShown(enabled)
         button.icon:SetAlpha(enabled and 1 or .55)
         button.tooltip = button.label .. (enabled and " · On" or " · Off") .. "\n" .. button.hint
@@ -699,7 +705,7 @@ function Tracker.LayoutMapRange(map, bottom)
         slider.label = TrackerText.New(slider, "GameFontHighlightSmall", "detail")
         slider.label:SetPoint("RIGHT", slider, "LEFT", -6, 0)
         ThemeText(slider.label, "detail")
-        SetControlHint(slider, "Header and world map waypoints\nLeft · Hide trails and route tokens on both maps\nRight · Entire route")
+        SetControlHint(slider, "Waypoints for this character\nLeft · Hide all trails and keep only minimap tokens\nRight · Entire route")
         slider:SetScript("OnValueChanged", function(self, value)
             if self.syncing then return end
             value = math.floor(value + .5)
@@ -728,7 +734,10 @@ function Tracker.LayoutRouteMap(bottom)
     if panel.summaryFolded or options.trackerCollapsed then return bottom end
     local selected = Tracker.RouteOptions().areas or selectedLocations
     local area = next(selected)
-    local id = type(area) == "number" and not next(selected, area) and area or panel.currentArea
+    local single = area and not next(selected, area) and area
+    local id = (type(single) == "number" or addon.DungeonTiles and addon.DungeonTiles[single]) and single or panel.currentArea
+    local dungeon = addon.DungeonTiles and addon.DungeonTiles[id] and id
+    if dungeon then id = addon.DungeonGuides[dungeon].mapID end
     if type(id) ~= "number" then
         id = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
     end
@@ -759,7 +768,14 @@ function Tracker.LayoutRouteMap(bottom)
     local scale = math.min((width - 24) / art.w, maxHeight / art.h)
     Tracker.SizeSummary(custom and math.max(MIN_WIDTH, art.w * scale + 24) or width)
     bottom = Tracker.LayoutMapRange(map, bottom)
-    if map.homeArt ~= art or map.tileScale ~= scale then map:Fit(art, scale) end
+    local changed = map.homeArt ~= art
+    if changed or map.tileScale ~= scale then map:Fit(art, scale) end
+    if map.dungeonArea ~= dungeon or changed and map.dungeonView then
+        map.dungeonArea = dungeon
+        map:ShowDungeon(dungeon)
+    elseif map.dungeonView and map.dungeonView.viewport:IsShown() and map.dungeonView.tileScale ~= scale then
+        map.dungeonView:Fit(map.dungeonView.homeArt, scale)
+    end
     map.viewport:SetPoint("TOP", panel.summary, "TOP", 0, -bottom - 4)
     map.viewport:Show()
     return bottom + 4 + math.ceil(map.viewport:GetHeight())
@@ -1119,17 +1135,8 @@ function ItemRows.SyncUseButton(slot)
     if not button:IsShown() then button:Show() end
 end
 
-local function CreateQuestUseIcon(row)
-    local slot = CreateFrame("Frame", nil, row)
-    slot:SetSize(QUEST_USE_ICON_SIZE, QUEST_USE_ICON_SIZE)
-    slot:SetPoint("TOPRIGHT", -QUEST_RIGHT_INSET, -1)
-    local frame = CreateFrame("Button", nil, UIParent, "SecureActionButtonTemplate")
-    frame:Hide()
+function ItemRows.StyleButton(frame)
     frame:SetSize(QUEST_USE_ICON_SIZE, QUEST_USE_ICON_SIZE)
-    frame:SetFrameLevel(row:GetFrameLevel() + 5)
-    frame:RegisterForClicks("LeftButtonDown", "LeftButtonUp", "RightButtonDown", "RightButtonUp")
-    frame:SetAttribute("type1", "item")
-    frame:SetAttribute("type2", "item")
     frame:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
     local edge = frame:CreateTexture(nil, "BACKGROUND")
     edge:SetAllPoints()
@@ -1139,6 +1146,19 @@ local function CreateQuestUseIcon(row)
     icon:SetPoint("BOTTOMRIGHT", -1, 1)
     icon:SetTexCoord(.06, .94, .06, .94)
     frame.icon = icon
+end
+
+local function CreateQuestUseIcon(row)
+    local slot = CreateFrame("Frame", nil, row)
+    slot:SetSize(QUEST_USE_ICON_SIZE, QUEST_USE_ICON_SIZE)
+    slot:SetPoint("TOPRIGHT", -QUEST_RIGHT_INSET, -1)
+    local frame = CreateFrame("Button", nil, UIParent, "SecureActionButtonTemplate")
+    frame:Hide()
+    frame:SetFrameLevel(row:GetFrameLevel() + 5)
+    frame:RegisterForClicks("LeftButtonDown", "LeftButtonUp", "RightButtonDown", "RightButtonUp")
+    frame:SetAttribute("type1", "item")
+    frame:SetAttribute("type2", "item")
+    ItemRows.StyleButton(frame)
     frame.charges = NewText(frame, "GameFontHighlightSmall")
     frame.charges:SetPoint("BOTTOMRIGHT", -2, 2)
     frame:SetScript("OnEnter", function(self)
@@ -1942,12 +1962,48 @@ function RouteRows.CreateGearLine(row)
     return line
 end
 
+function RouteRows.LayoutBankButton(row)
+    local bank = row.stop.kind == "bank" and panel.withdrawBank ~= nil
+    local button = row.bankPickup
+    if bank and not button then
+        button = CreateFrame("Button", nil, row)
+        row.bankPickup = button
+        ItemRows.StyleButton(button)
+        button.icon:SetTexture(addon.BankRoute.WorldMarker.fallback)
+        button:SetPoint("TOPRIGHT", -QUEST_RIGHT_INSET, -1)
+        button:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+            GameTooltip:SetText("Bank pickup")
+            GameTooltip:AddLine(row.stop.detail, 1, 1, 1, true)
+            if addon.BankWindow.GetPersonalPanel() then
+                GameTooltip:AddLine("Click to withdraw the listed quest items.", .6, 1, .6, true)
+            else
+                GameTooltip:AddLine("Open your personal bank to withdraw these items.", 1, .8, .4, true)
+            end
+            GameTooltip:Show()
+        end)
+        button:SetScript("OnLeave", HideTooltip)
+        button:SetScript("OnHide", HideTooltip)
+        button:SetScript("OnClick", function(self)
+            HideTooltip(self)
+            if row.stop.kind == "bank" then panel.withdrawBank(row.stop) end
+        end)
+    end
+    if button then
+        button:SetShown(bank)
+        if bank then button.icon:SetDesaturated(not addon.BankWindow.GetPersonalPanel()) end
+        row.label:SetPoint("TOPRIGHT", -QUEST_RIGHT_INSET - (bank and QUEST_USE_ICON_SIZE + 5 or 0), 0)
+    end
+    return bank and QUEST_USE_ICON_SIZE + 2 or 0
+end
+
 function RouteRows.LayoutTask(row, entry)
     local stop, current = entry.task, entry.stopIndex == 1
     local key = stop.nodeKey or (stop.kind .. ":" .. stop.mapID .. ":" .. (stop.vendorGiver or stop.label))
     if row.stop ~= stop then HideTooltip(row) end
     if row.key ~= key then row.key, row.open = key, nil end
     row.stop = stop
+    local buttonHeight = RouteRows.LayoutBankButton(row)
     local expanded = row.open == true or (row.open == nil and current)
     local style = addon.Gathering.Styles[stop.profession]
     RouteRows.Accent(row, current, style)
@@ -1998,7 +2054,7 @@ function RouteRows.LayoutTask(row, entry)
     end
     HideUnusedLines(row.gearLines, used)
     height = RouteRows.LayoutDistance(row, height, QUEST_TITLE_INSET + portraitWidth, expanded and entry.distanceSq, expanded)
-    height = math.max(height, portraitBottom)
+    height = math.max(height, portraitBottom, buttonHeight)
     row:SetHeight(height)
     return height
 end
@@ -4201,8 +4257,12 @@ local function CreateListControls(parent, actions)
         end)
         button:SetPoint("RIGHT", anchor, "LEFT", -4, 0)
         button.icon = button:CreateTexture(nil, "ARTWORK")
-        button.icon:SetPoint("CENTER")
-        button.icon:SetSize(16, 16)
+        if key == "routeLock" then
+            button.icon:SetAllPoints(button)
+        else
+            button.icon:SetPoint("CENTER")
+            button.icon:SetSize(16, 16)
+        end
         button.icon:SetTexture(texture)
         button.selectedWash = button:CreateTexture(nil, "BACKGROUND")
         button.selectedWash:SetAllPoints(button)
@@ -4211,6 +4271,15 @@ local function CreateListControls(parent, actions)
         button.label, button.hint, button.localOnly = label, hint, localOnly
         panel.routeToggles[key], anchor = button, button
         return button
+    end
+    if actions.toggleRouteLock then
+        RouteToggle("routeLock", 525908, "Lock route",
+            "Keep unfinished stops in order this session. Progress, sales and recipes still update.\nDrag to adjust the plan or Recalculate to replace it and stay locked.",
+            function()
+                if not Tracker.CanChangeRoute() then return end
+                actions.toggleRouteLock()
+                UpdateRouteControls()
+            end)
     end
     if actions.terrainChanged and addon.Terrain then
         panel.roadButton = RouteToggle("stickToRoads", "Interface\\Icons\\INV_Misc_Map_01", "Stick to roads",
@@ -4421,22 +4490,8 @@ local function ChooseNearby(actions, range)
     end
 end
 
-local function ChooseThemeColor(role)
-    local picker = ColorPickerFrame
+local function PickColor(picker, previousR, previousG, previousB, Change)
     if not picker then return end
-    local previousR, previousG, previousB = ThemeRGB(role)
-    local store = role == "background" and options.trackerBackground or options.trackerPalette
-    local function Change(r, g, b)
-        local current = role == "background" and options.trackerBackground or options.trackerPalette
-        if store ~= current then return end
-        r, g, b = BackgroundValue(r, 1, previousR), BackgroundValue(g, 1, previousG), BackgroundValue(b, 1, previousB)
-        if role == "background" then
-            store.r, store.g, store.b = r, g, b
-        else
-            store[role] = { r, g, b }
-        end
-        ApplyAppearance(role ~= "background")
-    end
     local function Preview() Change(picker:GetColorRGB()) end
     local function Cancel()
         Change(previousR, previousG, previousB)
@@ -4453,6 +4508,23 @@ local function ChooseThemeColor(role)
         picker.func, picker.cancelFunc = Preview, Cancel
         picker:Show()
     end
+end
+
+local function ChooseThemeColor(role)
+    local previousR, previousG, previousB = ThemeRGB(role)
+    local store = role == "background" and options.trackerBackground or options.trackerPalette
+    local function Change(r, g, b)
+        local current = role == "background" and options.trackerBackground or options.trackerPalette
+        if store ~= current then return end
+        r, g, b = BackgroundValue(r, 1, previousR), BackgroundValue(g, 1, previousG), BackgroundValue(b, 1, previousB)
+        if role == "background" then
+            store.r, store.g, store.b = r, g, b
+        else
+            store[role] = { r, g, b }
+        end
+        ApplyAppearance(role ~= "background")
+    end
+    PickColor(ColorPickerFrame, previousR, previousG, previousB, Change)
 end
 
 function Tracker.CreateQuestLocationEditor(parent)
@@ -4840,11 +4912,78 @@ function TrackerText.CreateControls(frame)
     end
 end
 
+function Tracker.CreateTrailEditor(parent)
+    local frame = CreateFrame("Frame", nil, parent)
+    frame:SetSize(420, 185)
+    local function Label(owner, text, x, y, font)
+        local label = NewText(owner, font or "GameFontHighlightSmall")
+        label:SetPoint("TOPLEFT", x, -y)
+        label:SetText(text)
+        return label
+    end
+    Label(frame, "Waypoint trail", 14, 6, "GameFontNormal")
+    local color = CreateFrame("Button", nil, frame)
+    color:SetPoint("TOPRIGHT", -14, -2)
+    color:SetSize(108, 22)
+    Label(color, "Dot color", 0, 5)
+    local swatch = color:CreateTexture(nil, "ARTWORK")
+    swatch:SetSize(30, 18)
+    swatch:SetPoint("RIGHT")
+    local function SetColor(r, g, b)
+        options.trailColor = {r, g, b}
+        swatch:SetColorTexture(r, g, b, 1)
+    end
+    color:SetScript("OnClick", function()
+        local rgb = options.trailColor
+        PickColor(ColorPickerFrame, rgb[1], rgb[2], rgb[3], SetColor)
+    end)
+    SetControlHint(color, "Change route dots on all three maps. Gathering and party colors stay distinct.")
+    frame.color = color
+
+    local function Slider(title, key, y, minimum, maximum)
+        Label(frame, title, 14, y)
+        local value = Label(frame, "", 370, y)
+        local slider = addon.WindowLayout.CreateSlider(frame, y + 15)
+        slider:SetMinMaxValues(minimum, maximum)
+        slider:SetScript("OnValueChanged", function(_, n)
+            options[key] = math.floor(n + .5)
+            value:SetText(options[key] .. "%")
+        end)
+        slider:SetValue(options[key])
+        value:SetText(options[key] .. "%")
+        return slider
+    end
+    frame.size = Slider("Dot size", "trailSize", 32, 50, 250)
+    frame.spacing = Slider("Dot spacing", "trailSpacing", 74, 50, 250)
+    frame.opacity = Slider("Trail opacity", "trailOpacity", 116, 0, 100)
+    local pulse = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
+    pulse:SetSize(21, 21)
+    pulse:SetPoint("TOPLEFT", 12, -156)
+    local label = Label(pulse, "Pulse trail dots", 24, 5)
+    pulse:SetHitRectInsets(0, -label:GetStringWidth()-5, 0, 0)
+    pulse:SetScript("OnClick", function() options.trailPulse = pulse:GetChecked() == true end)
+    frame.pulse = pulse
+    frame.Reset = function()
+        SetColor(unpack(addon.Gathering.QuestColor))
+        frame.size:SetValue(100)
+        frame.spacing:SetValue(100)
+        frame.opacity:SetValue(100)
+        options.trailPulse = true
+        pulse:SetChecked(true)
+    end
+    local reset = Button(frame, "Reset trail", 100, frame.Reset)
+    reset:SetPoint("TOPRIGHT", -14, -155)
+    local rgb = options.trailColor
+    swatch:SetColorTexture(rgb[1], rgb[2], rgb[3], 1)
+    pulse:SetChecked(options.trailPulse)
+    return frame
+end
+
 function Tracker.CreateAppearanceEditor(parent)
     if appearancePanel then return appearancePanel end
     local frame = CreateFrame("Frame", nil, parent)
     frame:Hide()
-    frame:SetSize(420, 920)
+    frame:SetSize(420, 1110)
     frame:SetPoint("TOPLEFT")
     appearancePanel = frame
 
@@ -5012,6 +5151,8 @@ function Tracker.CreateAppearanceEditor(parent)
     frame.questIcons = Tracker.CreateQuestLocationEditor(frame)
     frame.questIcons:SetPoint("TOPLEFT", 0, -655)
     frame.questIcons:Show()
+    frame.trail = Tracker.CreateTrailEditor(frame)
+    frame.trail:SetPoint("TOPLEFT", 0, -891)
 
     local reset = Button(frame, "Reset to default", 112, function()
         Tracker.PlaceBar(false)
@@ -5019,6 +5160,7 @@ function Tracker.CreateAppearanceEditor(parent)
         options.trackerLevelLine = true
         frame.questIcons.ResetMonster()
         frame.questIcons.ResetArea()
+        frame.trail.Reset()
         frame.questIcons.size:SetValue(14)
         frame.questIcons.opacity:SetValue(85)
         TrackerText.Load()
@@ -5097,6 +5239,9 @@ local function DescribeConfig(menu, actions)
     minimap:CreateCheckbox("Show QuestLoom minimap button",
         function() return options.showMinimapButton ~= false end,
         function() options.showMinimapButton = options.showMinimapButton == false end)
+    minimap:CreateCheckbox("Show waypoints on the world map",
+        function() return options.worldMapWaypoints ~= false end,
+        function() options.worldMapWaypoints = options.worldMapWaypoints == false end)
     ToggleOption(minimap, "Show quest pickup and turn-in pins", "minimapInterests", actions.minimapChanged)
     ToggleOption(minimap, "Show gathering areas", "gatheringPins")
     ToggleOption(minimap, "Show current target", "minimapTarget")
@@ -5104,7 +5249,7 @@ local function DescribeConfig(menu, actions)
     minimap:CreateDivider()
     minimap:CreatePanel("Quest locations", Tracker.CreateQuestLocationEditor)
     minimap:CreateDivider()
-    minimap:CreateTitle("Nearby services")
+    minimap:CreateTitle("Services on the minimap and world map")
     if addon.MinimapServices then
         for _, kind in ipairs(addon.MinimapServices.Kinds) do
             minimap:CreateCheckbox(kind.label, function(key) return options.minimapServices[key] == true end,
@@ -5664,6 +5809,7 @@ local function CreatePanel(actions)
 
     panel.body = CreateFrame("Frame", nil, panel)
     panel.moveWaypoint, panel.removeWaypoint = actions.moveWaypoint, actions.skip
+    panel.withdrawBank = actions.withdrawBank
     panel.isSkipped = actions.isSkipped
     local scroll = CreateFrame("ScrollFrame", nil, panel.body, "UIPanelScrollFrameTemplate")
     panel.scroll = scroll
@@ -5755,6 +5901,15 @@ function Tracker.Init(savedOptions, actions)
     options = savedOptions
     GetDungeonFocus = actions.getDungeonFocus or function() return options.dungeonFocus end
     options.trackerBackground = NormalizeBackground(options.trackerBackground)
+    local color = type(options.trailColor) == "table" and options.trailColor or {}
+    options.trailColor = {}
+    for i, value in ipairs(addon.Gathering.QuestColor) do
+        options.trailColor[i] = BackgroundValue(color[i], 1, value)
+    end
+    options.trailSize = math.max(50, math.floor(BackgroundValue(options.trailSize, 250, 100) + .5))
+    options.trailSpacing = math.max(50, math.floor(BackgroundValue(options.trailSpacing, 250, 100) + .5))
+    options.trailOpacity = math.floor(BackgroundValue(options.trailOpacity, 100, 100) + .5)
+    options.trailPulse = options.trailPulse ~= false
     options.questIconSize = options.questIconSize or 14
     options.questIconOpacity = options.questIconOpacity or 85
     if not addon.QuestAreaTextures[options.questAreaColor] then options.questAreaColor = "Blue" end

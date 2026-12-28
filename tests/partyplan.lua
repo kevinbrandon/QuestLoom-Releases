@@ -108,7 +108,7 @@ local function Render(client)
     for _, stop in ipairs(client.route) do
         if stop.kind ~= "pickup" then priorities[stop.questID] = stop else stop.pickups = { stop } end
     end
-    client.plan.Apply(client.route, priorities, client.start)
+    client.plan.Apply(client.route, priorities, client.start, client.lock)
     client.dirty = false
 end
 
@@ -507,6 +507,28 @@ do
     assert(peer.plan.LeaderOptions() and peer.plan.ControlsLocked())
 end
 print("Verified party disconnects, shared ownership, catch-up removal, offline leader fallback and reconnection")
+
+do
+    local host, helper = Client(1), Client(2)
+    clients = {host, helper}
+    host.route = {Stop(601, "objective", .2), Stop(602, "objective", .5)}
+    helper.route = {Stop(601, "objective", .2), Stop(603, "objective", .4)}
+    for _, client in ipairs(clients) do SetEnabled(client, true) end
+    Step(2)
+    Step(2)
+    local original = host.plan.Current()
+    assert(#original == 3)
+    host.lock = {party=host.router.WaypointOrder(original)}
+    host.router.Optimize = function() error("Locked leader ran the optimizer") end
+    helper.route = {Stop(601, "turnIn", .11), Stop(603, "objective", .4)}
+    Render(helper)
+    Step(2)
+    Step(2)
+    CheckOrder(host, helper)
+    local updated = host.plan.Current()
+    for i, stop in ipairs(original) do assert(updated[i].questID == stop.questID and updated[i].kind == stop.kind) end
+    assert(#Find(host, 601, "objective").partyMemberDetails == 1 and updated[4].kind == "turnIn")
+end
 
 do
     local host, helper, peer = Client(1), Client(2), Client(3)

@@ -50,6 +50,24 @@ do
     assert(login(alt).trackerSavedThemes.dawn == nil and not account.options.guildFinderBattleTag)
     local fresh = login({})
     assert(fresh.trackerQuestPadding == 0 and fresh.gatheringPins == false and not fresh.guildFinderGuild)
+    assert(fresh.trackerMapStops == 2 and account.options.trackerMapStops == nil)
+
+    -- Upgrade two existing characters, logging into the second only after
+    -- changing the first character's slider. The old limit must be stable.
+    account = {options = {trackerMapStops = "all", trailOpacity = 65}}
+    main, alt = {options = {}}, {options = {}}
+    a = login(main)
+    assert(rawget(a, "trackerMapStops") == "all" and account.options.trackerMapStops == nil)
+    a.trackerMapStops, a.trailOpacity = 0, 45
+    b = login(alt)
+    assert(rawget(b, "trackerMapStops") == "all" and b.trailOpacity == 45)
+    b.trackerMapStops = 3
+    assert(login(main).trackerMapStops == 0 and login(alt).trackerMapStops == 3)
+    assert(login({}).trackerMapStops == 2 and account.options.trackerMapStops == nil)
+    assert(login({options={routeTrailLegs=1}}).trackerMapStops == 1)
+    assert(login({options={trackerMapStops=4}}).trackerMapStops == 4)
+    account = {options = {routeTrailLegs = 0}}
+    assert(login({options={}}).trackerMapStops == 0 and account.options.routeTrailLegs == nil)
 end
 C_Map, C_QuestLog, C_Timer = {}, {}, {}
 local taxiHooks = {}
@@ -279,8 +297,11 @@ do
     assert(marker.number.color[1] == 0 and marker.number.flags == "" and marker.number.height == 12 and marker.width == 15)
     assert(marker.scale == 1 and not rawget(marker, "worldQuestIcon"))
     local worldLayer = QL.Tracker.worldRouteMap
-    assert(worldLayer.player.visible and worldLayer.player.width == 28 and worldLayer.player.arrow
-        and worldLayer.player.x == position.x * canvas:GetWidth() and worldLayer.parent == canvas)
+    assert(not rawget(worldLayer, "player") and worldLayer.parent == canvas
+        and worldLayer.playerX == position.x and worldLayer.playerY == position.y,
+        "Only Blizzard draws the world map player, but party and guild overlays retain its coordinates")
+    worldLayer:OnEvent("UNIT_PORTRAIT_UPDATE", "player")
+    worldLayer:OnEvent("GROUP_ROSTER_UPDATE")
     local firstWorld, secondWorld
     for _, f in ipairs(TerrainFrames) do
         if f.parent == canvas and f.stop == bridgeStop then firstWorld = f end
@@ -432,6 +453,15 @@ do
     assert(firstDots > 0 and marker.visible and not second.visible)
     local allDots = previewDots("all")
     assert(allDots > firstDots and second.visible)
+    do
+        local options = QuestLoomDB.options
+        options.trailColor, options.trailOpacity, options.trailPulse = {1,.5,.1}, 35, false
+        options.trailSpacing, options.trailSize = 200, 150
+        assert(previewDots("all") < allDots and dot.alpha == .35 and dot.width == 6.75 and dot.color == options.trailColor)
+        options.trailColor, options.trailOpacity, options.trailPulse = nil, 100, true
+        options.trailSpacing, options.trailSize = 100, 100
+        assert(previewDots("all") == allDots and dot.width == 4.5)
+    end
     local plan, inside = bridgeStop.spawnPlan, bridgeStop.inSearchArea
     bridgeStop.spawnPlan, bridgeStop.inSearchArea = {searchArea = {}, path = {}}, true
     assert(previewDots("all") == allDots and previewDots(1) == firstDots,
@@ -531,6 +561,18 @@ do
     update(nil, .2)
     assert(projections == 0 and dot.alpha ~= alpha, "Stationary dots pulse without repeating geometry")
 
+    local options = QuestLoomDB.options
+    options.trailColor, options.trailSize = {1,.3,.4}, 200
+    options.trailPulse, options.trailOpacity = false, 40
+    update(nil, .2)
+    assert(dot.alpha == .4 and dot.width == 4 and dot.color == options.trailColor)
+    options.trailOpacity = 0
+    update(nil, .2)
+    assert(dot.alpha == 0 and marker.visible)
+    options.trailColor, options.trailSize, options.trailPulse, options.trailOpacity = nil, 100, true, 100
+    update(nil, .2)
+    assert(dot.width == 2 and dot.alpha > 0)
+    projections = 0
     local x, y = marker.x, marker.y
     C_Minimap.GetViewRadius = function() return 425 end
     update(nil, .2)
@@ -1374,7 +1416,10 @@ do
     DragWorld()
     assert(TerrainRoute[1] == original, "Cancel drops outside the scroll window even inside the zoomed canvas")
     inside = true
+    TerrainActions.toggleRouteLock()
     DragWorld()
+    assert(QL.Tracker.routeLock and TerrainRoute[1].x == .70)
+    TerrainActions.toggleRouteLock()
     GetCursorPosition, WorldMapFrame.ScrollContainer, canvasScale = oldCursor, oldScroll, 1
     assert(math.abs(TerrainRoute[1].x - .70) < .00001 and math.abs(TerrainRoute[1].y - .56) < .00001
         and not TerrainRoute[1].spawnPlan)
@@ -1725,6 +1770,14 @@ do
     flush(Timers)
     assert(visit() == 1 and TerrainRoute[1].npcID == 103 and TerrainRoute[2].questIDs[1] == id)
     assert(TerrainRoute[1].detail == "Withdraw 4 × Stored hides" and #TerrainRoute[1].questIDs == 0)
+    local originalWithdraw, selected = QL.BankRoute.Withdraw
+    QL.BankRoute.Withdraw = function(waypoint, ignored)
+        assert(ignored == QuestLoomDB.skipped and waypoint.bankItems[1].id == 777 and waypoint.bankItems[1].count == 4)
+        selected = waypoint
+    end
+    TerrainActions.withdrawBank(TerrainRoute[1])
+    assert(selected == TerrainRoute[1])
+    QL.BankRoute.Withdraw = originalWithdraw
     TerrainActions.skip()
     flush(Timers)
     changed()
@@ -1763,6 +1816,7 @@ do
     local solo = {}
     QL.BankRoute.Insert(solo, start, db, project)
     assert(#solo == 1 and solo[1].npcID == 104 and solo[1].detail == "Withdraw 2 × Stored hides\nWithdraw 1 × Orb")
+    assert(solo[1].bankItems[1].count == 2 and solo[1].bankItems[2].count == 1)
     db.skipped[id] = true
     local skippedRoute = {}
     QL.BankRoute.Insert(skippedRoute, start, db, project)
@@ -1822,6 +1876,76 @@ end
 rebuild()
 assert(#TerrainRoute == 4 and TerrainRoute[2].questID == 92002 and TerrainRoute[3].questID == 92003)
 
+do
+    local options, router = QuestLoomDB.options, QL.Router
+    local optimize, calls = router.Optimize, 0
+    router.Optimize = function(...)
+        calls = calls + 1
+        return optimize(...)
+    end
+    assert(not QL.Tracker.routeLock)
+    local objectives, originalX = C_QuestLog.GetQuestObjectives, waypoints[1][2]
+    C_QuestLog.GetQuestObjectives = function() return {{type="item", numFulfilled=0, numRequired=3}} end
+    TerrainActions.toggleRouteLock()
+    waypoints[1][2] = .85
+    options.partyQuestSort = "route"
+    rebuild()
+    assert(TerrainRoute[1].questID == 92001 and TerrainRoute[4].questID == 92004 and calls == 0)
+    assert(TerrainRoute[1].x == originalX, "A routine refresh should keep the farming site")
+    C_QuestLog.GetQuestObjectives, waypoints[1][2] = objectives, originalX
+    TerrainActions.moveWaypoint(TerrainRoute[4], TerrainRoute[1], false)
+    rebuild()
+    assert(TerrainRoute[1].questID == 92004 and TerrainRoute[2].questID == 92001 and not options.customRoute)
+    local complete = C_QuestLog.IsComplete
+    C_QuestLog.IsComplete = function(id) return id == 92001 or complete(id) end
+    rebuild()
+    assert(TerrainRoute[1].questID == 92004 and TerrainRoute[2].questID == 92002
+        and TerrainRoute[4].questID == 92001 and TerrainRoute[4].kind == "turnIn")
+    C_QuestLog.IsComplete = complete
+    local vendor, recipes = QL.VendorRoute.Insert, QL.ProfessionRoutes.Insert
+    local function InsertShop(kind)
+        return function(stops)
+            local shop = {}
+            for key, value in pairs(stops[1]) do shop[key] = value end
+            shop.kind, shop.questIDs, shop.questID, shop.label = kind, {}, nil, kind
+            shop.recipeItems, shop.vendorFree = {}, 3
+            table.insert(stops, 2, shop)
+        end
+    end
+    QL.VendorRoute.Insert, QL.ProfessionRoutes.Insert = InsertShop("vendor"), InsertShop("recipe")
+    rebuild()
+    rebuild()
+    assert(#TerrainRoute == 6 and TerrainRoute[1].questID == 92004 and TerrainRoute[2].kind == "recipe"
+        and TerrainRoute[3].kind == "vendor" and TerrainRoute[4].questID == 92002)
+    TerrainActions.moveWaypoint(TerrainRoute[2], TerrainRoute[6], true)
+    rebuild()
+    assert(TerrainRoute[6].kind == "recipe" and TerrainRoute[1].questID == 92004)
+    QL.VendorRoute.Insert, QL.ProfessionRoutes.Insert = vendor, recipes
+    rebuild()
+    assert(#TerrainRoute == 4 and calls == 0)
+    TerrainActions.rebuild()
+    flush(Timers)
+    assert(QL.Tracker.routeLock and calls > 0, "Explicit Recalculate replaces the locked order")
+    calls = 0
+    rebuild()
+    assert(calls == 0 and QL.Tracker.routeLock)
+    local oldCombat = _G.UnitAffectingCombat
+    _G.UnitAffectingCombat = function() return true end
+    events:OnEvent("PLAYER_REGEN_DISABLED")
+    TerrainActions.rebuild()
+    flush(Timers)
+    assert(calls == 0 and QL.Tracker.routeLock.refresh)
+    _G.UnitAffectingCombat = oldCombat
+    events:OnEvent("PLAYER_REGEN_ENABLED")
+    flush(Timers)
+    assert(calls > 0 and QL.Tracker.routeLock and not QL.Tracker.routeLock.refresh)
+    calls = 0
+    TerrainActions.toggleRouteLock()
+    assert(not QL.Tracker.routeLock and calls > 0)
+    router.Optimize, options.partyQuestSort = optimize, "log"
+    rebuild()
+end
+
 local function WorldTrailOn(id)
     viewedMap = id
     update(nil, .2)
@@ -1837,6 +1961,45 @@ local function WorldTrailOn(id)
         end
     end
     return dots, pins
+end
+do
+    local options, locations = QuestLoomDB.options, QL.QuestieLocations
+    local original, calls = locations.GetTownService, 0
+    locations.GetTownService = function(kind, maps)
+        assert(kind == "BANKER")
+        calls = calls + 1
+        if not maps[1458] then return {} end
+        local banks = {}
+        for i = 1, 8 do banks[i] = {name="Bank "..i, mapID=1458, x=i/10, y=.25} end
+        return banks
+    end
+    options.minimapServices.bank = true
+    WorldTrailOn(1458)
+    local pins = QL.Tracker.worldRouteMap.serviceLayout.services
+    assert(#pins == 8 and pins[8].visible and pins[1].x == 80 and pins[1].point.label == "Bank 1")
+    assert(pins[1].motion and pins[1].serviceIcon.path:find("INV_Misc_Bag"))
+    local lookups = calls
+    canvasScale = 2
+    WorldTrailOn(1458)
+    assert(pins[1].x == 160 and pins[1].width == 16 and calls == lookups, "Browsing must not evict local services")
+    canvasScale = 1
+    WorldTrailOn(1420)
+    assert(not pins[1].visible and not pins[8].visible)
+    WorldTrailOn(1458)
+    assert(pins[1].visible)
+    options.worldMapWaypoints = false
+    local hiddenDots, hiddenPins = WorldTrailOn(1458)
+    assert(pins[1].visible and #hiddenDots == 0 and not next(hiddenPins))
+    options.worldMapWaypoints = true
+    options.minimapServices.bank = nil
+    WorldTrailOn(1458)
+    assert(not pins[1].visible and not pins[8].visible)
+    locations.GetTownService = original
+    QL.MinimapServices.Invalidate()
+    options.trailSpacing, options.trailSize, options.trailPulse, options.trailOpacity = 200, 150, false, 62
+    local dots = WorldTrailOn(1420)
+    assert(dots[1].alpha == .62 and dots[1].width == 6.75 and math.abs(dots[2].x - dots[1].x - 20) < .01)
+    options.trailSpacing, options.trailSize, options.trailPulse, options.trailOpacity = 100, 100, true, 100
 end
 local function HearthPin(parent)
     for _, frame in ipairs(TerrainFrames) do
@@ -2135,6 +2298,12 @@ do
         "Replace only in-progress pins represented by visible route numbers")
     assert(cityPin.texture.tint[2] == .84 and #dots == dotCount and dots[#dots].x == lastX)
     assert(cityPin.motion and stock.visible and cityMinimapPin.x == miniCityX and cityMinimapPin.y == miniCityY)
+
+    QuestLoomDB.options.worldMapWaypoints = false
+    assert(#WorldTrailOn(1458) == 0 and not cityPin.visible and stock.alpha == .86 and stock.clicks and stock.motion)
+    assert(cityMinimapPin.visible and QuestLoomDB.options.trackerMapStops == 2)
+    QuestLoomDB.options.worldMapWaypoints = true
+    assert(#WorldTrailOn(1458) == dotCount and cityPin.visible and stock.alpha == 0)
 
     local objective, originalEstimate = cityPin.stop, cityPin.stop.estimate
     objective.estimate = { xp = 1280, seconds = 120, rate = 640 }
@@ -3845,6 +4014,11 @@ do
     assert(miniPin and miniPin.number.text == "1")
     assert(recipePin and recipePin.text.text == "2", "Count distinct recipes per merchant")
     assert(recipePin.serviceIcon.path == QL.ProfessionRoutes.ItemIcon(TerrainRoute[1]))
+    local shop = QL.Tracker.worldRouteMap.serviceLayout.recipes[1]
+    assert(viewedMap == 1415 and shop and shop.visible, "Keep active sellers on the continent overview")
+    WorldTrailOn(map)
+    assert(shop and shop.visible and shop.text.text == "2" and shop.serviceIcon.path == recipePin.serviceIcon.path)
+    assert((shop.x - worldPin.x)^2 + (shop.y - worldPin.y)^2 >= 20^2)
     assert((recipePin.x - miniPin.x)^2 + (recipePin.y - miniPin.y)^2 >= 20^2)
     assert(TerrainRoute[1].elevation == 100, "A recipe stop reuses the merchant's measured height")
     local oldPosition = UnitPosition
@@ -3866,7 +4040,7 @@ do
     QL.ProfessionRoutes.ToggleWaypoints()
     flush(Timers)
     TerrainFrames[1]:OnUpdate(.2)
-    assert(not recipePin.visible)
+    assert(not recipePin.visible and not shop.visible)
     QL.QuestieLocations.GetRecipeVendors, C_Container.GetContainerNumFreeSlots = vendorLookup, freeSlots
     UnitGUID, UnitName, GetServerTime = oldGUID, oldName, oldServerTime
 end

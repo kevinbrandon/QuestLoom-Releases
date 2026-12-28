@@ -8,7 +8,10 @@ from pathlib import Path
 import re
 import struct
 
-from build_ground_map import CONTINENTS, chunks, read_asset
+if __package__:
+    from .build_ground_map import CONTINENTS, chunks, read_asset
+else:
+    from build_ground_map import CONTINENTS, chunks, read_asset
 
 ORIGIN = 32 * 1600 / 3
 

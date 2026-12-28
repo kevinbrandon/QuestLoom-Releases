@@ -152,7 +152,7 @@ local function StepKey(stop)
     return stop.questID .. ":" .. stop.kind
 end
 
-local function ObjectiveMask(stop)
+function PartyPlan.ObjectiveMask(stop)
     if stop.kind ~= "objective" or stop.fieldStep then return 0 end
     local api = _G.C_QuestLog
     if not (api and api.GetQuestObjectives) then return 0 end
@@ -176,7 +176,7 @@ local function Encode(stops, withObjectives)
     for index, stop in ipairs(stops) do
         rows[index] = string.format("%x,%x,%03x%03x,%s%x", stop.questID, stop.mapID,
             math.floor(stop.x * MAP_SCALE + .5), math.floor(stop.y * MAP_SCALE + .5), CODES[stop.kind],
-            withObjectives and ObjectiveMask(stop) or stop.owners or 0)
+            withObjectives and PartyPlan.ObjectiveMask(stop) or stop.owners or 0)
     end
     return table.concat(rows, ";")
 end
@@ -563,7 +563,7 @@ local function ParentsIncluded(parents, included)
     return true
 end
 
-local function BuildOrder(start, own, manual, revision, context)
+local function BuildOrder(start, own, manual, revision, context, lock, recalculate)
     local distinct = CollectStops(start, own, context)
     local waiting, catchUp = CatchUpLinks(distinct, revision)
     local selected, admitted, route, placed = {}, {}, {}, {}
@@ -593,23 +593,24 @@ local function BuildOrder(start, own, manual, revision, context)
     Admit(2)
     Admit(3)
 
-    local previous = ordered and ordered[1]
-    if customOrder then
+    local previous = not recalculate and ordered and ordered[1]
+    if not lock and customOrder then
         customOrder = router.RemainingCustomOrder(selected, customOrder)
         if not customOrder then previous = nil end
     end
+    local ranks = lock and lock.party or not recalculate and customOrder
     while #route < #selected do
         local wave, best = {}, math.huge
         for _, stop in ipairs(selected) do
             if not placed[stop] and ParentsIncluded(waiting[stop], placed) then
-                local priority = customOrder and 1 or catchUp[stop] and 1 or waiting[stop] and 3 or 2
+                local priority = ranks and 1 or catchUp[stop] and 1 or waiting[stop] and 3 or 2
                 if priority < best then wave, best = {}, priority end
                 if priority == best then wave[#wave + 1] = stop end
             end
         end
         if #wave == 0 then break end
         -- Keep the current target if it still belongs in the earliest group.
-        if not customOrder and #route == 0 and previous then
+        if not ranks and #route == 0 and previous then
             for index, stop in ipairs(wave) do
                 if NearbySameStep(stop, previous) then
                     route[1], placed[stop] = table.remove(wave, index), true
@@ -617,9 +618,9 @@ local function BuildOrder(start, own, manual, revision, context)
                 end
             end
         end
-        if customOrder then
+        if ranks then
             -- Recheck prerequisites after each step, even in a hand-ordered plan.
-            router.ApplyCustomOrder(wave, customOrder)
+            router.ApplyCustomOrder(wave, ranks, nil, lock)
             route[#route + 1], placed[wave[1]] = wave[1], true
         else
             for _, stop in ipairs(router.Optimize(wave, route[#route] or start, router.RouteDistance)) do
@@ -682,7 +683,7 @@ local function DisplayPlan(rows, localStops)
     return #stops > 0 and stops or nil
 end
 
-function PartyPlan.Apply(route, priorities, start)
+function PartyPlan.Apply(route, priorities, start, lock, recalculate)
     current = nil
     if not (Enabled() and roster and not roster.leader.offline and RegisteredSender()) then return end
     if not start then localOffer, localStages, published, orderKey = "", nil, nil, nil return end
@@ -706,7 +707,7 @@ function PartyPlan.Apply(route, priorities, start)
         local revision = locations and locations.PrerequisiteRevision and locations.PrerequisiteRevision() or 0
         local ceiling = options.questDifficulty
         local context = ceiling and router.DifficultyContext()
-        local parts = { space, localStages, manual and StepKey(manual) or "",
+        local parts = { space, lock and "locked" or "", localStages, manual and StepKey(manual) or "",
             tostring(options.stickToRoads == true), tostring(options.terrainRouting ~= false), revision,
             ceiling or "", context and context.level or "", context and context.greenRange or "" }
         for _, member in ipairs(roster.members) do
@@ -714,8 +715,9 @@ function PartyPlan.Apply(route, priorities, start)
             parts[#parts + 1] = offer and (offer.kind .. offer.body) or ""
         end
         local key = table.concat(parts, ":")
-        if orderKey ~= key then
-            ordered = BuildOrder(start, Decode(localStages, 0, true), manual, revision, context)
+        if recalculate or orderKey ~= key or lock and lock.partyChanged then
+            ordered = BuildOrder(start, Decode(localStages, 0, true), manual, revision, context, lock, recalculate)
+            if lock then lock.party, lock.partyChanged = router.WaypointOrder(ordered), nil end
             published, orderKey = Encode(ordered), key
         end
         rows = ordered
