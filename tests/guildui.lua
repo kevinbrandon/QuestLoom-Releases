@@ -9,6 +9,7 @@ function widget:SetWidth(w) self.w = w end
 function widget:SetHeight(h) self.h = h end
 function widget:GetWidth() return self.w or 1 end
 function widget:GetHeight() return self.h or 1 end
+function widget:SetRotation(angle) self.rotation = angle end
 function widget:SetText(text) self.text = text end
 function widget:GetText() return self.text or "" end
 function widget:GetStringWidth() return #(self.text or "") * 6 end
@@ -991,7 +992,9 @@ do
     ui.Draw()
     local plot = ui.CurrentModel().alignment
     assert(plot.focus.current and #plot.points == 4 and chart.plot:IsShown())
-    assert(chart.yAxis:GetText() == "Quest\noverlap" and chart.yAxis:IsVisible())
+    assert(chart.yAxis:GetText() == "Quest overlap" and chart.yAxis:IsVisible())
+    assert(chart.yAxis.rotation == math.pi / 2 and chart.yAxis.anchor[1] == "CENTER")
+    assert(chart.yAxis.anchor[4] < chart.grid[2].y.anchor[4] and chart.yAxis.anchor[5] == 0)
     local heading = chart.title:GetText():gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
     assert(heading == "-  Quest overlap  · 4 compared", "The comparison count must not show raw color codes")
     assert(plot.points[1].x == 1 and plot.points[1].y == 1 and plot.points[1].count == 2)

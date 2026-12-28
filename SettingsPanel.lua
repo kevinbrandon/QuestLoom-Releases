@@ -228,7 +228,8 @@ end
 
 local function MakeButton(name, key, angle, icon, title, hint, click)
     local saved = options[key]
-    if type(saved) ~= "number" or not (math.abs(saved) <= 360) then options[key] = nil end
+    local validAngle = type(saved) == "number" and math.abs(saved) <= 360
+    if not validAngle then options[key] = nil end
     local b = CreateFrame("Button", name, Minimap)
     b.angleKey, b.defaultAngle = key, angle
     b:SetSize(31, 31)

@@ -65,7 +65,7 @@ assert(loadfile("ProfilerShare.lua"))("QuestLoom", addon)
 assert(loadfile("ProfilerRequests.lua"))("QuestLoom", addon)
 assert(loadfile("ProfilerDashboard.lua"))("QuestLoom", addon)
 assert(loadfile("SettingsPanel.lua"))("QuestLoom", addon)
-local saved = {}
+local saved = {minimapButtonAngle = 0/0, guildMinimapButtonAngle = 361}
 local guildOpen = false
 addon.GuildFinderView = {Toggle=function() guildOpen = not guildOpen end}
 local guildSettings, inGuild, guildWindow, lootRefreshes = {}, true, nil, 0
@@ -140,6 +140,7 @@ local function Find(kind, text, named)
     end
     error("Missing control " .. tostring(text or named))
 end
+assert(saved.minimapButtonAngle == nil and saved.guildMinimapButtonAngle == nil)
 local launcher = Find("Button", nil, "QuestLoomMinimapButton")
 assert(launcher.parent == Minimap and registered == 320 and not canvas:IsShown())
 local guildLauncher = Find("Button", nil, "QuestLoomGuildMinimapButton")

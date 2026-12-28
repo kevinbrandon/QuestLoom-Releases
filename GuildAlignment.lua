@@ -153,10 +153,22 @@ local function Build(parent, invoke)
     chart.picker = Control(chart, "UIPanelButtonTemplate", invoke, function(model) model.pick() end)
     chart.picker:SetPoint("TOPRIGHT", -6, -3)
     chart.plot = CreateFrame("Frame", nil, chart)
-    chart.yAxis = Label(chart.plot, "Quest\noverlap")
+    chart.yAxis = Label(chart.plot, "Quest overlap")
     chart.yAxis:SetJustifyH("CENTER")
     chart.yAxis:SetTextColor(1, .82, 0)
-    chart.yAxis:SetPoint("RIGHT", chart.plot, "LEFT", -60, 0)
+    if chart.yAxis.SetRotation then
+        chart.yAxis:SetRotation(math.pi / 2)
+        chart.yAxis:SetPoint("CENTER", chart.plot, "LEFT", -68, 0)
+        chart.inset = 85
+    else
+        -- Non-wrapping font strings truncate embedded line breaks on some clients.
+        chart.yAxis:SetText("Quest")
+        chart.yAxis:SetPoint("CENTER", chart.plot, "LEFT", -84, 7)
+        local second = Label(chart.plot, "overlap")
+        second:SetTextColor(1, .82, 0)
+        second:SetPoint("CENTER", chart.plot, "LEFT", -84, -7)
+        chart.inset = 115
+    end
     chart.grid, chart.pins = {}, {}
     for i = 0, 4 do
         local v, h = chart.plot:CreateTexture(nil, "BACKGROUND"), chart.plot:CreateTexture(nil, "BACKGROUND")
@@ -254,7 +266,7 @@ function Alignment.Draw(parent, model, left, top, width, available, epoch, invok
         chart.empty:SetText(model.focus.count == 0 and "This character has no active quests to compare."
             or "No other active quest lists available. Guildmates can enable Share active quests in Sharing.")
     end
-    local inset = 70 + math.ceil(chart.yAxis:GetStringWidth() or 0)
+    local inset = chart.inset
     chart.plot:SetPoint("TOPLEFT", inset, -47)
     local w, h = math.floor(width-inset-25), height-98
     local groups = {}
