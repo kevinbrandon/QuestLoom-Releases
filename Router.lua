@@ -657,7 +657,26 @@ function QuestLoomRouter.SameWaypoint(a, b)
     return true
 end
 
+-- Rows can still reference the preceding route until the next UI frame.
+-- Accept an equivalent replacement only when it identifies a single stop.
+function QuestLoomRouter.CurrentWaypoint(stops, previous)
+    if not previous then return end
+    for _, stop in ipairs(stops) do
+        if stop == previous then return stop end
+    end
+    local match
+    for _, stop in ipairs(stops) do
+        if QuestLoomRouter.SameWaypoint(previous, stop) then
+            if match then return end
+            match = stop
+        end
+    end
+    return match
+end
+
 function QuestLoomRouter.MoveWaypoint(stops, source, target, after, priorities)
+    source = QuestLoomRouter.CurrentWaypoint(stops, source)
+    target = QuestLoomRouter.CurrentWaypoint(stops, target)
     if not source or not target or source == target then return end
     local order, from, to = {}
     for _, stop in ipairs(stops) do

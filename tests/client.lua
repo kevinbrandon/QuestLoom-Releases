@@ -1407,6 +1407,13 @@ do
         token:OnDragStart()
         assert(layer.movingToken == token)
         token:OnUpdate()
+        if inside then
+            -- An insertion can renumber the route while the button is held.
+            table.insert(TerrainRoute, 1, {kind="vendor", questIDs={}, label="Shop", mapID=original.mapID, x=.3, y=.3})
+            QL.Tracker.RedrawRouteMap(layer)
+            assert(layer.movingToken == token and token.stop == original, "Keep the dragged pin through a rerank")
+            table.remove(TerrainRoute, 1)
+        end
         QL.Tracker.RedrawRouteMap(layer)
         assert(math.abs(token.x - .70*1600) < .001 and math.abs(token.y + .56*1080) < .001)
         token:OnDragStop()
@@ -1893,7 +1900,10 @@ do
     assert(TerrainRoute[1].questID == 92001 and TerrainRoute[4].questID == 92004 and calls == 0)
     assert(TerrainRoute[1].x == originalX, "A routine refresh should keep the farming site")
     C_QuestLog.GetQuestObjectives, waypoints[1][2] = objectives, originalX
-    TerrainActions.moveWaypoint(TerrainRoute[4], TerrainRoute[1], false)
+    local dragged, target = TerrainRoute[4], TerrainRoute[1]
+    rebuild()
+    assert(dragged ~= TerrainRoute[4] and target ~= TerrainRoute[1])
+    TerrainActions.moveWaypoint(dragged, target, false)
     rebuild()
     assert(TerrainRoute[1].questID == 92004 and TerrainRoute[2].questID == 92001 and not options.customRoute)
     local complete = C_QuestLog.IsComplete
@@ -3485,6 +3495,8 @@ do
     assert(choice.mapTarget.mapID == otherZone and choice.sites[1].mapID == otherZone)
     assert(#choice.zones==2 and huntStop().mapID==otherZone, "Prefer a safer alternative to a close orange enemy")
     local a, b = TerrainRoute[1], TerrainRoute[2]
+    rebuild()
+    assert(a ~= TerrainRoute[1] and b ~= TerrainRoute[2])
     TerrainActions.moveWaypoint(b, a, false)
     local function checkCustom()
         assert(opts.customRoute and TerrainRoute[1].questID == b.questID and TerrainRoute[2].questID == a.questID,

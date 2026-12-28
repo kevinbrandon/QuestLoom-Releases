@@ -1228,6 +1228,11 @@ function RouteRows.Custom()
     return Tracker.RouteOptions().customRoute ~= nil
 end
 
+-- A session lock also controls row order without changing the saved sort.
+function RouteRows.Ordered()
+    return not bankOnly and (Tracker.routeLock ~= nil or RouteRows.Custom())
+end
+
 function RouteRows.ClearCustom()
     if panel.hasPartyRoute then
         addon.PartyPlan.SetCustomOrder(nil)
@@ -1310,8 +1315,11 @@ function RouteRows.EnableDrag(button, row)
         self:SetScript("OnUpdate", nil)
         row:SetAlpha(1)
         panel.dropLine:Hide()
+        if panel.refreshAfterDrag then
+            panel.refreshAfterDrag = nil
+            QueueRefresh()
+        end
     end
-    button.cancelDrag = Finish
     button:HookScript("OnHide", Finish)
     button:SetScript("OnDragStop", function(self)
         if panel.dragging ~= self then return end
@@ -2156,7 +2164,7 @@ local function GroupQuestLocations(quests, routePositions, focus)
     local locations = addon.QuestieLocations
     local grouped, byKey = {}, {}
     local spawnCache = {previous = panel.locationSources, sources = {}}
-    local runs = not bankOnly and RouteRows.Custom() and {} or nil
+    local runs = RouteRows.Ordered() and {} or nil
     local viewedMaps = locations and locations.ViewedQuestMaps and locations.ViewedQuestMaps() or {}
     for _, quest in ipairs(quests) do
         local key, name
@@ -2322,6 +2330,12 @@ end
 
 local function Refresh(snapshot)
     if not panel or not panel:IsShown() then return end
+    -- Keep the visible drop targets stable until release. The router checks
+    -- both stops against the latest plan before applying the move.
+    if panel.dragging then
+        panel.refreshAfterDrag = true
+        return
+    end
     Tracker.UpdateArea()
     if options.trackerCollapsed and not panel.watchDirty then return end
     local routePositions, hasPartyRoute = {}, false
@@ -2343,7 +2357,7 @@ local function Refresh(snapshot)
     local quests, members, statuses = addon.PartyProgress.Collect(routing.partyQuestSort, nearbyOnly,
         routePositions, routePriorities, bankOnly and inventory and inventory.bankQuests or nil,
         waypointDistances, routing.partyNearbyRange, focus, sharedWith, requireAll,
-        (routing.completionist or RouteRows.Custom()) and not bankOnly,
+        (routing.completionist and not bankOnly) or RouteRows.Ordered(),
         panel.focusAccepted and panel.focusID, not bankOnly and routing.questDifficulty or nil, regional, snapshot)
     -- A skipped quest remains in the game log and may still be watched.
     if panel.isSkipped and not bankOnly then
@@ -2402,16 +2416,6 @@ local function Refresh(snapshot)
             usedRows = usedRows + 1
             row = panel.rows[usedRows] or CreateQuestRow()
             panel.rows[usedRows] = row
-        end
-        local button = row.header or row
-        -- A periodic rerank can rebuild the same stop while the mouse is down.
-        -- Cancel if the recycled row now represents a different waypoint.
-        if panel.dragging == button then
-            if button.dragQuestID == quest.id and QuestLoomRouter.SameWaypoint(button.dragSource, routeStops[index]) then
-                button.dragSource = routeStops[index]
-            else
-                button:cancelDrag()
-            end
         end
         row.waypoint = routeStops[index]
         row:ClearAllPoints()

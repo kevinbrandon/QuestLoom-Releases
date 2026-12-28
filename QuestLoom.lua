@@ -894,6 +894,10 @@ local function UpdateWorldMapRoute(pulse, preview)
         for _, dot in ipairs(worldMapDots) do dot:Hide() end
         return
     end
+    -- Pin frames are pooled by route number. Keep this map stable while
+    -- dragging so a rerank cannot reassign the pressed button before drop.
+    local activeLayer = preview or overlay.layer
+    if activeLayer and activeLayer.movingToken and overlay.mapID == mapID and routeEnabled then return end
     local zoom = preview and 1 or canvas.GetScale and canvas:GetScale()
     if not Finite(zoom) or zoom <= 0 then zoom = mapFrame.GetCanvasScale and mapFrame:GetCanvasScale() end
     if not Finite(zoom) or zoom <= 0 then zoom = 1 end
@@ -2877,18 +2881,14 @@ function addon.Tracker.MoveDestination(source, mapID, x, y)
 end
 
 function questLocations.SetDestination(source, point)
-    if not addon.Tracker.CanMoveDestination(source) then return end
-    for _, stop in ipairs(route) do
-        if QuestLoomRouter.SameWaypoint(source, stop) then
-            if stop.kind == "gear" then
-                questLocations.moved[stop.gearItems[1].key] = point
-            else
-                for _, id in ipairs(stop.questIDs) do questLocations.moved[id] = point end
-            end
-            Rebuild()
-            return
-        end
+    local stop = QuestLoomRouter.CurrentWaypoint(route, source)
+    if not stop or not addon.Tracker.CanMoveDestination(stop) then return end
+    if stop.kind == "gear" then
+        questLocations.moved[stop.gearItems[1].key] = point
+    else
+        for _, id in ipairs(stop.questIDs) do questLocations.moved[id] = point end
     end
+    Rebuild()
 end
 
 local function AdvanceGathering(expires, player)
@@ -3085,16 +3085,9 @@ local function StopRoute()
 end
 
 local function SkipWaypoint(source, selectedID)
-    local stop = source or route[1]
+    local stop = route[1]
+    if source then stop = QuestLoomRouter.CurrentWaypoint(route, source) end
     if not routeEnabled or not stop or PartyPlan.ControlsLocked() then return end
-    if source then
-        -- The route can change before the tracker redraws a dragged row.
-        local found
-        for _, entry in ipairs(route) do
-            if entry == source then found = true break end
-        end
-        if not found then return end
-    end
     if stop.partyMembers then
         PartyPlan.Skip(stop)
         return

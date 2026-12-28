@@ -4694,18 +4694,32 @@ do
     first = stop("One", {701,702})
     first.questID = 701
     route = {first,last}
+    approach(90, {last,first})
+    assert(window.dragging == source and source.questID == 701, "Do not recycle the dragged row during a rerank")
     approach(90)
     source.scripts.OnUpdate(source, .01)
     assert(window.dropLine:IsShown())
     source.scripts.OnDragStop(source)
     assert(prefs.customRoute and not window.dropLine:IsShown() and not source.scripts.OnUpdate)
     window.scroll.mouseOver, target.mouseOver, GetCursorPosition = false, false, oldCursor
+    assert(not addon.Router.CurrentWaypoint({last}, first), "A missing source must cancel")
+    assert(not addon.Router.CurrentWaypoint({stop("Three",{703}),stop("Three",{703})}, last), "Reject ambiguous replacements")
+    assert(not addon.Router.MoveWaypoint({first, last}, {kind="turnIn",questIDs={703}}, first, false),
+        "Do not move a replacement stage")
     local reordered = {stop("New",{704}),stop("Two",{702}),stop("One",{701}),last}
     addon.Router.ApplyCustomOrder(reordered, prefs.customRoute)
     assert(reordered[1]==last and reordered[2].label=="Two" and reordered[3].label=="One"
         and reordered[4].label=="New", "Merged stops move together, new waypoints follow them")
     approach(90, reordered)
     assert(window.rows[1].header.questID==703)
+    do
+        local custom = prefs.customRoute
+        prefs.customRoute, prefs.partyQuestSort, addon.Tracker.routeLock = nil, "name", {}
+        approach(90, {last,first})
+        assert(window.rows[1].header.questID == 703, "Locked row order must follow the drag even with name sorting")
+        prefs.customRoute, prefs.partyQuestSort, addon.Tracker.routeLock = custom, "xp", nil
+        approach(90, reordered)
+    end
     local original = Routing()["Sort · Custom"].children["XP per minute"]
     assert(not original.selected())
     local custom = prefs.customRoute
