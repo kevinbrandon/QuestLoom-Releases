@@ -149,6 +149,43 @@ do
     Advance(5)
     assert(not b.cache.Get("A").training)
 end
+do
+    local history = {gold={}, xp={{at=time-1, level=28, xp=37, maximum=100}},
+        [197]={{at=time-3,value=81},{at=time,value=83}}, [164]={{at=time,value=23}}}
+    for i=1,120 do history.gold[i] = {at=time-120+i,value=2^34+i} end
+    local raw,at = W.Progress({progressHistory=history,professions={[197]={}}},time)
+    assert(at == time and #raw < 3200)
+    local page = {raw=raw,at=at,pages=1}
+    assert(not pcall(W.Parse,"progress",raw,time-1))
+    assert(not pcall(W.Parse,"progress",raw..raw,time))
+    assert(not pcall(W.Parse,"progress",raw:sub(1,-2),time))
+    assert(not pcall(W.Parse,"progress",string.char(1,13),time))
+    assert(not pcall(W.Parse,"progress",string.char(1,1,1,10,38,37),1))
+    data.A.sections.progress={page}
+    C.Set(aPrefs,"A","A","progress","Guild-wide",false,time)
+    assert(not C.Audience(aPrefs,"A","progress"))
+    C.Set(aPrefs,"A","A","progress","Direct",false,time)
+    local caps = a.peers.B.caps
+    assert(caps:find("G",1,true) and #caps <= 6)
+    a.peers.B.caps="OT"
+    a.Publish(data)
+    Advance(3)
+    assert(not b.cache.Get("A").progress)
+    a.peers.B.caps=caps
+    C.Set(aPrefs,"A","A","progress","Direct",true,time)
+    a.Publish(data)
+    Advance(8)
+    local sections,source=b.cache.Get("A")
+    local shared=assert(addon.GuildCapture.View(sections,source,time).progress)
+    assert(#shared.gold==12 and shared.gold[1].value==2^34+1 and shared.gold[12].value==2^34+120)
+    assert(shared.xp[1].value==28.37 and shared[197][2].value==83 and not shared[164])
+    assert(not addon.GuildCapture.View(sections,{trust="Hint"},time).progress)
+    C.Set(aPrefs,"A","A","progress","Private",false,time)
+    data.A.sections.progress=nil
+    a.Publish(data)
+    Advance(5)
+    assert(not b.cache.Get("A").progress)
+end
 Leave("A")
 Leave("B")
 time = math.floor(time)

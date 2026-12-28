@@ -175,6 +175,11 @@ function Capture.Update(scope,member,settings,now,dirty)
             Put(scan,"active",raw,now)
         end
     end
+    if all or dirty.progress or dirty.professions then
+        local ok, raw, at = pcall(W.Progress,record,now)
+        scan.sections.progress = nil
+        if ok then Put(scan,"progress",raw,at) end
+    end
     if all or dirty.training then
         local raw = addon.TrainerRoute and addon.TrainerRoute.Shared()
         scan.sections.training = nil
@@ -239,6 +244,7 @@ function Capture.View(sections,source,now,days)
                         p.talentActive,p.talentAt = value[2],r.observedAt
                     end
                 elseif section == "ranks" then p.ranks[i] = value
+                elseif section == "progress" and not p.unverified then p.progress = value
                 elseif section == "training" then p.training = value
                 elseif section == "outfit" then p.outfit = value
                 elseif section == "exact" then p.exact[i] = { at=r.observedAt,value=value }

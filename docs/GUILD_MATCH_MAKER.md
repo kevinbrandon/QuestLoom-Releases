@@ -1,8 +1,10 @@
 # Guild Info
 
-Click the **Guild Info** tabard between the bag and the QuestLoom title, or type `/ql guild`. The ordinary roster works with sharing off. WoW delivers addon messages in game. There is no Discord service, chat transcript, central database or requirement to change guild text. Party itinerary and progress still use their own party exchange.
+Click the **Guild Info** tabard on the minimap or type `/ql guild`. Drag the tabard around the minimap to reposition it. Turn off **QuestLoom Config → Minimap → Show Guild Info on the minimap** to move the shortcut back to the tracker header. The ordinary roster works with sharing off. WoW delivers addon messages in game. There is no Discord service, chat transcript, central database or requirement to change guild text. Party itinerary and progress still use their own party exchange.
 
 **Character data is shared by default** once WoW verifies your character in the guild roster. If you have no saved choices for that character in this guild, most categories start at **Retained**. **Pet and demon training** starts private, so Hunters and Warlocks may see **Mixed**. Enable it to share a one-day snapshot of the active companion’s abilities and observed training needs directly with compatible guildmates. Online guildmates running QuestLoom can keep scans including exact gear, talents, quest history, recipes and reputation for up to 90 days. Active goals and material requests expire within one day. Live item checks are **Session only**. Privately saved Dressing Room sets stay private until you choose to share them.
+
+**Character progress** shares up to 12 timestamped readings per chart directly with compatible guildmates. These include wallet balances down to copper, XP and profession ranks. Account totals and guild bank balances stay local. Progress starts at **Retained** for new profiles and for characters using the previous full sharing defaults. To stop sharing these graphs, choose **Private** under **Sharing → Character data → Character progress**. Choose **Session only** for temporary sharing.
 
 To stop sharing character data, shift-click **All categories** under **Sharing → Character data**. You can also choose an unconfigured alt and shift-click **All categories** before its first login to keep it private. Use **Withdraw all shared characters** to stop across your account in this guild, including future defaults. Recipients may still have earlier copies. Live profile, BattleTag, linked alts and forwarding have separate controls.
 
@@ -10,10 +12,10 @@ To stop sharing character data, shift-click **All categories** under **Sharing �
 
 ## Start with an offline loot check
 
-1. On each character, open **Loot → Equipped**. Wait for item data. Use **Rescan** after changing gear. Switch builds manually and equip the intended outfit before scanning again. Each build has its own observation time. A single observed outfit supplies no evidence for the second one.
+1. On each character, open **Overview → Check a drop → Equipped**. Wait for item data. Use **Rescan** after changing gear. Switch builds manually and equip the intended outfit before scanning again. Each build has its own observation time. A single observed outfit supplies no evidence for the second one.
 2. From any character in the same guild, go to **Sharing → Character data → Choose character**. Select your scanned character or same-guild alt. Check that **Level and class** and **Both equipment scores** show **Retained**. Logging in on an alt lets it share its own data. Enabling an alt’s categories from another character shows recipients the link between the two. You can share without a BattleTag.
 3. Leave the two players online together long enough to sync. The recipient can keep the window closed. Check **QuestLoom Config → Guild** for transfer status. A clean logout or `/reload` saves eligible records. A crash may lose changes.
-4. The recipient can now open **Loot** and choose a bag item, paste a link or Shift-click it. Look at the exact copy, its trade status, build, slot, source, scan age and reason. Include offline characters. Review future levels separately. A score increase is an estimate. Use a local reminder or contact the owner yourself. **Check live** asks a selected online owner about that specific item after confirmation. The owner can disable replies under **Answer live item checks**.
+4. The recipient can now open **Overview → Check a drop** and choose a bag item, paste a link or Shift-click it. Look at the exact copy, its trade status, build, slot, source, scan age and reason. Include offline characters. Review future levels separately. A score increase is an estimate. Use a local reminder or contact the owner yourself. **Check live** asks a selected online owner about that specific item after confirmation. The owner can disable replies under **Answer live item checks**.
 5. If you see only roster information, check membership, scope, consent on the sending character, retention on the receiver, observation age and whether the clients overlapped. **Sync now** retries discovery within the same traffic limits. Refresh keeps retained data. **Copy report** provides diagnostic counters without names, links or profile contents.
 
 ## Find a recipient from your bags
@@ -22,7 +24,7 @@ Hover over an unbound item with Guild Info closed or open. QuestLoom checks the 
 
 **Best guild upgrade** favors the largest gain over the top of the equipped score range. If only possible upgrades remain, **Possible guild upgrade** shows the largest potential gain. Ordinary leveling armor missing from the catalog can use the client’s armor type and stats for a possible match. Check special restrictions and effects before trading. Newer scans break ties.
 
-Bound copies, outdated builds, unverified profiles and unknown slots produce no suggestion. **Loot → Find recipients** also lets you inspect alternate builds and future levels. Disable **Show guild loot suggestions in item tooltips** under **QuestLoom Config → Guild** to hide recommendations.
+Bound copies, outdated builds, unverified profiles and unknown slots produce no suggestion. **Overview → Check a drop** also lets you inspect alternate builds and future levels. Disable **Show guild loot suggestions in item tooltips** under **QuestLoom Config → Guild** to hide recommendations.
 
 ## If character sharing is waiting
 
@@ -34,8 +36,8 @@ If the issue persists, **Copy report** selects a short diagnostic with the reaso
 
 ## Preview and share a look
 
-1. Open **Loot → Dressing Room**. **View character** shows a rotatable model when the client supports it. **Open Dressing Room** opens WoW’s own window using an equipped item. You can also Ctrl-click an equipped item.
-2. Use **Reset** for your current look. Choose **Link Custom Set → Copy to Clipboard**. Return to **Loot → Dressing Room → Paste custom set**, paste the complete `/customset v1` command and choose **Review set**.
+1. Open **Overview → Check a drop → Dressing Room**. **View character** shows a rotatable model when the client supports it. **Open Dressing Room** opens WoW’s own window using an equipped item. You can also Ctrl-click an equipped item.
+2. Use **Reset** for your current look. Choose **Link Custom Set → Copy to Clipboard**. Return to **Overview → Check a drop → Dressing Room → Paste custom set**, paste the complete `/customset v1` command and choose **Review set**.
 3. Choose **Preview set** to try it on your character. If the native command handler is unavailable, QuestLoom selects the command for you to copy and paste into WoW chat yourself. **Copy set** lets you share the same command manually. QuestLoom never posts it to chat.
 4. **Save privately** keeps one appearance for this character and guild. **Set sharing** lets you confirm direct session or retained sharing with compatible guildmates. Each replacement starts private. Use **Private · withdraw** or **Remove set** to withdraw permission for this character’s look across your account in this guild. Earlier copies can survive withdrawal.
 5. Under **Characters**, select a guildmate with a shared set to preview or copy it. **View character** can show a nearby target, focus or party member whose character ID matches. Offline characters can share a look without a live model. If exact gear links were shared, **Try primary gear** or **Try secondary gear** overlays known visible items on your character. Missing items and custom appearances can change the result.
@@ -86,9 +88,8 @@ The left sidebar groups questing, loot and professions, and account controls. Us
 ## Other views
 
 - **Overview** highlights unresolved gear, party ideas, loot and personal characters. Drag the title bar. On narrow screens use **Section** and **Back to results**. **Characters** searches roster facts and shared information. Offline, owner online and ready are different states. XP bars use local scans or shared XP. Choose **My alts** to see all your saved characters and open their inventories and recipes.
-- **Find Group** selects 2–5 members for leveling or a dungeon. Check availability, role willingness, missing seats, level range and whether an alt must switch. A fixed player or linked owner can occupy only one seat. After forming the party, use the tracker party icon to coordinate.
 - **Quests** separates shared goals, catch-up, recovery and pinned interests. Include grey quests and widen filters when needed. Pin a recovery target and review the route. History records observed events, including abandonment even without leftover items. A missing log entry proves neither abandonment nor eligibility. Pre-install abandonment is unknown. Optional QuestieDB can improve quest explanations.
-- **Crafting** searches your recipes or finds a crafter. Open each profession to scan it. Skill alone cannot establish a recipe. Ingredient details depend on available recipe data. Choose a quantity, check accessible stock and review the shopping delta. **Materials** uses explicit requests. **Reputation** tracks chosen factions. Remote location is approximate.
+- **Crafting** searches your recipes or finds a crafter. Open each profession to scan it. Skill alone cannot establish a recipe. Ingredient details depend on available recipe data. Choose a quantity, check accessible stock and review the shopping delta. **Materials** uses explicit requests. Remote location is approximate.
 
 ## Upgrade and storage
 

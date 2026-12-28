@@ -97,6 +97,7 @@ local function SaveChoice(policy,origin,subject,name,mode,retain,outfit)
     local previous = list[name]
     outfit = name=="outfit" and W.Outfit(outfit) or nil
     policy.managed[subject] = true
+    if name == "progress" then policy.progressConfigured[subject] = true end
     policy.serial = policy.serial + 1
     if mode == "Private" then
         list[name] = nil
@@ -153,6 +154,7 @@ function C.Bind(settings,account,scope,origin,now)
     if type(policy)~="table" then policy={} account.guildSharing[scope]=policy end
     if type(policy.choices)~="table" then policy.choices={} end
     if type(policy.managed)~="table" then policy.managed={} end
+    if type(policy.progressConfigured)~="table" then policy.progressConfigured={} end
     policy.serial = tonumber(policy.serial) or 0
     bound[settings] = policy
     for id,list in pairs(policy.choices) do
@@ -190,6 +192,22 @@ function C.Bind(settings,account,scope,origin,now)
                 SaveChoice(policy,origin,origin,name,"Direct",name ~= "compare")
             end
         end
+    end
+
+    -- Upgrade the previous all-enabled default once for this character.
+    -- Preserve partial profiles, explicit opt-outs and prior withdrawals.
+    if not policy.progressConfigured[origin] and not policy.withdrawnAll then
+        local list = policy.choices[origin]
+        local enabled = list and not list.progress
+        for _,name in ipairs(W.order) do
+            if name ~= "outfit" and name ~= "training" and name ~= "progress"
+                and not (list and list[name] and list[name].mode == "Direct"
+                    and (name == "compare" or list[name].retain)) then
+                enabled = false
+            end
+        end
+        if enabled then SaveChoice(policy,origin,origin,"progress","Direct",true) end
+        policy.progressConfigured[origin] = true
     end
 
     -- A subject may publish itself. Other senders must have explicitly

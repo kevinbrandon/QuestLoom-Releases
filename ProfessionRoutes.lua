@@ -167,7 +167,7 @@ local function MissingCopies(item, targets, carried, now)
     local short = knowledge.ShortRecipeName(name)
     local full = knowledge.RecipeName(name)
     local trainingCap = knowledge.TrainingCaps[item.id]
-    local offeredTo, spare, reserve, personal = {}, nil, 0, false
+    local offeredTo, keys, spare, reserve, personal = {}, {}, nil, 0, false
     for _, target in ipairs(targets) do
         local skill = target.skills[item.skill]
         if skill then
@@ -180,19 +180,42 @@ local function MissingCopies(item, targets, carried, now)
                 if not stock and WithinRange(item, skill, now) then
                     if target.current then
                         personal = true
-                        offeredTo[#offeredTo + 1] = target.name
+                        offeredTo[#offeredTo + 1], keys[#keys + 1] = target.name, target.key
                     elseif CanTransfer(item.id) then
                         if spare == nil then
                             local playerStock = carried[item.id]
                             spare = playerStock and math.max(0, playerStock.free - reserve) or 0
                         end
-                        if spare > 0 then spare = spare - 1 else offeredTo[#offeredTo + 1] = target.name end
+                        if spare > 0 then spare = spare - 1
+                        else offeredTo[#offeredTo + 1], keys[#keys + 1] = target.name, target.key end
                     end
                 end
             end
         end
     end
-    return {recipients=offeredTo, personal=personal}
+    return {recipients=offeredTo, keys=keys, personal=personal}
+end
+
+-- Shopping can include future skill gains. Count only selected characters
+-- still needing a copy who meet the learning requirements today.
+function Recipes.ReadyCount(offer, recipe)
+    if not recipe or recipe.restricted or not Valid(recipe.required, "number") then return 0 end
+    local account = storage.Account()
+    local current = storage.Current()
+    local count = 0
+    for _, key in ipairs(offer.recipientKeys or EMPTY) do
+        local record = account.characters[key]
+        local skill = record and record.professions and record.professions[recipe.skill]
+        if skill and skill.scannedAt and (skill.rank or 0) >= recipe.rank then
+            local xp = record.progressHistory and record.progressHistory.xp
+            local level = xp and xp[#xp] and xp[#xp].level
+            if record == current and UnitLevel then level = UnitLevel("player") end
+            if recipe.required <= 1 or (Valid(level, "number") and level >= recipe.required) then
+                count = count + 1
+            end
+        end
+    end
+    return count
 end
 
 local function NeedsAt(site, targets, carried, gold, now, missing, buyer, observedIDs)
@@ -219,7 +242,8 @@ local function NeedsAt(site, targets, carried, gold, now, missing, buyer, observ
                 missing[recipe.id] = needs
             end
             if #needs.recipients > 0 then
-                offers[#offers + 1] = { id = recipe.id, name = recipe.name, recipients = needs.recipients, price = recipe.price, extended = recipe.extended,
+                offers[#offers + 1] = { id = recipe.id, name = recipe.name, recipients = needs.recipients,
+                    recipientKeys = needs.keys, price = recipe.price, extended = recipe.extended,
                     stock = supplyIsRecent and recipe.stock or nil, quantity = recipe.quantity }
             end
         end

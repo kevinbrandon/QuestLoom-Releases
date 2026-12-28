@@ -8,9 +8,9 @@ local function Sharing(state)
     local controls = {}
     if not guild or not saved then return { rows = { { title = "Join a guild to configure sharing." } }, controls = controls } end
     local rows = {}
-    local panel = state.panel or "Live profile"
+    local panel = state.panel == "Character data" and "Character data" or "Live profile"
     if addon.GuildPermissions then
-        for _, name in ipairs({"Live profile", "Character data", "Audience preview"}) do
+        for _, name in ipairs({"Live profile", "Character data"}) do
             controls[#controls+1] = {label=name,selected=panel == name,action=function()
                 state.panel, state.anchor = name, {}
             end}

@@ -47,6 +47,23 @@ for _,name in ipairs(W.order) do
     else assert(C.Audience(settings,"Paladin",name)==(name=="compare" and "S" or "D"),name) end
 end
 assert(not C.Choices(settings).Mage and not settings.grants.Hunter and not settings.sendRelay)
+-- Upgrade the previous default once without re-enabling an opt-out.
+do
+    local prior = Clone(account)
+    local policy = prior.guildSharing[X.Scope(guild)]
+    policy.progressConfigured,policy.choices.Paladin.progress = nil,nil
+    local prefs = Clone(settings)
+    prefs.grants.Paladin.progress = nil
+    local custom,partial = Clone(prior),Clone(prefs)
+    custom.guildSharing[X.Scope(guild)].choices.Paladin.recipes = nil
+    C.Bind(partial,custom,X.Scope(guild),"Paladin",now)
+    assert(not C.Audience(partial,"Paladin","progress"))
+    C.Bind(prefs,prior,X.Scope(guild),"Paladin",now)
+    assert(C.Audience(prefs,"Paladin","progress")=="D")
+    C.Set(prefs,"Paladin","Paladin","progress","Private",false,now)
+    C.Bind(prefs,prior,X.Scope(guild),"Paladin",now)
+    assert(not C.Audience(prefs,"Paladin","progress"))
+end
 -- A single private category must survive the next login without disabling others.
 C.Set(settings,e.origin,"Paladin","recipes","Private",false,now)
 C.Set(settings,e.origin,"Mage","recipes","Direct",true,now)

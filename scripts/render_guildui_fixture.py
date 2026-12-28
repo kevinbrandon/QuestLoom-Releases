@@ -11,8 +11,8 @@ WHITE = "#dce5e7"
 MUTED = "#a5afb6"
 BACKGROUND = "#10151a"
 SECTIONS = (
-    "Overview", "Characters", "Find Group", "Quests", "Loot", "Crafting",
-    "Materials", "Reputation", "Sharing",
+    "Overview", "Characters", "Quests", "Crafting",
+    "Materials", "Sharing",
 )
 
 
@@ -70,7 +70,7 @@ def after(draw, origin, model, active):
     draw.line((x0 + 16, y0 + 69, x0 + width - 16, y0 + 69), fill="#725b3b")
     if model["navigation"] == "sidebar":
         for i, name in enumerate(SECTIONS):
-            y = y0 + 78 + i * 28 + (i // 4) * 12
+            y = y0 + 78 + i * 28 + (24 if i >= 5 else 12 if i >= 3 else 0)
             if name == active:
                 draw.rectangle((x0 + 16, y, x0 + 172, y + 26), fill="#534522")
                 draw.rectangle((x0 + 16, y, x0 + 19, y + 26), fill=GOLD)

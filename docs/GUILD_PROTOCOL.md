@@ -38,6 +38,7 @@ B|digest|firstBucket|hashes
 Z|floor
 ```
 
+- Capability `G` in H and K enables direct character progress offers and withdrawals. Progress uses one page and cannot be relayed.
 - Capability `O` in H and K enables the optional direct Dressing Room section. Send outfit offers and withdrawals only to peers advertising it. Older peers retain their existing section priorities and dictionary.
 - M advertises one header. Token = H(header). Sequence zero means direct. Offset starts at 1 and advances by 175 bytes. E ends a direct baseline. Hash sorted tokens concatenated without separators. G requests only missing data. D uses 1-based parts of 180 encoded bytes except the last, at most 32 parts and 4,268 encoded bytes total. No decompressor or executable data. Validate length, duplicate consistency, hash and decoded schema before A. I invalidates a token. L ends presence.
 - W revokes one category. The optional 1 marks a former hint grant. Character and publisher withdrawal enumerate the affected grants. Floor fields are `publisher,generation,origin64,subject64,section,epoch`. Z carries a forwarded hint withdrawal.
@@ -63,6 +64,7 @@ Base64url-encode the following raw payloads. Numeric lists use comma separators.
 | talents, ranks | Totals use group, active group and three totals. Ranks use class byte, group byte and three bits per node in catalog order, MSB first with zero trailing bits. Validate node maximum, tier and prerequisites. |
 | outfit | One direct page with 18 comma-separated v1 appearance values in original order. Accept only -1, 0 and canonical positive decimal integers through 2147483647. Preserve duplicate values. The command prefix stays local. A grant is bound to the imported appearance, including for alts. |
 | exact | Group then 17 numeric item strings up to 180 bytes each. A dash means empty and ? means unavailable. |
+| progress | Unsigned varints per series. ID (0 wallet, 1 XP, otherwise profession skill line), sample count (1–12), then samples. Each sample starts with seconds since epoch for the first or a positive delta thereafter, followed by copper, level/XP/XP maximum, or skill rank. The latest timestamp must match the header. |
 | professions, reputation | Up to 16 profession index and rank pairs, or pursuit mask and eight standings (0–7) |
 | materials, active | Priority 0–3 and up to 20 item ID and quantity pairs (1–1000 each), or up to 100 quest ID, stage (0 objective, 1 turn-in) and 16-bit objective mask triples |
 | pins, history, recipes | ID pages. Recipes prepend the decimal skill ID and a colon. |

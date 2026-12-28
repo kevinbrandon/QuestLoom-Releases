@@ -89,7 +89,7 @@ end
 
 local function ClearRouteTooltip(marker)
     if hoveredRouteMarker == marker then hoveredRouteMarker = nil end
-    marker.suppressGlow = nil
+    marker.suppressGlow, marker.tipStop, marker.tipQuests = nil, nil, nil
     if GameTooltip:IsOwned(marker) then GameTooltip:Hide() end
 end
 
@@ -114,6 +114,7 @@ local function ShowRouteTooltip(marker)
     local stop = marker.stop
     if not stop then return end
     hoveredRouteMarker = marker
+    marker.tipStop, marker.tipQuests = stop, marker.previewQuests
     local detailed = _G.IsShiftKeyDown and _G.IsShiftKeyDown()
     local action
     if IsPickupStop(stop) then
@@ -155,6 +156,16 @@ local function ShowRouteTooltip(marker)
     end
     TokenInstructions(marker, stop)
     GameTooltip:Show()
+end
+
+-- A redraw can replace the route or expanded quest tables under a
+-- stationary pointer. WoW sends no second OnEnter for that token.
+local function RefreshRouteTooltip(marker)
+    if marker == hoveredRouteMarker and (marker.tipStop ~= marker.stop
+        or marker.tipQuests ~= marker.previewQuests or not GameTooltip:IsOwned(marker)
+        or (GameTooltip.IsShown and not GameTooltip:IsShown())) then
+        ShowRouteTooltip(marker)
+    end
 end
 
 local function SetMarkerHover(marker, enabled)
@@ -227,9 +238,10 @@ local function ShowHearthBadge(marker, after, x, y, hw, hh, occupied)
 end
 
 local function SetRouteMarker(marker, stop, index)
-    if marker.stop ~= stop then
-        if rawget(marker, "cancelDrag") and not QuestLoomRouter.SameWaypoint(marker.stop, stop) then marker.cancelDrag() end
-        ClearRouteTooltip(marker)
+    if marker.stop ~= stop and (rawget(marker, "cancelDrag") or hoveredRouteMarker == marker)
+        and not QuestLoomRouter.SameWaypoint(marker.stop, stop) then
+        if rawget(marker, "cancelDrag") then marker.cancelDrag() end
+        marker.suppressGlow = nil
     end
     marker.stop, marker.index = stop, index
     local pickup = IsPickupStop(stop) or (stop.fieldStep and stop.fieldStep.collect)
@@ -647,6 +659,7 @@ local function UpdateMinimapRoute(pulse, treasurePlayer)
                 for _, id in ipairs(stop.questIDs) do layout.arrived[id] = true end
             end
             marker:Show()
+            RefreshRouteTooltip(marker)
             overlay.Occupy(occupied, x, y, math.ceil(marker.diameter / 2) + 1, stop.questIDs)
         else
             marker:Hide()
@@ -1075,10 +1088,7 @@ local function UpdateWorldMapRoute(pulse, preview)
         local x, y = rawget(marker, "routeX"), rawget(marker, "routeY")
         if index <= trailLegs then points[index] = TrailPoint(stop, x, y) end
         if routeEnabled and OnCanvas(x, y) then
-            if preview and marker.previewQuests ~= expanded then
-                ClearRouteTooltip(marker)
-                marker.previewQuests = expanded
-            end
+            if preview then marker.previewQuests = expanded end
             SetRouteMarker(marker, stop, index)
             if layer then
                 local focus = hover and (hover.key == stop.questIDs or hover.pinned == stop)
@@ -1108,6 +1118,7 @@ local function UpdateWorldMapRoute(pulse, preview)
                 marker:SetPoint("CENTER", canvas, "TOPLEFT", px, -py)
             end
             marker:Show()
+            RefreshRouteTooltip(marker)
         else
             marker.previewX, marker.previewQuests = false, false
             marker:Hide()
@@ -3812,6 +3823,11 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     elseif DB and event == "ADDON_LOADED" and arg1 == "AuctionDB" then
         if addon.BagAuctionHighlights then addon.BagAuctionHighlights.ProviderLoaded() end
     elseif DB and event ~= "ADDON_LOADED" then
+        if event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_XP_UPDATE" then
+            addon.CharacterProgress.ObserveXP()
+        elseif event == "PLAYER_LEVEL_UP" then
+            C_Timer.After(.25, addon.CharacterProgress.ObserveXP)
+        end
         if event == "PLAYER_REGEN_DISABLED" then combatActive = true
         elseif event == "PLAYER_REGEN_ENABLED" or event == "PLAYER_ENTERING_WORLD" then combatActive = nil end
         if addon.TrainerRoute and addon.TrainerRoute.Event(DB, event, arg1, routeEnabled and QueueRouteRefresh) then return end

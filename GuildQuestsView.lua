@@ -20,6 +20,41 @@ function View.Evidence(id, row)
     return "Completion history not shared"
 end
 
+-- Use the same account links as party planning. Never infer ownership from
+-- a character name or expose an internal account key as a heading.
+local function GroupMatches(matches)
+    local groups, seen, other = {}, {}, { key = "other", title = "Other characters" }
+    for _, match in ipairs(matches) do
+        local row = match.row
+        local key
+        if not (row.ambiguous or row.ownerConflict) then
+            if row.alt or row.partyAccount == "local" then key = "local"
+            elseif row.partyAccount and not row.partyAccount:match("^character:") then key = row.partyAccount
+            elseif row.ownerID then key = "linked:" .. row.ownerID
+            elseif row.tag then key = "account:" .. row.tag:lower() end
+        end
+        local group = other
+        if key then
+            group = seen[key]
+            if not group then
+                group = { key = key, title = key == "local" and "My characters" or nil }
+                groups[#groups+1], seen[key] = group, group
+            end
+            if key ~= "local" then group.title = row.tag or group.title or row.ownerAlias end
+        end
+        group[#group+1] = match
+    end
+    for _, group in ipairs(groups) do
+        group.title = group.title or ("Linked characters · " .. group[1].row.name)
+    end
+    table.sort(groups, function(a, b)
+        if a.key == "local" or b.key == "local" then return a.key == "local" and b.key ~= "local" end
+        return a.title:lower() < b.title:lower()
+    end)
+    if #other > 0 then groups[#groups+1] = other end
+    return groups
+end
+
 local function QuestDetail(id, entry, records, roster, saved, mode)
     local localQuest = records[id]
     local locations = addon.QuestieLocations
@@ -43,8 +78,7 @@ local function QuestDetail(id, entry, records, roster, saved, mode)
         rows[#rows + 1] = { title = "Prerequisite data is unavailable for this quest." }
     end
 
-    local matches = coverage.Find(roster, id, false)
-    for _, match in ipairs(matches) do
+    local function Character(match)
         local row, goal = match.row, match.active
         local class, color = present.Class(row.classID)
         local text = goal and (goal.stage == "t" and "Active · ready to turn in" or "Active objectives") or View.Evidence(id, row)
@@ -56,14 +90,19 @@ local function QuestDetail(id, entry, records, roster, saved, mode)
         local available = comparable and not goal and coverage.Availability(id, row) or nil
         if available and not available:find("prerequisite %d") and text ~= "Completed at scan" then text = text .. " · " .. available
         elseif available and available:find("prerequisite %d") then text = text .. " · A prerequisite is missing" end
-        rows[#rows + 1] = { key = row.key, title = row.name, meta = text, hint = class, color = color, wrap = true }
+        rows[#rows + 1] = { key = row.key, title = row.name, meta = text, hint = class, color = color, indent = 24, wrap = true }
+    end
+    for _, group in ipairs(GroupMatches(coverage.Find(roster, id, false))) do
+        rows[#rows+1] = { key = "owner:" .. group.key, title = group.title, right = tostring(#group),
+            heading = true, compact = true, indent = 6 }
+        for _, match in ipairs(group) do Character(match) end
     end
     if saved then
         local isPinned = saved.questPins and saved.questPins[id]
         rows[#rows + 1] = present.Action(isPinned and "Unpin quest" or "Pin quest", function()
             history.Pin(saved, id)
             ui.InvalidateEquipment()
-        end, "Control recovery interests in Sharing → Character data.")
+        end, "Control recovery interests in Sharing > Character data.")
         if isPinned then
             rows[#rows + 1] = present.Action("Pin intent", function()
                 ui.Picker("What would you like to do?", { { label = "Recover", value = 4 },
@@ -210,11 +249,12 @@ local function Quests(state)
         { label = "Within 3 levels", filter = true, selected = state.recent, action = function()
             state.recent, state.selected = not state.recent or nil, nil
         end },
-        { label = "Clear filters", filter = true, action = function() ui.Clear(state, { mode = mode }) end },
+        { label = "Clear filters", filter = true, action = function() ui.Clear(state, { mode = mode, compare = state.compare, hideChart = state.hideChart }) end },
         { label = "Sharing", action = function() ui.Open("Sharing") end },
         { label = "Abandon advisor", action = function() ui.Suspend() addon.Tracker.ShowQuestReview() end },
     }
-    return { title = "Quests", rows = rows, detail = detail, controls = controls, search = "Search quests or zones" }
+    return { title = "Quests", rows = rows, detail = detail, controls = controls, search = "Search quests or zones",
+        alignment = addon.GuildAlignment.Model(state, roster, records) }
 end
 
 ui.Register("Quests", Quests)

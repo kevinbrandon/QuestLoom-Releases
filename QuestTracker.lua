@@ -64,18 +64,12 @@ local SORT_CHOICES = {
         description = "Follows the order of accepted quests in your quest log." },
     { id = "route", label = "Route order", short = "Route",
         description = "Plans several stops ahead to reduce travel. Favors nearby turn-ins and fits pickups along the way." },
-    { id = "travel", label = "Least travel",
-        description = "Minimizes estimated travel time across the whole route. A farther stop can come first if it shortens the trip." },
-    { id = "areas", label = "Avoid return trips", short = "By area",
-        description = "Groups nearby quests into one visit and delays trips to town until you can turn in more quests. Some legs may be longer." },
     { id = "distance", label = "Nearest first", short = "Nearest",
         description = "Puts the closest quest waypoints first, even if the whole trip takes longer." },
     { id = "xp", label = "XP per minute", short = "XP/min",
         description = "Compares quest and kill XP with the time to travel, finish objectives and turn in several quests." },
     { id = "gold", label = "Gold per hour", short = "Gold/hr",
         description = "Ranks quests by net gold per hour. Adds cash and the vendor value of rewards, then subtracts quest costs and flight fares." },
-    { id = "name", label = "Quest name",
-        description = "Orders accepted quests alphabetically by title." },
     { id = "teammates", label = "Most teammates", short = "Teammates",
         description = "Puts quests shared by the most party members first. Ties follow quest log order." },
 }
@@ -805,7 +799,6 @@ end
 
 local function UpdateHeaderLayout()
     local titleInset = 36 + (panel.strategyButton and panel.strategyButton:GetWidth() + 4 or 0)
-    for _, button in pairs(panel.routeToggles or {}) do titleInset = titleInset + button:GetWidth() + 4 end
     panel.routeLabel:SetPoint("TOPLEFT", panel.summary, "TOPLEFT", 12, -5)
     panel.routeLabel:SetPoint("TOPRIGHT", panel.summary, "TOPRIGHT", -titleInset, -5)
     local bottom = math.max(25, math.ceil(panel.routeLabel:GetStringHeight()) + 8)
@@ -2017,22 +2010,13 @@ local function LayoutAbandoned(inventory, offset, width, partyFiltered)
     return offset + height
 end
 
-function RouteRows.RecipeLine(recipe)
-    local lines = { recipe.name }
+function RouteRows.RecipeCounts(recipe)
     local loot = addon.GuildLootView
-    local learners = loot and loot.WaypointLearners and loot.WaypointLearners(recipe.id, QueueRefresh)
-    if learners then
-        for _, learner in ipairs(learners) do
-            lines[#lines + 1] = "    • " .. learner.name .. (learner.canLearn and "" or " · Ask first")
-        end
-    else
-        -- The purchase may be for a selected personal character even if
-        -- the guild has no relevant profession scans.
-        for i = 1, math.min(3, #recipe.recipients) do
-            lines[#lines + 1] = "    • " .. recipe.recipients[i]
-        end
-    end
-    return table.concat(lines, "\n")
+    local result = loot and loot.WaypointLearners and loot.WaypointLearners(recipe.id, QueueRefresh)
+    if not result then return "Checking learners..." end
+    if not result.recipe then return "Learning requirements unknown" end
+    local personal = addon.ProfessionRoutes.ReadyCount(recipe, result.recipe)
+    return ("Can learn now · Guildmates %d · Yours %d"):format(result.guild, personal)
 end
 
 function RouteRows.RecipeIcon(stop)
@@ -2185,7 +2169,7 @@ function RouteRows.LayoutTask(row, entry)
         if stop.kind == "vendor" then lines[#lines + 1] = QuestLoomRouter.StopReason(stop) end
         if stop.detail then lines[#lines + 1] = stop.detail end
         for _, recipe in ipairs(stop.recipeItems or {}) do
-            lines[#lines + 1] = RouteRows.RecipeLine(recipe)
+            lines[#lines + 1] = recipe.name .. "\n    " .. RouteRows.RecipeCounts(recipe)
         end
         row.detail:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", portraitWidth, -4)
         row.detail:SetText(table.concat(lines, "\n"))
@@ -3358,7 +3342,9 @@ end
 
 local function UpdateBankControl(state)
     local count = #state.pickups
-    panel.bankButton.count:SetText(not bankOnly and count > 0 and tostring(count) or "")
+    local badge = not bankOnly and count > 0 and tostring(count) or ""
+    panel.bankButton.count:SetText(badge)
+    if panel.bankButton.launcher then panel.bankButton.launcher.count:SetText(badge) end
     panel.bankButton.tooltip = "Characters bank and inventories\nBank pickups · " .. count
         .. (bankOnly and "\nRight-click to return to the normal quest list."
             or "\nRight-click to show only quests with bank pickups.")
@@ -3741,7 +3727,7 @@ function Tracker.AddStopEntries(tooltip, stop, view)
             local recipe = stop.recipeItems[index]
             tooltip:AddLine(recipe.name, 1, .89, .70, true)
             if not compact then
-                tooltip:AddLine("Selected characters · " .. table.concat(recipe.recipients, ", "), .72, .80, .80, true)
+                tooltip:AddLine(RouteRows.RecipeCounts(recipe), .72, .80, .80, true)
             end
             if not compact and (recipe.price or recipe.extended) then
                 local detail = recipe.price and addon.QuestGold.Coins(recipe.price) or ""
@@ -4257,7 +4243,6 @@ function Tracker.SetCollapsed(collapsed)
     options.trackerCollapsed = collapsed
     Tracker.LayoutSections()
     panel.body:SetShown(not collapsed)
-    for _, button in ipairs(panel.shortcuts) do button:SetShown(not collapsed or button == panel.bankButton) end
     if collapsed and panel.lootDrawer then panel.lootDrawer:Close() end
     Tracker.LayoutHeader()
     UpdateResizeGrips()
@@ -4360,23 +4345,28 @@ local function AddFocusPartyDetails()
 end
 
 local function CreateListControls(parent, actions)
-    local refresh = IconButton(parent, "Interface\\Buttons\\UI-RotationRight-Button-Up",
+    local tools = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+    tools:SetFrameStrata("FULLSCREEN_DIALOG")
+    tools:Hide()
+    panel.routeTools = tools
+    local refresh = IconButton(tools, "Interface\\Buttons\\UI-RotationRight-Button-Up",
         "Recalculate route and restore removed waypoints\nCtrl-click to clear the custom route and resume the previous sort.",
         function()
             if not Tracker.CanChangeRoute() then return end
             if IsControlKeyDown() and RouteRows.Custom() then RouteRows.ClearCustom() end
             actions.rebuild()
         end)
-    refresh:SetPoint("TOPRIGHT", -9, -4)
+    refresh:SetPoint("TOPRIGHT", -9, -8)
     panel.recalculate = refresh
     panel.routeToggles = {}
     local anchor = refresh
     local function RouteToggle(key, texture, label, hint, toggle, localOnly)
-        local button = HeaderButton(parent, "", 23, function(self)
+        local button = HeaderButton(localOnly and parent or tools, "", 23, function(self)
             HideTooltip(self)
             toggle(actions)
         end)
-        button:SetPoint("RIGHT", anchor, "LEFT", -4, 0)
+        if localOnly then button:SetPoint("TOPRIGHT", -9, -4)
+        else button:SetPoint("RIGHT", anchor, "LEFT", -4, 0) end
         button.icon = button:CreateTexture(nil, "ARTWORK")
         if key == "routeLock" then
             button.icon:SetAllPoints(button)
@@ -4412,7 +4402,7 @@ local function CreateListControls(parent, actions)
             Tracker.ToggleGreenPriority)
     end
     panel.guildMapButton = RouteToggle("showGuildLocations", "Interface\\Icons\\INV_Shirt_GuildTabard_01",
-        "Online guildmates", "Hover a portrait for names. For remote positions, guildmates can enable Share my map position in Guild Info → Sharing.",
+        "Online guildmates", "Hover a portrait for names.\nFor remote positions, guildmates can enable Share my map position\nin Guild Info > Sharing > Live profile.",
         function()
             options.showGuildLocations = not options.showGuildLocations
             UpdateRouteControls()
@@ -4423,7 +4413,7 @@ local function CreateListControls(parent, actions)
             end
         end, true)
     if actions.sortChanged then
-        local button = IconButton(parent, "Interface\\AddOns\\QuestLoom\\Strategy", "Combine strategies", function(self)
+        local button = IconButton(parent, "Interface\\AddOns\\QuestLoom\\Strategy", "Routing Strategy", function(self)
             HideTooltip(self)
             Tracker.OpenStrategyPicker(actions)
         end)
@@ -4515,6 +4505,21 @@ local function CreateListControls(parent, actions)
     TextureColor(divider, "detail", 0.24)
 end
 
+-- Older party leaders can still send retired strategies. Keep their itinerary
+-- intact while limiting local saves and the picker to the available choices.
+function Tracker.AvailableStrategies(settings)
+    local order = QuestLoomRouter.Strategies(settings)
+    local count = #order
+    for i = count, 1, -1 do
+        local available = false
+        for _, choice in ipairs(SORT_CHOICES) do
+            if choice.id == order[i] then available = true break end
+        end
+        if not available then table.remove(order, i) end
+    end
+    return order, #order < count
+end
+
 function Tracker.ApplyStrategies(actions, order)
     if not Tracker.CanChangeRoute() or #order == 0 then return end
     RouteRows.ClearCustom()
@@ -4529,22 +4534,21 @@ end
 function Tracker.OpenStrategyPicker(actions)
     local picker = panel.strategyPicker
     if not picker then
-        picker = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+        picker = panel.routeTools
         panel.strategyPicker = picker
-        picker:SetSize(268, 96 + #SORT_CHOICES * 26)
-        picker:SetFrameStrata("FULLSCREEN_DIALOG")
+        picker:SetSize(296, 96 + #SORT_CHOICES * 26)
         local function Dock()
             picker:SetPoint("TOPRIGHT", panel, "TOPLEFT", -6, 0)
         end
         Dock()
-        picker.dragHeader = addon.DragWindow(picker, "StrategyPicker", 50, 0, Dock)
+        picker.dragHeader = addon.DragWindow(picker, "StrategyPicker", 50, 120, Dock)
         picker:EnableMouse(true)
         picker:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
         picker:SetBackdropColor(.035, .04, .05, 1)
         picker:SetBackdropBorderColor(.65, .48, .19, 1)
         local heading = NewText(picker, "GameFontNormalLarge")
         heading:SetPoint("TOPLEFT", 12, -12)
-        heading:SetText("Combine strategies")
+        heading:SetText("Routing Strategy")
         picker.hint = NewText(picker, "GameFontHighlightSmall")
         picker.hint:SetPoint("TOPLEFT", 12, -35)
         picker.done = Button(picker, "Done", 76, function() picker:Hide() end)
@@ -4554,56 +4558,136 @@ function Tracker.OpenStrategyPicker(actions)
         end)
         picker:RegisterEvent("GLOBAL_MOUSE_DOWN")
 
-        local function Change(id, move)
-            if not Tracker.CanChangeRoute() then return end
-            local order = QuestLoomRouter.Strategies(Tracker.RouteOptions())
-            local rank
-            for i, key in ipairs(order) do if key == id then rank = i end end
-            if move then
-                if not rank or rank == 1 then return end
-                order[rank], order[rank-1] = order[rank-1], id
-            elseif rank then
-                if #order == 1 then return end
-                table.remove(order, rank)
-            else
-                order[#order+1] = id
+        -- Preserve the slots of inactive strategies. Only the enabled subset
+        -- goes to the router and the party, in the order shown here.
+        local function Slots(active, editable)
+            local saved = editable and options.strategyOrder
+            if type(saved) == "table" and #saved == #SORT_CHOICES then
+                local seen, count, index = {}, 0, 1
+                for _, id in ipairs(saved) do
+                    if not picker.rows[id] or seen[id] then break end
+                    seen[id], count = true, count + 1
+                    if id == active[index] then index = index + 1 end
+                end
+                if count == #SORT_CHOICES and index > #active then return {unpack(saved)} end
             end
-            Tracker.ApplyStrategies(picker.actions, order)
+            local slots, used = {}, {}
+            for i, id in ipairs(active) do slots[i], used[id] = id, true end
+            for _, choice in ipairs(SORT_CHOICES) do
+                if not used[choice.id] then slots[#slots+1] = choice.id end
+            end
+            return slots
+        end
+
+        local function Change(id, destination)
+            if not Tracker.CanChangeRoute() then return end
+            local active = Tracker.AvailableStrategies(Tracker.RouteOptions())
+            if table.concat(active, ",") ~= picker.orderKey then
+                picker:Refresh()
+                return
+            end
+            local slots = picker.order
+            if destination then
+                table.remove(slots, picker.rows[id].position)
+                table.insert(slots, destination, id)
+            end
+            local order = {}
+            for _, key in ipairs(slots) do
+                local enabled = picker.rows[key].rank ~= nil
+                if not destination and key == id then enabled = not enabled end
+                if enabled then order[#order+1] = key end
+            end
+            if #order == 0 then return end
+            options.strategyOrder = slots
+            if table.concat(order, ",") ~= picker.orderKey then Tracker.ApplyStrategies(picker.actions, order) end
             picker:Refresh()
+        end
+
+        local line = picker:CreateTexture(nil, "OVERLAY")
+        picker.dropLine = line
+        line:SetSize(274, 2)
+        line:SetColorTexture(1, .82, 0, 1)
+        line:Hide()
+        local function DropTarget(self)
+            line:Hide()
+            for rank, id in ipairs(picker.order) do
+                local target = picker.rows[id]
+                if target ~= self and target:IsMouseOver(2, -2, 0, 0) then
+                    local after = rank > self.position
+                    line:ClearAllPoints()
+                    line:SetPoint("CENTER", target, after and "BOTTOM" or "TOP", 0, after and -2 or 2)
+                    line:Show()
+                    return rank
+                end
+            end
+        end
+        local function CancelDrag()
+            local row = picker.dragging
+            if not row then return end
+            picker.dragging = nil
+            row:SetScript("OnUpdate", nil)
+            row:SetAlpha(1)
+            line:Hide()
+        end
+        picker:SetScript("OnHide", CancelDrag)
+        local function StartDrag(self)
+            self.dragged = true
+            if not Tracker.CanChangeRoute() then return end
+            HideTooltip(self)
+            picker.dragging = self
+            self:SetAlpha(.5)
+            self:SetScript("OnUpdate", DropTarget)
+        end
+        local function FinishDrag(self)
+            if picker.dragging ~= self then return end
+            local destination = DropTarget(self)
+            CancelDrag()
+            if destination then Change(picker.order[self.position], destination) end
         end
         picker.rows = {}
         for _, choice in ipairs(SORT_CHOICES) do
             local id = choice.id
-            local row = HeaderButton(picker, "", 194, function() Change(id) end)
+            local row = HeaderButton(picker, "", 274, function(self)
+                if not self.dragged then Change(id) end
+            end)
             picker.rows[id] = row
+            row:RegisterForDrag("LeftButton")
+            row:SetScript("OnMouseDown", function(self) self.dragged = nil end)
+            row:SetScript("OnDragStart", StartDrag)
+            row:SetScript("OnDragStop", FinishDrag)
             row.mark = NewText(row, "GameFontNormal")
             row.mark:SetPoint("LEFT", 6, 0)
             row.label = NewText(row, "GameFontHighlight")
             row.label:SetPoint("LEFT", 32, 0)
             row.label:SetText(choice.label)
+            row.check = row:CreateTexture(nil, "ARTWORK")
+            row.check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+            row.check:SetSize(21, 21)
+            row.check:SetPoint("RIGHT", -4, 0)
             row.active = row:CreateTexture(nil, "BACKGROUND")
             row.active:SetAllPoints()
             row.active:SetColorTexture(.42, .31, .07, .56)
-            row.up = Button(picker, "Up", 46, function() Change(id, true) end)
-            row.up:SetPoint("LEFT", row, "RIGHT", 6, 0)
-            SetControlHint(row.up, "Move up one place")
             SetControlHint(row, choice.description)
         end
         function picker:Refresh()
             local editable = Tracker.CanChangeRoute()
-            self.hint:SetText(editable and "First choice wins conflicts." or "Party leader’s priorities")
-            local order = QuestLoomRouter.Strategies(Tracker.RouteOptions())
+            local order, legacy = Tracker.AvailableStrategies(Tracker.RouteOptions())
+            local key = table.concat(order, ",")
+            if not editable or self.orderKey ~= key then CancelDrag() end
+            self.order, self.orderKey = Slots(order, editable), key
+            self.hint:SetText(editable and "Click to toggle. Drag to set priority."
+                or legacy and "Leader also uses retired strategies." or "Party leader’s priorities")
             local ranks = {}
             for rank, id in ipairs(order) do ranks[id] = rank end
-            local last = #order
-            for _, choice in ipairs(SORT_CHOICES) do
-                local row, rank = self.rows[choice.id], ranks[choice.id]
-                if not rank then last = last + 1 end
-                row:SetPoint("TOPLEFT", 11, -54 - ((rank or last) - 1) * 26)
-                row.mark:SetText(rank and (rank .. ".") or "+")
+            for position, id in ipairs(self.order) do
+                local row, rank = self.rows[id], ranks[id]
+                row.position, row.rank = position, rank
+                row:SetPoint("TOPLEFT", 11, -54 - (position - 1) * 26)
+                row.mark:SetText(rank and (rank .. ".") or "")
                 row.active:SetShown(rank ~= nil)
-                row:SetEnabled(editable and (not rank or #order > 1))
-                row.up:SetShown(editable and rank ~= nil and rank > 1)
+                row.check:SetShown(rank ~= nil)
+                row.label:SetAlpha(rank and 1 or .72)
+                row:SetEnabled(editable)
             end
         end
     end
@@ -4626,7 +4710,7 @@ local function DescribeSort(menu, actions)
         return not RouteRows.Custom() and not routing.sortThen and routing.partyQuestSort == choice
     end
     local function Select(choice) Tracker.ApplyStrategies(actions, {choice}) end
-    menu:CreateButton("Combine strategies", function()
+    menu:CreateButton("Routing Strategy", function()
         C_Timer.After(0, function()
             if panel:IsShown() then Tracker.OpenStrategyPicker(actions) end
         end)
@@ -5476,6 +5560,26 @@ local function DescribeConfig(menu, actions)
     minimap:CreateCheckbox("Show QuestLoom minimap button",
         function() return options.showMinimapButton ~= false end,
         function() options.showMinimapButton = options.showMinimapButton == false end)
+    if addon.GuildFinderView then
+        local guild = minimap:CreateCheckbox("Show Guild Info on the minimap",
+            function() return options.guildInfoOnMinimap ~= false end,
+            function()
+                options.guildInfoOnMinimap = options.guildInfoOnMinimap == false
+                Tracker.LayoutHeader()
+            end)
+        guild.hint = "Turn this off to put the Guild Info button back in the tracker header."
+    end
+    local function Launcher(key, label)
+        local item = minimap:CreateCheckbox("Show " .. label .. " on the minimap",
+            function() return options[key] ~= false end,
+            function()
+                options[key] = options[key] == false
+                Tracker.LayoutHeader()
+            end)
+        item.hint = "Turn this off to put the shortcut back in the tracker header."
+    end
+    if panel.lootButton then Launcher("lootOnMinimap", "loot") end
+    Launcher("bankOnMinimap", "bank and bags")
     minimap:CreateCheckbox("Show waypoints on the world map",
         function() return options.worldMapWaypoints ~= false end,
         function() options.worldMapWaypoints = options.worldMapWaypoints == false end)
@@ -5675,13 +5779,14 @@ local function DescribeOptions(menu, actions)
 
     local routing = menu:CreateButton("Route & map")
     routing:CreateTitle("Tracker")
-    local selected = Tracker.RouteOptions().partyQuestSort
-    local label = selected
-    for _, choice in ipairs(SORT_CHOICES) do
-        if choice.id == selected then label = choice.short or choice.label break end
+    local order, legacy = Tracker.AvailableStrategies(Tracker.RouteOptions())
+    local label = "Party leader"
+    if not legacy then
+        for _, choice in ipairs(SORT_CHOICES) do
+            if choice.id == order[1] then label = choice.short or choice.label break end
+        end
+        if #order > 1 then label = label .. " + " .. (#order - 1) end
     end
-    local extra = Tracker.RouteOptions().sortThen
-    if extra then label = label .. " + " .. #extra end
     DescribeSort(routing:CreateButton("Sort · " .. (RouteRows.Custom() and "Custom" or label)), actions)
     DescribeAreas(Tracker.RouteControl(routing:CreateButton("Area · " .. (panel.areaLabel or "Current Region"))))
     Tracker.RouteControl(routing:CreateCheckbox("Nearby", NearbyChecked, function() ChooseNearby(actions) end))
@@ -5756,9 +5861,14 @@ function Tracker.LayoutHeader()
     if panel.bagButton then Place(panel.bagButton) end
     if panel.recipeAlert then Place(panel.recipeAlert) end
     if panel.mailAlert and panel.mailAlert:IsShown() then Place(panel.mailAlert) end
+    local config = addon.SettingsPanel
     for i = #panel.shortcuts, 1, -1 do
         local button = panel.shortcuts[i]
-        if button:IsShown() then Place(button) end
+        local onMap = button == panel.guildButton and config and config.GuildOnMinimap and config.GuildOnMinimap()
+        if button.launcher then onMap = options[button.launcher.setting] ~= false end
+        local visible = not onMap and (button == panel.bankButton or not options.trackerCollapsed)
+        button:SetShown(visible)
+        if visible then Place(button) end
     end
     if panel.partyPairing and panel.partyPairing:IsShown() then
         Place(panel.partyPairing)
@@ -6010,8 +6120,7 @@ local function CreatePanel(actions)
     shortcuts[#shortcuts + 1] = bank
     if addon.GuildFinderView then
         panel.guildButton = Shortcut("Interface\\Icons\\INV_Shirt_GuildTabard_01", "Guild Info", function()
-            if addon.GuildWorkspace.Visible() then addon.GuildWorkspace.Close()
-            else addon.GuildFinderView.Show() end
+            addon.GuildFinderView.Toggle()
         end)
     end
 
@@ -6220,15 +6329,15 @@ function Tracker.Init(savedOptions, actions)
         size.offset = nil
     else options.trackerSummary = nil end
     if options.trackerEnabled == nil then options.trackerEnabled = true end
-    -- A saved primary with no secondary is an explicit single-strategy choice.
-    if options.partyQuestSort == nil and options.sortThen == nil then
-        QuestLoomRouter.SetStrategies(options, {"route", "xp"})
-    else
-        QuestLoomRouter.SetStrategies(options, QuestLoomRouter.Strategies(options))
+    local order = Tracker.AvailableStrategies(options)
+    if #order == 0 or (options.partyQuestSort == nil and options.sortThen == nil) then
+        order = {"route", "xp"}
     end
+    QuestLoomRouter.SetStrategies(options, order)
     CreatePanel(actions)
     if addon.SettingsPanel then
-        addon.SettingsPanel.Init(options, function(menu) DescribeConfig(menu, actions) end)
+        addon.SettingsPanel.Init(options, function(menu) DescribeConfig(menu, actions) end, panel)
+        Tracker.LayoutHeader()
     end
     ResetIdleFade(panel)
     ReadyPulse.Observe()

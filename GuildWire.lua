@@ -12,9 +12,10 @@ W.sections = {
     recipes = { "Learned recipes" }, reputation = { "Faction standings and targets" },
     outfit = { "Dressing Room set", direct = true },
     training = { "Pet and demon training", direct = true, short = true },
+    progress = { "Character progress", direct = true },
     materials = { "Material requests", short = true }, compare = { "Answer live item checks", direct = true },
 }
-W.order = { "basic","gear","talents","professions","zone","roles","ranks","exact","compare","active","pins","history","recipes","reputation","materials","outfit","training" }
+W.order = { "basic","gear","talents","professions","zone","roles","ranks","exact","compare","active","pins","history","recipes","reputation","materials","outfit","training","progress" }
 for i, name in ipairs(W.order) do W.sections[name].priority = i end
 
 function W.Hash(s)
@@ -167,7 +168,88 @@ function W.Outfit(raw)
     return raw
 end
 
+-- One bounded page. Skill line IDs use their game values. 0 and 1 are
+-- reserved for the wallet and XP. Keep the endpoints of each time series.
+local samplesPerSeries = 12
+function W.Progress(record, now)
+    local history = record.progressHistory
+    if not history then return end
+    local encoded, latest = {}, 0
+    local function Put(n, max)
+        assert(type(n) == "number" and n >= 0 and n <= max and n%1 == 0)
+        encoded[#encoded+1] = Var(n)
+    end
+    local function Series(key, id)
+        local points = history[key]
+        if not points or #points == 0 then return end
+        local count = math.min(samplesPerSeries, #points)
+        Put(id, 65535)
+        Put(count, samplesPerSeries)
+        local previous = 0
+        for i=1,count do
+            local index = count == 1 and 1 or 1 + math.floor((i-1)*(#points-1)/(count-1))
+            local point = points[index]
+            assert(point.at > previous and point.at <= now)
+            Put(point.at - previous, 4294967295)
+            previous = point.at
+            if id == 1 then
+                Put(point.level, 60)
+                Put(point.xp, 2147483647)
+                Put(point.maximum, 2147483647)
+            else
+                Put(point.value, id == 0 and 2^48-1 or 65535)
+            end
+        end
+        latest = math.max(latest,previous)
+    end
+    Series("gold", 0)
+    Series("xp", 1)
+    for _, id in ipairs(addon.GuildManifest.latest.professions) do
+        if record.professions and record.professions[id] then Series(id,id) end
+    end
+    if latest > 0 then return table.concat(encoded),latest end
+end
+
+local function ReadProgress(raw, at)
+    local history, pos, latest = {}, 1, 0
+    local function Read(max, min)
+        local n = 0
+        for shift=0,42,7 do
+            local byte = assert(raw:byte(pos))
+            pos, n = pos+1, n + byte%128 * 2^shift
+            if byte < 128 then
+                assert((shift == 0 or byte > 0) and n >= (min or 0) and n <= max)
+                return n
+            end
+        end
+        error("invalid progress number")
+    end
+    while pos <= #raw do
+        local id = Read(65535)
+        assert(id <= 1 or addon.GuildManifest.latest.professionIndex[id])
+        local key = id == 0 and "gold" or id == 1 and "xp" or id
+        assert(not history[key])
+        local points, when = {}, 0
+        for i=1,Read(samplesPerSeries,1) do
+            when = when + Read(at-when,1)
+            local p = {at=when}
+            if id == 1 then
+                p.level,p.xp,p.maximum = Read(60,1),Read(2147483647),Read(2147483647)
+                assert(p.xp <= p.maximum)
+                p.value = p.level + (p.maximum > 0 and p.xp/p.maximum or 0)
+            else
+                p.value = Read(id == 0 and 2^48-1 or 65535)
+            end
+            points[i] = p
+        end
+        history[key],latest = points,math.max(latest,when)
+    end
+    assert(latest > 0 and latest == at)
+    return history
+end
+
 function W.Parse(section, raw, at)
+    if section == "progress" then return ReadProgress(raw,at) end
     if section == "outfit" then return assert(W.Outfit(raw)) end
     local data, manifest = {}, addon.GuildManifest.latest
     if section == "gear" then
@@ -307,7 +389,7 @@ end
 function W.Validate(r)
     assert(#r.payload <= 4268 and W.Hash(r.payload) == r.digest)
     local value = W.Parse(r.section,W.Decode(r.payload),r.observedAt)
-    if r.section == "outfit" or r.section == "training" then assert(r.page == 1 and (not r.pages or r.pages == 1)) end
+    if r.section == "outfit" or r.section == "training" or r.section == "progress" then assert(r.page == 1 and (not r.pages or r.pages == 1)) end
     if r.section == "ranks" or r.section == "exact" then assert(value.group == r.page) end
     if r.section == "talents" then assert(value[1] == r.page) end
     return value

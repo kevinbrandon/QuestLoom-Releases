@@ -2,7 +2,8 @@ local _, addon = ...
 local Config = {}
 addon.SettingsPanel = Config
 
-local options, describe, category, panel, content, scroll, button
+local options, describe, category, panel, content, scroll, button, guildButton
+local shortcuts = {}
 local tabs, rows, views, selected = {}, {}, {}, 1
 local ICON = "Interface\\AddOns\\QuestLoom\\QuestLoom.png"
 local TITLE = "QuestLoom Config"
@@ -64,8 +65,16 @@ local function Populate(menu, list, refresh)
     end
 end
 
+function Config.GuildOnMinimap()
+    return guildButton ~= nil and options.guildInfoOnMinimap ~= false
+end
+
 local function RefreshButton()
     if button then button:SetShown(options.showMinimapButton ~= false) end
+    if guildButton then guildButton:SetShown(Config.GuildOnMinimap()) end
+    for _, shortcut in ipairs(shortcuts) do
+        shortcut:SetShown(options[shortcut.setting] ~= false)
+    end
 end
 
 local Render
@@ -211,24 +220,27 @@ function Config.Open(tab)
 end
 
 local function PlaceButton(self)
-    local angle = math.rad(options.minimapButtonAngle or 154)
+    local angle = math.rad(options[self.angleKey] or self.defaultAngle)
     self:ClearAllPoints()
     self:SetPoint("CENTER", Minimap, "CENTER",
         math.cos(angle) * (Minimap:GetWidth() / 2 + 9), math.sin(angle) * (Minimap:GetHeight() / 2 + 9))
 end
 
-local function MakeButton()
-    local b = CreateFrame("Button", "QuestLoomMinimapButton", Minimap)
+local function MakeButton(name, key, angle, icon, title, hint, click)
+    local saved = options[key]
+    if type(saved) ~= "number" or not (math.abs(saved) <= 360) then options[key] = nil end
+    local b = CreateFrame("Button", name, Minimap)
+    b.angleKey, b.defaultAngle = key, angle
     b:SetSize(31, 31)
     b:SetFrameStrata("MEDIUM")
     b:SetFrameLevel(10)
-    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    b:RegisterForClicks("LeftButtonUp")
     b:RegisterForDrag("LeftButton")
     b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
     local face = b:CreateTexture(nil, "ARTWORK")
     face:SetSize(20, 20)
     face:SetPoint("CENTER", 1, 0)
-    face:SetTexture(ICON)
+    face:SetTexture(icon)
     face:SetMask("Interface\\CharacterFrame\\TempPortraitAlphaMask")
     local rim = b:CreateTexture(nil, "OVERLAY")
     rim:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
@@ -236,8 +248,8 @@ local function MakeButton()
     rim:SetPoint("TOPLEFT")
     b:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:SetText(TITLE)
-        GameTooltip:AddLine("Left-click for Config · Ctrl-click to enable window moving", 0.84, 0.88, 0.94)
+        GameTooltip:SetText(title)
+        GameTooltip:AddLine(type(hint) == "function" and hint() or hint, 0.84, 0.88, 0.94)
         GameTooltip:AddLine("Drag to move this minimap button", 0.84, 0.88, 0.94)
         GameTooltip:Show()
     end)
@@ -246,12 +258,7 @@ local function MakeButton()
     b:SetScript("OnHide", function(self) self:SetScript("OnUpdate", nil) Clear(self) end)
     b:SetScript("OnClick", function(self, mouseButton)
         Clear(self)
-        if mouseButton == "RightButton" or (mouseButton == "LeftButton" and IsControlKeyDown()) then
-            if addon.WindowMover then addon.WindowMover.Enable()
-            else print("QuestLoom · Restart WoW to load the window mover.") end
-        else
-            Config.Open()
-        end
+        click(mouseButton)
     end)
     b:SetScript("OnDragStart", function(self)
         Clear(self)
@@ -260,7 +267,7 @@ local function MakeButton()
             if not mx or not my then return end
             local x, y = GetCursorPosition()
             local scale = Minimap:GetEffectiveScale()
-            options.minimapButtonAngle = math.deg(math.atan2(y / scale - my, x / scale - mx))
+            options[key] = math.deg(math.atan2(y / scale - my, x / scale - mx))
             PlaceButton(owner)
         end)
     end)
@@ -270,12 +277,29 @@ local function MakeButton()
     return b
 end
 
-function Config.Init(saved, build)
+-- Only unplaced launchers move to make room. Respect positions set by dragging.
+local function Shortcut(source, name, setting, angle, icon, title, hint)
+    local key = name:lower() .. "MinimapButtonAngle"
+    local function Free(candidate, other)
+        local placed = options[other.angleKey] or other.defaultAngle
+        return math.abs((candidate - placed + 180) % 360 - 180) >= 26
+    end
+    for i = 0, 11 do
+        local candidate = (angle + 30*i) % 360
+        local clear = Free(candidate, button) and (not guildButton or Free(candidate, guildButton))
+        for _, other in ipairs(shortcuts) do clear = clear and Free(candidate, other) end
+        if clear then angle = candidate break end
+    end
+    local launcher = MakeButton("QuestLoom" .. name .. "MinimapButton", key, angle, icon, title, hint,
+        function(mouseButton) source:GetScript("OnClick")(source, mouseButton) end)
+    source.launcher, launcher.setting = launcher, setting
+    shortcuts[#shortcuts+1] = launcher
+    return launcher
+end
+
+function Config.Init(saved, build, tracker)
     options, describe = saved, build
     if panel or not Settings or not Settings.RegisterCanvasLayoutCategory then return end
-    if type(options.minimapButtonAngle) ~= "number" or math.abs(options.minimapButtonAngle) > 360 then
-        options.minimapButtonAngle = nil
-    end
     panel = CreateFrame("Frame")
     panel.name = TITLE
     local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalHuge")
@@ -294,6 +318,40 @@ function Config.Init(saved, build)
     end)
     category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
     Settings.RegisterAddOnCategory(category)
-    if Minimap then button = MakeButton() end
+    if Minimap then
+        button = MakeButton("QuestLoomMinimapButton", "minimapButtonAngle", 154, ICON, TITLE,
+            "Left-click for Config · Ctrl-click to enable window moving", function(mouseButton)
+                if mouseButton == "RightButton" or (mouseButton == "LeftButton" and IsControlKeyDown()) then
+                    if addon.WindowMover then addon.WindowMover.Enable()
+                    else print("QuestLoom · Restart WoW to load the window mover.") end
+                else
+                    Config.Open()
+                end
+            end)
+        button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        if addon.GuildFinderView then
+            -- Start clear of an existing Config button, even if it was moved.
+            local angle = (options.minimapButtonAngle or 154) % 360
+            local start = math.abs(angle - 185) < 25 and 154 or 185
+            guildButton = MakeButton("QuestLoomGuildMinimapButton", "guildMinimapButtonAngle", start,
+                "Interface\\Icons\\INV_Shirt_GuildTabard_01", "Guild Info", "Click to open or close Guild Info",
+                addon.GuildFinderView.Toggle)
+        end
+        if tracker and tracker.lootButton then
+            Shortcut(tracker.lootButton, "Loot", "lootOnMinimap", 215, "Interface\\Icons\\INV_Chest_Chain_04",
+                "Area, quest and dungeon loot", "Click to open or close the loot drawer")
+        end
+        if tracker and tracker.bankButton then
+            local bank = tracker.bankButton
+            local launcher = Shortcut(bank, "Bank", "bankOnMinimap", 245, "Interface\\Icons\\INV_Misc_Coin_01",
+                "Characters bank and inventories", function()
+                    return "Click for bank and bags\n" .. (bank.tooltip:match("\n(.*)") or "")
+                end)
+            launcher:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+            launcher.count = launcher:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+            launcher.count:SetPoint("BOTTOMRIGHT", 0, 0)
+            launcher.count:SetText(bank.count:GetText() or "")
+        end
+    end
     RefreshButton()
 end

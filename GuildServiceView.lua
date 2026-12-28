@@ -241,6 +241,64 @@ local function PersonalRecipes(state, results, choices, selected)
     return rows
 end
 
+-- Guild recipe pages may carry only the spell and profession. Prefer a
+-- scanned output, then ask the client for the result of the shared spell.
+local function ItemCategory(entry)
+    local output = entry.recipe and entry.recipe.crafting and entry.recipe.crafting.outputID
+    local trades = _G.C_TradeSkillUI
+    if not output and trades and trades.GetRecipeItemLink then
+        local ok, link = pcall(trades.GetRecipeItemLink, entry.spell)
+        if ok and (not issecretvalue or not issecretvalue(link)) and type(link) == "string" then
+            output = tonumber(link:match("item:(%d+)"))
+        end
+    end
+    if output and C_Item and C_Item.GetItemInfoInstant then
+        local _, kind, sub = C_Item.GetItemInfoInstant(output)
+        if (not issecretvalue or not issecretvalue(kind)) and type(kind) == "string" and kind ~= "" then
+            if (not issecretvalue or not issecretvalue(sub)) and type(sub) == "string" and sub ~= "" and sub ~= kind then
+                return kind .. " · " .. sub
+            end
+            return kind
+        end
+    end
+    return entry.skill and entry.skill.name or entry.profession and knowledge.SkillLabel(entry.profession) or "Other recipes"
+end
+
+local function CategoryRows(state, recipes)
+    local names, groups, rows = {}, {}, {}
+    for _, row in ipairs(recipes) do
+        local name = row.category
+        if not groups[name] then
+            groups[name] = {}
+            names[#names+1] = name
+        end
+        local group = groups[name]
+        group[#group+1] = row
+    end
+    table.sort(names)
+    local filtered = (state.query or "") ~= "" or state.profession or state.craftable
+    state.foldedItems = state.foldedItems or {}
+    for _, name in ipairs(names) do
+        local group = groups[name]
+        local folded = not filtered and state.foldedItems[name]
+        local header = {key="items:"..name, heading=true, title=(filtered and "" or folded and "+  " or "–  ")..name,
+            right=#group .. (#group == 1 and " recipe" or " recipes")}
+        if not filtered then
+            header.action = function()
+                state.foldedItems[name] = not folded or nil
+                for _, row in ipairs(group) do
+                    if row.key == state.selected then state.selected, state.detailAnchor = nil, {} end
+                end
+            end
+        end
+        rows[#rows+1] = header
+        if not folded then
+            for _, row in ipairs(group) do rows[#rows+1] = row end
+        end
+    end
+    return rows
+end
+
 local function SharedRecipes(state, results, member)
     local rows = {}
     for _, entry in ipairs(results) do
@@ -264,9 +322,10 @@ local function SharedRecipes(state, results, member)
             who = confirmed == 1 and description or confirmed > 1 and (confirmed .. " confirmed crafters") or "Recipe unknown"
         end
         rows[#rows + 1] = RecipeRow(state, entry, label .. " · " .. who, {
+            category = not member and ItemCategory(entry) or nil, indent = not member and 24 or nil,
             icon = entry.icon, right = count and (count .. " with your stock") or "Materials unknown" })
     end
-    return rows
+    return member and rows or CategoryRows(state, rows)
 end
 
 local function Crafting(state)
@@ -376,7 +435,7 @@ local function SaveRequest(saved, state)
     list[slot or #list + 1] = { item = state.item, quantity = state.quantity or 1 }
     saved.materialRequests, saved.materialPriority = list, state.priority or 1
     Changed(saved)
-    state.item, state.slot, state.message = nil, nil, "Request saved. Review material sharing in Sharing → Character data."
+    state.item, state.slot, state.message = nil, nil, "Request saved. Review material sharing in Sharing > Character data."
     ui.InvalidateEquipment()
 end
 

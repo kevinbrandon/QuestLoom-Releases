@@ -2,8 +2,7 @@ local _, addon = ...
 local UI = {}
 addon.GuildWorkspace = UI
 
-local sections = { "Overview", "Characters", "Find Group", "Quests", "Loot", "Crafting", "Materials",
-    "Reputation", "Sharing" }
+local sections = { "Overview", "Characters", "Quests", "Crafting", "Materials", "Sharing" }
 local views, states = {}, {}
 local window, options, active, scope, character, popup, queued, rendered
 local generation = 0
@@ -384,6 +383,10 @@ local function Paint(list, position)
         if model.selected then row.background:SetColorTexture(.31, .25, .12, .85)
         elseif model.heading then row.background:SetColorTexture(.19, .17, .12, .85)
         else row.background:SetColorTexture(.38, .51, .60, index % 2 == 0 and .105 or .035) end
+        if model.roles then addon.GuildRoles.Draw(row, model, list.width, Invoke)
+        elseif row.roles then row.roles:Hide() end
+        if model.trend then addon.CharacterProgress.Draw(row, model.trend, list.width)
+        elseif row.graph then row.graph:Hide() end
         row:EnableMouse(true)
         row:Show()
     end
@@ -425,7 +428,7 @@ local function BindList(list, rows, x, y, width, height, anchor)
     local extra = math.max(0, math.ceil(14 * (addon.WindowLayout.scale - 1)))
     for i, model in ipairs(rows) do
         offsets[i] = at
-        local rowHeight = (model.compact and 26 or ROW) + (model.meta and 2 or 1) * extra
+        local rowHeight = (model.height or (model.compact and 26 or ROW)) + (model.meta and 2 or 1) * extra
         if model.wrap then
             local text = model.meta or model.title or ""
             local hasIcon = model.icon or model.selfPortrait or model.portraitGUID or model.classID
@@ -895,13 +898,13 @@ local function Build()
     window.divider:SetPoint("TOPLEFT", PAD, -70)
     window.divider:SetPoint("TOPRIGHT", -PAD, -70)
     window.divider:SetHeight(1)
-    local icons = { "INV_Misc_Book_09", "INV_Misc_Book_11", "INV_BannerPVP_02", "INV_Scroll_03",
-        "INV_Chest_Chain_04", "Trade_BlackSmithing", "INV_Fabric_Linen_01", "INV_Misc_Ribbon_01",
+    local icons = { "INV_Misc_Book_09", "INV_Misc_Book_11", "INV_Scroll_03",
+        "Trade_BlackSmithing", "INV_Fabric_Linen_01",
         "INV_Letter_15" }
     window.navigation = {}
     for index, id in ipairs(sections) do
         local nav = CreateFrame("Button", nil, window)
-        local gap = index >= 9 and 24 or index >= 5 and 12 or 0
+        local gap = index >= 6 and 24 or index >= 4 and 12 or 0
         nav:SetPoint("TOPLEFT", PAD, -78 - (index - 1) * 28 - gap)
         nav:SetSize(156, 27)
         nav.icon = nav:CreateTexture(nil, "ARTWORK")
@@ -1134,6 +1137,11 @@ function UI.Draw()
     window.searchPage = model.search and not window.detailOnly and active or nil
     window.query:SetShown(window.searchPage ~= nil)
     y = Toolbar(controls, x, y, size.content)
+    if model.alignment and not window.detailOnly then
+        y = y + addon.GuildAlignment.Draw(window, model.alignment, x, y, size.content, size.height - y - PAD, generation, Invoke)
+    elseif window.alignment then
+        window.alignment:Hide()
+    end
     local height = size.height - y - PAD
     local subtitle = model.detail and model.detail.title
     if model.detail and (not state.detailAnchor or state.detailAnchor.selection ~= state.selected) then
@@ -1178,6 +1186,8 @@ function UI.Open(id, fromConfig)
     end
     if first then window:SetFrameStrata(fromConfig == true and "FULLSCREEN_DIALOG" or "DIALOG") end
     if fromConfig == true then window:SetFrameStrata("FULLSCREEN_DIALOG") end
+    -- Direct links can open tools that are no longer navigation destinations.
+    if savedView == "Loot" or savedView == "Reputation" then savedView = "Overview" end
     local nextView = views[id] and id or (not first and active) or (views[savedView] and savedView) or "Overview"
     if first or nextView ~= active then UI.InvalidatePreview() end
     active = nextView

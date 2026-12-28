@@ -21,6 +21,7 @@ assert(loadfile("Gathering.lua"))("QuestLoom", addon)
 assert(loadfile("MonsterIcons.lua"))("QuestLoom", addon)
 assert(loadfile("MinimapOverlay.lua"))("QuestLoom", addon)
 assert(loadfile("DungeonGuides.lua"))("QuestLoom", addon)
+assert(loadfile("GuildPortrait.lua"))("QuestLoom", addon)
 assert(loadfile("TrackerMap.lua"))("QuestLoom", addon)
 assert(loadfile("PartyProgress.lua"))("QuestLoom", addon)
 assert(loadfile("WindowMover.lua"))("QuestLoom", addon)
@@ -413,12 +414,9 @@ do
     local hints = {
         ["Quest log order"] = "your quest log",
         ["Route order"] = "several stops",
-        ["Least travel"] = "estimated travel time",
-        ["Avoid return trips"] = "one visit",
         ["Nearest first"] = "closest quest waypoints",
         ["XP per minute"] = "quest and kill XP",
         ["Gold per hour"] = "vendor value",
-        ["Quest name"] = "alphabetically",
         ["Most teammates"] = "party members",
         Completionist = "quests with progress",
     }
@@ -435,7 +433,7 @@ end
 sorts.children["Most teammates"].click()
 assert(saved.partyQuestSort == "teammates" and sortChanged)
 do
-    local open = Routing("Sort").children["Combine strategies"]
+    local open = Routing("Sort").children["Routing Strategy"]
     assert(open.action and not next(open.children), "No fourth menu over the route controls")
     open.action()
     local owner = optionsButton.parent.parent
@@ -451,26 +449,77 @@ do
     drag.scripts.OnDragStop(drag)
     assert(drag.detached and not picker.gesture)
     local choices = picker.rows
-    choices.areas:Click()
-    assert(saved.partyQuestSort == "teammates" and saved.sortThen[1] == "areas")
-    choices.travel:Click()
-    assert(saved.sortThen[2] == "travel" and choices.travel.mark.text == "3.")
-    choices.travel:Click()
+    assert(not choices.travel and not choices.areas and not choices.name, "Only current strategies appear in the picker")
+    choices.distance:Click()
+    assert(saved.partyQuestSort == "teammates" and saved.sortThen[1] == "distance")
+    choices.gold:Click()
+    local slot = choices.gold.position
+    assert(saved.sortThen[2] == "gold" and choices.gold.mark.text == "3." and choices.gold.check:IsShown())
+    choices.gold:Click()
+    assert(not choices.gold.check:IsShown() and choices.gold.position == slot)
     choices.xp:Click()
-    assert(choices.areas.up:IsShown() and picker:IsShown())
-    choices.areas.up:Click()
-    assert(saved.partyQuestSort == "areas" and table.concat(saved.sortThen, ",") == "teammates,xp")
-    assert(choices.areas.mark.text == "1." and choices.xp.mark.text == "3." and not choices.areas.up:IsShown())
-    choices.areas:Click()
+    do
+        local xp, first = choices.xp, choices.teammates
+        local original, changes = picker.actions.sortChanged, 0
+        picker.actions.sortChanged = function() changes = changes + 1 end
+        local function Start(row)
+            row.scripts.OnMouseDown(row, "LeftButton")
+            row.scripts.OnDragStart(row)
+        end
+        Start(choices.gold)
+        assert(picker.dragging == choices.gold)
+        choices.log.mouseOver = true
+        choices.gold.scripts.OnDragStop(choices.gold)
+        choices.log.mouseOver = false
+        assert(choices.gold.position == 2 and not choices.gold.rank and changes == 0)
+        Start(xp)
+        first.mouseOver = true
+        xp.scripts.OnUpdate(xp)
+        assert(picker.dropLine:IsShown() and picker.dropLine.anchor[3] == "TOP" and changes == 0)
+        xp.scripts.OnDragStop(xp)
+        first.mouseOver = false
+        xp:Click() -- A click delivered after the drop must not remove it.
+        assert(saved.partyQuestSort == "xp" and table.concat(saved.sortThen, ",") == "teammates,distance")
+        assert(changes == 1 and xp.mark.text == "1." and not picker.dropLine:IsShown() and not xp.scripts.OnUpdate)
+        Start(xp)
+        choices.distance.mouseOver = true
+        xp.scripts.OnUpdate(xp)
+        assert(picker.dropLine.anchor[3] == "BOTTOM")
+        xp.scripts.OnDragStop(xp)
+        choices.distance.mouseOver = false
+        assert(changes == 2 and saved.partyQuestSort == "teammates" and table.concat(saved.sortThen, ",") == "distance,xp")
+        Start(xp)
+        xp.scripts.OnDragStop(xp)
+        assert(changes == 2 and not picker.dragging and xp.alpha == 1, "Dropping outside cancels")
+        Start(xp)
+        picker:Hide()
+        assert(not xp.scripts.OnUpdate and not picker.dragging and changes == 2)
+        picker:Show()
+        picker.actions.sortChanged = original
+    end
+    assert(not choices.distance.up and picker:IsShown())
+    assert(owner.recalculate.parent == picker and owner.guildMapButton.parent == owner.summary)
+    choices.distance.scripts.OnDragStart(choices.distance)
+    choices.teammates.mouseOver = true
+    choices.distance.scripts.OnDragStop(choices.distance)
+    choices.teammates.mouseOver = false
+    choices.distance.scripts.OnMouseDown(choices.distance, "LeftButton")
+    assert(saved.partyQuestSort == "distance" and table.concat(saved.sortThen, ",") == "teammates,xp")
+    assert(choices.distance.mark.text == "1." and choices.xp.mark.text == "3.")
+    choices.distance:Click()
     assert(saved.partyQuestSort == "teammates" and saved.sortThen[1] == "xp")
+    assert(choices.distance.position == 1 and not choices.distance.rank)
+    choices.distance:Click()
+    assert(choices.distance.position == 1 and saved.partyQuestSort == "distance")
+    choices.distance:Click()
     picker.done:Click()
     assert(not picker:IsShown())
     Routing("Sort").children["Most teammates"].click()
     owner.strategyButton:Click()
-    assert(owner.strategyPicker == picker and picker:IsShown() and drag.detached and not choices.teammates.enabled)
-    choices.areas:Click()
-    assert(saved.sortThen[1] == "areas")
-    choices.areas:Click()
+    assert(owner.strategyPicker == picker and picker:IsShown() and drag.detached and choices.teammates.enabled)
+    choices.distance:Click()
+    assert(saved.partyQuestSort == "distance" and saved.sortThen[1] == "teammates")
+    choices.distance:Click()
     drag.reset()
     assert(not drag.detached and picker.anchor[3] == "TOPLEFT")
     choices.teammates:Click()
@@ -2321,6 +2370,7 @@ do
     assert(not tracker.listControls and not tracker.nearby and not tracker.sortDropdown and not tracker.locationButton)
     SetWidth(380)
     local lock = assert(tracker.routeToggles.routeLock)
+    assert(lock.parent == tracker.routeTools and roads.parent == lock.parent and tracker.greenButton.parent == lock.parent)
     local function CheckLockSize()
         assert(lock.icon.allPoints == lock and lock.icon.uv[1] == 6/32 and lock.icon.uv[2] == 25/32
             and lock.icon.uv[3] == 7/32 and lock.icon.uv[4] == 25/32, "Lock artwork fills the button in either state")
@@ -2336,8 +2386,9 @@ do
     assert(roads:GetText() == "" and roads.icon:IsShown(), "Show the road icon on a wide tracker")
     SetWidth(268)
     local shortcut = assert(tracker.strategyButton)
-    assert(shortcut.parent == tracker.summary and shortcut.tooltip == "Combine strategies")
+    assert(shortcut.parent == tracker.summary and shortcut.tooltip == "Routing Strategy")
     assert(shortcut.anchors.RIGHT[2] == tracker.guildMapButton and shortcut.texture)
+    assert(tracker.guildMapButton.tooltip:find("Guild Info > Sharing > Live profile", 1, true))
     assert(Routing()["Sort · XP/min"].children["XP per minute"].selected())
     assert(roads:GetText() == "" and roads.icon:IsShown(), "Keep the road icon on a narrow tracker")
     SetWidth(width)
@@ -2755,10 +2806,9 @@ assert(tracker.rows[1].header.label.text:find("10.|r",1,true))
 assert(tracker.rows[2].header.label.text:find("1.|r",1,true))
 assert(tracker.rows[3].visible and not tracker.rows[3].header.label.text:find("|r",1,true), "must not number an unrouted quest")
 local completionMenu = Routing("Sort")
-completionMenu.children["Least travel"].click()
-assert(saved.partyQuestSort == "travel" and completionMenu.children["Least travel"].selected())
-completionMenu.children["Avoid return trips"].click()
-assert(saved.partyQuestSort == "areas" and completionMenu.children["Avoid return trips"].selected())
+for _, label in ipairs({"Least travel", "Avoid return trips", "Quest name"}) do
+    assert(not completionMenu.children[label], "Removed from the single sort menu: " .. label)
+end
 completionMenu.children["Quest log order"].click()
 local completionChoice = completionMenu.children.Completionist
 assert(completionChoice.selectionIgnored and not completionChoice.selected())
@@ -3510,16 +3560,22 @@ do
         seller.recipeItems, C_Item = offers, itemAPI
         addon.Tracker.SetRouteState(true, {seller, route[1], node}, 0, {}, {}, distances)
         flush()
-        assert(first.detail.visible and first.detail.text:find("Catfish\n    • Main", 1, true)
-            and first.detail.text:find("Albacore\n    • Main\n    • Alt", 1, true)
-            and first.detail.text:find("Smallfish\n    • Alt", 1, true))
-        local priorLoot = addon.GuildLootView
+        assert(first.detail.visible and first.detail.text:find("Catfish",1,true)
+            and not first.detail.text:find("Main",1,true) and not first.detail.text:find("Alt",1,true))
+        local priorLoot, priorCount = addon.GuildLootView, addon.ProfessionRoutes.ReadyCount
         addon.GuildLootView = {WaypointLearners=function(id)
-            if id == 6330 then return {{name="Fern", canLearn=true}, {name="Ash", canLearn=false}} end
+            if id == 6330 then return {guild=7,recipe={}} end
+            return {guild=0,recipe={}}
         end}
+        addon.ProfessionRoutes.ReadyCount = function(offer) return #offer.recipients end
         addon.Tracker.SetRouteState(true, {seller, route[1], node}, 0, {}, {}, distances)
         flush()
-        assert(first.detail.text:find("Catfish\n    • Fern\n    • Ash · Ask first\nRecipe: Rainbow", 1, true))
+        assert(first.detail.text:find("Catfish\n    Can learn now · Guildmates 7 · Yours 1\nRecipe: Rainbow",1,true))
+        assert(first.detail.text:find("Albacore\n    Can learn now · Guildmates 0 · Yours 2",1,true))
+        first.scripts.OnEnter(first)
+        assert(table.concat(GameTooltip.lines, " "):find("Guildmates 7 · Yours 1",1,true))
+        first.scripts.OnLeave(first)
+        addon.ProfessionRoutes.ReadyCount = priorCount
         addon.GuildLootView = priorLoot
         assert(first.anchor[5] > tracker.rows[1].anchor[5] and tracker.rows[1].anchor[5] > later.anchor[5]
             and tracker.rows[1].header.label.text:find("2.|r", 1, true))
@@ -3973,6 +4029,17 @@ appearance = currentAppearance()
 assert(not appearance.fade:GetChecked() and not tracker.scripts.OnUpdate, "Preserve an explicit fade opt-out")
 assert(newCharacter.partyQuestSort == "route" and not newCharacter.sortThen, "Keep an explicit single sort on reload")
 print("Verified idle fade delay, gradual fade, hover recovery, appearance protection, toggle and reload persistence")
+
+do
+    local legacy = {partyQuestSort="areas", sortThen={"gold", "name", "distance", "travel"}}
+    assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+    InitManualDetails(legacy, {})
+    assert(legacy.partyQuestSort == "gold" and table.concat(legacy.sortThen, ",") == "distance")
+    legacy.partyQuestSort, legacy.sortThen = "travel", {"areas", "name"}
+    assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+    InitManualDetails(legacy, {})
+    assert(legacy.partyQuestSort == "route" and table.concat(legacy.sortThen, ",") == "xp")
+end
 
 do
     local previousQuests, previousComplete, previousGroup = quests, C_QuestLog.IsComplete, grouped
@@ -4724,6 +4791,7 @@ do
     end}
     assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
     local free, bagChanges, character = 12, 0, {vendorRouting=true}
+    addon.SettingsPanel.GuildOnMinimap = function() return character.guildInfoOnMinimap ~= false end
     local priorTab = addon.SettingsPanel.RefreshTab
     addon.SettingsPanel.RefreshTab = function(tab) assert(tab == "Travel") end
     addon.VendorRoute = {FreeSlots=function() return free end}
@@ -4746,6 +4814,19 @@ do
     assert(gear.parent == lootTracker.header and gear.texture == "Interface\\Icons\\INV_Chest_Chain_04")
     assert(gear:IsShown() and lootTracker.title.anchors.RIGHT[2] == gear)
     local coins, bag, guild = lootTracker.bankButton, lootTracker.bagButton, lootTracker.guildButton
+    local minimap = ConfigMenu().Minimap.children
+    coins.launcher = {setting="bankOnMinimap", count=coins.count}
+    gear.launcher = {setting="lootOnMinimap"}
+    addon.Tracker.LayoutHeader()
+    assert(not coins:IsShown() and not gear:IsShown() and lootTracker.title.anchors.RIGHT[2] == bag)
+    minimap["Show bank and bags on the minimap"].click()
+    assert(coins:IsShown() and not gear:IsShown())
+    minimap["Show loot on the minimap"].click()
+    assert(gear:IsShown())
+    local launcher = minimap["Show Guild Info on the minimap"]
+    assert(launcher.selected() and not guild:IsShown() and coins.anchors.RIGHT[2] == bag)
+    launcher.click()
+    assert(not launcher.selected() and character.guildInfoOnMinimap == false)
     assert(gear.anchors.RIGHT[2]==coins and coins.anchors.RIGHT[2]==guild and guild.anchors.RIGHT[2]==bag)
     assert(bag.anchors.RIGHT[2]==lootTracker.optionsButton and bag.texture=="Interface\\Icons\\INV_Misc_Bag_10")
     assert(guild:IsShown() and lootTracker.title.anchors.LEFT[2]==lootTracker.collapse)
@@ -4791,7 +4872,11 @@ do
     addon.Tracker.SetCollapsed(true)
     assert(closes == 1 and not gear:IsShown() and bag:IsShown() and not guild:IsShown())
     assert(lootTracker.title.anchors.RIGHT[2] == coins and coins.anchors.RIGHT[2] == bag)
+    launcher.click()
     addon.Tracker.SetCollapsed(false)
+    assert(launcher.selected() and not guild:IsShown() and coins.anchors.RIGHT[2] == bag)
+    launcher.click()
+    addon.SettingsPanel.GuildOnMinimap = nil
     assert(gear:IsShown() and bag:IsShown() and guild:IsShown() and lootTracker.title.anchors.RIGHT[2] == gear)
     lootTracker.title.IsTruncated = function() return true end
     local fullTitle = lootTracker.title.text
@@ -5291,7 +5376,7 @@ do
     local controls = Routing()
     local lockedSort = controls["Sort · XP/min"].children["XP per minute"]
     assert(lockedSort.selected() and not lockedSort.enabled())
-    local combine = controls["Sort · XP/min"].children["Combine strategies"]
+    local combine = controls["Sort · XP/min"].children["Routing Strategy"]
     combine.action()
     flush()
     local partyPicker = partyTracker.strategyPicker
@@ -5302,6 +5387,14 @@ do
     partyTracker.strategyButton:Click()
     assert(partyPicker:IsShown() and not partyPicker.rows.teammates.enabled, "The shortcut respects the leader's priorities")
     partyPicker.done:Click()
+    preferences.partyQuestSort, preferences.sortThen = "travel", {"xp", "areas", "name", "gold"}
+    partyTracker.strategyButton:Click()
+    assert(partyPicker.rows.xp.mark.text == "1." and partyPicker.rows.gold.mark.text == "2.")
+    assert(not partyPicker.rows.gold.enabled and preferences.partyQuestSort == "travel" and #preferences.sortThen == 4)
+    partyPicker.rows.gold.scripts.OnDragStart(partyPicker.rows.gold)
+    assert(not partyPicker.dragging, "Followers cannot reorder the leader's priorities")
+    partyPicker.done:Click()
+    preferences.partyQuestSort, preferences.sortThen = "xp", nil
     assert(not Routing("Area").enabled() and not controls.Nearby.enabled() and controls.Nearby.selected())
     assert(not partyTracker.bagButton.enabled and partyTracker.bagButton.count.text=="7")
     partyTracker.bagButton:Click()
@@ -5398,7 +5491,7 @@ do
     addon.CharacterStorage = { Characters = function() return {} end }
     addon.GuildProfile = { ServerTime = function() return 1770000000 end, Age = function() return "Today" end }
     for _, module in ipairs({ "GuildParties", "GuildFlags", "GuildOwners", "GuildWorkspace", "GuildPresentation",
-        "GuildTalentCatalog", "GuildWire", "GuildTalentView", "GuildTalentGuides", "GuildFinderView" }) do assert(loadfile(module .. ".lua"))("QuestLoom", addon) end
+        "GuildTalentCatalog", "GuildWire", "GuildTalentView", "GuildTalentGuides", "GuildRoles", "CharacterProgress", "GuildFinderView" }) do assert(loadfile(module .. ".lua"))("QuestLoom", addon) end
 
     local ui = addon.GuildWorkspace
     ui.Init({})

@@ -148,6 +148,7 @@ local function PersonalDetails(rows, alt, alts, profiles)
         balance.wrap = true
         rows[#rows + 1] = balance
     end
+    addon.CharacterProgress.AddRows(rows, alt.record)
     local reason = Recommendations(profiles or finder.Profiles(""))[alt.key]
     if reason and reason.reason ~= "" then
         rows[#rows + 1] = { title = "Guild opportunities", meta = reason.reason, wrap = true }
@@ -227,7 +228,7 @@ end
 
 local function CharacterDetail(row, alt, alts, profiles)
     if not row then
-        local rows = { AltRow(alt) }
+        local rows = { addon.GuildRoles.Row(nil, alt), AltRow(alt) }
         PersonalDetails(rows, alt, alts, profiles)
         return { title = alt.name, rows = rows }
     end
@@ -235,12 +236,17 @@ local function CharacterDetail(row, alt, alts, profiles)
     local note, talents = row.snapshot
     local class = present.Class(row.classID)
     local rows = {
+        addon.GuildRoles.Row(row, alt),
         { title = ("Level %s %s · %s"):format(Label(row.level), class, present.Presence(row)), meta = row.zone, wrap = true },
         { title = xpText,
             meta = alt and "Your character" or row.live and "Live guild profile" or row.fromRoster and "Guild roster" or "Last shared profile",
             right = present.Age(alt and alt.at or Seen(row)), meter = meter },
     }
-    if alt then PersonalDetails(rows, alt, alts, profiles) end
+    if alt then
+        PersonalDetails(rows, alt, alts, profiles)
+    elseif note and note.progress and not note.unverified then
+        addon.CharacterProgress.AddRows(rows, nil, note.progress, present.Age(note.times.progress))
+    end
     if addon.GuildOutfit then addon.GuildOutfit.Character(rows,row) end
     if row.ownerAlias or row.tag then rows[#rows + 1] = { title = "Linked owner · " .. (row.ownerAlias or row.tag) } end
     Professions(rows, row, alt)
@@ -249,7 +255,7 @@ local function CharacterDetail(row, alt, alts, profiles)
             note.origin ~= row.identity and note.ownerName and "Alt claimed by "..note.ownerName or nil}
         for _,key in ipairs(addon.GuildWire.order) do
             local when = note.times[key]
-            if when and key ~= "outfit" and key ~= "training" then rows[#rows+1] = {title=addon.GuildWire.sections[key][1],right=present.Age(when)} end
+            if when and key ~= "outfit" and key ~= "training" and key ~= "progress" then rows[#rows+1] = {title=addon.GuildWire.sections[key][1],right=present.Age(when)} end
         end
         if note.training then Training(rows,note.training,note.times.training) end
         if note.incomplete then rows[#rows+1] = {title="Partial coverage · some pages unavailable"} end
@@ -336,7 +342,10 @@ local function Characters(state)
     local function Add(row, alt, destination)
         local key = alt and alt.key or row.identity or row.key or row.name
         local selected = key == state.selected
-        local function Choose() Select(state, key) end
+        local function Choose()
+            state.returned = nil
+            if selected then Select(state, nil) else Select(state, key) end
+        end
         local result
         if alt then alt.listed = true end
         if alt and (state.mine or not row) then
@@ -428,25 +437,6 @@ end
 
 local function Overview()
     local rows = {}
-    Header(rows, "Find a group", "View all groups", "Find Group")
-    local own = finder.OwnProfile()
-    local level = own and own.level
-    local groups, busy, profiles = finder.SuggestParties(nil, "", ui.Refresh,
-        level and { minimum = level - 3, maximum = level + 3 } or {}, "overview")
-    for i = 1, math.min(3, #groups) do
-        local group = groups[i]
-        local names = {}
-        for _, member in ipairs(group.members) do names[#names + 1] = member.name end
-        rows[#rows + 1] = { key = group.key, title = table.concat(names, ", "),
-            meta = ("%d shared quests · Levels %d–%d"):format(#group.shared, group.low, group.high) }
-    end
-    if #groups == 0 then
-        rows[#rows + 1] = { title = busy and "Looking for nearby groups…" or "No nearby group within three levels.",
-            button = "Widen level range", action = function() ui.State("Find Group").range = 6 ui.Open("Find Group") end }
-        rows[#rows + 1] = present.Action("Include offline plans", function()
-            ui.State("Find Group").mode = "planning" ui.Open("Find Group")
-        end, "Planning ahead? Include guildmates who are offline.")
-    end
     Header(rows, "Loot")
     rows[#rows + 1] = present.Action("Check a drop", function() addon.GuildLootView.Recipients() end, addon.GuildLootView.Summary() or "Link an item to see who could use it.")
     local equipment = addon.GuildLootView.Equipment()
@@ -461,7 +451,7 @@ local function Overview()
     rows[#rows + 1] = { key = "section:alts", title = "My alts", heading = true,
         button = "View all characters", action = function() View.ShowAlts() end }
     local alts = Alts()
-    local suggestions = Recommendations(profiles or EMPTY)
+    local suggestions = Recommendations(finder.Profiles(""))
     table.sort(alts, function(a, b)
         local first = suggestions[a.key] and suggestions[a.key].rank or math.huge
         local second = suggestions[b.key] and suggestions[b.key].rank or math.huge
@@ -488,4 +478,8 @@ ui.Register("Overview", Overview)
 ui.Register("Characters", Characters)
 
 function View.Show(fromConfig) ui.Open(nil, fromConfig == true) end
+
+function View.Toggle()
+    if ui.Visible() then ui.Close() else View.Show() end
+end
 function View.Refresh() ui.Refresh() end

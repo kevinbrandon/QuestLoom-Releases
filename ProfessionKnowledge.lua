@@ -69,6 +69,7 @@ local function Upsert(record, id, name, rank, cap)
     local changed = row.name ~= name or row.rank ~= rank or row.cap ~= cap
     row.name, row.rank, row.cap = name, rank, cap
     skills[id] = row
+    if addon.CharacterProgress then addon.CharacterProgress.Record(record, id, rank, GetServerTime()) end
     return row, changed
 end
 

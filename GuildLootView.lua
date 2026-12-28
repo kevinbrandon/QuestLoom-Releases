@@ -395,7 +395,7 @@ local function AddSuggestion(tooltip, result)
         for _, match in ipairs(matches) do
             tooltip:AddLine(("%s · %d · %s"):format(match.row.name, match.rank, CAN_LEARN), .55, 1, .75, true)
         end
-        if result.more > 0 then tooltip:AddLine(("+%d more in Guild Info > Loot"):format(result.more), .7, .8, .9, true) end
+        if result.more > 0 then tooltip:AddLine(("+%d more in Overview > Check a drop"):format(result.more), .7, .8, .9, true) end
         return
     end
     local row, interval = result.row, result.interval
@@ -426,45 +426,40 @@ local function SuggestionRows()
     return tooltipRows
 end
 
--- Vendor suggestions use the same eligibility and ranking as Guild Info.
--- Keep these jobs independent of mouseover changes and out of route ranking.
+-- Count all verified learners in small batches, independently of the
+-- shorter ranked list used by bag tooltips and mail suggestions.
 function View.WaypointLearners(id, refresh)
-    if not id or not addon.GuildFinder.GuildScope() then return end
+    if not id then return end
     local cache = waypointMatches
     waypointRefresh = refresh
     if cache[id] ~= nil then return cache[id] or nil end
     cache[id] = false
-    local cursor, matches, recipe = 1, {}
+    local cursor, seen, result = 1, {}, {guild=0}
     local function Continue()
         if cache ~= waypointMatches then return end
-        if not recipe then
+        if not result.recipe then
             local _, _, state, item = gear.Read("item:" .. id, false, true)
-            if state ~= "Recipe" or gear.Transfer(item) ~= "transferable" then return end
-            recipe = addon.GuildCrafting.RecipeItem(item)
-            if not recipe then return end
+            if state == "Recipe" then
+                result.recipe = addon.GuildCrafting.RecipeItem(item)
+                result.shareable = result.recipe and gear.Transfer(item) == "transferable" and addon.GuildFinder.GuildScope()
+            end
         end
-        local people = SuggestionRows().crafters
+        local people = result.shareable and SuggestionRows().crafters or {}
         if cache ~= waypointMatches then return end
         for i = cursor, math.min(#people, cursor + 7) do
             local person = people[i]
-            if not person.alt and person.partyAccount ~= "local" then
-                matches[#matches+1] = addon.GuildCrafting.RecipeLearner(recipe, person)
+            local key = person.identity or person.key or person.name
+            if key and not seen[key] and not person.alt and person.partyAccount ~= "local" then
+                local match = addon.GuildCrafting.RecipeLearner(result.recipe, person)
+                if match and match.canLearn then
+                    seen[key] = true
+                    result.guild = result.guild + 1
+                end
             end
         end
         cursor = cursor + 8
         if cursor <= #people then C_Timer.After(0, Continue) return end
-        if #matches == 0 then return end
-        addon.GuildCrafting.SortLearners(matches)
-        local learners, seen = {}, {}
-        for _, match in ipairs(matches) do
-            local name = match.row.name
-            if name and not seen[name] then
-                seen[name] = true
-                learners[#learners + 1] = { name = name, canLearn = match.canLearn }
-                if #learners == 3 then break end
-            end
-        end
-        cache[id] = learners
+        cache[id] = result
         refresh()
     end
     C_Timer.After(0, Continue)

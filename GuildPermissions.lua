@@ -153,7 +153,7 @@ local function Permissions(e,id,state,rows)
     local nextAll = NextMode(all)
     rows[#rows+1] = {key="all",title="All categories",heading=true,button=labels[all],buttonWidth=128,
         meta="Saves automatically. Guildmates can keep retained data for up to 90 days.",wrap=true,
-        hint="Next · "..labels[nextAll]..". Includes exact gear and any saved look. Shift-click for Private. Live checks are session only.",
+        hint="Next · "..labels[nextAll]..". Includes progress, wallet gold, exact gear and any saved look. Shift-click for Private. Live checks are session only.",
         action=function() Cycle(nil,nextAll) end}
     for _,key in ipairs(W.order) do
         local spec = W.sections[key]
@@ -161,6 +161,7 @@ local function Permissions(e,id,state,rows)
         local _,page = next(section or {})
         local info = key == "compare" and "Replies with the comparison only"
             or page and "Scanned "..present.Age(page.at) or "Unscanned · omitted"
+        if key == "progress" then info = "Wallet gold, XP and profession history · "..info end
         if unlinked[key] then info = "Saved · not shared from this character"
         elseif modes[key]=="U" and not CanRelay(settings,key) then
             info = "Saved · forwarding inactive on this character"
@@ -231,7 +232,6 @@ function View.Sharing(rows,state)
     if not member or not (member.current or member.alt) then subject,member = e.origin,e.members[e.origin] end
     if not member then return end
     state.subject = subject
-    local preview = state.panel == "Audience preview"
     local help = subject == e.origin and "These choices follow this character across your account in this guild."
         or "Changes follow this alt. Sharing here links it to "..e.members[e.origin].name.."."
     if subject ~= e.origin and C.Unconfigured(settings,subject) then
@@ -244,40 +244,21 @@ function View.Sharing(rows,state)
             end)
         end}
     rows[#rows+1] = characterRow
-    if not preview then
-        Permissions(e,subject,state,rows)
-        rows[#rows+1] = present.Action("Withdraw character",function()
-            ui.Confirm("Withdraw "..member.name.."?", "Offline copies may remain until the next sync or expiry.", "Withdraw",function()
-                if not Eligible(e,subject) then return end
-                C.Withdraw(settings,e.origin,subject,e.now())
-                Refresh(e)
-            end)
-        end,nil,not applied[subject])
-        rows[#rows+1] = present.Action("Withdraw all shared characters",function()
-            ui.Confirm("Withdraw all shared characters?", "Stop character data sharing for this guild across your account. Live profiles stay unchanged. Offline copies can remain until expiry.", "Withdraw all",function()
-                if not Eligible(e,e.origin) then return end
-                C.Withdraw(settings,e.origin,nil,e.now())
-                Refresh(e)
-            end)
-        end,nil,not next(applied))
-        return
-    end
-    rows[#rows+1] = {heading=true,title="Audience preview",wrap=true,
-        meta="Live profile choices are independent of these permissions."}
-    local shared = {}
-    for _,r in pairs(e.inventory) do
-        if r.subject == subject then shared[r.section] = r end
-    end
-    for _,key in ipairs(W.order) do
-        local r = shared[key]
-        if r then
-            local audience = r.audience == "U" and "Guildmates may forward unverified hints for 7 days" or
-                r.audience == "S" and "Online guildmates · session only" or "Online guildmates · retention allowed"
-            rows[#rows+1] = {title=W.sections[key][1],meta=audience.." · "..present.Age(r.observedAt),wrap=true}
-        end
-    end
-    if not next(shared) then rows[#rows+1] = {title="No profile sections ready to send",
-        meta=applied[subject] and "Check scans and sender permissions under Character data." or nil} end
+    Permissions(e,subject,state,rows)
+    rows[#rows+1] = present.Action("Withdraw character",function()
+        ui.Confirm("Withdraw "..member.name.."?", "Offline copies may remain until the next sync or expiry.", "Withdraw",function()
+            if not Eligible(e,subject) then return end
+            C.Withdraw(settings,e.origin,subject,e.now())
+            Refresh(e)
+        end)
+    end,nil,not applied[subject])
+    rows[#rows+1] = present.Action("Withdraw all shared characters",function()
+        ui.Confirm("Withdraw all shared characters?", "Stop character data sharing for this guild across your account. Live profiles stay unchanged. Offline copies can remain until expiry.", "Withdraw all",function()
+            if not Eligible(e,e.origin) then return end
+            C.Withdraw(settings,e.origin,nil,e.now())
+            Refresh(e)
+        end)
+    end,nil,not next(applied))
     rows[#rows+1] = present.Action("Sync settings",function()
         if addon.SettingsPanel.Open("Guild") then ui.Close() end
     end,"Open QuestLoom Config for retention, relay and diagnostics.")

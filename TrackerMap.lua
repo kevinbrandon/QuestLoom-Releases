@@ -745,53 +745,11 @@ local function GuildTooltip(pin)
     GameTooltip:Show()
 end
 
-local function GuildPortrait(pin, point)
-    local member, icon = point.member, pin.icon
-    -- A remote portrait can be unavailable even after SetTexture accepts
-    -- the path. Keep a separate class badge underneath while it loads.
-    local class = member.classID and addon.GuildParties.Class(member.classID)
-    local coords = class and _G.CLASS_ICON_TCOORDS and _G.CLASS_ICON_TCOORDS[class.file]
-    if coords then
-        pin.badge:SetTexture("Interface\\GLUES\\CHARACTERCREATE\\UI-CHARACTERCREATE-CLASSES")
-        pin.badge:SetTexCoord(unpack(coords))
-    else
-        pin.badge:SetTexCoord(0, 1, 0, 1)
-        pin.badge:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
-    end
-    icon:SetTexture(nil)
-    if point.unit and SetPortraitTexture then
-        local ok, result = pcall(SetPortraitTexture, icon, point.unit)
-        if ok and result ~= false then return end
-    end
-    if member.identityGUID and _G.GetPlayerInfoByGUID then
-        local ok, _, _, _, race, sex = pcall(_G.GetPlayerInfoByGUID, member.identityGUID)
-        if ok and not (issecretvalue and issecretvalue(race)) and type(race) == "string"
-            and race ~= "" and Number(sex) and (sex == 2 or sex == 3) then
-            if race == "Scourge" then race = "Undead" end
-            local path = "Interface\\Icons\\Achievement_Character_" .. race .. (sex == 3 and "_Female" or "_Male")
-            if _G.GetFileIDFromPath then
-                local file = _G.GetFileIDFromPath(path .. ".blp")
-                if Number(file) and file > 0 then icon:SetTexture(file) end
-            else
-                icon:SetTexture(path)
-            end
-        end
-    end
-end
-
 local function GuildPin(map)
     local pin = UnitPin(map, nil, 20)
     pin:SetFrameLevel(map:GetFrameLevel() + 3)
     if pin.EnableMouseMotion then pin:EnableMouseMotion(true) else pin:EnableMouse(true) end
-    pin.badge = pin:CreateTexture(nil, "BORDER")
-    pin.badge:SetAllPoints()
-    if pin.CreateMaskTexture and pin.icon.AddMaskTexture then
-        local mask = pin:CreateMaskTexture()
-        mask:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-        mask:SetAllPoints(pin.icon)
-        pin.icon:AddMaskTexture(mask)
-        pin.badge:AddMaskTexture(mask)
-    end
+    addon.GuildPortrait.Prepare(pin)
     pin.count = pin:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     pin.count:SetPoint("BOTTOMRIGHT", 3, -3)
     pin.count:SetTextColor(.55, 1, .6)
@@ -880,7 +838,7 @@ local function DrawGuild(map, occupied)
                 local pin = pins[used] or GuildPin(map)
                 pins[used] = pin
                 if pin.point ~= point then
-                    GuildPortrait(pin, point)
+                    addon.GuildPortrait.Set(pin, point.unit, point.member.identityGUID, point.member.classID)
                     pin.point = point
                     pin.count:SetText(point.zone and tostring(#point.names) or "")
                     if GameTooltip:IsOwned(pin) then GuildTooltip(pin) end

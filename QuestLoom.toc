@@ -5,7 +5,7 @@
 ## X-StrategyIcon: Strategy.tga
 ## Notes: Shortens backtracking through your active quests and points to the next stop.
 ## Author: OpenAI
-## Version: 0.46.0
+## Version: 0.47.0
 ## OptionalDeps: QuestieDB, AuctionDB, DropTables_Data, ForeverDB
 ## SavedVariables: QuestLoomAccount
 ## SavedVariablesPerCharacter: QuestLoomDB
@@ -44,6 +44,7 @@ PartyShare.lua
 BankWindow.lua
 ActionLog.lua
 CharacterStorage.lua
+CharacterProgress.lua
 CharacterMail.lua
 CharacterMoney.lua
 ProfessionKnowledge.lua
@@ -51,6 +52,7 @@ QuestItems.lua
 PartyQuestChat.lua
 PartyPlan.lua
 GuildParties.lua
+GuildPortrait.lua
 GuildFlags.lua
 GuildManifest.lua
 GuildGearCatalog.lua
@@ -88,9 +90,10 @@ GuildPermissions.lua
 GuildOutfit.lua
 GuildSharingView.lua
 GuildLootView.lua
+GuildAlignment.lua
 GuildQuestsView.lua
-GuildGroupsView.lua
 GuildServiceView.lua
+GuildRoles.lua
 GuildFinderView.lua
 QuestCompletionVoice.lua
 QuestDialogs.lua

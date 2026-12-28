@@ -66,6 +66,9 @@ local function Wallet(record)
     local changed = (money and money.copper) ~= (liveWallet and liveWallet.copper)
     liveWallet = money
     if money then record.money = money end
+    if addon.CharacterProgress and money and (money.copper > 0 or world.ready) then
+        addon.CharacterProgress.Record(record, "gold", money.copper, money.at)
+    end
     if changed then storage.Changed("money") end
 end
 

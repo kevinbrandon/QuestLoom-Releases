@@ -45,6 +45,7 @@ function X.New(api)
         if not peer or not peer.started or r.dictionary ~= "ids" and peer.dictionary ~= r.dictionary then return end
         if r.section == "outfit" and not peer.caps:find("O",1,true) then return end
         if r.section == "training" and not peer.caps:find("T",1,true) then return end
+        if r.section == "progress" and not peer.caps:find("G",1,true) then return end
         if r.origin == origin then
             return inventory[W.Key(r)] == r and C.Audience(settings,r.subject,r.section) == r.audience
                 and settings.grants[r.subject][r.section].epoch == r.epoch
@@ -70,6 +71,7 @@ function X.New(api)
     local function Withdraw(id,f)
         if f.section == "outfit" and not peers[id].caps:find("O",1,true) then return end
         if f.section == "training" and not peers[id].caps:find("T",1,true) then return end
+        if f.section == "progress" and not peers[id].caps:find("G",1,true) then return end
         if f.origin == origin and f.untilAt > now() then Tell(id,"W|"..Floor(f)..(f.relay and "|1" or ""),0) end
     end
     local function Summary(tokens)
@@ -148,6 +150,7 @@ function X.New(api)
         -- Keep the six-byte hello limit. Relay peers read F/U/V individually.
         local caps = (self.relay and self.relay.Capabilities() or "0"):sub(2).."OT"
         if addon.ProfilerRequests then caps = caps.."P" end
+        if #caps < 6 then caps = caps.."G" end
         return table.concat({ "2",nonce,W.dictionary,caps,settings.publisher,settings.generation },"|")
     end
     function self.Discover()
@@ -372,13 +375,19 @@ function X.Init(callback)
     X.Stop()
 end
 function X.Mark(kind)
-    if dirty then dirty[kind] = true end
+    if kind == "progress" and engine then
+        -- Batch frequent loot and XP events without delaying withdrawals.
+        engine.progressPending = true
+    elseif dirty then dirty[kind] = true end
 end
 function X.Scan()
     local current = engine
     if not current or not Time() then return end
     local member = current.members[current.origin]
     if not member then return end
+    if dirty.all or dirty.progress or dirty.professions then
+        current.progressPending, current.nextProgress = nil, GetTime()+60
+    end
     local ok,scan = pcall(addon.GuildCapture.Update,current.scope,member,current.settings,Time(),dirty)
     dirty = {}
     if ok and scan then scans[current.origin],current.scanError = scan,nil
@@ -469,6 +478,7 @@ function X.Tick()
         retryAt = GetTime()+5
         X.Roster(key,members,false)
     end
+    if engine and engine.progressPending and GetTime() >= (engine.nextProgress or 0) then dirty.progress = true end
     if engine and next(dirty) then X.Scan() end
     if engine and not ticker then engine.Tick() end
 end

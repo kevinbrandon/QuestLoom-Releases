@@ -1,5 +1,5 @@
 local addon = {}
-for _, module in ipairs({ "Router", "QuestieLocations", "TravelPlanner", "CharacterStorage", "CharacterMail", "ProfessionKnowledge",
+for _, module in ipairs({ "Router", "QuestieLocations", "TravelPlanner", "CharacterStorage", "CharacterProgress", "CharacterMail", "ProfessionKnowledge",
     "VendorRoute", "ProfessionRoutes" }) do
     assert(loadfile(module .. ".lua"))("QuestLoom", addon)
 end
@@ -108,6 +108,7 @@ storage.Init(account)
 addon.ProfessionKnowledge.Init()
 local current = storage.Current()
 assert(current.professions[185].rank == 22)
+assert(current.progressHistory[185][1].value == 22 and not account.characters.alt.progressHistory)
 fire("TRADE_SKILL_SHOW")
 assert(not current.professions[185].scannedAt, "Ignore a linked profession window")
 fire("TRADE_SKILL_CLOSE")
@@ -192,7 +193,17 @@ do
     choices["Within 10 skill points"].click()
     assert(#plan()[1].recipeItems[1].recipients == 1, "Compare each recipient's own rank")
     choices["Within 15 skill points"].click()
-    assert(#plan()[1].recipeItems[1].recipients == 2)
+    local offer = plan()[1].recipeItems[1]
+    assert(#offer.recipients == 2)
+    local requirement = {skill=185, required=0, rank=20}
+    assert(recipes.ReadyCount(offer, requirement) == 1, "Only the current character has enough rank")
+    requirement.rank = 15
+    assert(recipes.ReadyCount(offer, requirement) == 2)
+    requirement.required = 15
+    account.characters.alt.progressHistory = {xp={{level=16}}}
+    assert(recipes.ReadyCount(offer, requirement) == 1, "Unknown levels do not meet a level requirement")
+    requirement.restricted = true
+    assert(recipes.ReadyCount(offer, requirement) == 0)
     options.recipeCharacters.alt = nil
     choices["Always notify"].click()
     assert(#plan()[1].recipeItems == 2 and options.recipeSkillRange == nil)

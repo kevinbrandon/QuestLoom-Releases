@@ -284,9 +284,7 @@ do
     assert(redraws == 0 and #timers == 1)
     Tick()
     local learners = view.WaypointLearners(2409, redraw)
-    assert(redraws == 1 and scans == before and #learners == 3)
-    assert(learners[1].name == "Fern" and learners[1].canLearn)
-    assert(learners[2].name == "Live" and not learners[2].canLearn and learners[3].name == "Taylor")
+    assert(redraws == 1 and scans == before and learners.guild == 1 and learners.recipe.rank == 75)
     assert(view.WaypointLearners(2409, redraw) == learners and #timers == 0)
     eligible.identity, mailed.fern = "fern", 2409
     mailChanged("guildRecipes")
@@ -294,8 +292,7 @@ do
     Tick()
     Tick()
     local remaining = view.WaypointLearners(2409, redraw)
-    assert(#remaining == 3 and remaining[1].name == "Live" and remaining[2].name == "Taylor"
-        and remaining[3].name == "Partial", "Refill the list from remaining eligible guildmates")
+    assert(remaining.guild == 0, "Do not count mailed copies or uncertain learners")
     PatternHover(requirement)
     Tick()
     Tick()
@@ -320,7 +317,7 @@ copy.isBound, bind = false, 1
 view.RosterChanged()
 assert(not view.WaypointLearners(2409, function() end))
 Tick()
-assert(not view.WaypointLearners(2409, function() end) and #timers == 0, "No guild suggestions for a bound recipe")
+assert(view.WaypointLearners(2409, function() end).guild == 0 and #timers == 0, "No guild suggestions for a bound recipe")
 PatternHover(requirement)
 assert(#lines == 0 and #timers == 0)
 bind, taught = 0, 999
@@ -356,16 +353,21 @@ do
     local function refresh() end
     view.RosterChanged()
     view.WaypointLearners(2409, refresh)
-    roster = {eligible, Crafter("My alt", 100), Crafter("New tailor", 76)}
+    roster = {eligible, Crafter("My alt", 100, {[101]=165}), Crafter("New tailor", 76, {[101]=165})}
+    for i=4,10 do roster[i] = Crafter("Tailor "..i, 80, {[101]=165}) end
+    roster[11] = roster[4]
+    roster[10].partyAccount = "local"
     roster[2].alt = true
     view.RosterChanged()
     Tick()
     assert(not view.WaypointLearners(2409, refresh))
     Tick()
     local learners = view.WaypointLearners(2409, refresh)
-    assert(#learners == 1 and learners[1].name == "New tailor", "Skip local alts, old matches and known spells")
+    assert(not learners)
+    Tick()
+    assert(view.WaypointLearners(2409, refresh).guild == 7, "Include all verified guildmates once, excluding local characters")
 end
-print("Verified vendor waypoint guild suggestions, ranking, three-name limit and roster invalidation")
+print("Verified vendor waypoint guild suggestions, uncapped learner counts and roster invalidation")
 
 do
     local cookbook = "item:99002"

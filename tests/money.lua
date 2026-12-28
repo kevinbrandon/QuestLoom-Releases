@@ -35,7 +35,7 @@ local function Fire(event, arg)
     assert(events[event], event)
     events:OnEvent(event, arg)
 end
-for _, module in ipairs({"CharacterStorage", "GuildRoster", "QuestGold", "CharacterMoney"}) do
+for _, module in ipairs({"CharacterStorage", "CharacterProgress", "GuildRoster", "QuestGold", "CharacterMoney"}) do
     assert(loadfile(module .. ".lua"))("QuestLoom", addon)
 end
 local storage, money = addon.CharacterStorage, addon.CharacterMoney
@@ -60,6 +60,7 @@ assert(money.Rows(main)[3].meta:find("Visit") and reads == 0)
 wallet, now = 23456, now + 10
 Fire("PLAYER_MONEY")
 assert(main.money.copper == 23456 and main.money.at == now and money.Rows(main)[1].title == "On hand · 23456|Tcoin|t")
+assert(main.progressHistory.gold[1].value == 23456)
 wallet = secret
 Fire("PLAYER_MONEY")
 assert(main.money.copper == 23456 and money.Rows(main)[1].meta:find("Last seen"))

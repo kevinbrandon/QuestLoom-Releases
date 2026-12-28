@@ -14,6 +14,10 @@ local function Clamp(value)
     return math.max(0, math.min(1, value))
 end
 
+function Groups.LevelProximity(a, b)
+    return Clamp(1 - math.abs(a - b) / 6)
+end
+
 function Groups.Score(evidence, weights)
     local score, covered, total = 0, 0, 0
     for _, component in ipairs(components) do
@@ -207,7 +211,7 @@ function Groups.Candidate(person, own, selection)
     local drops = addon.GuildLootView
     local evidence = { quests = Groups.QuestBenefit(own and own.displayGoals, person, selection.questDungeon),
         loot = drops and drops.GearOpportunity(person, selection.questDungeon),
-        level = selection.target and Clamp(1 - math.abs(level - selection.target) / 6) or nil,
+        level = selection.target and Groups.LevelProximity(level, selection.target) or nil,
         interest = intent and (intent.dungeon == selection.dungeon and 1 or .5) or .5, travel = travel,
         rested = rest and rest < 31 and rest / 30 or nil }
     local scores, cover = {}, {}

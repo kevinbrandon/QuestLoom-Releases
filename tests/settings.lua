@@ -66,6 +66,8 @@ assert(loadfile("ProfilerRequests.lua"))("QuestLoom", addon)
 assert(loadfile("ProfilerDashboard.lua"))("QuestLoom", addon)
 assert(loadfile("SettingsPanel.lua"))("QuestLoom", addon)
 local saved = {}
+local guildOpen = false
+addon.GuildFinderView = {Toggle=function() guildOpen = not guildOpen end}
 local guildSettings, inGuild, guildWindow, lootRefreshes = {}, true, nil, 0
 addon.GuildFinder = { GuildSettings = function() return inGuild and guildSettings or nil end }
 local engine = {settings=guildSettings,origin="Me",members={Me={current=true}},now=function() return 1 end,
@@ -100,6 +102,14 @@ MenuUtil = { CreateContextMenu = function(owner, build)
     }
     build(owner, menu)
 end }
+local shortcutClicks = {}
+local function Source()
+    return { GetScript=function(_, event)
+        assert(event == "OnClick")
+        return function(_, mouse) shortcutClicks[#shortcutClicks+1] = mouse end
+    end, count = { GetText=function() return "3" end }, tooltip="Bank\nBank pickups · 3" }
+end
+local tracker = { lootButton=Source(), bankButton=Source() }
 addon.SettingsPanel.Init(saved, function(root)
     local minimap = root:CreateButton("Minimap")
     minimap:CreateCheckbox("Flight masters", function() return saved.flight end, function() saved.flight = not saved.flight end)
@@ -122,7 +132,7 @@ addon.SettingsPanel.Init(saved, function(root)
         return editor
     end)
     for _, label in ipairs({ "Travel", "Gathering", "Social" }) do root:CreateButton(label) end
-end)
+end, tracker)
 local function Find(kind, text, named)
     for _, frame in ipairs(widgets) do
         local label = frame.Text and type(frame.Text) == "table" and frame.Text.text or frame.text
@@ -132,6 +142,36 @@ local function Find(kind, text, named)
 end
 local launcher = Find("Button", nil, "QuestLoomMinimapButton")
 assert(launcher.parent == Minimap and registered == 320 and not canvas:IsShown())
+local guildLauncher = Find("Button", nil, "QuestLoomGuildMinimapButton")
+assert(guildLauncher.parent == Minimap and guildLauncher:IsShown() and addon.SettingsPanel.GuildOnMinimap())
+assert(guildLauncher.point[4] ~= launcher.point[4], "Leave space between the default launchers")
+local lootLauncher, bank = tracker.lootButton.launcher, tracker.bankButton.launcher
+assert(lootLauncher:IsShown() and bank:IsShown() and lootLauncher.parent == Minimap and bank.parent == Minimap)
+assert(lootLauncher.point[4] ~= guildLauncher.point[4] and lootLauncher.point[4] ~= bank.point[4] and bank.count.text == "3")
+lootLauncher.scripts.OnClick(lootLauncher, "LeftButton")
+bank.scripts.OnClick(bank, "RightButton")
+assert(table.concat(shortcutClicks, ",") == "LeftButton,RightButton")
+saved.lootOnMinimap = false
+addon.SettingsPanel.Refresh()
+assert(not lootLauncher:IsShown() and bank:IsShown())
+saved.bankOnMinimap, saved.lootOnMinimap = false, true
+addon.SettingsPanel.Refresh()
+assert(lootLauncher:IsShown() and not bank:IsShown())
+guildLauncher.scripts.OnEnter(guildLauncher)
+assert(GameTooltip.text == "Guild Info")
+guildLauncher:Click()
+assert(guildOpen and not canvas:IsShown())
+guildLauncher:Click()
+assert(not guildOpen)
+guildLauncher.scripts.OnDragStart(guildLauncher)
+guildLauncher.scripts.OnUpdate(guildLauncher)
+guildLauncher.scripts.OnDragStop(guildLauncher)
+assert(math.abs(saved.guildMinimapButtonAngle - 90) < .001 and not saved.minimapButtonAngle)
+saved.guildInfoOnMinimap = false
+addon.SettingsPanel.Refresh()
+assert(not guildLauncher:IsShown() and launcher:IsShown() and not addon.SettingsPanel.GuildOnMinimap())
+saved.guildInfoOnMinimap = true
+addon.SettingsPanel.Refresh()
 local enableMoverCalls = 0
 addon.WindowMover = { Enable = function() enableMoverCalls = enableMoverCalls + 1 end }
 launcher.scripts.OnClick(launcher, "RightButton")
@@ -220,7 +260,7 @@ assert(math.abs(saved.minimapButtonAngle - 90) < .001 and not launcher.scripts.O
 Find("CheckButton", "Flight masters"):Click()
 assert(saved.flight and Find("CheckButton", "Flight masters").checked)
 Find("CheckButton", "Show launcher"):Click()
-assert(not launcher:IsShown() and addon.SettingsPanel.Open())
+assert(not launcher:IsShown() and guildLauncher:IsShown() and addon.SettingsPanel.Open())
 Find("Button", "Tracker"):Click()
 local range = Find("Button", "Range")
 assert(range.menuArrow:IsShown() and range.menuArrow.texture == "Interface\\ChatFrame\\UI-ChatIcon-ScrollDown-Up")

@@ -443,10 +443,11 @@ do
     assert(marker.visible and dot.visible and second.visible and second.number.text == "2")
     assert(select(4, TrailStats()) == 2, "Folding rows must leave world map stops alone")
     local tooltip, lines = GameTooltip, {}
-    GameTooltip = {SetOwner=none, Show=none, SetText=function(_, text) lines[1] = text end,
+    GameTooltip = {SetOwner=none, Show=none, IsOwned=function() return false end, SetText=function(_, text) lines[1] = text end,
         AddLine=function(_, line) lines[#lines+1] = line end}
     second:OnEnter()
     assert(lines[1] == "Expanded quest" and lines[2] == "Stop 2" and lines[3]:find("pin the highlight"))
+    second:OnLeave()
     GameTooltip = tooltip
     QL.Tracker.expanded = nil
     TerrainFrames[1]:OnUpdate(.2)
@@ -1221,7 +1222,10 @@ do
         do
             local previousTip, reads = GameTooltip, calls
             local hint
-            GameTooltip = widget({IsOwned=function() return false end,
+            local tipOwner, shown
+            GameTooltip = widget({IsOwned=function(_, f) return f == tipOwner end,
+                IsShown=function() return shown end, Show=function() shown=true end,
+                SetOwner=function(_, f) tipOwner=f end, Hide=function() tipOwner,shown=nil,false end,
                 AddLine=function(_, line) if line:find("lick to") then hint = line end end})
             preview.stopLimit = 2
             QL.Tracker.RedrawRouteMap(preview)
@@ -1240,7 +1244,14 @@ do
             assert(token.previewX == tx and token.previewY == ty, "Previewing spawns cannot move the hovered token")
             QL.Tracker.ToggleTokenGlow(preview, token)
             assert(hint:find("Highlight pinned"))
+            token.previewQuests = {}
+            QL.Tracker.RedrawRouteMap(preview)
+            assert(shown and tipOwner == token, "Rebinding the quest list keeps the tooltip open")
+            GameTooltip:Hide()
+            QL.Tracker.RedrawRouteMap(preview)
+            assert(shown and tipOwner == token, "Restore a dismissed tooltip during a stationary hover")
             token:OnLeave()
+            assert(not shown and not tipOwner)
             QL.Tracker.RedrawRouteMap(preview)
             assert(preview.questArea.visible and headerSite.questGlow.visible and token.questGlow.visible)
             QL.Tracker.RedrawRouteMap(worldLayer)

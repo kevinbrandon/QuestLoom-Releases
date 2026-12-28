@@ -1,5 +1,6 @@
 -- Synthetic accounts use underscores and a single digit to avoid real BattleTags.
 local frames = {}
+date = os.date
 local widget = {}
 function widget:SetPoint(...) self.anchor = { ... } end
 function widget:ClearAllPoints() self.anchor = nil end
@@ -31,6 +32,7 @@ function widget:HasFocus() return self.focus end
 function widget:ClearFocus() self.focus = false end
 function widget:SetEnabled(enabled) self.enabled = enabled end
 function widget:SetTexture(image) self.image = image end
+function widget:SetTexCoord(...) self.coords = {...} end
 function widget:GetThumbTexture() self.thumb = self.thumb or self:CreateTexture() return self.thumb end
 function widget:SetMinMaxValues(low, high) self.low, self.high = low, high end
 function widget:SetValue(value)
@@ -148,7 +150,7 @@ addon.GuildFinder = {
     OwnProfile = function() return own end, Profiles = function() return roster end, SuggestParties = function() return {}, false, roster end,
     Request = Noop, SetWatching = function(value) watching = value end, ObservedQuestOffer = Noop,
 }
-Load({ "GuildTalentView", "GuildTalentGuides", "GuildLootView", "GuildQuestsView", "GuildGroupsView", "GuildSharingView", "GuildServiceView", "GuildFinderView" })
+Load({ "GuildTalentView", "GuildTalentGuides", "GuildLootView", "GuildPortrait", "GuildAlignment", "GuildQuestsView", "GuildSharingView", "GuildServiceView", "GuildRoles", "CharacterProgress", "GuildFinderView" })
 local ui = addon.GuildWorkspace
 ui.Init(prefs)
 local insertLink
@@ -172,10 +174,14 @@ local function Window(name)
     for _, frame in ipairs(frames) do if frame.name == name then return frame end end
 end
 
+prefs.guildView = "Loot"
 ui.Open()
 assert(ui.Current() == "Overview" and watching and prefs.guildView == "Overview")
 local today = ui.CurrentModel()
-assert(Find(today.rows, "No nearby group within three levels.") and Find(today.rows, "My alts"))
+for _, id in ipairs({"Find Group", "Loot", "Reputation"}) do
+    assert(not Window("QuestLoomGuildFinder").navigation[id])
+end
+assert(not Window("QuestLoomGuildFinder").navigation["Find Group"] and not Find(today.rows, "Find a group") and Find(today.rows, "My alts"))
 assert(Find(today.rows, "Review gear").meta:find("0 of 15 equipped items scored", 1, true))
 Action(today.rows, "Review gear")
 local equipment = ui.CurrentModel()
@@ -269,6 +275,32 @@ assert(not Window("QuestLoomGuildFinder").navigation["My Characters"])
 do
     local pool = Window("QuestLoomGuildFinder").list.pool
     local originalInset = pool[2].icon.anchor[2]
+    local offsets = {TANK=.1, HEALER=.2, DAMAGER=.3}
+    _G.GetTexCoordsForRole = function(role) return offsets[role],.5,0,1 end
+    _G.GetTexCoordsForRoleSmallCircle = function(role) return offsets[role]+.5,1,0,1 end
+    saved.planFlags = 4
+    local me = "You · " .. own.name
+    Action(ui.CurrentModel().rows, me)
+    local bar = Window("QuestLoomGuildFinder").details.pool[2].roles
+    assert(bar.model.saved == saved)
+    _G.GetTexCoordsForRole = nil
+    local other = CreateFrame("Frame")
+    addon.GuildRoles.Draw(other, {roles={mask=32}}, 320, Noop)
+    for i,role in ipairs({"TANK","HEALER","DAMAGER"}) do
+        local full, small = bar.buttons[i].icon, other.roles.buttons[i].icon
+        assert(full.image == "Interface\\LFGFrame\\UI-LFG-ICON-ROLES" and full.coords[1] == offsets[role])
+        assert(small.image == "Interface\\LFGFrame\\UI-LFG-ICON-PORTRAITROLES" and small.coords[1] == offsets[role]+.5)
+        assert(bar.buttons[i].box:IsShown() and not bar.buttons[i].check:IsShown())
+    end
+    _G.GetTexCoordsForRoleSmallCircle = nil
+    bar.buttons[1].scripts.OnClick()
+    bar.buttons[3].scripts.OnClick()
+    assert(saved.planFlags == 44 and bar.buttons[1].check:IsShown())
+    bar.buttons[1].scripts.OnClick()
+    assert(saved.planFlags == 12)
+    Action(ui.CurrentModel().rows, me)
+    assert(not ui.CurrentModel().detail)
+    saved.planFlags = nil
     roster[1].tag, roster[1].ownerAlias = "Test_01#1", "Owner character"
     roster[3].tag = "test_01#1"
     roster[3].skills = {"Mining 110/150", "Engineering 93/150"}
@@ -313,11 +345,26 @@ do
     assert(Find(details,"150% rested · 4 free bag slots") and Find(details,"Hearthstone · Brill"))
     assert(Find(details,"View bank and bags") and Find(details,"View recipes") and Find(details,"Copy name"))
     assert(Find(details,"Wallet of " .. alt.name))
+    assert(not details[1].roles.saved)
+    Action(ui.CurrentModel().rows, alt.name)
+    assert(not ui.CurrentModel().detail and not ui.State("Characters").selected)
     local oldName = roster[2].name
     roster[2].name = alt.name
     ui.State("Characters").selected = roster[2].identity
     ui.Draw()
     assert(not Find(ui.CurrentModel().detail.rows, "View bank and bags"), "A matching name cannot expose local tools")
+    roster[2].snapshot = {times={progress=time}, gear={}, talents={}, professions={}, progress={
+        gold={{at=time-2,value=1},{at=time,value=20000}},
+        xp={{at=time,level=33,xp=15,maximum=100,value=33.15}},
+        [197]={{at=time,value=102}}}}
+    ui.Draw()
+    local detail = ui.CurrentModel().detail.rows
+    assert(Find(detail,"Progress over time").right:match("Shared"))
+    assert(Find(detail,"Gold · 2g 0s 0c").trend and Find(detail,"Experience · Lv 33 · 15 / 100 XP"))
+    assert(Find(detail,"Tailoring · 102") and not Find(detail,"View bank and bags"))
+    roster[2].snapshot = nil
+    ui.Draw()
+    assert(not Find(ui.CurrentModel().detail.rows,"Progress over time"))
     roster[2].name = oldName
     roster[3].xp, roster[3].maximum = 0, 0
     ui.Draw()
@@ -423,7 +470,7 @@ do
     local reading = details:GetVerticalScroll()
     Tick()
     assert(details:GetVerticalScroll() == reading, "A queued update must respect scrolling after the update was queued")
-    assert(list:GetVerticalScroll() == 165 and ui.CurrentModel().detail.rows[2].title == "64% · 64 / 100 XP")
+    assert(list:GetVerticalScroll() == 165 and Find(ui.CurrentModel().detail.rows, "64% · 64 / 100 XP"))
     assert(ui.CurrentModel().rows[1].meter == .64)
     record.guildServiceHistory.guilds[scope].xp = 50
     local member = table.remove(roster, 1)
@@ -680,15 +727,88 @@ do
         UIParent:SetSize(width, 720)
         ui.Draw()
         CheckXP(window.list.pool[1])
-        CheckXP(window.details.pool[3])
+        CheckXP(window.details.pool[4])
     end
     UIParent:SetSize(560, 350)
     ui.Draw()
-    CheckXP(window.list.pool[2])
+    CheckXP(window.list.pool[3])
     UIParent:SetSize(1280, 720)
     ui.Draw()
 end
+do
+    local history = addon.CharacterProgress
+    local oldLevel, oldXP, oldMax, savedTime = UnitLevel, UnitXP, UnitXPMax, time
+    local level, xp = 33, 93
+    UnitLevel = function() return level end
+    UnitXP = function() return xp end
+    UnitXPMax = function() return 100 end
+    history.ObserveXP()
+    history.Record(record,"gold",25000,time)
+    history.Record(record,197,79,time)
+    ui.Draw()
+    local first = Find(ui.CurrentModel().detail.rows,"Gold · 2g 50s 0c")
+    assert(first.meta:find("First observation") and not first.trend)
+    time, xp = time+5, 3
+    history.ObserveXP()
+    assert(#record.progressHistory.xp == 1, "Do not graph a level rollover as lost XP")
+    level = 34
+    history.ObserveXP()
+    history.Record(record,197,80,time)
+    history.Record(record,"gold",5000,time)
+    history.Record(record,"gold",4500,time)
+    time = time+30
+    history.Record(record,"gold",14000,time)
+    history.Record(record,"gold",14000,time+2)
+    ui.Draw()
+    local rows = ui.CurrentModel().detail.rows
+    assert(Find(rows,"Experience · Lv 34 · 3 / 100 XP").trend.points[2].value == 34.03)
+    assert(Find(rows,"Tailoring · 80").trend.points[1].value == 79)
+    local gold = Find(rows,"Gold · 1g 40s 0c")
+    assert(#gold.trend.points == 3 and gold.trend.points[2].value == 4500)
+    local list = Window("QuestLoomGuildFinder").details
+    list.frame:SetVerticalScroll(list.range)
+    local painted
+    for _, frame in ipairs(list.pool) do
+        if frame.drawn == gold then painted = frame.graph end
+    end
+    assert(painted and painted:IsVisible() and #painted.lines == 2)
+    assert(painted.high.text == "2.50g" and painted.low.text == "45.00s")
+    list.frame:SetVerticalScroll(0)
+    assert(not painted:IsVisible(), "Clear a chart when recycling its row")
+    local synthetic = {}
+    for i=1,500 do history.Record(synthetic,"gold",i,i) end
+    local series = synthetic.progressHistory.gold
+    assert(#series <= 120 and series[1].value == 1 and series[#series].value == 500)
+    for i=2,#series do assert(series[i].at > series[i-1].at) end
+    UnitLevel, UnitXP, UnitXPMax, time = oldLevel, oldXP, oldMax, savedTime
+    record.progressHistory = nil
+    ui.Draw()
+    assert(not Find(ui.CurrentModel().detail.rows,gold.title))
+end
 ui.Open("Crafting")
+do
+    local instant, trades = C_Item.GetItemInfoInstant, _G.C_TradeSkillUI
+    offline.recipes = {[3753]=165, [3766]=165, [2963]=197}
+    _G.C_TradeSkillUI = {GetRecipeItemLink=function(id) if id ~= 2963 then return "item:6682" end end}
+    C_Item.GetItemInfoInstant = function(id)
+        if id == 6682 then return id, "Armor", "Leather" end
+        return id, "Trade Goods", "Cloth"
+    end
+    Action(ui.CurrentModel().controls, "Find a crafter")
+    local rows = ui.CurrentModel().rows
+    assert(rows[1].heading and rows[1].title == "–  Armor · Leather" and rows[1].right == "2 recipes")
+    assert(rows[2].indent == 24 and rows[2].key == 3753 and rows[3].key == 3766)
+    assert(rows[4].heading and rows[5].key == 2963)
+    Action(rows, rows[2].title)
+    Action(ui.CurrentModel().rows, rows[1].title)
+    assert(not ui.CurrentModel().detail and #ui.CurrentModel().rows == 3)
+    addon.GuildServiceView.InsertLink("3753")
+    assert(ui.CurrentModel().rows[2].key == 3753)
+    addon.GuildServiceView.InsertLink("")
+    assert(#ui.CurrentModel().rows == 3)
+    Action(ui.CurrentModel().controls,"What I can make")
+    offline.recipes, C_Item.GetItemInfoInstant, _G.C_TradeSkillUI = nil, instant, trades
+end
 do
     local knowledge = addon.ProfessionKnowledge
     local list = knowledge.List
@@ -847,7 +967,7 @@ Action(ui.CurrentModel().rows, "Argent Dawn")
 Action(ui.CurrentModel().detail.rows, "Track this faction")
 assert(saved.reputationTargets[529])
 
-for _, page in ipairs({ "Overview", "Characters", "Find Group", "Quests", "Loot", "Crafting", "Materials", "Reputation",
+for _, page in ipairs({ "Overview", "Characters", "Quests", "Loot", "Crafting", "Materials", "Reputation",
     "Sharing" }) do ui.Open(page) assert(#ui.CurrentModel().rows > 0 and ui.Current() == page) end
 offline.times = {active=time-100,materials=time-200}
 offline.goals = {{id=451, stage="o"}}
@@ -858,6 +978,69 @@ local quests = ui.State("Quests")
 quests.grey, quests.mode = true, "Shared"
 addon.GuildQuestsView.Show(451)
 assert(Find(ui.CurrentModel().detail.rows, roster[1].name).meta:find("at scan"))
+do
+    local chart = Window("QuestLoomGuildFinder").alignment
+    assert(chart.empty:IsShown() and not chart.plot:IsShown())
+    addon.GuildQuestHistory.Observe({ [451]={}, [452]={} })
+    local peer = roster[3]
+    peer.displayGoals, peer.level = {{id=451},{id=452},{id=451}}, 33
+    roster[4] = {key="far", name="Far", level=39, live=true, displayGoals={{id=999}}}
+    roster[5] = {key="near", name="Near", level=36, live=true, displayGoals={{id=451},{id=453}}}
+    local old = _G.GetPlayerInfoByGUID
+    _G.GetPlayerInfoByGUID = function() return "Hunter", "HUNTER", "Orc", "Orc", 2 end
+    ui.Draw()
+    local plot = ui.CurrentModel().alignment
+    assert(plot.focus.current and #plot.points == 4 and chart.plot:IsShown())
+    assert(chart.yAxis:GetText() == "Quest\noverlap" and chart.yAxis:IsVisible())
+    local heading = chart.title:GetText():gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    assert(heading == "-  Quest overlap  · 4 compared", "The comparison count must not show raw color codes")
+    assert(plot.points[1].x == 1 and plot.points[1].y == 1 and plot.points[1].count == 2)
+    assert(plot.points[2].source:find("Last scan") and plot.points[2].y == .5)
+    assert(plot.points[3].x == .5 and plot.points[3].y == 1/3)
+    assert(plot.points[4].x == 0 and plot.points[4].y == 0)
+    local first = chart.pins[1]
+    assert(first.icon.image:find("Orc_Male") and first.anchor[4] == chart.plot:GetWidth() and first.anchor[5] == chart.plot:GetHeight())
+    first.scripts.OnClick(first)
+    assert(chart.model.focus.name == peer.name and chart.model.points[1].current)
+    chart.picker.scripts.OnClick(chart.picker)
+    local modal = Window("QuestLoomGuildFinder").modal
+    assert(modal:IsShown())
+    ui.Escape()
+    roster[5].level, roster[5].displayGoals = 39, {{id=998}}
+    ui.Draw()
+    assert(chart.pins[3].count.text == "2" and not chart.pins[4]:IsShown())
+    chart.pins[3].scripts.OnClick(chart.pins[3])
+    assert(modal:IsShown())
+    ui.Escape()
+    chart.toggle.scripts.OnClick(chart.toggle)
+    assert(not chart.plot:IsShown() and not first:IsShown())
+    chart.toggle.scripts.OnClick(chart.toggle)
+    assert(chart.plot:IsShown())
+    peer.displayGoals, peer.level, roster[4], roster[5] = nil, 34, nil, nil
+    _G.GetPlayerInfoByGUID = old
+    addon.GuildQuestHistory.Observe({})
+    ui.Draw()
+    assert(chart.model.focus.current and not chart.plot:IsShown() and not quests.compare)
+end
+do
+    roster[1].partyAccount, roster[1].tag = "account:one", "Fixture_One"
+    roster[3].partyAccount = "account:one"
+    roster[4] = {key="alt",name="My fixture alt",alt=true}
+    roster[5] = {key="unknown",name="Ambiguous fixture",ambiguous=true,partyAccount="account:one"}
+    ui.Draw()
+    local rows = ui.CurrentModel().detail.rows
+    assert(Find(rows, "My characters").right == "1" and Find(rows, "Other characters").right == "2")
+    local header = Find(rows, "Fixture_One")
+    assert(header.right == "2" and header.heading)
+    for i, row in ipairs(rows) do
+        if row == header then
+            assert(rows[i+1].title == roster[1].name and rows[i+2].title == roster[3].name)
+            assert(rows[i+1].indent > header.indent and rows[i+2].indent == rows[i+1].indent)
+        end
+    end
+    roster[1].partyAccount, roster[1].tag, roster[3].partyAccount, roster[4], roster[5] = nil, nil, nil, nil, nil
+    ui.Draw()
+end
 Action(ui.CurrentModel().detail.rows,"Pin quest")
 assert(saved.questPins[451])
 quests.selected, quests.mode = nil,"Pinned"
@@ -903,7 +1086,7 @@ ui.Open("Sharing")
 Action(ui.CurrentModel().controls,"Character data")
 local pending = "Character sharing is waiting for roster verification"
 assert(Find(ui.CurrentModel().rows,pending).meta:find("realm"))
-Action(ui.CurrentModel().controls,"Audience preview")
+assert(not Find(ui.CurrentModel().controls,"Audience preview"))
 Action(ui.CurrentModel().rows,pending)
 assert(Find(ui.CurrentModel().rows,"Roster check 1"))
 local report = ui.CurrentModel().rows[2]
@@ -915,6 +1098,7 @@ ui.Escape()
 Action(ui.CurrentModel().controls,"Character data")
 -- The club becomes available while both realm names remain unavailable.
 clubID=777
+addon.CharacterProgress.Record(record,"gold",32500,time)
 X.Tick()
 addon.GuildFinder.GuildRoster = oldRoster
 local engine=assert(X.Current())
@@ -923,6 +1107,13 @@ for _,offer in pairs(engine.inventory) do
     assert(offer.subject==player and offer.origin==player and offer.audience=="D")
 end
 local observed=assert(X.Snapshot(me))
+assert(observed.progress.gold[1].value == 32500)
+addon.CharacterProgress.Record(record,"gold",30000,time)
+X.Tick()
+assert(X.Snapshot(me).progress.gold[1].value == 32500)
+engine.nextProgress = GetTime()
+X.Tick()
+assert(X.Snapshot(me).progress.gold[1].value == 30000)
 assert(observed.trees[1] and table.concat(observed.trees[1],",")=="22,0,2")
 assert(observed.recipes[2963]==197 and not observed.recipes[2964] and observed.recipeTimes[2963]==time-100)
 assert(observed.goals[1].id==451 and observed.blocks.E.requests[3].quantity==130)
@@ -939,6 +1130,7 @@ local clean=addon.GuildCapture.Saved(copy,time)
 assert(clean.builds[1].at==time-10 and clean.builds[2].at==time and not clean.sections.exact and not next(clean.sections.recipes))
 ui.Open("Sharing")
 assert(Find(ui.CurrentModel().rows,"Both equipment scores").button=="Retained")
+assert(Find(ui.CurrentModel().rows,"Character progress").button=="Retained")
 do
     local window = Window("QuestLoomGuildFinder")
     local C, W = addon.GuildConsent, addon.GuildWire
@@ -986,9 +1178,7 @@ do
     assert(not next(engine.inventory),"A scan during rapid cycling must not publish an intermediate choice")
     Tick()
     assert(C.Audience(saved,player,"recipes")=="D" and next(engine.inventory))
-    Action(ui.CurrentModel().controls,"Audience preview")
     assert(Find(ui.CurrentModel().rows,recipes))
-    Action(ui.CurrentModel().controls,"Character data")
     Cycle(recipes,"Private")
     assert(not saved.grants[player] and not next(engine.inventory))
     Cycle(recipes,"Session only")
@@ -1081,8 +1271,6 @@ do
     Tick()
     assert(not next(saved.grants) and not next(engine.inventory))
 end
-Action(ui.CurrentModel().controls,"Audience preview")
-assert(Find(ui.CurrentModel().rows,"Audience preview") and not Find(ui.CurrentModel().rows,"Both equipment scores"))
 Action(ui.CurrentModel().controls,"Live profile")
 assert(Find(ui.CurrentModel().rows,"Share my guild profile"))
 assert(not table.concat(addon.GuildPermissions.Report(engine)):find(player,1,true))
@@ -1090,7 +1278,7 @@ assert(not saved.forward and not saved.accept and not saved.sendRelay and not sa
 do
     local configTab
     addon.SettingsPanel = {Open=function(label) configTab=label return true end}
-    Action(ui.CurrentModel().controls,"Audience preview")
+    Action(ui.CurrentModel().controls,"Character data")
     Action(ui.CurrentModel().rows,"Sync settings")
     assert(configTab=="Guild" and not ui.Visible())
     ui.Open("Sharing")
@@ -1212,7 +1400,7 @@ do
     assert(#rows==0)
     _G.UnitGUID=nil
 end
-for _,page in ipairs({"Characters", "Quests", "Find Group", "Crafting"}) do
+for _,page in ipairs({"Characters", "Quests", "Crafting"}) do
     ui.Open(page)
     local state = ui.State(page)
     local before = ui.Controls(ui.CurrentModel(),state)
@@ -1326,7 +1514,7 @@ do
     addon.GuildFinder.Request, C_Timer.NewTicker = originalRequest, newTicker
 end
 assert(sent == 0, "No UI navigation, preview, or editing writes to the guild")
-print("Verified all nine guild views, clean offline loot, 17-slot review, responsive layout, bank-sensitive crafting, and automatic sharing choices")
+print("Verified six guild sections and direct tools, clean offline loot, 17-slot review, responsive layout, bank-sensitive crafting, and automatic sharing choices")
 local capture = os.getenv("QUESTLOOM_GUILD_FIXTURE")
 if capture then
     local output = assert(io.open(capture, "w"))
