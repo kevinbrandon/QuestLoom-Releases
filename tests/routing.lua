@@ -1,6 +1,41 @@
 local QL = {}
 assert(loadfile("Router.lua"))("QuestLoom", QL)
 local QuestLoomRouter = QL.Router
+do
+    local R = QuestLoomRouter
+    local prefs = {partyQuestSort="areas", sortThen={"teammates", "areas", false, "bogus", "teammates", "xp"}}
+    R.SetStrategies(prefs, R.Strategies(prefs))
+    assert(prefs.partyQuestSort == "areas" and table.concat(prefs.sortThen,",") == "teammates,xp")
+    assert(R.UsesSort(prefs, "xp") and not R.UsesSort(prefs, "name"))
+    assert(table.concat(R.Strategies({partyQuestSort="invalid", sortThen="name"})) == "route")
+    local function Make(id, x, name, count)
+        return {questID=id, kind="objective", logIndex=id, label=name, title=name, sharedCount=count,
+            continentID=1, worldX=x, worldY=0, turnInCount=0}
+    end
+    local start, near, shared, far = Make(0,0), Make(1,100,"Zebra",0), Make(2,200,"Boar",1), Make(3,1500,"Ant",1)
+    local function First(...)
+        return R.OrderByPriority({far, near, shared}, start, {...})[1]
+    end
+    assert(First("distance","teammates") == near)
+    assert(First("teammates","distance") == shared)
+    assert(First("teammates","name") == far)
+    assert(First("teammates","log") == shared)
+    assert(First("areas","teammates","name") == shared)
+    assert(First("route","name") == near, "Alphabetical preference cannot make a route more expensive")
+    local equal = R.OrderByPriority({near, shared, far}, start, {"route","name"}, function() return 5 end)
+    assert(equal[1] == far and equal[3] == near, "Equal travel scores allow alphabetical order")
+    local priorXP, priorGold = R.EstimateXP, R.EstimateGold
+    R.EstimateXP = function(id) return {rate=({5,10,50})[id]} end
+    R.EstimateGold = function(id) return {rate=({10,10,1})[id]} end
+    assert(First("areas","xp") == shared and First("xp","areas") == far)
+    assert(First("gold","xp","name") == shared and shared.estimate.rate == 10)
+    R.EstimateXP = function() return {} end
+    assert(First("xp","name") == far, "Missing reward data defers to the next priority")
+    R.EstimateXP, R.EstimateGold = priorXP, priorGold
+    near.completionStarted = true
+    assert(R.OrderByPriority({far, near, shared}, start, {"teammates","name"}, nil, true)[1] == near)
+end
+
 -- Directly exercise the solo sorter without QuestieDB or the party protocol.
 do
     local R = QuestLoomRouter

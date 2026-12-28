@@ -669,6 +669,37 @@ do
     print(("Barrens, 32 stops: %d to %d early hubs, %.0f to %.0f direct yards"):format(returns, after, yards, travel))
     assert(after < returns and after == 0)
     assert(camps == 2 and visits == 1 and travel < yards)
+    assert(host.plan.Current()[5].questID == 865)
+    host.options.sortThen = {"teammates"}
+    Render(host)
+    local sent = Step(2)
+    local extension
+    for _, packet in ipairs(sent) do
+        if packet[2]:sub(1,1) == "T" then extension = packet end
+    end
+    assert(extension and helper.plan.LeaderOptions().sortThen[1] == "teammates" and not helper.options.sortThen)
+    local before = helper.settingsChanges
+    for _, suffix in ipairs({"areas", "teammates,teammates", "bogus", "xp,,name", "teammates"}) do
+        helper.event(nil, "CHAT_MSG_ADDON", extension[1], extension[2]:gsub("teammates$", suffix), extension[3], extension[4])
+    end
+    assert(helper.settingsChanges == before, "Reject duplicates, malformed priorities and redundant refreshes")
+    local earlier, localYards, localVisits = Measure()
+    assert(earlier == 0 and localVisits == 1 and host.plan.Current()[2].questID == 865)
+    host.router.SetStrategies(host.options, {"teammates", "areas"})
+    Render(host)
+    Step(2)
+    local _, sharedYards, sharedVisits = Measure()
+    print(("Barrens, 32 stops: area first %.0f yards, %d northern visit, shared first %.0f yards, %d visits")
+        :format(localYards, localVisits, sharedYards, sharedVisits))
+    assert(sharedVisits == 2 and host.plan.Current()[2].questID == 865 and host.plan.Current()[3].questID == 896)
+    assert(helper.plan.LeaderOptions().partyQuestSort == "teammates" and helper.plan.LeaderOptions().sortThen[1] == "areas")
+    host.options.sortThen = nil
+    Render(host)
+    Step(2)
+    assert(not helper.plan.LeaderOptions().sortThen, "Clear secondary priorities even when the primary stayed the same")
+    host.options.sortThen = {"areas"}
+    Render(host)
+    Step(2)
     host.lock = {party=host.router.WaypointOrder(host.plan.Current())}
     host.router.OrderByArea = function() error("Reordered a locked Barrens route") end
     Render(host)

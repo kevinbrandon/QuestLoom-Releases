@@ -248,6 +248,11 @@ do
     local list = ui.CurrentModel()
     assert(list.title == "Recipe recipients" and #list.rows == 3 and not Find(list.rows,roster[1].name))
     assert(Find(list.rows,roster[2].name).right == "Ask first")
+    roster[3].snapshot = {revision=1, professions={{id=9,skill=80}}, recipes={[2964]=197}}
+    ui.Draw()
+    list = ui.CurrentModel()
+    assert(Find(list.rows,roster[3].name).right == "Can learn now")
+    roster[3].snapshot = nil
     Find(list.rows,roster[3].name).action()
     ui.Draw()
     assert(ui.CurrentModel().detail.title == roster[3].name)

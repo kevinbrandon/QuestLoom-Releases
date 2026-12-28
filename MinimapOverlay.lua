@@ -768,6 +768,43 @@ function Overlay.HasSpace(x, y, occupied, padding)
     return true
 end
 
+-- Reserve projected quest givers before placing any number, including an
+-- earlier objective sharing a later pickup's coordinates. All units are UI pixels.
+function Overlay.BeginTokens(markers)
+    markers.givers = markers.givers or {}
+    markers.givers.count = 0
+end
+
+function Overlay.ReserveGiver(markers, stop, x, y)
+    if (stop.turnInCount or 0) > 0 or (stop.pickupCount or 0) > 0
+        or stop.kind == "turnIn" or stop.kind == "pickup" or stop.kind == "possiblePickup" then
+        Overlay.Occupy(markers.givers, x, y, 14)
+    end
+end
+
+local directions = {{1,0}, {-1,0}, {0,1}, {0,-1}, {1,1}, {-1,1}, {1,-1}, {-1,-1}}
+function Overlay.BesideGiver(markers, x, y, radius, left, top, right, bottom, occupied, round)
+    local sites = markers.givers
+    if not sites or Overlay.HasSpace(x, y, sites, radius) then return end
+    local fallbackX, fallbackY
+    for ring = 1, 3 do
+        local gap = (14 + radius) * ring
+        for _, dir in ipairs(directions) do
+            local step = dir[1]*dir[2] == 0 and gap or math.ceil(gap / math.sqrt(2))
+            local a, b = x + dir[1]*step, y + dir[2]*step
+            if a >= left and a <= right and b >= top and b <= bottom
+                and (not round or (a/right)^2 + (b/bottom)^2 <= 1)
+                and Overlay.HasSpace(a, b, sites, radius) then
+                if Overlay.HasSpace(a, b, occupied, radius) and (not round or a*a+b*b >= (radius+6)^2) then
+                    return a, b
+                end
+                if not fallbackX then fallbackX, fallbackY = a, b end
+            end
+        end
+    end
+    return fallbackX, fallbackY
+end
+
 -- The layer already compensates for zoom. Only map geometry and the
 -- sites themselves affect placement, even when pins overlap.
 function Overlay.WorldServices(map, services, recipes, project)

@@ -324,6 +324,7 @@ end
 -- named profession requirement tells us the rank needed to learn the pattern.
 local function RequiredRank(data, label, localized)
     if not Public(data, "table") or not Public(data.lines, "table") then return end
+    local rank, restricted
     for _, line in ipairs(data.lines) do
         if Public(line, "table") then
             local text = line.leftText
@@ -339,11 +340,17 @@ local function RequiredRank(data, label, localized)
                 text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("（","("):gsub("）",")")
                 local prefix, number = text:match("^(.-)%s*%(%s*(%d+)%s*%)%s*$")
                 if prefix and (prefix:sub(-#label) == label or localized and prefix:sub(-#localized) == localized) then
-                    return tonumber(number)
+                    rank = tonumber(number)
+                elseif text:match("^Requires%s+") and not text:match("^Requires Level%s+%d+")
+                    or text:match("^Classes:") or text:match("^Races:") then
+                    -- Guild profession scans cannot prove a specialization,
+                    -- reputation or other additional learning requirement.
+                    restricted = true
                 end
             end
         end
     end
+    return rank, restricted
 end
 
 function Knowledge.RecipeRequirement(id, skill, data)
@@ -352,11 +359,12 @@ function Knowledge.RecipeRequirement(id, skill, data)
     local trades = _G.C_TradeSkillUI
     local localized = trades and Call(trades.GetTradeSkillDisplayName, skill)
     if not Valid(localized, "string") or localized == "" then localized = nil end
-    local rank = RequiredRank(data, label, localized)
+    local rank, restricted = RequiredRank(data, label, localized)
     if not rank and C_TooltipInfo then
-        rank = RequiredRank(Call(C_TooltipInfo.GetItemByID, id), label, localized)
+        local fallback, extra = RequiredRank(Call(C_TooltipInfo.GetItemByID, id), label, localized)
+        rank, restricted = fallback, restricted or extra
     end
-    if rank and rank > 0 then return rank, label, localized end
+    if rank and rank > 0 then return rank, label, localized, restricted end
 end
 
 function Knowledge.RankLabel(skill)

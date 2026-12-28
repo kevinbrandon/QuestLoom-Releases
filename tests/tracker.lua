@@ -179,6 +179,7 @@ function widget:GetBottom() return self:GetTop() - self:GetHeight() end
 function widget:GetLeft() return self.left or 0 end
 function widget:GetRight() return self:GetLeft() + self:GetWidth() end
 function widget:SetFrameLevel(level) self.frameLevel = level end
+function widget:GetParent() return self.parent end
 function widget:GetFrameLevel() return self.frameLevel or 1 end
 function widget:SetAllPoints(target) self.allPoints = target or self.parent end
 function widget:EnableMouse(enabled) self.mouseEnabled = enabled end
@@ -432,6 +433,20 @@ do
 end
 sorts.children["Most teammates"].click()
 assert(saved.partyQuestSort == "teammates" and sortChanged)
+do
+    local function Priorities() return Routing("Sort").children["Combine strategies"].children end
+    Priorities()["Avoid return trips"].click()
+    assert(saved.partyQuestSort == "teammates" and saved.sortThen[1] == "areas")
+    Priorities()["XP per minute"].click()
+    Priorities()["Move up one place"].children["Avoid return trips"].action()
+    assert(saved.partyQuestSort == "areas" and table.concat(saved.sortThen, ",") == "teammates,xp")
+    assert(Priorities()["1. Avoid return trips"].selected() and Priorities()["3. XP per minute"].selected())
+    Priorities()["1. Avoid return trips"].click()
+    assert(saved.partyQuestSort == "teammates" and saved.sortThen[1] == "xp")
+    Routing("Sort").children["Most teammates"].click()
+    Priorities()["1. Most teammates"].click()
+    assert(saved.partyQuestSort == "teammates" and not saved.sortThen)
+end
 assert(optionsButton and optionsButton.texture == "Interface\\Icons\\Trade_Engineering" and optionsButton.tooltip == "QuestLoom options")
 optionsButton:Click()
 assert(context.children["Route & map"].children["Include dungeon quests"].tooltip)
@@ -2397,7 +2412,7 @@ do
     tracker.lootDrawer = {ShowDungeon=function(_, key, showGuide) preview, expanded = key, showGuide end}
     OpenSettings()
     local popups, fills = {}, {}
-    for depth = 1, 4 do
+    for depth = 1, 5 do
         local popup = CreateFrame("Frame", nil, UIParent)
         popup.level = 9500 + depth
         function popup:GetFrameLevel() return self.level end
@@ -2410,8 +2425,23 @@ do
             "Use the popup's own background so the scroll list cannot be covered by a sibling frame")
         assert(texture:IsShown() and texture.color[4] == 1)
         if depth > 1 then assert(popup.level > popups[depth - 1].level + 20, "Cover the previous menu's labels") end
+        if depth == 2 then
+            popup.ScrollBox.entry = CreateFrame("Button", nil, popup.ScrollBox)
+            function popup:GetChildren() return self.ScrollBox end
+            function popup.ScrollBox:GetChildren() return self.entry end
+            popup.ScrollBox.entry:SetFrameLevel(popup.level + 80)
+        elseif depth >= 3 then
+            -- A late layout pass should not leave Combine strategies (4)
+            -- or Move up (5) underneath the Route & map list (2).
+            local watcher = created[#created-1]
+            popup.level = 9500 + depth
+            watcher.scripts.OnUpdate(watcher)
+            assert(not watcher.scripts.OnUpdate and popup.level > popups[depth-1].level
+                and popup.level > popups[2].level + 80)
+        end
         popups[depth], fills[depth] = popup, texture
     end
+    context.release(popups[5])
     context.release(popups[4])
     assert(not fills[4]:IsShown() and fills[3]:IsShown())
     local count = #created
@@ -3434,7 +3464,7 @@ do
             and first.detail.text:find("Smallfish\n    • Alt", 1, true))
         local priorLoot = addon.GuildLootView
         addon.GuildLootView = {WaypointLearners=function(id)
-            if id == 6330 then return {{name="Fern", scanned=true}, {name="Ash", scanned=false}} end
+            if id == 6330 then return {{name="Fern", canLearn=true}, {name="Ash", canLearn=false}} end
         end}
         addon.Tracker.SetRouteState(true, {seller, route[1], node}, 0, {}, {}, distances)
         flush()
@@ -4196,12 +4226,37 @@ do
     assert(icon.attributes.type1 == "item" and icon.attributes.type2 == "item" and icon.attributes.item == "item:99001")
     assert(table.concat(icon.clicks, ",") == "LeftButtonDown,LeftButtonUp,RightButtonDown,RightButtonUp")
     local slot = toolRow.useSlot
+    local savedClock, container, spells = _G.GetTime, _G.C_Container, _G.C_Spell
+    local clock, duration, enabled, queried = 100, 1.5, 1
+    _G.GetTime = function() return clock end
+    _G.C_Container = {GetItemCooldown = function(id)
+        queried = id
+        return 100, duration, enabled
+    end}
+    _G.C_Spell = {GetSpellCooldown = function() return {startTime=100, duration=1.5} end}
+    assert(icon.events.BAG_UPDATE_COOLDOWN and not icon.timer:IsShown())
+    icon.scripts.OnEvent(icon, "BAG_UPDATE_COOLDOWN")
+    assert(queried == 99001 and not icon.timer:IsShown(), "Ignore a matching global cooldown")
+    duration = 1
+    icon.scripts.OnEvent(icon, "BAG_UPDATE_COOLDOWN")
+    assert(icon.timer:IsShown() and icon.timer.text == "1", "Keep genuine short item timers")
+    enabled = 0
+    icon.scripts.OnEvent(icon, "BAG_UPDATE_COOLDOWN")
+    assert(not icon.timer:IsShown() and not icon.shade:IsShown())
+    duration, enabled = 65, 1
+    icon.scripts.OnEvent(icon, "BAG_UPDATE_COOLDOWN")
+    assert(icon.timer:IsShown() and icon.timer.text == "1:05" and icon.shade:IsShown())
+    clock, queried = 106.8, nil
+    icon.scripts.OnUpdate(icon)
+    assert(icon.timer.text == "59" and not queried, "Count down without polling the item API")
     slot.top = -20
     slot.scripts.OnUpdate(slot)
     assert(not icon:IsShown(), "A scrolled-out quest shouldn't leave a click target")
+    assert(not icon.timer:IsShown() and not icon.expires)
+    clock = 110
     slot.top = nil
     slot.scripts.OnUpdate(slot)
-    assert(icon:IsShown())
+    assert(icon:IsShown() and icon.timer:IsShown() and icon.timer.text == "55")
     assert(icon.icon.texture == tool.icon and icon.charges.text == "3" and icon.anchor[1] == "TOPRIGHT")
     assert(toolRow.header.anchors.TOPRIGHT[2] == -41 and toolRow.objectives[1].anchors.TOPRIGHT[2] == -41,
         "Reserve room beside the quest text")
@@ -4216,19 +4271,34 @@ do
 
     toolRow.disclosure.scripts.OnClick(toolRow.disclosure)
     flush()
-    assert(toolRow.collapsed and icon:IsShown() and toolRow:GetHeight() >= 34,
-        "The full-size icon fits beside a folded quest")
+    assert(toolRow.collapsed and not icon:IsShown() and not icon.attributes.item
+        and toolRow:GetHeight() < 34 and toolRow.header.anchors.TOPRIGHT[2] == -4,
+        "Folding a quest clears the usable item and its space")
+    toolRow.disclosure.scripts.OnClick(toolRow.disclosure)
+    flush()
+    assert(icon:IsShown() and icon.attributes.item == "item:99001", "Reopening restores the action")
+    assert(icon.timer:IsShown() and icon.timer.text == "55" and icon.charges.text == "3")
     inCombat = true
     complete = true
     events.scripts.OnEvent(events, "QUEST_LOG_UPDATE")
     flush()
     assert(icon:IsShown() and icon.attributes.item == "item:99001", "Preserve the item and its visible action in combat")
+    clock, queried = 164.5, nil
+    icon.scripts.OnEvent(icon, "BAG_UPDATE_COOLDOWN")
+    assert(queried == 99001 and icon.timer.text == "1", "Use the combat binding even after completion")
+    clock = 165
+    icon.scripts.OnUpdate(icon)
+    assert(not icon.timer:IsShown() and not icon.shade:IsShown() and icon:IsShown())
+    _G.GetTime, _G.C_Container, _G.C_Spell = savedClock, container, spells
     inCombat = false
     icon.scripts.OnEvent(icon, "PLAYER_REGEN_ENABLED")
     assert(not icon.attributes.item)
     assert(not icon:IsShown() and toolRow.header.anchors.TOPRIGHT[2] == -4)
     showWhenComplete = true
     events.scripts.OnEvent(events, "QUEST_LOG_UPDATE")
+    flush()
+    assert(toolRow.collapsed and not icon:IsShown(), "Completion cannot expose the item in a folded row")
+    toolRow.disclosure.scripts.OnClick(toolRow.disclosure)
     flush()
     assert(icon:IsShown(), "Respect the game's flag for keeping certain items after quest completion")
     icon.scripts.OnEnter(icon)
@@ -5165,6 +5235,9 @@ do
     local controls = Routing()
     local lockedSort = controls["Sort · XP/min"].children["XP per minute"]
     assert(lockedSort.selected() and not lockedSort.enabled())
+    local combine = controls["Sort · XP/min"].children["Combine strategies"]
+    combine.children["Most teammates"].click()
+    assert(not combine.children["Most teammates"].enabled() and not options.sortThen and not preferences.sortThen)
     assert(not Routing("Area").enabled() and not controls.Nearby.enabled() and controls.Nearby.selected())
     assert(not partyTracker.bagButton.enabled and partyTracker.bagButton.count.text=="7")
     partyTracker.bagButton:Click()

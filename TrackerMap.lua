@@ -568,21 +568,26 @@ function addon.TrackerTokenPosition(map, markers, index, x, y, expanded)
             end
         end
     end
-    for attempt = 0, 4 do
-        local offset = math.ceil(attempt / 2) * (attempt % 2 == 1 and step or -step)
-        local candidate = y + offset
-        if candidate >= top and candidate <= bottom
-            and (not visible or (x-px)^2 + (candidate-py)^2 >= (18+radius)^2) then
-            local clear = true
-            for i = 1, index - 1 do
-                local prior = markers[i]
-                if prior.previewX and (x-prior.previewX)^2 + (candidate-prior.previewY)^2
-                    < (radius + prior.diameter/2 + 1)^2 then
-                    clear = false
-                    break
-                end
+    local overlay = addon.MinimapOverlay
+    local occupied = markers.tokenSpace or {}
+    markers.tokenSpace, occupied.count = occupied, 0
+    if visible then overlay.Occupy(occupied, px, py, 18) end
+    for i = 1, index - 1 do
+        local prior = markers[i]
+        if prior.previewX then overlay.Occupy(occupied, prior.previewX, prior.previewY, prior.diameter/2 + 1) end
+    end
+    local ax, ay = overlay.BesideGiver(markers, x, y, radius, left, top, right, bottom, occupied)
+    if ax then
+        x, y = ax, ay
+    else
+        for attempt = 0, 4 do
+            local offset = math.ceil(attempt / 2) * (attempt % 2 == 1 and step or -step)
+            local candidate = y + offset
+            if candidate >= top and candidate <= bottom and overlay.HasSpace(x, candidate, occupied, radius)
+                and (not markers.givers or overlay.HasSpace(x, candidate, markers.givers, radius)) then
+                y = candidate
+                break
             end
-            if clear then y = candidate break end
         end
     end
     marker.previewX, marker.previewY = x, y

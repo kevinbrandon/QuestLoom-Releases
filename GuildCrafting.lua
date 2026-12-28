@@ -237,11 +237,11 @@ function Crafting.RecipeItem(item, data)
     local knowledge, locations = addon.ProfessionKnowledge, addon.QuestieLocations
     local skill = knowledge.RecipeSkills[item.subclassID]
     if not skill or knowledge.TrainingCaps[item.id] then return end
-    local rank, label, localized = knowledge.RecipeRequirement(item.id, skill, data)
+    local rank, label, localized, restricted = knowledge.RecipeRequirement(item.id, skill, data)
     if not rank then return end
     local spell = locations and locations.RecipeSpell and locations.RecipeSpell(item.id)
     if not Number(spell) or spell == 0 then spell = nil end
-    return { skill=skill, label=label, localized=localized, rank=rank, required=item.required, spell=spell,
+    return { skill=skill, label=label, localized=localized, rank=rank, required=item.required, restricted=restricted, spell=spell,
         short=knowledge.ShortRecipeName(item.name), full=knowledge.RecipeName(item.name) }
 end
 
@@ -277,9 +277,9 @@ end
 
 function Crafting.RecipeLearner(recipe, row)
     local profile = row.snapshot
-    if row.ambiguous or row.current or (profile and profile.unverified) then return end
+    if row.ambiguous or row.current or row.left or (profile and profile.unverified) then return end
     local level = row.facts and row.facts.level and row.facts.level.value or row.level
-    if Number(recipe.required) and recipe.required > 1 and (not level or level < recipe.required) then return end
+    if Number(recipe.required) and recipe.required > 1 and (not Number(level) or level < recipe.required) then return end
     local rank = SkillRank(row, recipe.skill, recipe.label, recipe.localized)
     if not Number(rank) or rank < recipe.rank or rank >= 511 then return end
 
@@ -296,12 +296,13 @@ function Crafting.RecipeLearner(recipe, row)
         end
     end
     local missing = exact == false or (scanned and not unresolved and not profile.incomplete)
-    return { row=row, rank=rank, scanned=not not missing }
+    local canLearn = missing and Number(recipe.required) and not recipe.restricted
+    return { row=row, rank=rank, canLearn=canLearn == true }
 end
 
 function Crafting.SortLearners(matches)
     table.sort(matches, function(a, b)
-        if a.scanned ~= b.scanned then return a.scanned end
+        if a.canLearn ~= b.canLearn then return a.canLearn end
         local onlineA, onlineB = a.row.availableNow == true, b.row.availableNow == true
         if onlineA ~= onlineB then return onlineA end
         if a.rank ~= b.rank then return a.rank > b.rank end

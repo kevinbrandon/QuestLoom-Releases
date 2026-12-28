@@ -1101,6 +1101,54 @@ local function ReadQuestUseItem(quest, complete)
     if id then return id, link, texture, Readable(charges) and type(charges) == "number" and charges end
 end
 
+function ItemRows.IsGlobalCooldown(start, duration)
+    local read = C_Spell and C_Spell.GetSpellCooldown or _G.GetSpellCooldown
+    if not read or duration > 2 then return false end
+    local ok, info, length = pcall(read, 61304)
+    if not ok or not Readable(info) then return false end
+    if type(info) == "table" then
+        if _G.issecrettable and _G.issecrettable(info) then return false end
+        info, length = info.startTime, info.duration
+    end
+    return Readable(info) and Readable(length) and info == start and length == duration
+end
+
+function ItemRows.ClearCooldown(button)
+    button.expires, button.seconds = nil, nil
+    button.shade:Hide()
+    button.timer:Hide()
+end
+
+function ItemRows.TickCooldown(button)
+    if not button.expires then return end
+    local seconds = math.ceil(button.expires - GetTime())
+    if seconds <= 0 then return ItemRows.ClearCooldown(button) end
+    if button.seconds == seconds then return end
+    button.seconds = seconds
+    local label = seconds >= 600 and (math.ceil(seconds / 60) .. "m")
+        or seconds >= 60 and ("%d:%02d"):format(math.floor(seconds / 60), seconds % 60)
+        or tostring(seconds)
+    button.timer:SetText(label)
+    button.shade:Show()
+    button.timer:Show()
+end
+
+-- Query the actual secure binding. A quest row may have been recycled
+-- while the original item is still bound in combat.
+function ItemRows.RefreshCooldown(button)
+    local read = C_Container and C_Container.GetItemCooldown or GetItemCooldown
+    if not read or not button.itemID then return ItemRows.ClearCooldown(button) end
+    local ok, start, duration, enabled = pcall(read, button.itemID)
+    if not ok or not Readable(enabled) or (enabled ~= true and enabled ~= 1)
+        or not Readable(start) or type(start) ~= "number" or not (start >= 0 and start < math.huge)
+        or not Readable(duration) or type(duration) ~= "number" or not (duration > 0 and duration < math.huge)
+        or ItemRows.IsGlobalCooldown(start, duration) then
+        return ItemRows.ClearCooldown(button)
+    end
+    button.expires = start + duration
+    ItemRows.TickCooldown(button)
+end
+
 -- Keep the secure button off the tracker hierarchy so combat lockdown
 -- never prevents scrolling or reordering the tracker. The visible button
 -- and its bound item stay together until WoW permits another layout.
@@ -1111,7 +1159,7 @@ function ItemRows.SyncUseButton(slot)
         button:Hide()
         if button.itemLink then
             button:SetAttribute("item", nil)
-            button.itemLink, button.questTitle = nil, nil
+            button.itemID, button.itemLink, button.questTitle = nil, nil, nil
         end
         return
     end
@@ -1131,9 +1179,10 @@ function ItemRows.SyncUseButton(slot)
     end
     if button.itemLink ~= slot.itemLink or button.questTitle ~= slot.questTitle then
         HideTooltip(button)
-        button.itemLink, button.questTitle = slot.itemLink, slot.questTitle
+        button.itemID, button.itemLink, button.questTitle = slot.itemID, slot.itemLink, slot.questTitle
         button:SetAttribute("item", "item:" .. slot.itemID)
         button.icon:SetTexture(slot.textureID)
+        if button:IsShown() then ItemRows.RefreshCooldown(button) end
     end
     if button.chargeText ~= slot.chargeText then
         button.chargeText = slot.chargeText
@@ -1168,6 +1217,13 @@ local function CreateQuestUseIcon(row)
     frame:SetAttribute("type1", "item")
     frame:SetAttribute("type2", "item")
     ItemRows.StyleButton(frame)
+    frame.shade = frame:CreateTexture(nil, "ARTWORK", nil, 1)
+    frame.shade:SetAllPoints(frame.icon)
+    frame.shade:SetColorTexture(0, 0, 0, .6)
+    frame.timer = NewText(frame, "GameFontHighlightSmall")
+    frame.timer:SetWordWrap(false)
+    frame.timer:SetPoint("CENTER", 0, 3)
+    ItemRows.ClearCooldown(frame)
     frame.charges = NewText(frame, "GameFontHighlightSmall")
     frame.charges:SetPoint("BOTTOMRIGHT", -2, 2)
     frame:SetScript("OnEnter", function(self)
@@ -1180,7 +1236,12 @@ local function CreateQuestUseIcon(row)
         GameTooltip:Show()
     end)
     frame:SetScript("OnLeave", HideTooltip)
-    frame:SetScript("OnHide", HideTooltip)
+    frame:SetScript("OnShow", ItemRows.RefreshCooldown)
+    frame:SetScript("OnUpdate", ItemRows.TickCooldown)
+    frame:SetScript("OnHide", function(self)
+        HideTooltip(self)
+        ItemRows.ClearCooldown(self)
+    end)
     slot.button, row.useIcon = frame, frame
     slot:SetScript("OnUpdate", ItemRows.SyncUseButton)
     slot:SetScript("OnShow", ItemRows.SyncUseButton)
@@ -1188,12 +1249,17 @@ local function CreateQuestUseIcon(row)
         if not InCombatLockdown() then frame:Hide() end
     end)
     frame:RegisterEvent("PLAYER_REGEN_ENABLED")
-    frame:SetScript("OnEvent", function() ItemRows.SyncUseButton(slot) end)
+    frame:RegisterEvent("BAG_UPDATE_COOLDOWN")
+    frame:SetScript("OnEvent", function(self, event)
+        if event == "PLAYER_REGEN_ENABLED" then ItemRows.SyncUseButton(slot) end
+        if self:IsShown() then ItemRows.RefreshCooldown(self) end
+    end)
     return slot
 end
 
-local function LayoutQuestUseIcon(row, quest, complete)
-    local id, link, texture, charges = ReadQuestUseItem(quest, complete)
+local function LayoutQuestUseIcon(row, quest, complete, expanded)
+    local id, link, texture, charges
+    if expanded then id, link, texture, charges = ReadQuestUseItem(quest, complete) end
     if id and not row.useSlot and not InCombatLockdown() then
         row.useSlot = CreateQuestUseIcon(row)
     end
@@ -1239,7 +1305,7 @@ end
 
 -- A session lock also controls row order without changing the saved sort.
 function RouteRows.Ordered()
-    return not bankOnly and (Tracker.RouteLocked() or RouteRows.Custom())
+    return not bankOnly and (Tracker.RouteLocked() or RouteRows.Custom() or Tracker.RouteOptions().sortThen ~= nil)
 end
 
 function RouteRows.ClearCustom()
@@ -1685,7 +1751,6 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     if stopNumber then title = RouteRows.NumberedTitle(title, stopNumber, current) end
     local complete = not partyOnly and not pickup and C_QuestLog.IsComplete(quest.id)
     complete = Readable(complete) and complete
-    local iconHeight = LayoutQuestUseIcon(row, quest, complete)
     local detailDistance, hadWaypoint
     local currentObjective = current and not partyOnly and not complete and not pickup
     if panel.detailRadiusSq and not bankOnly and not partyOnly then
@@ -1710,6 +1775,7 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     row.disclosure:SetShown(not partyOnly)
     row.detailsExpanded, row.autoExpanded = expanded, automatic
     row.previewExpanded, row.collapsed = preview, collapsed
+    local iconHeight = LayoutQuestUseIcon(row, quest, complete, expanded)
     row.readyPrefix, row.readySuffix, row.readyObjective, row.readyPulsing = nil, nil, nil, nil
     local pulse = panel.readyPulses[quest.id]
     local risk = complete and (quest.nearGrey or QuestLoomRouter.UrgentTurnIn(quest)) and " · Near grey" or ""
@@ -1757,7 +1823,6 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
         if row.distance then row.distance:Hide() end
         ItemRows.HideUnusedObjectives(row, 0)
         HideUnusedLines(row.itemLines, 0)
-        height = math.max(height, iconHeight)
         row:SetHeight(height)
         return height
     end
@@ -1945,7 +2010,7 @@ function RouteRows.RecipeLine(recipe)
     local learners = loot and loot.WaypointLearners and loot.WaypointLearners(recipe.id, QueueRefresh)
     if learners then
         for _, learner in ipairs(learners) do
-            lines[#lines + 1] = "    • " .. learner.name .. (learner.scanned and "" or " · Ask first")
+            lines[#lines + 1] = "    • " .. learner.name .. (learner.canLearn and "" or " · Ask first")
         end
     else
         -- The purchase may be for a selected personal character even if
@@ -4458,14 +4523,68 @@ local function DescribeSort(menu, actions)
             end)
         end
     end
-    local function IsSelected(choice) return not RouteRows.Custom() and Tracker.RouteOptions().partyQuestSort == choice end
-    local function Select(choice)
-        if not Tracker.CanChangeRoute() then return end
+    local function IsSelected(choice)
+        local routing = Tracker.RouteOptions()
+        return not RouteRows.Custom() and not routing.sortThen and routing.partyQuestSort == choice
+    end
+    local function Apply(order)
+        if not Tracker.CanChangeRoute() or #order == 0 then return end
         RouteRows.ClearCustom()
-        options.partyQuestSort = choice
+        QuestLoomRouter.SetStrategies(options, order)
         actions.sortChanged()
         RefreshList()
     end
+    local function Select(choice) Apply({choice}) end
+    local function Priority(id)
+        for rank, key in ipairs(QuestLoomRouter.Strategies(Tracker.RouteOptions())) do
+            if id == key then return rank end
+        end
+    end
+    local function Toggle(id)
+        local order = QuestLoomRouter.Strategies(Tracker.RouteOptions())
+        local rank = Priority(id)
+        if rank then table.remove(order, rank) else order[#order+1] = id end
+        Apply(order)
+        return _G.MenuResponse and _G.MenuResponse.Close
+    end
+    local function Checked(id) return Priority(id) ~= nil end
+    local combine = menu:CreateButton("Combine strategies")
+    combine:CreateTitle("First choice wins conflicts")
+    local order, choices = QuestLoomRouter.Strategies(Tracker.RouteOptions()), {}
+    for _, choice in ipairs(SORT_CHOICES) do choices[choice.id] = choice end
+    local function Add(choice, rank)
+        local name = rank and (rank .. ". " .. choice.label) or choice.label
+        local item = Tracker.RouteControl(combine:CreateCheckbox(name, Checked, Toggle, choice.id))
+        item:SetSelectionIgnored()
+        if rank and #order == 1 then item:SetEnabled(false) end
+        local effect = choice.id == "areas" and "Lower priorities apply within each visit."
+            or choice.id == "route" and "Lower priorities can break ties in total travel and turn-in cost."
+            or "Lower priorities break ties."
+        Describe(item, choice.label, effect .. (rank and " Uncheck to remove. Keep at least one strategy."
+            or " Check to add this priority last."))
+    end
+    for rank, id in ipairs(order) do Add(choices[id], rank) end
+    if #order < #SORT_CHOICES then
+        combine:CreateDivider()
+        for _, choice in ipairs(SORT_CHOICES) do
+            if not Priority(choice.id) then Add(choice) end
+        end
+    end
+    if #order > 1 then
+        combine:CreateDivider()
+        local moves = Tracker.RouteControl(combine:CreateButton("Move up one place"))
+        for i = 2, #order do
+            local id = order[i]
+            Tracker.RouteControl(moves:CreateButton(choices[id].label, function()
+                local updated, rank = QuestLoomRouter.Strategies(Tracker.RouteOptions()), Priority(id)
+                if rank and rank > 1 then
+                    updated[rank-1], updated[rank] = updated[rank], updated[rank-1]
+                    Apply(updated)
+                end
+            end))
+        end
+    end
+    menu:CreateTitle("Use one strategy")
     if RouteRows.Custom() then menu:CreateTitle("Custom route · choose a sort to reset") end
     for _, choice in ipairs(SORT_CHOICES) do
         local item = Tracker.RouteControl(menu:CreateRadio(choice.label, IsSelected, Select, choice.id))
@@ -5513,6 +5632,8 @@ local function DescribeOptions(menu, actions)
     for _, choice in ipairs(SORT_CHOICES) do
         if choice.id == selected then label = choice.short or choice.label break end
     end
+    local extra = Tracker.RouteOptions().sortThen
+    if extra then label = label .. " + " .. #extra end
     DescribeSort(routing:CreateButton("Sort · " .. (RouteRows.Custom() and "Custom" or label)), actions)
     DescribeAreas(Tracker.RouteControl(routing:CreateButton("Area · " .. (panel.areaLabel or "Current Region"))))
     Tracker.RouteControl(routing:CreateCheckbox("Nearby", NearbyChecked, function() ChooseNearby(actions) end))
@@ -6050,11 +6171,7 @@ function Tracker.Init(savedOptions, actions)
         size.offset = nil
     else options.trackerSummary = nil end
     if options.trackerEnabled == nil then options.trackerEnabled = true end
-    local validSort
-    for _, choice in ipairs(SORT_CHOICES) do
-        if choice.id == options.partyQuestSort then validSort = true break end
-    end
-    if not validSort then options.partyQuestSort = "route" end
+    QuestLoomRouter.SetStrategies(options, QuestLoomRouter.Strategies(options))
     CreatePanel(actions)
     if addon.SettingsPanel then
         addon.SettingsPanel.Init(options, function(menu) DescribeConfig(menu, actions) end)

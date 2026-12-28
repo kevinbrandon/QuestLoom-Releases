@@ -602,9 +602,16 @@ local function UpdateMinimapRoute(pulse, treasurePlayer)
         else nextDot = gap / 2 end
         lastX, lastY = x, y
     end
+    overlay.BeginTokens(minimapMarkers)
     for index, stop in ipairs(route) do
         local marker = minimapMarkers[index]
         local x, y = overlay.Project(stop, player, radius, cosine, sine)
+        marker.routeX, marker.routeY = x, y
+        if x and x*x + y*y <= 1 then overlay.ReserveGiver(minimapMarkers, stop, x*hw, y*hh) end
+    end
+    for index, stop in ipairs(route) do
+        local marker = minimapMarkers[index]
+        local x, y = rawget(marker, "routeX"), rawget(marker, "routeY")
         if index <= trailLegs then
             local color = stop.partyColor or Gathering.LegColor(previous, stop)
             local bends = terrainLegs[index]
@@ -627,6 +634,10 @@ local function UpdateMinimapRoute(pulse, treasurePlayer)
             if marker.stop ~= stop then SetRouteMarker(marker, stop, index) end
             local scale = distance > 0.89 and 0.89 / distance or 1
             x, y = x * scale * hw, y * scale * hh
+            local half = math.ceil(marker.diameter / 2)
+            local ax, ay = overlay.BesideGiver(minimapMarkers, x, y, half,
+                half-hw, half-hh, hw-half, hh-half, occupied, true)
+            if ax then x, y = ax, ay end
             marker:ClearAllPoints()
             marker:SetPoint("CENTER", Minimap, "CENTER", x, y)
             ShowHearthBadge(marker, hearthAfter, x, y, hw, hh, occupied)
@@ -1021,6 +1032,32 @@ local function UpdateWorldMapRoute(pulse, preview)
     if trailLegs > 0 and player then
         points[0] = TrailPoint(player, CoordinatesOnMap(player, mapID, layer))
     end
+    addon.MinimapOverlay.BeginTokens(worldMapMarkers)
+    -- Native hand-ins can differ from our suggested position, especially
+    -- after dragging. Keep their buttons accessible even for unrelated stops.
+    local styles = _G.POIButtonUtil and _G.POIButtonUtil.Style
+    if numbered and styles and mapFrame.EnumeratePinsByTemplate then
+        for pin in mapFrame:EnumeratePinsByTemplate("QuestPinTemplate") do
+            if not pin:IsForbidden() and pin:IsVisible() and pin.GetPosition then
+                local style = pin:GetStyle()
+                if (not issecretvalue or not issecretvalue(style)) and style
+                    and (style == styles.QuestComplete or style == styles.QuestAvailable or style == styles.QuestOffer) then
+                    local x, y = pin:GetPosition()
+                    if Finite(x) and Finite(y) and OnCanvas(x, y) then
+                        addon.MinimapOverlay.Occupy(worldMapMarkers.givers, width * zoom * x, height * zoom * y, 14)
+                    end
+                end
+            end
+        end
+    end
+    for index = 1, stopCount do
+        local marker = worldMapMarkers[index]
+        local x, y = CoordinatesOnMap(route[index], mapID, layer)
+        marker.routeX, marker.routeY = x, y
+        if OnCanvas(x, y) then
+            addon.MinimapOverlay.ReserveGiver(worldMapMarkers, route[index], width * zoom * x, height * zoom * y)
+        end
+    end
     for index = 1, stopCount do
         local stop, marker = route[index], worldMapMarkers[index]
         if marker:GetParent() ~= canvas then
@@ -1035,7 +1072,7 @@ local function UpdateWorldMapRoute(pulse, preview)
                 SetWorldLayer(marker, canvas, false)
             end
         end
-        local x, y = CoordinatesOnMap(stop, mapID, layer)
+        local x, y = rawget(marker, "routeX"), rawget(marker, "routeY")
         if index <= trailLegs then points[index] = TrailPoint(stop, x, y) end
         if routeEnabled and OnCanvas(x, y) then
             if preview and marker.previewQuests ~= expanded then
@@ -1611,10 +1648,13 @@ local function GetQuestStops(start, difficultyContext)
     addon.QuestieLocations.BeginRequiredItemPass()
     local currentMapID = start.mapID
     local routing = PartyPlan.RouteOptions(DB.options)
+    -- Lower priorities may need delivery estimates, but must not choose
+    -- different objective sites before the primary sort gets to compare them.
     local xpRoute = routing.partyQuestSort == "xp"
-    local rateRoute = xpRoute or routing.partyQuestSort == "gold"
-    local byArea = routing.partyQuestSort == "areas"
-    local smartRoute = routing.partyQuestSort == "route" or byArea or rateRoute
+    local smartRoute = xpRoute or routing.partyQuestSort == "route"
+        or routing.partyQuestSort == "gold" or routing.partyQuestSort == "areas"
+    local needsHub = routing.completionist or QuestLoomRouter.UsesSort(routing, "xp")
+        or QuestLoomRouter.UsesSort(routing, "gold") or QuestLoomRouter.UsesSort(routing, "areas")
     local focus = DungeonFocus()
     local stops = {}
     local mapPOIs, nativePOIs = {}, GetQuestPOIs(currentMapID)
@@ -1717,7 +1757,7 @@ local function GetQuestStops(start, difficultyContext)
                 -- local spawns. Avoid decoding and projecting them in that case.
                 local objectives = locations.GetObjectives(questID, currentMapID, not xpGroup, objectiveCache)
                 if objectives and #objectives > 0 then
-                    if (rateRoute or byArea or routing.completionist) and not xpGroup then
+                    if needsHub and not xpGroup then
                         local turnIn = knownTurnIns[questID] or locations.FindTurnIn(questID, native or start, MapPosition)
                         if turnIn then xpTurnIn = MapPosition(turnIn.mapID, turnIn.x, turnIn.y) end
                     end
@@ -1816,7 +1856,7 @@ local function GetQuestStops(start, difficultyContext)
                     locations.DescribeGiverFloor(stop, key)
                     addon.MinimapOverlay.ApplyGiverElevation(stop, DB.questGiverElevations, key)
                 end
-                if (rateRoute or byArea or routing.completionist) and not completed then
+                if needsHub and not completed then
                     stop.xpTurnIn = xpTurnIn
                     if not xpGroup and not xpTurnIn then
                         local turnIn = knownTurnIns[questID]
@@ -1838,7 +1878,7 @@ local function AppendQuests(group, other)
         group.questIDs[#group.questIDs + 1] = id
         group.questNames[#group.questNames + 1] = other.questNames[index]
     end
-    if PartyPlan.RouteOptions(DB.options).partyQuestSort == "areas" and (other.xpTurnIn or other.otherTurnIns) then
+    if (other.xpTurnIn or other.otherTurnIns) and QuestLoomRouter.UsesSort(PartyPlan.RouteOptions(DB.options), "areas") then
         group.otherTurnIns = group.otherTurnIns or {}
         if other.xpTurnIn then group.otherTurnIns[#group.otherTurnIns + 1] = other.xpTurnIn end
         for _, point in ipairs(other.otherTurnIns or {}) do group.otherTurnIns[#group.otherTurnIns + 1] = point end
@@ -2569,7 +2609,10 @@ end
 
 -- Plan each difficulty tier from the preceding tier's exit. Merging and XP
 -- lookahead stay inside the tier so they cannot promote a difficult objective.
-local function OrderTier(stops, origin, sort, completing, estimateOrigin)
+local function OrderTier(stops, origin, sort, completing, estimateOrigin, strategies)
+    if strategies then
+        return MergeNearbyStops(QuestLoomRouter.OrderByPriority(stops, origin, strategies, nil, completing, estimateOrigin), true)
+    end
     if sort == "route" or sort == "areas" then
         local merged = MergeNearbyStops(stops)
         if completing then return QuestLoomRouter.OrderForCompletion(merged, origin, sort) end
@@ -2631,9 +2674,8 @@ function questLocations.MeasureGoal(stop, start, sort, counts)
             stop.kind == "turnIn", stop.xpGroup)
     elseif sort == "gold" then
         stop.estimate = QuestLoomRouter.EstimateGold(stop.questID, start, stop)
-    elseif counts then
-        stop.sharedCount = counts[stop.questID]
     end
+    if counts then stop.sharedCount = counts[stop.questID] end
     routePriorities[stop.questID] = stop
     return yardsSq
 end
@@ -2653,7 +2695,7 @@ function questLocations.LockedGoals(start, routing, lock)
         group[#group + 1] = stop
     end
     local sort = routing.partyQuestSort
-    local counts = sort == "teammates" and addon.PartyProgress.SharedCounts(routeCandidates)
+    local counts = QuestLoomRouter.UsesSort(routing, "teammates") and addon.PartyProgress.SharedCounts(routeCandidates)
     for _, stop in ipairs(routeCandidates) do
         questLocations.MeasureGoal(stop, start, sort, counts)
         -- A confirmed stage change retires the old rank even if the
@@ -2683,12 +2725,13 @@ end
 function questLocations.PlanGoals(start, routing, recalculate)
     local sort = routing.partyQuestSort
     local completing = routing.completionist == true and #routeCandidates > 0
+    local strategies = routing.sortThen and QuestLoomRouter.Strategies(routing)
     local continuation = TaxiContinuation(start, sort)
     local compareTravel = routing.ignoreGreenPriority and not currentDungeon and (recalculate or not routing.customRoute)
         and (sort == "route" or sort == "xp" or sort == "gold")
     local pickupGroups
     if start then
-        local counts = sort == "teammates" and addon.PartyProgress.SharedCounts(routeCandidates)
+        local counts = QuestLoomRouter.UsesSort(routing, "teammates") and addon.PartyProgress.SharedCounts(routeCandidates)
         local buckets = {}
         local tierCount = QuestLoomRouter.DifficultyTiers.red
         for _, stop in ipairs(routeCandidates) do
@@ -2710,23 +2753,23 @@ function questLocations.PlanGoals(start, routing, recalculate)
         local origin = continuation and QuestLoomRouter.Exit(route[1]) or start
         for rank = 1, 2 * tierCount do
             if buckets[rank] then
-                for _, stop in ipairs(OrderTier(buckets[rank], origin, sort, completing, start)) do
+                for _, stop in ipairs(OrderTier(buckets[rank], origin, sort, completing, start, strategies)) do
                     route[#route + 1] = stop
                 end
                 origin = QuestLoomRouter.Exit(route[#route])
             end
         end
-        if sort ~= "areas" and not compareTravel and not manualNext and not continuation and not DungeonFocus() and #route > 1 then
+        if not strategies and sort ~= "areas" and not compareTravel and not manualNext and not continuation and not DungeonFocus() and #route > 1 then
             if sort == "xp" or sort == "gold" and not completing or completing and route[1].kind == "objective" then
                 QuestLoomRouter.PromoteNearbyObjective(route, start, addon.MinimapOverlay.DifferentFloors, sort == "xp")
             end
         end
-        if sort == "route" and not completing and hasQuestRoom and #pickupCandidates > 0 then
+        if not strategies and sort == "route" and not completing and hasQuestRoom and #pickupCandidates > 0 then
             pickupGroups = MergeNearbyStops(pickupCandidates)
             AddSmartRoutePickups(route, start, pickupGroups)
         end
     end
-    if start and not continuation and not completing and sort == "xp" and #pickupCandidates > 0
+    if not strategies and start and not continuation and not completing and sort == "xp" and #pickupCandidates > 0
         and not QuestLoomRouter.UrgentTurnIn(route[1]) then
         QuestLoomRouter.AddXPPickup(route, MergeNearbyStops(pickupCandidates), start, questSlots,
             addon.QuestieLocations.PickupTargetMatcher(route))
@@ -2739,7 +2782,7 @@ function questLocations.PlanGoals(start, routing, recalculate)
             addon.MinimapOverlay.DifferentFloors)
     end
     if manualNext and manualNext.action == "pickup" then PrioritizeManualStop(start) end
-    if start and (recalculate or not routing.customRoute) and not continuation and not DungeonFocus()
+    if not strategies and start and (recalculate or not routing.customRoute) and not continuation and not DungeonFocus()
         and (sort == "route" or sort == "xp" or sort == "gold") then
         QuestLoomRouter.PairNearbyObjectives(route, start, addon.MinimapOverlay.DifferentFloors)
         if compareTravel and not manualNext and #route > 1 then
@@ -2795,7 +2838,8 @@ local function ApplyRouteOrder(start, recalculate)
         questLocations.LockedGoals(start, routing, lock)
     else
         questLocations.PlanGoals(start, routing, recalculate)
-        questLocations.Shopping(start, outdoors, routing.partyQuestSort)
+        -- Keep shop insertions, but skip chain promotions that reorder ranked quests.
+        questLocations.Shopping(start, outdoors, not routing.sortThen and routing.partyQuestSort)
     end
     local partyRoute = PartyPlan.Apply(route, routePriorities, start, lock, recalculate)
     questLocations.personalRoute = partyRoute and route or nil

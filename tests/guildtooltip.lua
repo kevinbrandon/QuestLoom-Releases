@@ -261,9 +261,8 @@ PatternHover(requirement)
 Tick()
 assert(#lines == 0 and #timers == 1)
 Tick()
-assert(lines[1] == "Guild recipe matches · Leatherworking 75+" and #lines == 5)
-assert(lines[2] == "Fern · 75 · Could use" and lines[3] == "Live · 90 · Ask first")
-assert(lines[4] == "Taylor · 81 · Ask first" and lines[5] == "Partial · 80 · Ask first")
+assert(lines[1] == "Guild recipe matches · Leatherworking 75+" and #lines == 2)
+assert(lines[2] == "Fern · 75 · Can learn now", "Only a verified missing recipe belongs on the tooltip")
 Attach(pattern)
 assert(recipient == "Fern", "Prefer a confirmed recipe match over an online unverified one")
 Attach(nil)
@@ -281,12 +280,12 @@ do
     Tick()
     local learners = view.WaypointLearners(2409, redraw)
     assert(redraws == 1 and scans == before and #learners == 3)
-    assert(learners[1].name == "Fern" and learners[1].scanned)
-    assert(learners[2].name == "Live" and not learners[2].scanned and learners[3].name == "Taylor")
+    assert(learners[1].name == "Fern" and learners[1].canLearn)
+    assert(learners[2].name == "Live" and not learners[2].canLearn and learners[3].name == "Taylor")
     assert(view.WaypointLearners(2409, redraw) == learners and #timers == 0)
 end
 PatternHover(requirement)
-assert(#lines == 5 and #timers == 0)
+assert(#lines == 2 and #timers == 0)
 copy.isBound = true
 PatternHover(requirement)
 assert(#lines == 0 and #timers == 0)
@@ -304,7 +303,8 @@ PatternHover(requirement)
 Tick()
 assert(#lines == 0, "Honor exact spell knowledge even when its name is unavailable")
 roster = {}
-for i=1,7 do roster[i]=Crafter("Crafter "..i, 100+i) end
+for i=1,7 do roster[i]=Crafter("Crafter "..i, 100+i, {[101]=165}) end
+roster[8]=Crafter("Unscanned", 150)
 view.RosterChanged()
 PatternHover(requirement)
 copy.hyperlink = falcon
@@ -312,7 +312,12 @@ Tick()
 assert(#lines == 0, "Discard recipe matches when the bag slot changes")
 copy.hyperlink = pattern
 PatternHover(requirement)
-assert(#lines == 7 and lines[7]:find("+2 more",1,true))
+assert(#lines == 7 and lines[7]:find("+2 more",1,true), "Count only ready learners beyond the first five")
+roster = {roster[8]}
+view.RosterChanged()
+PatternHover(requirement)
+Tick()
+assert(#lines == 0, "Rank alone cannot establish eligibility")
 Attach(pattern)
 assert(recipient == "", "Ask first is not advice to mail a recipe")
 Attach(nil)
@@ -334,6 +339,56 @@ do
     assert(#learners == 1 and learners[1].name == "New tailor", "Skip local alts, old matches and known spells")
 end
 print("Verified vendor waypoint guild suggestions, ranking, three-name limit and roster invalidation")
+
+do
+    local cookbook = "item:99002"
+    local minimum, additional = 0, nil
+    C_Item.GetItemInfo = function(ref)
+        assert(ref == cookbook)
+        return "Recipe: Smoked Bear Meat", ref, 1, 10, minimum, nil,nil,1,"",nil,62,9,5,0
+    end
+    addon.QuestieLocations.RecipeSpell = function(id) assert(id == 99002) return 811 end
+    local function Tooltip()
+        return {id=99002, hyperlink=cookbook, lines={{leftText="Requires Cooking (40)"},
+            {leftText="Already known"}, {leftText=additional}}}
+    end
+    C_TooltipInfo.GetItemByID = Tooltip
+    local function Cook(name, skill, learned)
+        return {name=name, level=10, snapshot={revision=1, professions={{id=11,skill=skill}}, recipes={[learned]=185}}}
+    end
+    local cook = Cook("Baker",40,812)
+    roster = {Cook("Knows",75,811), Cook("Novice",39,812), cook, Cook("Old skill",125,812)}
+    roster[4].live, roster[4].skillRanks = true, {[185]=30}
+    local function HoverCookbook()
+        view.RosterChanged()
+        lines = {}
+        local info = Tooltip()
+        primary = {getterName="GetHyperlink",tooltipData=info}
+        post(GameTooltip,info)
+        Tick()
+    end
+    options.guildLootTooltips = true
+    HoverCookbook()
+    assert(#lines == 2 and lines[2] == "Baker · 40 · Can learn now", "Known to the sender is independent of guild eligibility")
+    minimum = 11
+    HoverCookbook()
+    assert(#lines == 0, "The character must meet the recipe item's actual level requirement")
+    minimum, additional = 10, "Requires Artisan Specialization"
+    HoverCookbook()
+    assert(#lines == 0, "Unverified additional requirements prevent a ready recommendation")
+    Attach(cookbook)
+    Tick()
+    assert(recipient == "", "A cold mail lookup also checks additional requirements")
+    Attach(nil)
+    additional = nil
+    Attach(cookbook)
+    Tick()
+    assert(recipient == "Baker", "A character at both minimums can learn the recipe")
+    Attach(nil)
+    cook.snapshot.recipes[811] = 185
+    HoverCookbook()
+    assert(#lines == 0, "A new shared scan removes the learner")
+end
 
 assert(loadfile("QuestGold.lua"))("QuestLoom", addon)
 options.guildLootTooltips = true

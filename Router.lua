@@ -14,6 +14,37 @@ function QuestLoomRouter.NormalizeTrailLegs(value)
     return 2
 end
 
+local validSort = { route=true, areas=true, distance=true, xp=true, gold=true, name=true, teammates=true, log=true }
+
+-- The primary field remains readable by older clients and single-sort saves.
+function QuestLoomRouter.Strategies(options)
+    local first = validSort[options.partyQuestSort] and options.partyQuestSort or "route"
+    local order, seen = {first}, {[first]=true}
+    if type(options.sortThen) == "table" then
+        for _, id in ipairs(options.sortThen) do
+            if validSort[id] and not seen[id] then
+                order[#order+1], seen[id] = id, true
+            end
+        end
+    end
+    return order
+end
+
+function QuestLoomRouter.SetStrategies(options, order)
+    options.partyQuestSort = order[1] or "route"
+    options.sortThen = #order > 1 and {unpack(order, 2)} or nil
+end
+
+function QuestLoomRouter.UsesSort(options, id)
+    if options.partyQuestSort == id then return true end
+    if type(options.sortThen) == "table" then
+        for _, other in ipairs(options.sortThen) do
+            if other == id then return true end
+        end
+    end
+    return false
+end
+
 function QuestLoomRouter.QuestLess(a, b, sort)
     if sort == "xp" or sort == "gold" then
         local aRate = a.estimate and a.estimate.rate or -math.huge
@@ -1237,7 +1268,7 @@ local function TourCost(legDistance)
     end
 end
 
-local function OptimizeTour(stops, start, Cost)
+local function OptimizeTour(stops, start, Cost, prefer)
     local remaining, route, turnInWeights = {}, {}, {}
     local totalWeight = 0
     for _, stop in ipairs(stops) do
@@ -1295,6 +1326,30 @@ local function OptimizeTour(stops, start, Cost)
         return forward[n] + delay
     end
     local best = Index()
+    -- A secondary preference can choose an equally good tour. Compare the
+    -- complete travel and hand-in cost, not just the first leg.
+    local function Resolve()
+        if not prefer then return route end
+        local baseline = route
+        route = prefer({unpack(baseline)}, start)
+        if (not nearby or route[1] == nearby) and Index() <= best + .000001 then return route end
+        local rank = {}
+        for i, stop in ipairs(route) do rank[stop] = i end
+        route = baseline
+        for i = first + 1, n do
+            for j = i, first + 1, -1 do
+                if rank[route[j-1]] < rank[route[j]] then break end
+                route[j-1], route[j] = route[j], route[j-1]
+                local score = Index()
+                if score > best + .000001 then
+                    route[j-1], route[j] = route[j], route[j-1]
+                    break
+                end
+                best = score
+            end
+        end
+        return route
+    end
     if n - first + 1 <= 7 then
         -- Exact search on small tours. Remaining cost and all delay penalties
         -- are nonnegative, so a partial score can safely prune its subtree.
@@ -1319,7 +1374,7 @@ local function OptimizeTour(stops, start, Cost)
         for i = first, n do remaining[i] = route[i] end
         local prefixDelay = nearby and turnInWeights[nearby] * math.min(forward[1], 1500) or 0
         Visit(nearby or start, first, forward[first-1], prefixDelay)
-        return route
+        return Resolve()
     end
 
     for _ = 1, 8 do
@@ -1343,7 +1398,7 @@ local function OptimizeTour(stops, start, Cost)
         end
         if not changed then break end
     end
-    return route
+    return Resolve()
 end
 
 function QuestLoomRouter.Optimize(stops, start, legDistance)
@@ -1437,7 +1492,7 @@ local function RefineVisits(items, first, Leg)
     end
 end
 
-function QuestLoomRouter.OrderByArea(stops, start, legDistance)
+function QuestLoomRouter.OrderByArea(stops, start, legDistance, within)
     local cost = TourCost(legDistance)
     local tour = OptimizeTour(stops, start, cost)
     if #tour < 2 then return tour end
@@ -1484,7 +1539,11 @@ function QuestLoomRouter.OrderByArea(stops, start, legDistance)
         end
     end
     local ordered = {}
-    for _, visit in ipairs(visits) do
+    for i, visit in ipairs(visits) do
+        if within and #visit > 1 then
+            if i == 1 and tour[1].nearbyTurnIn then ordered[1] = table.remove(visit, 1) end
+            visit = within(visit, ordered[#ordered] or start)
+        end
         for _, stop in ipairs(visit) do ordered[#ordered + 1] = stop end
     end
     return ordered
@@ -1572,6 +1631,60 @@ end
 
 local function CompletionPriority(stop)
     return stop.turnInCount > 0 and 1 or stop.completionStarted and 2 or 3
+end
+
+-- Apply lower priorities only to ties, or within an already chosen camp.
+-- Each metric is evaluated once per stop in the group, before sorting.
+function QuestLoomRouter.OrderByPriority(stops, start, order, legDistance, completing, estimateOrigin)
+    local function Rank(group, origin, level)
+        local id = level == 0 and "completion" or order[level]
+        if #group < 2 or not id then return group end
+        local function Next(subset, from) return Rank(subset, from, level + 1) end
+        local more = order[level + 1] and Next
+        if id == "areas" then return QuestLoomRouter.OrderByArea(group, origin, legDistance, more) end
+        if id == "route" then return OptimizeTour(group, origin, TourCost(legDistance), more) end
+
+        local values, positions = {}, {}
+        for i, stop in ipairs(group) do
+            positions[stop] = i
+            if id == "completion" then values[stop] = CompletionPriority(stop)
+            elseif id == "teammates" then values[stop] = -(stop.sharedCount or 0)
+            elseif id == "name" then values[stop] = (stop.title or stop.label):lower()
+            elseif id == "distance" then values[stop] = Distance(origin, stop)
+            elseif id == "log" then values[stop] = stop.logIndex or math.huge
+            else
+                local estimate
+                if level == 1 and origin == estimateOrigin and stop.estimate then
+                    estimate = stop.estimate
+                elseif id == "xp" then
+                    estimate = QuestLoomRouter.EstimateXP(stop.questID, origin, stop, stop.xpTurnIn,
+                        stop.kind == "turnIn", stop.xpGroup)
+                else
+                    estimate = QuestLoomRouter.EstimateGold(stop.questID, origin, stop)
+                end
+                if level == 1 then stop.estimate = estimate end
+                values[stop] = -(estimate.rate or -math.huge)
+            end
+        end
+        table.sort(group, function(a, b)
+            if values[a] == values[b] then return positions[a] < positions[b] end
+            return values[a] < values[b]
+        end)
+        if not more then return group end
+        local first = 1
+        while first <= #group do
+            local last = first
+            while last < #group and values[group[first]] == values[group[last+1]] do last = last+1 end
+            if last > first then
+                local tied = Next({unpack(group, first, last)}, origin)
+                for i, stop in ipairs(tied) do group[first+i-1] = stop end
+            end
+            origin = QuestLoomRouter.Exit(group[last])
+            first = last+1
+        end
+        return group
+    end
+    return Rank(stops, start, completing and 0 or 1)
 end
 
 local function XPTieBreak(stop, other, completing)

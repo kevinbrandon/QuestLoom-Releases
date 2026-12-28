@@ -394,19 +394,32 @@ do
         zoomed.playerX = .1
         x, y = QL.TrackerTokenPosition(zoomed, tokens, 1, 300, 390)
         assert(x == 300 and y == 390, "Browsing away from the player leaves offscreen stops alone")
+        local overlay = QL.MinimapOverlay
+        for _, stop in ipairs({{kind="pickup"}, {kind="possiblePickup"}, {kind="objective", turnInCount=1}}) do
+            overlay.BeginTokens(tokens)
+            overlay.ReserveGiver(tokens, stop, 445, 105)
+            x, y = QL.TrackerTokenPosition(zoomed, tokens, 1, 445, 105)
+            assert(x <= 442 and y >= 108 and (445-x)^2 + (105-y)^2 >= 22^2, "Clear a giver in a corner")
+        end
     end
-    assert(math.abs(marker.x * marker.scale - bridgeStop.x * 300) < .01)
+    local function CheckGiver(x, width, height)
+        assert(math.abs(marker.routeX - x) < .0001)
+        local gap = math.sqrt((marker.x * marker.scale - x * width)^2 + (marker.y * marker.scale + marker.routeY * height)^2)
+        assert(gap >= 21 and gap < 50, "Header token clears the hand-in and stays nearby")
+    end
+    CheckGiver(bridgeStop.x, 300, 200)
     assert(preview.player.visible and preview.player.x == position.x * 300)
     preview.art.id = 1415
     preview.Project = function(_, point) return .25 + point.x / 4, .5 + point.y / 4 end
     QL.Tracker.RedrawRouteMap(preview)
-    assert(math.abs(marker.x * marker.scale - (.25 + bridgeStop.x / 4) * 300) < .01)
+    CheckGiver(.25 + bridgeStop.x / 4, 300, 200)
     assert(preview.player.x == (.25 + position.x / 4) * 300 and dot.visible)
     preview.art.id, preview.Project = map, nil
     local oldWidth, oldHeight, oldScale = preview.GetWidth, preview.GetHeight, marker.scale
     preview.GetWidth, preview.GetHeight = function() return 900 end, function() return 600 end
     QL.Tracker.RedrawRouteMap(preview)
-    assert(marker.scale == oldScale and math.abs(marker.x * marker.scale - bridgeStop.x * 900) < .01)
+    assert(marker.scale == oldScale)
+    CheckGiver(bridgeStop.x, 900, 600)
     assert(preview.player.x == position.x * 900 and preview.player.y == -position.y * 600)
     assert(dot.visible and dot.relative == preview and select(4, TrailStats()) == 1)
     preview.GetWidth, preview.GetHeight = oldWidth, oldHeight
@@ -416,11 +429,11 @@ do
     for _, f in ipairs(TerrainFrames) do
         if f.parent == preview and f.visible and f.index == 2 then second = f end
     end
-    assert(second and math.abs(second.y - marker.y) * marker.scale >= 14)
+    assert(second and ((second.x - marker.x)^2 + (second.y - marker.y)^2) * marker.scale^2 >= 14^2)
     for _, f in ipairs(TerrainFrames) do
         if f.parent == canvas and f.visible and f.index == 2 then secondWorld = f end
     end
-    assert(secondWorld and math.abs(secondWorld.y - firstWorld.y) * firstWorld.scale >= 14)
+    assert(secondWorld and ((secondWorld.x - firstWorld.x)^2 + (secondWorld.y - firstWorld.y)^2) * firstWorld.scale^2 >= 14^2)
     local shared = {}
     for key, value in pairs(bridgeStop) do shared[key] = value end
     shared.questIDs, shared.questNames = {547, 548}, {"Closed quest", "Expanded quest"}
@@ -2188,8 +2201,8 @@ for _, zoom in ipairs({ 3, .75, 1 }) do
     assert(math.abs(dots[1].width * zoom - 4.5) < .001 and math.abs(dots[1].texture.width * zoom - 2.75) < .001,
         "Preserve the dot and its contrasting outline at each zoom level")
     assert(math.abs(cityPin.scale * zoom - 1) < .001, "The map zoom must not enlarge or shrink the marker")
-    assert(math.abs(cityPin.x * cityPin.scale - cityX) < .001 and math.abs(cityPin.y * cityPin.scale - cityY) < .001,
-        "Inverse scaling must not move the pin away from the trail endpoint")
+    assert(math.abs(cityPin.x - (cityX-22)*zoom - 22) < .001 and math.abs(cityPin.y * cityPin.scale - cityY) < .001,
+        "Keep a constant gap next to the native hand-in at every zoom")
 end
 position.x, position.y = .88, .20
 C_Minimap.GetViewRadius = function() return 350 end
@@ -2315,7 +2328,8 @@ do
     assert(cityPin.motion == true, "Opting out restores QuestLoom hover")
     QuestLoomDB.options.keepQuestAreaHighlights = true
 end
-assert(cityMinimapPin.x == miniCityX and cityMinimapPin.y == miniCityY and cityMinimapPin.number.point[5] == 0
+assert((cityMinimapPin.x-miniCityX)^2 + (cityMinimapPin.y-miniCityY)^2 >= 21^2
+    and cityMinimapPin.number.point[5] == 0
     and cityMinimapPin.number.color[2] == 0, "Reused pins keep the black number centered")
 print("Verified world trails entering city and zone maps, crossing with neither endpoint visible, and honoring the leg limit")
 
@@ -2358,6 +2372,7 @@ do
     local dots = WorldTrailOn(1458)
     assert(cityPin.visible and cityPin.number.text == "2" and cityPin.anchor == "CENTER"
         and cityPin.relative == canvas and cityPin.relativePoint == "TOPLEFT")
+    cityX, miniCityX, miniCityY = cityX-22, cityMinimapPin.x, cityMinimapPin.y
     assert(cityPin.x == cityX and stock.alpha == 0 and not stock.clicks and not stock.motion)
     assert(far.alpha == 0 and unrelated.alpha == .86 and unrelated.clicks and unrelated.motion,
         "Replace only in-progress pins represented by visible route numbers")
@@ -2397,6 +2412,10 @@ do
     stock.style = 2
     WorldTrailOn(1458)
     assert(cityPin.x == cityX and stock.alpha == .86 and stock.motion, "A recycled turn-in is restored")
+    stock.GetPosition = function() return cityPin.routeX, cityPin.routeY end
+    WorldTrailOn(1458)
+    assert(math.abs(cityPin.x - cityX) >= 21 and stock.motion and stock.clicks,
+        "An objective number clears another visible hand-in without hiding its tooltip")
     stock.style, canvasScale = 1, 2
     WorldTrailOn(1458)
     assert(cityPin.x == cityX * 2 and stock.alpha == 0, "Zoom keeps the token on its own coordinates")
@@ -3511,6 +3530,13 @@ do
         end
         return count
     end
+    for _, primary in ipairs({"route", "areas", "xp", "gold", "teammates", "distance", "log", "name"}) do
+        opts.partyQuestSort, opts.sortThen = primary, {primary == "areas" and "teammates" or "areas", "distance"}
+        if primary == "distance" then opts.sortThen[2] = "name" end
+        rebuild()
+        assert(#TerrainRoute == 3, "Combined strategies retain every mapped quest with " .. primary)
+    end
+    opts.sortThen = nil
     for _, sort in ipairs({"route", "distance"}) do
         opts.partyQuestSort = sort
         rebuild()

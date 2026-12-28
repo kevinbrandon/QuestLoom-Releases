@@ -4,7 +4,7 @@ addon.GuildLootView = View
 local ui, gear, present = addon.GuildWorkspace, addon.GuildGear, addon.GuildPresentation
 local settings, tooltipRows, tooltipJob, registered
 local tooltipCache, tooltipKeys = {}, {}
-local MAX_RECIPE_NAMES = 5
+local MAX_RECIPE_NAMES, CAN_LEARN = 5, "Can learn now"
 local waypointMatches, waypointRefresh = {}
 local labels = { clear = "Clear score upgrade", possible = "Possible upgrade", none = "No score gain", review = "Needs review" }
 local Plain = ui.Plain
@@ -195,10 +195,10 @@ local function RecipeResults(state, item, controls)
         local skill = ("%s %d · %s"):format(recipe.label, match.rank, present.Presence(person))
         rows[#rows+1] = present.Result(key, person.name, skill, function()
             state.selected, state.detailAnchor = key, {}
-        end, { selected=state.selected == key, right=match.scanned and "Could use" or "Ask first" })
+        end, { selected=state.selected == key, right=match.canLearn and CAN_LEARN or "Ask first" })
         if state.selected == key then
-            local details = { { title=skill, meta=match.scanned and "This recipe was absent from their shared scan."
-                or "Their rank qualifies. Check whether they already know the recipe.", wrap=true } }
+            local details = { { title=skill, meta=match.canLearn and "Meets the requirements. The recipe was missing from their last shared scan."
+                or "Their rank qualifies. Check whether they can learn this recipe before sending it.", wrap=true } }
             ContactActions(details, person)
             page.detail = { title=person.name, rows=details }
         end
@@ -393,8 +393,7 @@ local function AddSuggestion(tooltip, result)
         local recipe, matches = result.recipe, result.matches
         tooltip:AddLine(("Guild recipe matches · %s %d+"):format(recipe.label, recipe.rank), 1, .82, .35, true)
         for _, match in ipairs(matches) do
-            local status = match.scanned and "Could use" or "Ask first"
-            tooltip:AddLine(("%s · %d · %s"):format(match.row.name, match.rank, status), .55, 1, .75, true)
+            tooltip:AddLine(("%s · %d · %s"):format(match.row.name, match.rank, CAN_LEARN), .55, 1, .75, true)
         end
         if result.more > 0 then tooltip:AddLine(("+%d more in Guild Info > Loot"):format(result.more), .7, .8, .9, true) end
         return
@@ -461,7 +460,7 @@ function View.WaypointLearners(id, refresh)
             local name = match.row.name
             if name and not seen[name] then
                 seen[name] = true
-                learners[#learners + 1] = { name = name, scanned = match.scanned }
+                learners[#learners + 1] = { name = name, canLearn = match.canLearn }
                 if #learners == 3 then break end
             end
         end
@@ -542,7 +541,10 @@ local function ScanAdvice(ref, bound, bag, data, active, finish)
         for i = cursor, math.min(#candidates, cursor + 7) do
             local row = candidates[i]
             if recipe then
-                matches[#matches+1] = craft.RecipeLearner(recipe, row)
+                -- Tooltip and mail share this shortlist. Filter before counting
+                -- additional recipients so uncertain matches never inflate it.
+                local match = craft.RecipeLearner(recipe, row)
+                if match and match.canLearn then matches[#matches+1] = match end
             else
                 best = gear.BestUpgrade(item, row, best)
             end
@@ -596,7 +598,7 @@ local function MailRecipient(result, data)
     local best = result.best
     if best and best.recipe then
         local match = best.matches[1]
-        return match.scanned and match.row or nil
+        return match.canLearn and match.row or nil
     end
     if best then return best.row end
     local value = DisenchantAdvice(data, result.item)

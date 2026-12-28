@@ -25,7 +25,7 @@ local offers, received, localOffer, localStages, ordered, orderKey, published, c
 local customOrder, destinations
 local skipped, requested, difficultyPending = {}, {}, {}
 local lastSent, sentAt, nextSend
-local sharedSettings, settingsSent, settingsSentAt, nextSettingsSend
+local sharedSettings, settingsSent, settingsSentAt, nextSettingsSend, sentPriorities
 local outgoingSettings, incomingParts
 local refreshSettings, readSelections
 local diagnostics, diagnosticKey
@@ -375,7 +375,7 @@ local function Reset()
     offers, skipped, requested, difficultyPending = {}, {}, {}, {}
     received, localOffer, localStages, ordered, orderKey, published, current = nil, nil, nil, nil, nil, nil, nil
     lastSent, sentAt, nextSend, sendFailure = nil, nil, 0, nil
-    settingsSent, settingsSentAt, nextSettingsSend = nil, nil, 0
+    settingsSent, settingsSentAt, nextSettingsSend, sentPriorities = nil, nil, 0, nil
     outgoingSettings, incomingParts = nil, {}
     diagnosticKey = nil
     SetSharedSettings(nil)
@@ -629,11 +629,37 @@ local function ParentsIncluded(parents, included)
     return true
 end
 
-local function AreaOrder(wave, start, priorities)
+local function QuestTitle(id, localStop, pending)
+    if localStop then return localStop.title end
+    local api = _G.C_QuestLog
+    if api and api.GetTitleForQuestID then
+        local ok, title = pcall(api.GetTitleForQuestID, id)
+        if ok and Readable(title, "string") and title ~= "" then return title end
+    end
+    if api and api.RequestLoadQuestByID then
+        if not requested[id] and not pending[id] then RequestQuestData(id) end
+        pending[id] = true
+    end
+    return "Quest " .. id
+end
+
+local function RankWave(wave, start, priorities, strategies, needsHubs)
+    local pending = {}
     local locations = addon.QuestieLocations
     for _, stop in ipairs(wave) do
-        if stop.kind == "objective" then
-            local own = priorities[stop.questID]
+        local own = priorities[stop.questID]
+        if strategies then
+            stop.logIndex = own and own.logIndex
+            stop.sharedCount = 0
+            for _, member in ipairs(roster.members) do
+                if Includes(stop.owners, member.bit) then stop.sharedCount = stop.sharedCount + 1 end
+            end
+            if router.UsesSort(options, "name") then stop.title = QuestTitle(stop.questID, own, pending) end
+            if own and own.kind == stop.kind then
+                stop.xpGroup, stop.completionWork = own.xpGroup, own.completionWork
+            end
+        end
+        if needsHubs and stop.kind == "objective" then
             stop.xpTurnIn = own and own.xpTurnIn
             if not stop.xpTurnIn and locations and locations.FindTurnIn then
                 local hub = locations.FindTurnIn(stop.questID, stop, project)
@@ -641,6 +667,7 @@ local function AreaOrder(wave, start, priorities)
             end
         end
     end
+    if strategies then return router.OrderByPriority(wave, start, strategies, router.RouteDistance) end
     return router.OrderByArea(wave, start, router.RouteDistance)
 end
 
@@ -693,13 +720,15 @@ local function BuildOrder(start, own, manual, revision, context, lock, recalcula
     Admit(2)
     Admit(3)
 
-    local previous = not recalculate and ordered and ordered[1]
+    local previous = not recalculate and not options.sortThen and ordered and ordered[1]
     if not lock and customOrder then
         customOrder = router.RemainingCustomOrder(distinct, customOrder)
         if not customOrder then previous = nil end
     end
     local ranks = lock and lock.party or not recalculate and customOrder
-    local byArea = options.partyQuestSort == "areas"
+    local strategies = options.sortThen and router.Strategies(options)
+    local byArea = router.UsesSort(options, "areas")
+    local needsHubs = byArea or router.UsesSort(options, "xp") or router.UsesSort(options, "gold")
     while #route < #selected do
         local wave, best = {}, math.huge
         for _, stop in ipairs(selected) do
@@ -727,27 +756,14 @@ local function BuildOrder(start, own, manual, revision, context, lock, recalcula
             route[#route + 1], placed[wave[1]] = wave[1], true
         else
             local origin = route[#route] or start
-            local sorted = byArea and AreaOrder(wave, origin, priorities) or router.Optimize(wave, origin, router.RouteDistance)
+            local sorted = (strategies or byArea) and RankWave(wave, origin, priorities, strategies, needsHubs)
+                or router.Optimize(wave, origin, router.RouteDistance)
             for _, stop in ipairs(sorted) do
                 route[#route + 1], placed[stop] = stop, true
             end
         end
     end
     return route
-end
-
-local function QuestTitle(id, localStop, pending)
-    if localStop then return localStop.title end
-    local api = _G.C_QuestLog
-    if api and api.GetTitleForQuestID then
-        local ok, title = pcall(api.GetTitleForQuestID, id)
-        if ok and Readable(title, "string") and title ~= "" then return title end
-    end
-    if api and api.RequestLoadQuestByID then
-        if not requested[id] and not pending[id] then RequestQuestData(id) end
-        pending[id] = true
-    end
-    return "Quest " .. id
 end
 
 local function DisplayPlan(rows, localStops)
@@ -817,7 +833,8 @@ function PartyPlan.Apply(route, priorities, start, lock, recalculate)
         local ceiling = options.questDifficulty
         local context = ceiling and router.DifficultyContext()
         local limit = PlanLimit()
-        local parts = { space, limit, options.partyQuestSort or "route", lock and "locked" or "", localStages, manual and StepKey(manual) or "",
+        local strategyKey = options.sortThen and table.concat(router.Strategies(options), ",") or options.partyQuestSort or "route"
+        local parts = { space, limit, strategyKey, lock and "locked" or "", localStages, manual and StepKey(manual) or "",
             tostring(options.stickToRoads == true), tostring(options.terrainRouting ~= false), revision,
             ceiling or "", context and context.level or "", context and context.greenRange or "" }
         for _, member in ipairs(roster.members) do
@@ -826,8 +843,10 @@ function PartyPlan.Apply(route, priorities, start, lock, recalculate)
         end
         local key = table.concat(parts, ":")
         if recalculate or orderKey ~= key or lock and lock.partyChanged then
+            if ordered and ordered.strategyKey ~= strategyKey then ordered = nil end
             ordered = BuildOrder(start, Decode(localStages, 0, true), manual, revision, context, lock, recalculate,
                 limit, priorities)
+            ordered.strategyKey = strategyKey
             if lock then
                 router.ExtendLockedOrder(ordered, lock.party)
                 lock.partyChanged = nil
@@ -1177,10 +1196,18 @@ function PartyPlan.Tick()
     end
     if leading and next(offers) and not sendFailure and now >= nextSettingsSend then
         local settings = EncodeSettings()
-        if settings ~= settingsSent or now - settingsSentAt >= HEARTBEAT then
+        local priorities = table.concat(options.sortThen or EMPTY, ",")
+        local key = settings .. ":" .. priorities
+        if key ~= settingsSent or now - settingsSentAt >= HEARTBEAT then
             local result, complete = SendSettings(settings)
             local sent = result == SendResult.Success
-            if sent and complete then settingsSent, settingsSentAt = settings, now end
+            -- Older clients can still decode S/F and follow the ordered stops.
+            -- Repeat clears on heartbeats in case a party packet was lost.
+            if sent and complete and (priorities ~= "" or sentPriorities) then
+                sent = Send("T", Checksum(settings) .. ":" .. priorities) == SendResult.Success
+                if sent then sentPriorities = true end
+            end
+            if sent and complete then settingsSent, settingsSentAt = key, now end
             nextSettingsSend = now + (sent and (complete and SEND_INTERVAL or 1) or HEARTBEAT)
         end
     end
@@ -1197,7 +1224,7 @@ local function Receive(prefix, message, channel, sender)
         if Readable(short, "string") then author = roster.aliases[short:lower()] end
     end
     if not author or author == roster.player or author.offline then return end
-    local kind, signature, body = message:match("^([QNXYPRLSF])(%x+):(.*)$")
+    local kind, signature, body = message:match("^([QNXYPRLSFT])(%x+):(.*)$")
     if signature ~= roster.signature then return end
     if kind == "P" and body:sub(1, 1) == "0" then return end -- Mixed party compatibility copy.
 
@@ -1216,6 +1243,16 @@ local function Receive(prefix, message, channel, sender)
             SetSharedSettings(nil)
             refresh()
         end
+    elseif kind == "T" and author == roster.leader and sharedSettings then
+        local key, extra = body:match("^(%x+):([%a,]*)$")
+        if key ~= Checksum(sharedSettings.body) or extra == table.concat(sharedSettings.values.sortThen or EMPTY, ",") then return end
+        local values = DecodeSettings(sharedSettings.body)
+        if not values then return end
+        values.sortThen = {}
+        for id in extra:gmatch("%a+") do values.sortThen[#values.sortThen+1] = id end
+        router.SetStrategies(values, router.Strategies(values))
+        if table.concat(values.sortThen or EMPTY, ",") ~= extra then return end
+        SetSharedSettings({ body = sharedSettings.body, values = values, at = sharedSettings.at })
     elseif (kind == "S" or kind == "F") and author == roster.leader then
         if kind == "F" then
             body = CollectParts("settings", body)
@@ -1274,7 +1311,7 @@ function PartyPlan.Init(saved, mapPosition, changed, settingsChanged, selections
         elseif event == "QUEST_DATA_LOAD_RESULT" then
             local id, ok = ...
             if Enabled() and ID(id) and (requested[id] or difficultyPending[id]) and Readable(ok, "boolean") and ok then
-                if options.questDifficulty then orderKey = nil end
+                if options.questDifficulty or options.sortThen then orderKey = nil end
                 refresh()
             end
         elseif event == "PLAYER_LEAVING_WORLD" or event == "PLAYER_LOGOUT" then
