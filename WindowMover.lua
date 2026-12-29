@@ -16,7 +16,7 @@ local TITLE_HEIGHT = 19
 
 -- Bags and several popup families are not managed by ShowUIPanel.
 local extras = {
-    "BankFrame", "LootFrame", "StackSplitFrame",
+    "BankFrame", "LootFrame", "StackSplitFrame", "BuffFrame",
     "GossipFrame", "QuestFrame", "TaxiFrame", "MerchantFrame", "MailFrame", "OpenMailFrame",
     "TradeFrame", "TradeSkillFrame", "ClassTrainerFrame", "AuctionFrame", "GuildBankFrame",
     "QuestLogFrame", "WorldMapFrame", "CharacterFrame", "SpellBookFrame", "TalentFrame",
@@ -43,6 +43,7 @@ end
 
 local function IsWindowed(state)
     local frame = state.frame
+    if state.name == "BuffFrame" and frame.IsEditing and frame:IsEditing() then return false end
     if frame == _G.WorldMapFrame and frame.IsMaximized and frame:IsMaximized() then return false end
     local panel = _G.UIPanelWindows and _G.UIPanelWindows[state.name]
     return not panel or panel.area ~= "full"
@@ -313,6 +314,19 @@ end
 
 local function PositionTitleGrip(state)
     local frame, title = state.frame, state.titleGrip
+    if state.name == "BuffFrame" then
+        -- The full aura grid includes empty space. Follow just the arrow,
+        -- even when Blizzard flips the direction that buffs grow.
+        local arrow = frame.CollapseAndExpandButton
+        if not arrow or not CanTouch(arrow) then return false end
+        if state.gripTarget ~= arrow then
+            title:ClearAllPoints()
+            title:SetPoint("TOPLEFT", arrow, "TOPLEFT", 0, 0)
+            title:SetPoint("BOTTOMRIGHT", arrow, "BOTTOMRIGHT", 0, 0)
+            state.gripTarget = arrow
+        end
+        return true
+    end
     local ratio = Ratio(frame)
     local width = frame:GetWidth()
     -- Keep the portrait and close/maximize controls out of the hit area.
@@ -439,7 +453,12 @@ local function ShowTitleGrip(state, show)
         grip:SetShown(false)
         grip:SetFrameStrata("TOOLTIP")
         grip:SetFrameLevel(51)
-        grip:SetHeight(TITLE_HEIGHT)
+        if state.name == "BuffFrame" then
+            -- Make the Ctrl handle visible even when the arrow is hidden.
+            grip:SetNormalTexture("Interface\\Buttons\\UI-Listbox-Highlight2")
+        else
+            grip:SetHeight(TITLE_HEIGHT)
+        end
         grip:SetHighlightTexture("Interface\\Buttons\\UI-Listbox-Highlight2")
         grip:EnableMouse(true)
         grip:RegisterForDrag("LeftButton")
@@ -527,6 +546,9 @@ local function RegisterFrame(frame, name, isBag)
     -- Stock inventory frames refresh from their own events. Don't attach
     -- script or per-frame method hooks to their protected interaction path.
     if state.inventory then return end
+    if name == "BuffFrame" and frame.SetIsEditing and hooksecurefunc then
+        pcall(hooksecurefunc, frame, "SetIsEditing", Queue)
+    end
     local function Hook(script, callback)
         if not frame.HasScript or frame:HasScript(script) then pcall(frame.HookScript, frame, script, callback) end
     end
@@ -576,6 +598,29 @@ local function Discover()
     end
 end
 
+-- Only restore a frame we hid ourselves. Other UI addons may already have
+-- hidden the cluster when this option is enabled.
+local hiddenMap, watchedMap
+local function UpdateMinimap()
+    local map = hiddenMap or _G.MinimapCluster or _G.Minimap
+    if not map or not CanTouch(map) then return end
+    if options.hideMinimap then
+        if watchedMap ~= map then
+            watchedMap = map
+            map:HookScript("OnShow", function()
+                if options.hideMinimap then C_Timer.After(0, UpdateMinimap) end
+            end)
+        end
+        if map:IsShown() then
+            map:SetShown(false)
+            hiddenMap = map
+        end
+    elseif hiddenMap then
+        map:SetShown(true)
+        hiddenMap = nil
+    end
+end
+
 local function Listen()
     if events then return end
     events = CreateFrame("Frame")
@@ -591,6 +636,7 @@ local function Listen()
         pcall(events.RegisterEvent, events, event)
     end
     events:SetScript("OnEvent", function(_, event, key)
+        if event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" then UpdateMinimap() end
         if event == "PLAYER_REGEN_DISABLED" then
             StopDrag()
             Flush()
@@ -618,6 +664,12 @@ local function BeginWatching()
     if not Locked() then Refresh("Window discovery", Discover) end
 end
 
+function Mover.SetMinimapHidden(hidden)
+    options.hideMinimap = hidden
+    if hidden then Listen() end
+    UpdateMinimap()
+end
+
 function Mover.SetEnabled(active)
     options.movableWindows = not not active
     if active then BeginWatching() else StopDrag() end
@@ -629,7 +681,7 @@ function Mover.Enable()
     if Locked() then
         print("QuestLoom · Ctrl-drag will be available after combat.")
     else
-        print("QuestLoom · Hold Ctrl and drag a window title.")
+        print("QuestLoom · Hold Ctrl and drag a window title or the arrow beside your buffs.")
     end
 end
 
@@ -665,6 +717,7 @@ function Mover.Init(saved)
     options = saved
     saved.windowMoveLocked = nil -- Legacy visibility setting for permanent Move buttons.
     if type(saved.windowPositions) ~= "table" then saved.windowPositions = {} end
+    if saved.hideMinimap then Mover.SetMinimapHidden(true) end
     if saved.movableWindows then
         BeginWatching()
         Queue()

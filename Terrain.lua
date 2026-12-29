@@ -303,10 +303,12 @@ Push = function(heap, item)
 end
 
 Pop = function(heap)
-    local first, last = heap[1], table.remove(heap)
-    if #heap == 0 then return first end
+    local size = #heap
+    local first, last = heap[1], heap[size]
+    heap[size] = nil
+    if size == 1 then return first end
     local i = 1
-    while i * 2 <= #heap do
+    while i * 2 < size do
         local child = i * 2
         if heap[child + 1] and heap[child + 1].score < heap[child].score then child = child + 1 end
         if heap[child].score >= last.score then break end

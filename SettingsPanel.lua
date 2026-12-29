@@ -5,7 +5,6 @@ addon.SettingsPanel = Config
 local options, describe, category, panel, content, scroll, button, guildButton
 local shortcuts = {}
 local tabs, rows, views, selected = {}, {}, {}, 1
-local ICON = "Interface\\AddOns\\QuestLoom\\QuestLoom.png"
 local TITLE = "QuestLoom Config"
 local TAB_WIDTH, TAB_HEIGHT, TAB_GAP = 88, 26, 3
 
@@ -219,6 +218,20 @@ function Config.Open(tab)
     return true
 end
 
+Config.Launcher = {
+    icon = "Interface\\AddOns\\QuestLoom\\QuestLoom.png",
+    title = TITLE,
+    hint = "Left-click for Config · Ctrl-click to enable window moving",
+    click = function(mouseButton)
+        if mouseButton == "RightButton" or (mouseButton == "LeftButton" and IsControlKeyDown()) then
+            if addon.WindowMover then addon.WindowMover.Enable()
+            else print("QuestLoom · Restart WoW to load the window mover.") end
+        else
+            Config.Open()
+        end
+    end,
+}
+
 local function PlaceButton(self)
     local angle = math.rad(options[self.angleKey] or self.defaultAngle)
     self:ClearAllPoints()
@@ -320,15 +333,9 @@ function Config.Init(saved, build, tracker)
     category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
     Settings.RegisterAddOnCategory(category)
     if Minimap then
-        button = MakeButton("QuestLoomMinimapButton", "minimapButtonAngle", 154, ICON, TITLE,
-            "Left-click for Config · Ctrl-click to enable window moving", function(mouseButton)
-                if mouseButton == "RightButton" or (mouseButton == "LeftButton" and IsControlKeyDown()) then
-                    if addon.WindowMover then addon.WindowMover.Enable()
-                    else print("QuestLoom · Restart WoW to load the window mover.") end
-                else
-                    Config.Open()
-                end
-            end)
+        local config = Config.Launcher
+        button = MakeButton("QuestLoomMinimapButton", "minimapButtonAngle", 154,
+            config.icon, config.title, config.hint, config.click)
         button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         if addon.GuildFinderView then
             -- Start clear of an existing Config button, even if it was moved.

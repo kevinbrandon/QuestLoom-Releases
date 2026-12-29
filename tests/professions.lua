@@ -168,6 +168,11 @@ do
     assert(#recipes.MinimapSites(player, true)[1].recipeItems == 2)
     local paused = recipes.MinimapSites(player, false)
     assert(#paused[1].recipeItems == 2 and recipes.MinimapSites(player, false) == paused)
+    local remote = point(11, .5, .5)
+    local header = recipes.MinimapSites(player, false, true)
+    local world = recipes.MinimapSites(remote, false, true)
+    assert(header and world and recipes.MinimapSites(player, false, true) == header)
+    assert(recipes.MinimapSites(remote, false, true) == world and recipes.MinimapSites(player, false) == paused)
     recipes.ToggleWaypoints()
     assert(plan()[1].kind == "recipe")
     local loaded, requests = false, 0

@@ -666,7 +666,11 @@ local function PaintArea(index, radius, reach)
     if index > activeAreas then area:Show() end
 end
 
-local function CursorOffset()
+function Overlay.MinimapCursor()
+    if not Minimap or not Minimap.IsVisible or not Minimap:IsVisible() or not Minimap:IsMouseOver() then return end
+    -- A route pin, button or window over the map gets its own hover.
+    local foci = _G.GetMouseFoci and _G.GetMouseFoci()
+    if foci and foci[1] and foci[1] ~= Minimap then return end
     local cx, cy = Minimap:GetCenter()
     local mx, my = GetCursorPosition()
     local scale = Minimap:GetEffectiveScale()
@@ -675,11 +679,7 @@ local function CursorOffset()
 end
 
 local function HoveredAreas()
-    if not Minimap:IsVisible() or not Minimap:IsMouseOver() then return 0 end
-    -- A route pin, button or window over the map gets its own hover.
-    local foci = _G.GetMouseFoci and _G.GetMouseFoci()
-    if foci and foci[1] and foci[1] ~= Minimap then return 0 end
-    local x, y = CursorOffset()
+    local x, y = Overlay.MinimapCursor()
     if not x then return 0 end
     local mask = 0
     for i = 1, activeAreas do
@@ -807,7 +807,7 @@ end
 
 -- The layer already compensates for zoom. Only map geometry and the
 -- sites themselves affect placement, even when pins overlap.
-function Overlay.WorldServices(map, services, recipes, project)
+function Overlay.WorldServices(map, services, recipes, project, preview)
     if not services and not recipes then
         local prior = map.serviceLayout
         if not prior or not prior.points and not prior.shops then return end
@@ -822,7 +822,7 @@ function Overlay.WorldServices(map, services, recipes, project)
     local function Draw(pool, sites)
         local used = 0
         for _, point in ipairs(sites or EMPTY) do
-            local x, y = project(point, id)
+            local x, y = project(point, id, preview)
             if Number(x) and Number(y) and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
                 used = used + 1
                 local pin = pool[used]
@@ -841,6 +841,8 @@ function Overlay.WorldServices(map, services, recipes, project)
                         pin.serviceIcon:SetTexture(point.serviceIcon)
                     end
                 end
+                -- Above the zoom transition tiles, below quest and player pins.
+                if preview then pin:SetFrameLevel(map:GetFrameLevel() + 2) end
                 pin:ClearAllPoints()
                 pin:SetPoint("CENTER", map, "TOPLEFT", x * w, -y * h)
                 pin:Show()

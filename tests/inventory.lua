@@ -195,6 +195,29 @@ issecretvalue = function(value) return value==secret end
 assert(bagTooltip(secret)=="Native use text")
 issecretvalue = nil
 assert(hides.bank==14 and hides.bags==10 and hides.pickup==10)
+assert(state.turnIns[1486]=="bank" and not state.turnIns[999001], "Only deliveries count, not usable quest tools")
+do
+    local objectives = C_QuestLog.GetQuestObjectives
+    local extra = {type="monster", finished=false}
+    hideComplete = false
+    C_QuestLog.GetQuestObjectives = function(id)
+        local rows = objectives(id)
+        if id==1486 then rows[1].finished, rows[2] = false, extra end
+        return rows
+    end
+    fire("QUEST_LOG_UPDATE")
+    assert(not state.turnIns[1486], "An unfinished kill still requires field work")
+    extra.finished = true
+    fire("QUEST_LOG_UPDATE")
+    assert(state.turnInsChanged and state.turnIns[1486]=="bank")
+    fire("QUEST_LOG_UPDATE")
+    assert(not state.turnInsChanged)
+    extra = {type="item", itemID=77777, numRequired=2}
+    fire("QUEST_LOG_UPDATE")
+    assert(not state.turnIns[1486], "A missing second item prevents bank priority")
+    hideComplete, C_QuestLog.GetQuestObjectives = true, objectives
+    fire("QUEST_LOG_UPDATE")
+end
 assert(current.bank.containers[1].items[25].link:find("item:6443", 1, true))
 assert(account.characters[altID].bags.containers[1].items[1].count == 100, "the alt's snapshot is for display only")
 assert(hides.bagsSlots[1].bag=="Backpack" and hides.bagsSlots[1].slot==4 and hides.bagsSlots[2].bag=="Bag 1")
@@ -241,13 +264,16 @@ do
     }}
     C_QuestLog.IsComplete = function(id) return id==deliveryID or oldComplete(id) end
     fire("QUEST_LOG_UPDATE")
+    assert(state.turnIns[deliveryID]=="bank")
     assert(state.bankQuests[deliveryID].items[1].count==1, "A ready delivery may lack a native item objective")
     bags[1][1] = {ids.normal,1}
     fire("BAG_UPDATE_DELAYED")
+    assert(state.turnIns[deliveryID]=="bags")
     assert(not state.bankQuests[deliveryID], "One carried copy satisfies the delivery even with more in the bank")
     bags[1][1] = nil
     instruction = "Use the Unrelated item to open the door."
     fire("BAG_UPDATE_DELAYED")
+    assert(not state.turnIns[deliveryID])
     assert(state.byQuest[deliveryID] and not state.bankQuests[deliveryID], "An already-used source item is not a delivery")
     table.remove(data)
     LibQuestieDB, C_QuestLog.IsComplete = oldProvider, oldComplete
@@ -328,9 +354,11 @@ bags[6][25]=nil
 bags[7][8][2]=4
 fire("BAG_UPDATE_DELAYED")
 assert(state.bankLive and find(state,ids.hide).bags==20 and find(state,ids.hide).bank==4)
+assert(state.turnIns[1486]=="bags")
 assert(find(state,ids.hide).pickup==0 and not state.bankQuests[1486] and state.byQuest[1486].items[1].item.bags==20)
 bags[0][4][2]=6
 fire("BAG_UPDATE_DELAYED")
+assert(not state.turnIns[1486], "A partial stack must not promote the turn-in")
 assert(find(state,ids.hide).pickup==4, "only warn for the quantity actually available")
 bankViewable=false
 fire("BANKFRAME_CLOSED")

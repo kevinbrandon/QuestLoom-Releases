@@ -12,7 +12,7 @@ local settings, merchants, project, playerPosition, rerank
 local skipped, itemBindings, waiting
 local requiredRanks, retryRankAt = {}, {}
 local alertSites, mapSites = EMPTY, EMPTY
-local paused, viewed = {}, {}
+local paused, viewed, previousView = {}, {}, {}
 local ALERT_DISTANCES = { 50, 100, 150, 250, 500, 1000, 1500, 2000, 3000, 5000 }
 local merchantOpen, merchantScan, pendingMerchantItems
 
@@ -345,6 +345,8 @@ function Recipes.MinimapSites(player, active, worldMap)
     if active then return mapSites end
     if not Recipes.Enabled() or (IsInInstance and IsInInstance()) then return end
     local gold = CurrentMoney()
+    -- Keep the two independently browsable maps from repeating vendor scans.
+    if worldMap and viewed.map ~= player.mapID then viewed, previousView = previousView, viewed end
     local cache = worldMap and viewed or paused
     if cache.map ~= player.mapID or cache.gold ~= gold then
         local current = storage.Current()
@@ -435,7 +437,7 @@ function Recipes.ToggleWaypoints()
 end
 
 function Recipes.Insert(route, player, protectFirst)
-    paused.map, viewed.map = nil, nil
+    paused.map, viewed.map, previousView.map = nil, nil, nil
     alertSites, mapSites = EMPTY, EMPTY
     if not (Recipes.Enabled() and player and player.continentID) then return end
     local current = storage.Current()
@@ -736,9 +738,9 @@ function Recipes.Init(saved, options, mapPosition, position, changed)
         options.recipeSkillRange = nil
     end
     settings, merchants, project, playerPosition = options, saved.recipeMerchants, mapPosition, position
-    paused.map, viewed.map = nil, nil
+    paused.map, viewed.map, previousView.map = nil, nil, nil
     rerank = function()
-        paused.map, viewed.map = nil, nil
+        paused.map, viewed.map, previousView.map = nil, nil, nil
         changed()
     end
     skipped, itemBindings, waiting = {}, {}, {}

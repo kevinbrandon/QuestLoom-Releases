@@ -16,6 +16,7 @@ local creatures = {Beast=1, Dragonkin=2, Demon=3, Elemental=4, Giant=5, Undead=6
 
 local function Read(value)
     if not issecretvalue or not issecretvalue(value) then return value end
+    return nil
 end
 
 local function Active()
@@ -54,21 +55,81 @@ local function Position(pos, mapID, project)
         and x >= 0 and y >= 0 and x <= 1 and y <= 1 then return project(mapID, x, y) end
 end
 
--- The minimap doesn't enumerate its tracking dots. Only a matching object
--- reported with a position can promote an old gathering site to a live pin.
-local function Vignettes(player, active, project, add)
-    local api = _G.C_VignetteInfo
-    if not (api and api.GetVignettes and api.GetVignetteInfo and api.GetVignettePosition) then return end
-    for _, guid in ipairs(Read(api.GetVignettes()) or {}) do
-        local info = Read(guid) and Read(api.GetVignetteInfo(guid))
-        local object = info and Read(info.objectGUID)
+-- The minimap does not enumerate its tracking dots. Coalesce event bursts
+-- and only read the APIs on a visible header's next scheduled update.
+local function Watch(state)
+    local events = CreateFrame("Frame")
+    for _, event in ipairs({"MINIMAP_UPDATE_TRACKING", "VIGNETTE_MINIMAP_UPDATED",
+        "VIGNETTES_UPDATED", "PLAYER_ENTERING_WORLD"}) do
+        pcall(events.RegisterEvent, events, event)
+    end
+    events:SetScript("OnEvent", function(_, event)
+        if event == "MINIMAP_UPDATE_TRACKING" or event == "PLAYER_ENTERING_WORLD" then
+            state.active = nil
+        end
+        state.nodes = nil
+    end)
+    state.events = events
+end
+
+local function Public(value)
+    return type(Read(value)) == "table" and not (_G.issecrettable and _G.issecrettable(value))
+end
+
+local function Vignettes(player, active, project)
+    local api, nodes = _G.C_VignetteInfo, {}
+    if not (api and api.GetVignettes and api.GetVignetteInfo and api.GetVignettePosition) then return nodes end
+    local list = api.GetVignettes()
+    if not Public(list) then return nodes end
+    for _, guid in ipairs(list) do
+        local info = Read(guid) and api.GetVignetteInfo(guid)
+        local object = Public(info) and Read(info.onMinimap) == true and Read(info.isDead) ~= true
+            and Read(info.objectGUID)
         local id = type(object) == "string" and object:match("^GameObject%-[^-]+%-[^-]+%-[^-]+%-[^-]+%-(%d+)%-")
         local kind = id and Gathering.TrackingKind(tonumber(id))
         if active[kind] then
             local point = Position(api.GetVignettePosition(guid, player.mapID), player.mapID, project)
-            if point then add(point, kind, Read(info.name), true) end
+            if point then nodes[#nodes+1] = {point=point, kind=kind, name=Read(info.name)} end
         end
     end
+    return nodes
+end
+
+-- Ordinary herb and mineral blips often have only a native mouseover.
+-- Require both the exact localized name and a single nearby recorded site.
+-- Never move the cursor, sample pixels, or turn the cursor into a spawn.
+local function Mouseover(points, player, radius, x, y)
+    local facing = 0
+    if GetCVar("rotateMinimap") == "1" then
+        facing = Read(GetPlayerFacing())
+        if type(facing) ~= "number" then return end
+    end
+    local cos, sin = math.cos(facing), math.sin(facing)
+    local hw, hh = Minimap:GetWidth()/2, Minimap:GetHeight()/2
+    local labels, match
+    for _, site in ipairs(points) do
+        if not site.live and type(site.kind) == "string" then
+            local dx, dy = addon.MinimapOverlay.Project(site.point, player, radius, cos, sin)
+            if dx and (dx*hw-x)^2 + (dy*hh-y)^2 <= 8^2 then
+                if not labels then
+                    local ok, data = pcall(C_TooltipInfo.GetMinimapMouseover)
+                    if not ok or not Public(data) or not Public(data.lines) then return end
+                    labels = {}
+                    for _, line in ipairs(data.lines) do
+                        local text = Public(line) and Read(line.leftText)
+                        if type(text) == "string" then
+                            labels[text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")] = true
+                        end
+                    end
+                end
+                if labels[site.label] then
+                    if match and (match.worldX ~= site.point.worldX or match.worldY ~= site.point.worldY) then return end
+                    match = site.point
+                end
+            end
+        end
+    end
+    return match
 end
 
 local function Units(player, active, project, add, cache)
@@ -136,7 +197,7 @@ local function NewPin(map)
     pin:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText(self.label)
-        GameTooltip:AddLine(self.live and "Tracked now" or "Possible spawn", .8, .87, .93)
+        GameTooltip:AddLine(self.live and "Tracked now" or self.recent and "Recently seen on minimap" or "Possible spawn", .8, .87, .93)
         GameTooltip:Show()
     end)
     pin:SetScript("OnLeave", function(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end)
@@ -163,19 +224,24 @@ local function NewPin(map)
     return pin
 end
 
-function addon.DrawSkillTracking(map, player, project, coordinates, radius)
-    local state = map.skillTracking
-    local now = GetTime()
-    if not state then
-        state = {pins={}, points={}}
-        map.skillTracking = state
+local function Scan(state, player, project, radius, now)
+    local changed = state.zone ~= player.mapID or state.space ~= player.continentID
+    if changed then
+        state.zone, state.space = player.mapID, player.continentID
+        state.cache, state.active = {}, nil
     end
-    if not player or not player.worldX or not player.worldY or not player.continentID then
-        state.points, state.nextScan = {}, nil
-    elseif not state.nextScan or now >= state.nextScan or state.zone ~= player.mapID or state.radius ~= radius then
-        if state.zone ~= player.mapID then state.cache = {} end
-        state.zone, state.radius, state.nextScan = player.mapID, radius, now + .25
-        local active, points = Active(), {}
+    -- Slow fallback for clients that omit a tracking or vignette event.
+    local refresh = not state.active or now >= state.refresh
+    if refresh then
+        if not state.active then state.seen = {} end
+        state.active, state.refresh, state.nodes = Active(), now + 5, nil
+    end
+    local active = state.active
+    local rebuild = refresh or active.units or state.radius ~= radius or state.x ~= player.worldX
+        or state.y ~= player.worldY or (active.nodes and not state.nodes)
+    if rebuild then
+        state.radius, state.x, state.y = radius, player.worldX, player.worldY
+        local points = {}
         local function Add(point, kind, name, live)
             if point.continentID ~= player.continentID or not point.worldX or not point.worldY then return end
             local distance = (point.worldX-player.worldX)^2 + (point.worldY-player.worldY)^2
@@ -185,18 +251,56 @@ function addon.DrawSkillTracking(map, player, project, coordinates, radius)
         end
         if active.units then Units(player, active, project, Add, state.cache) end
         if active.nodes then
-            Vignettes(player, active, project, Add)
+            state.nodes = state.nodes or Vignettes(player, active, project)
+            for _, node in ipairs(state.nodes) do Add(node.point, node.kind, node.name, true) end
             Gathering.VisitTracked(player, radius, project, active, function(point)
                 Add(point, point.profession, point.label or point.title)
             end)
         end
-        table.sort(points, function(a, b)
-            if a.live ~= b.live then return a.live == true end
-            return a.distance < b.distance
-        end)
         state.points = points
     end
-    local used, occupied, pins = 0, {}, state.pins
+    local seen = state.seen
+    if active.nodes and C_TooltipInfo and C_TooltipInfo.GetMinimapMouseover and #state.points > 0 then
+        local x, y = addon.MinimapOverlay.MinimapCursor()
+        if x then
+            local match = Mouseover(state.points, player, radius, x, y)
+            if match then seen[match] = now + 4 end
+        end
+    end
+    if next(seen) then
+        for point, expiry in pairs(seen) do
+            if now >= expiry or not active[point.profession] then seen[point] = nil end
+        end
+        for _, site in ipairs(state.points) do
+            local recent = seen[site.point] and true
+            if site.recent ~= recent then site.recent, rebuild = recent, true end
+        end
+    end
+    if rebuild then
+        table.sort(state.points, function(a, b)
+            if a.live ~= b.live then return a.live == true end
+            if a.recent ~= b.recent then return a.recent == true end
+            return a.distance < b.distance
+        end)
+    end
+end
+
+function addon.DrawSkillTracking(map, player, project, coordinates, radius)
+    local state = map.skillTracking
+    local now = GetTime()
+    if not state then
+        state = {pins={}, points={}, occupied={}}
+        map.skillTracking = state
+        Watch(state)
+    end
+    if not player or not player.worldX or not player.worldY or not player.continentID then
+        state.points, state.nextScan, state.zone = {}, nil, nil
+    elseif not state.nextScan or now >= state.nextScan or state.zone ~= player.mapID or state.radius ~= radius then
+        state.nextScan = now + .25
+        Scan(state, player, project, radius, now)
+    end
+    local used, occupied, pins = 0, state.occupied, state.pins
+    occupied.count = 0
     local w, h = map:GetWidth(), map:GetHeight()
     for _, site in ipairs(state.points) do
         local x, y = coordinates(site.point, map.art.id, map)
@@ -207,15 +311,18 @@ function addon.DrawSkillTracking(map, player, project, coordinates, radius)
                 used = used + 1
                 local pin = pins[used] or NewPin(map)
                 pins[used] = pin
-                if pin.kind ~= site.kind or pin.label ~= site.label or pin.live ~= site.live then
+                if pin.kind ~= site.kind or pin.label ~= site.label or pin.live ~= site.live or pin.recent ~= site.recent then
                     if GameTooltip:IsOwned(pin) then GameTooltip:Hide() end
-                    pin.kind, pin.label, pin.live = site.kind, site.label, site.live
+                    pin.kind, pin.label, pin.live, pin.recent = site.kind, site.label, site.live, site.recent
                     local c = Gathering.Styles[site.kind] or (site.kind == "treasure" and treasure or creature)
                     for _, edge in ipairs(pin.edges) do edge:SetColorTexture(c[1], c[2], c[3], 1) end
                     pin.fill:SetVertexColor(c[1], c[2], c[3])
-                    pin.fill:SetShown(site.live == true)
+                    pin.fill:SetShown(site.live == true or site.recent == true)
                 end
-                pin:SetPoint("CENTER", map, "TOPLEFT", x, -y)
+                if pin.drawX ~= x or pin.drawY ~= y then
+                    pin:SetPoint("CENTER", map, "TOPLEFT", x, -y)
+                    pin.drawX, pin.drawY = x, y
+                end
                 pin:Show()
                 if used == 48 then break end
             end

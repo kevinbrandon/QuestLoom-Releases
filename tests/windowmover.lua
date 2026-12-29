@@ -88,6 +88,10 @@ function CreateFrame(kind, name, parent)
 end
 local inventoryHookAttempts = 0
 hooksecurefunc = function(f, method, action)
+    if f == _G.BuffFrame and method == "SetIsEditing" then
+        f.editHook = action
+        return
+    end
     if type(f) == "string" or f.inventory then inventoryHookAttempts = inventoryHookAttempts + 1 end
     assert(type(f) == "table" and method == "SetPoint" and not f.inventory, "Only hook individual non-inventory anchors")
     f.anchorHook = action
@@ -118,6 +122,15 @@ Native(bank, -560, -160)
 combined:SetShown(false)
 bank:SetShown(false)
 _G.UpdateContainerFrameAnchors = function() error("The addon must not call the native bag layout") end
+local buffs = Make("BuffFrame")
+buffs.w, buffs.h, buffs.protected = 300, 160, true
+function buffs:IsEditing() return self.editing end
+function buffs:SetIsEditing(value)
+    self.editing = value
+    self:editHook(value)
+end
+local arrow = CreateFrame("CheckButton", nil, buffs)
+buffs.CollapseAndExpandButton = arrow
 local map = Make("WorldMapFrame")
 map.w, map.h, map.IsMaximized = 550, 380, function(self) return self.maximized end
 local popup = Make("StaticPopup1")
@@ -221,13 +234,37 @@ local function Fire(name, ...)
     if bankEvents.events[name] then bankEvents.scripts.OnEvent(bankEvents, name, ...) end
     Flush()
 end
+do
+    local cluster = Make("MinimapCluster")
+    addon.WindowMover.SetMinimapHidden(true)
+    assert(options.hideMinimap and not cluster:IsShown())
+    cluster:SetShown(true)
+    Flush()
+    assert(not cluster:IsShown())
+    combat = true
+    addon.WindowMover.SetMinimapHidden(false)
+    assert(not cluster:IsShown())
+    combat = false
+    Fire("PLAYER_REGEN_ENABLED")
+    assert(cluster:IsShown() and not options.hideMinimap)
+    cluster:SetShown(false)
+    addon.WindowMover.SetMinimapHidden(true)
+    addon.WindowMover.SetMinimapHidden(false)
+    assert(not cluster:IsShown(), "Leave an already hidden minimap alone")
+end
 local function TitleGrip(target)
     for _, f in ipairs(frames) do
         if f.highlight and f.visible and f:GetNumPoints() == 2 then
             local _, relative, _, left, y = f:GetPoint(1)
             local _, otherRelative, _, right = f:GetPoint(2)
             if relative == target then
-                assert(otherRelative == target and left > 0 and right < 0 and f.dragButton == "LeftButton")
+                assert(otherRelative == target and f.dragButton == "LeftButton")
+                if target == arrow then
+                    assert(f:GetPoint(1) == "TOPLEFT" and f:GetPoint(2) == "BOTTOMRIGHT")
+                    assert(left == 0 and right == 0 and f.normal)
+                else
+                    assert(left > 0 and right < 0)
+                end
                 return f
             end
             if target.rejectGrip and relative == UIParent and otherRelative == UIParent then
@@ -288,6 +325,22 @@ AssertIdle()
 Control(true)
 assert(TitleGrip(combined) and TitleGrip(map) and TitleGrip(bag) and TitleGrip(custom) and TitleGrip(standalone))
 assert(not TitleGrip(hud) and not TitleGrip(fullscreen) and not TitleGrip(forbidden))
+assert(TitleGrip(arrow) and not TitleGrip(buffs), "Only the arrow is a buff drag target")
+Move(arrow, -80, -40)
+Pos(buffs, 570, -100)
+assert(options.windowPositions.BuffFrame and not next(arrow.hooks) and not arrow.anchorHook and not next(arrow.scripts))
+Native(buffs, -20)
+Flush()
+Pos(buffs, 570, -100)
+buffs:SetIsEditing(true)
+Flush()
+assert(not TitleGrip(arrow) and buffs:GetPoint(1) == "TOPRIGHT")
+arrow:SetShown(false)
+buffs:SetIsEditing(false)
+Flush()
+assert(TitleGrip(arrow), "Keep a visible grip when Blizzard hides the arrow")
+Pos(buffs, 570, -100)
+arrow:SetShown(true)
 Move(standalone, -15, -10)
 local titleDrag = Move(combined, -120, -40, false)
 Fire("MODIFIER_STATE_CHANGED", "RCTRL", 0)
@@ -404,20 +457,24 @@ assert(status:find("Ctrl-drag enabled", 1, true) and status:find("ContainerFrame
 local grip = Move(bag, -20, -30, false)
 combat = true
 Fire("PLAYER_REGEN_DISABLED")
-assert(not TitleGrip(bag) and not grip.scripts.OnUpdate)
+assert(not TitleGrip(bag) and not TitleGrip(arrow) and not grip.scripts.OnUpdate)
 addon.WindowMover.SetEnabled(false)
 Flush()
 assert(bag:GetPoint(1) == "TOPLEFT", "Reset must not move a protected frame during combat")
 combat = false
 Fire("PLAYER_REGEN_ENABLED")
+assert(buffs:GetPoint(1) == "TOPRIGHT")
 assert(bag:GetPoint(1) == "TOPRIGHT" and combined:GetPoint(1) == "TOPRIGHT" and map:GetPoint(1) == "TOPRIGHT")
 
 addon.WindowMover.SetEnabled(true)
 Flush()
 assert(bag:GetPoint(1) == "TOPLEFT", "Re-enabling uses the saved placement")
+Pos(buffs, 570, -100)
 addon.WindowMover.ResetPositions()
 Flush()
 assert(next(options.windowPositions) == nil and bag:GetPoint(1) == "TOPRIGHT")
+assert(buffs:GetPoint(1) == "TOPRIGHT")
+Move(arrow, -80, -40)
 Move(bag, -100, -50)
 Control(false)
 AssertIdle()
@@ -427,6 +484,8 @@ assert(loadfile("BankWindow.lua"))("QuestLoom", fresh)
 fresh.BankWindow.Init()
 bankEvents = frames[#frames]
 assert(loadfile("WindowMover.lua"))("QuestLoom", fresh)
+local reloadedBuffs = Make("BuffFrame")
+reloadedBuffs.w, reloadedBuffs.h = 300, 160
 local reopened = Make("ContainerFrame1", .4)
 reopened.GetBagID = bag.GetBagID
 reopened.bagID = 0
@@ -435,6 +494,7 @@ _G.ContainerFrameContainer = nil
 fresh.WindowMover.Init(character)
 event = frames[#frames]
 Flush()
+Pos(reloadedBuffs, 580, -100)
 Pos(reopened, character.windowPositions["bag:0"].x, character.windowPositions["bag:0"].y)
 assert(character.windowMoveLocked == nil and character.movableWindows)
 AssertIdle()

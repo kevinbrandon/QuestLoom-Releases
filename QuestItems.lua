@@ -316,20 +316,26 @@ local function NamesDelivery(texts, itemName)
     return false
 end
 
-local function MatchQuestItems(all, names)
+local function MatchQuestItems(all, names, turnIns)
     local db = LibQuestieDB
     local provider = db and db.flavor and db.flavor.name == "Forever"
         and db.RequireContract and db.RequireContract(4) and db.Quest or nil
     local active = ActiveQuests()
     for id, entry in pairs(active) do
         local title = entry.title or ("Quest " .. id)
+        local delivery, needsBank, missing
         local function Link(itemID, required, collection, objectiveName)
             local item = all[itemID]
             if not item then return end
             item.questItem = true
             local quest = item.quests[id] or { title = title, required = 0, collect = 0 }
             quest.required = math.max(quest.required, required or 0)
-            if collection then quest.collect = math.max(quest.collect, required or 0) end
+            if collection then
+                quest.collect = math.max(quest.collect, required)
+                delivery = true
+                if item.bags < required then needsBank = true end
+                if item.bags + item.bank < required then missing = true end
+            end
             if objectiveName and (not item.name or item.name:lower() ~= objectiveName) then
                 quest.objectiveNames = quest.objectiveNames or {}
                 quest.objectiveNames[objectiveName] = true
@@ -358,17 +364,22 @@ local function MatchQuestItems(all, names)
             end
         end
         local objectives = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
-        if IsTable(objectives) then
+        if PublicTable(objectives) then
             for _, objective in ipairs(objectives) do
-                if IsTable(objective) and Readable(objective.type) and objective.type == "item" then
+                if not PublicTable(objective) or not Readable(objective.type) then
+                    missing = true
+                elseif objective.type == "item" then
                     local name = ObjectiveKey(objective.text)
                     local itemID = ItemID(objective.itemID) or (name and
                         (dbNames[name] == nil and names[name] or dbNames[name]))
-                    if itemID and IsNumber(objective.numRequired, 1) then
+                    if itemID and all[itemID] and IsNumber(objective.numRequired, 1) then
                         Link(itemID, objective.numRequired, true, name)
-                    elseif itemID then
-                        Link(itemID, nil, nil, name)
+                    else
+                        missing = true
+                        if itemID then Link(itemID, nil, nil, name) end
                     end
+                elseif not Readable(objective.finished) or not objective.finished then
+                    missing = true
                 end
             end
         end
@@ -382,13 +393,18 @@ local function MatchQuestItems(all, names)
             if source and all[source] then
                 -- Simple deliveries can have only a source item and a written hand-in instruction.
                 -- A source item alone could be a keepsake or an already-used tool.
-                local delivery = all[source].bank > 0 and IsTable(metadata) and not next(metadata)
+                local courier = IsTable(metadata) and not next(metadata)
                     and provider.objectivesText and NamesDelivery(provider.objectivesText(id), all[source].name)
-                Link(source, delivery and 1 or nil, delivery)
+                Link(source, courier and 1 or nil, courier)
             end
             local sources = provider and provider.requiredSourceItems and provider.requiredSourceItems(id)
             if IsTable(sources) then
                 for _, itemID in ipairs(sources) do Link(ItemID(itemID), required) end
+            end
+            -- A stored stack can finish the last collection objective. The
+            -- quest log still decides when the actual turn-in becomes ready.
+            if turnIns and delivery and not missing and (complete or needsBank) then
+                turnIns[id] = needsBank and "bank" or "bags"
             end
         end
     end
@@ -472,11 +488,24 @@ function QuestItems.LiveBankInventory()
     return items, carried
 end
 
+local function SameDeliveries(before, after)
+    if not before then return not next(after) end
+    for id, source in pairs(after) do
+        if before[id] ~= source then return false end
+    end
+    for id in pairs(before) do
+        if not after[id] then return false end
+    end
+    return true
+end
+
 local function BuildResult()
     local all, names = OwnedItems()
-    MatchQuestItems(all, names)
+    local turnIns = {}
+    MatchQuestItems(all, names, bags and turnIns)
     local snapshot = BankSnapshot()
-    local nextResult = { items = {}, pickups = {}, byQuest = {}, questTitlesByItem = {}, bankQuests = {}, at = snapshot and snapshot.at,
+    local nextResult = { turnIns = turnIns, turnInsChanged = not SameDeliveries(result.turnIns, turnIns),
+        items = {}, pickups = {}, byQuest = {}, questTitlesByItem = {}, bankQuests = {}, at = snapshot and snapshot.at,
         bankLive = bankLive, bagsKnown = bags ~= nil }
     nextResult.abandoned, nextResult.abandonedCount = CollectAbandoned(all, snapshot)
     for _, item in pairs(all) do

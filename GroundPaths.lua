@@ -8,6 +8,11 @@ local ROAD_CONNECTOR_COST, ROAD_HEURISTIC = 3, 1.4
 local SEARCH_LIMIT, ROAD_SEARCH_LIMIT = 8000, 16000
 local REJOIN_RADIUS = 8
 local deltas = {{1,0}, {-1,0}, {0,1}, {0,-1}, {1,1}, {1,-1}, {-1,1}, {-1,-1}}
+for _, dir in ipairs(deltas) do
+    dir.offset = dir[2] * STRIDE + dir[1]
+    dir.diagonal = dir[1] ~= 0 and dir[2] ~= 0
+    dir.step = dir.diagonal and 1.41421356237 or 1
+end
 local cache, order, jobs, bounds = {}, {}, {}, {}
 local push, pop, project, changed, workerQueued
 local latestByGoal = {}
@@ -136,38 +141,42 @@ local function Walkable(job, key, x, y)
 end
 
 local function Advance(job)
-    local spare = job.spare
+    local spare, heap, costs = job.spare, job.heap, job.cost
     for _ = 1, 96 do
-        if #job.heap == 0 or job.visits >= job.limit then return false end
-        local entry = pop(job.heap)
+        if #heap == 0 or job.visits >= job.limit then return false end
+        local entry = pop(heap)
         local at, current = entry.key, entry.cost
         if at == job.goal then return Corridor(job, at) end
-        -- The heap owns each entry only until it is popped. Reuse these
-        -- records across slices of this job, including stale queue entries.
-        spare[#spare + 1] = entry
-        if current == job.cost[at] then
+        -- Reuse the popped record for the first improved neighbor. Only
+        -- touch the free list for additional neighbors or unused entries.
+        if current == costs[at] then
             job.visits = job.visits + 1
             local x, y = at % STRIDE, math.floor(at / STRIDE)
-            for _, dir in ipairs(deltas) do
-                local nx, ny = x + dir[1], y + dir[2]
-                local diagonal = dir[1] ~= 0 and dir[2] ~= 0
-                local step = diagonal and 1.41421356237 or 1
-                local key = ny * STRIDE + nx
-                local best = job.cost[key] or math.huge
-                if current + step < best and Walkable(job, key, nx, ny)
-                    and (not diagonal or Walkable(job, at + dir[1], nx, y) and Walkable(job, key - dir[1], x, ny)) then
-                    local offRoad = job.roads and not Open(job.roads, nx, ny)
-                    local cost = current + step * (offRoad and ROAD_CONNECTOR_COST or 1)
-                    if cost < best then
-                        job.cost[key], job.via[key] = cost, at
-                        local nextEntry = table.remove(spare) or {}
-                        nextEntry.key, nextEntry.cost = key, cost
-                        nextEntry.score = cost + job.heuristic * Distance(nx, ny, job.tx, job.ty)
-                        push(job.heap, nextEntry)
+            for i = 1, #deltas do
+                local dir = deltas[i]
+                local key, step = at + dir.offset, dir.step
+                local best = costs[key]
+                -- Most neighbors are already cheaper. Defer coordinate
+                -- calculations and atlas lookups until we can improve one.
+                if not best or current + step < best then
+                    local nx, ny = x + dir[1], y + dir[2]
+                    if Walkable(job, key, nx, ny)
+                        and (not dir.diagonal or Walkable(job, at + dir[1], nx, y) and Walkable(job, key - dir[1], x, ny)) then
+                        local offRoad = job.roads and not Open(job.roads, nx, ny)
+                        local cost = current + step * (offRoad and ROAD_CONNECTOR_COST or 1)
+                        if not best or cost < best then
+                            costs[key], job.via[key] = cost, at
+                            local nextEntry = entry or table.remove(spare) or {}
+                            entry = nil
+                            nextEntry.key, nextEntry.cost = key, cost
+                            nextEntry.score = cost + job.heuristic * Distance(nx, ny, job.tx, job.ty)
+                            push(heap, nextEntry)
+                        end
                     end
                 end
             end
         end
+        if entry then spare[#spare + 1] = entry end
     end
 end
 

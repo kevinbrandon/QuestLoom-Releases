@@ -115,6 +115,12 @@ O.Update()
 assert(not pin.visible)
 local remote = S.WorldPoints(90, player, options, project)
 assert(#remote==2 and remote[2].label == trainers[2].label)
+local other = S.WorldPoints(92, player, options, project)
+for _ = 1, 5 do
+    assert(S.WorldPoints(90, player, options, project) == remote)
+    assert(S.WorldPoints(92, player, options, project) == other)
+    assert(S.Get(player, options, project) == trainers)
+end
 class, current.professions = "WARLOCK", {[164]={rank=1}, [129]={rank=12}, [186]={rank=0}}
 S.Invalidate()
 for _, pins in ipairs({S.Get(player, options, project), S.WorldPoints(90, player, options, project)}) do

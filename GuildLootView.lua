@@ -493,9 +493,9 @@ end
 local function Enchanters()
     local rows = SuggestionRows()
     if not rows.enchanters then
-        rows.enchanters, rows.firstEnchanter = addon.GuildCrafting.Enchanters(rows.crafters)
+        rows.enchanters, rows.firstEnchanter, rows.altEnchanter = addon.GuildCrafting.Enchanters(rows.crafters)
     end
-    return rows.enchanters, rows.firstEnchanter
+    return rows.enchanters, rows.firstEnchanter, rows.altEnchanter
 end
 
 local function AddLootAdvice(tooltip, data, result)
@@ -543,7 +543,9 @@ local function ScanAdvice(ref, bound, bag, data, active, finish)
     if bag and craft and _G.AuctionDB and item and item.slots and Plain(item.quality, "number")
         and item.quality >= 2 and item.quality <= 4 then market = item end
     if not recipe and not item.model and not market then return end
-    local cursor, best = 1, nil
+    -- Cache both choices. The mail preference can change after hovering, and
+    -- an eligible character may be below the tooltip's five-name limit.
+    local cursor, best, alt = 1
     local function Continue()
         if not active() then return end
         local rows = SuggestionRows()
@@ -556,14 +558,19 @@ local function ScanAdvice(ref, bound, bag, data, active, finish)
                 -- additional recipients so uncertain matches never inflate it.
                 local match = craft.RecipeLearner(recipe, row)
                 if match and match.canLearn then matches[#matches+1] = match end
-            else
-                best = gear.BestUpgrade(item, row, best)
+            elseif not row.current and not row.left and not row.ambiguous then
+                local match = gear.BestUpgrade(item, row)
+                best = gear.BetterUpgrade(match, best)
+                if row.alt then alt = gear.BetterUpgrade(match, alt) end
             end
         end
         cursor = cursor + 8
         if cursor <= #candidates then C_Timer.After(0, Continue) return end
         if recipe and #matches > 0 then
             craft.SortLearners(matches)
+            for _, match in ipairs(matches) do
+                if match.row.alt then alt = match break end
+            end
             local count = math.min(MAX_RECIPE_NAMES, #matches)
             best = { recipe=recipe, matches={}, more=#matches - count }
             for i=1,count do best.matches[i] = matches[i] end
@@ -572,7 +579,8 @@ local function ScanAdvice(ref, bound, bag, data, active, finish)
         if gain and (not best or gain > best.gain) then
             finish({ keep=gain, item=market })
         else
-            finish((best or market) and { best=best, item=market } or false)
+            if alt and gain and gain > alt.gain then alt = nil end
+            finish((best or market) and { best=best, item=market, alt=alt and alt.row } or false)
         end
     end
     C_Timer.After(0, Continue)
@@ -611,6 +619,8 @@ end
 
 local function MailRecipient(result, data)
     if not result or result.keep then return end
+    local prefer = settings.guildMailPreferAlts ~= false
+    if prefer and result.alt then return result.alt end
     local best = result.best
     if best and best.recipe then
         local match = best.matches[1]
@@ -619,8 +629,8 @@ local function MailRecipient(result, data)
     if best then return best.row end
     local value = DisenchantAdvice(data, result.item)
     if value and value.disenchant then
-        local _, first = Enchanters()
-        return first
+        local _, first, alt = Enchanters()
+        return prefer and alt or first
     end
 end
 

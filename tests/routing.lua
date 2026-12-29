@@ -16,6 +16,13 @@ do
     local function First(...)
         return R.OrderByPriority({far, near, shared}, start, {...})[1]
     end
+    far.itemSource, shared.itemSource = "bags", "bank"
+    local order = R.OrderByPriority({near, shared, far}, start, R.PriorityOrder({partyQuestSort="items"}))
+    assert(order[1] == far and order[2] == shared and order[3] == near)
+    assert(First("items","distance") == far and First("distance","items") == near)
+    shared.itemSource = "bags"
+    assert(First("items","distance") == shared)
+    far.itemSource, shared.itemSource = nil, nil
     assert(First("distance","teammates") == near)
     assert(First("teammates","distance") == shared)
     assert(First("teammates","name") == far)
@@ -240,6 +247,16 @@ do
     end
     verifyOpenMap(denseGrid)
     verifyOpenMap(mix)
+    -- Two species share one physical site. Refill that site on the
+    -- second pass, but never visit both occupants in the same pass.
+    local shared = {make(20,0,1,6,1), make(21,0,1,6,1,12), make(60,0,1,6,1), make(100,0,1,6,1)}
+    verifyOpenMap(shared)
+    local repeats = assert(R.PlanSpawnSweep(shared, start, nil, 31, 1, false))
+    assert(repeats.locations == 3 and repeats.passes == 3 and #repeats.searchArea == 3)
+    shared[3].assumed = true
+    assert(R.PlanSpawnSweep(shared, start, nil, 31, 1, false).assumedDrops)
+    shared[#shared+1] = make(1100,0,2,1,1)
+    assert(not R.PlanSpawnSweep(shared, start, nil, 31, 1, false), "Never drop a distant required task")
     assert(QL.Terrain.HasBarriers(1424), "Keep Hillsbrad river checks during encounter sweeps")
     C_QuestLog.GetQuestObjectives=function()
         return {{type="monster",numFulfilled=0,numRequired=7,finished=false},

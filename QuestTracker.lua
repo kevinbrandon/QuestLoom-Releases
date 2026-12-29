@@ -70,6 +70,8 @@ local SORT_CHOICES = {
         description = "Compares quest and kill XP with the time to travel, finish objectives and turn in several quests." },
     { id = "gold", label = "Gold per hour", short = "Gold/hr",
         description = "Ranks quests by net gold per hour. Adds cash and the vendor value of rewards, then subtracts quest costs and flight fares." },
+    { id = "items", label = "Quest item turn-ins", short = "Items",
+        description = "Prioritizes deliveries from your bags, then quests you can finish with a bank pickup. Uses your last personal bank scan." },
     { id = "teammates", label = "Most teammates", short = "Teammates",
         description = "Puts quests shared by the most party members first. Ties follow quest log order." },
 }
@@ -256,6 +258,7 @@ function Tracker.UpdateArea()
     local area = Tracker.LiveArea()
     if area == panel.currentArea then return end
     panel.currentArea, panel.watchDirty = area, true
+    panel.localQuestPOIs = nil
     if area and selectedLocations[area] then
         selectedLocations, options.trackerAllAreas = {}, false
         panel.scroll:SetVerticalScroll(0)
@@ -788,7 +791,8 @@ function Tracker.LayoutRouteMap(bottom)
     Tracker.SizeSummary(math.max(panel:GetWidth(), width))
     bottom = Tracker.LayoutMapRange(map, bottom)
     local changed = map.homeArt ~= art
-    if changed or map.tileScale ~= scale then map:Fit(art, scale) end
+    local live = not dungeon and id == panel.currentArea
+    if changed or map.tileScale ~= scale or map.live ~= live then map:Fit(art, scale, nil, live) end
     if map.dungeonArea ~= dungeon or changed and map.dungeonView then
         map.dungeonArea = dungeon
         map:ShowDungeon(dungeon)
@@ -2284,7 +2288,14 @@ local function GroupQuestLocations(quests, routePositions, focus)
     local grouped, byKey = {}, {}
     local spawnCache = {previous = panel.locationSources, sources = {}}
     local runs = RouteRows.Ordered() and {} or nil
-    local viewedMaps = locations and locations.ViewedQuestMaps and locations.ViewedQuestMaps() or {}
+    local viewedMaps, sourceMap
+    if locations and locations.ViewedQuestMaps then
+        viewedMaps, sourceMap = locations.ViewedQuestMaps(panel.currentArea)
+    end
+    -- Closing the world map can clear its POIs before the local context is
+    -- restored. Keep only local markers for the same stage of active quests.
+    local fresh = sourceMap and sourceMap == panel.currentArea and next(viewedMaps) ~= nil
+    local previous, localPOIs = panel.localQuestPOIs, {}
     for _, quest in ipairs(quests) do
         local key, name
         if quest.task then
@@ -2292,7 +2303,17 @@ local function GroupQuestLocations(quests, routePositions, focus)
             key, name = key or quest.task.mapID, name or quest.task.mapName
         elseif locations and locations.QuestListLocation then
             local point = quest.pickup or (routePriorities and routePriorities[quest.id])
-            key, name = Tracker.QuestArea(quest.id, quest.header, point, routePositions[quest.id], focus, spawnCache, viewedMaps[quest.id])
+            local id = quest.id
+            local viewed = viewedMaps and viewedMaps[id]
+            if not quest.pickup then
+                local ready = panel.questReadiness[id] == true
+                if fresh and viewed == panel.currentArea then
+                    localPOIs[id] = ready
+                elseif not fresh and viewed == nil and previous and previous[id] == ready then
+                    viewed, localPOIs[id] = panel.currentArea, ready
+                end
+            end
+            key, name = Tracker.QuestArea(id, quest.header, point, routePositions[id], focus, spawnCache, viewed)
         end
         key, name = key or OTHER_LOCATION, name or "Other quests"
         local group = byKey[key]
@@ -2312,7 +2333,7 @@ local function GroupQuestLocations(quests, routePositions, focus)
             run.quests[#run.quests + 1] = quest
         end
     end
-    panel.locationSources = spawnCache.sources
+    panel.locationSources, panel.localQuestPOIs = spawnCache.sources, localPOIs
     local sharedAreas = Tracker.RouteOptions().areas
     local selected, names = sharedAreas or selectedLocations, {}
     for key in pairs(selected) do
@@ -4567,14 +4588,20 @@ function Tracker.OpenStrategyPicker(actions)
         -- goes to the router and the party, in the order shown here.
         local function Slots(active, editable)
             local saved = editable and options.strategyOrder
-            if type(saved) == "table" and #saved == #SORT_CHOICES then
+            if type(saved) == "table" and #saved <= #SORT_CHOICES then
                 local seen, count, index = {}, 0, 1
                 for _, id in ipairs(saved) do
                     if not picker.rows[id] or seen[id] then break end
                     seen[id], count = true, count + 1
                     if id == active[index] then index = index + 1 end
                 end
-                if count == #SORT_CHOICES and index > #active then return {unpack(saved)} end
+                if count == #saved and index > #active then
+                    local slots = {unpack(saved)}
+                    for _, choice in ipairs(SORT_CHOICES) do
+                        if not seen[choice.id] then slots[#slots+1] = choice.id end
+                    end
+                    return slots
+                end
             end
             local slots, used = {}, {}
             for i, id in ipairs(active) do slots[i], used[id] = id, true end
@@ -5603,7 +5630,7 @@ local function DescribeConfig(menu, actions)
     minimap:CreateDivider()
     minimap:CreatePanel("Quest locations", Tracker.CreateQuestLocationEditor)
     minimap:CreateDivider()
-    minimap:CreateTitle("Services on the minimap and world map")
+    minimap:CreateTitle("Services on the minimap, tracker and world map")
     if addon.MinimapServices then
         for _, kind in ipairs(addon.MinimapServices.Kinds) do
             minimap:CreateCheckbox(kind.label, function(key) return options.minimapServices[key] == true end,
@@ -5625,10 +5652,17 @@ local function DescribeConfig(menu, actions)
         windows:CreateTitle("Drag QuestLoom windows by their titles.")
         windows:CreateTitle("Drag the lower-right corner to resize. Reset restores sizes and positions.")
         windows:CreateTitle("Blizzard windows")
+        local hideMap = windows:CreateCheckbox("Hide minimap",
+            function() return options.hideMinimap == true end,
+            function()
+                mover.SetMinimapHidden(not options.hideMinimap)
+                Tracker.LayoutHeader()
+            end)
+        hideMap.hint = "Hides the WoW minimap and puts Config and other shortcuts in the tracker header. Changes during combat wait until combat ends."
         windows:CreateCheckbox("Enable movable windows",
             function() return options.movableWindows == true end,
             function() mover.SetEnabled(options.movableWindows ~= true) end)
-        windows:CreateTitle("Ctrl-drag a game window by its title.")
+        windows:CreateTitle("Ctrl-drag a window title or the arrow beside your buffs.")
         windows:CreateTitle("Positions are saved account-wide. Use the map in windowed mode.")
         windows:CreateButton("Reset window positions", mover.ResetPositions)
         if addon.CharacterMail then
@@ -5871,6 +5905,10 @@ function Tracker.LayoutHeader()
         button:SetPoint("RIGHT", edge, "LEFT", -gap, 0)
         edge = button
     end
+    if panel.configButton then
+        panel.configButton:SetShown(options.hideMinimap == true)
+        if options.hideMinimap then Place(panel.configButton) end
+    end
     if panel.bagButton then Place(panel.bagButton) end
     if panel.recipeAlert then Place(panel.recipeAlert) end
     if panel.mailAlert and panel.mailAlert:IsShown() then Place(panel.mailAlert) end
@@ -5879,7 +5917,7 @@ function Tracker.LayoutHeader()
         local button = panel.shortcuts[i]
         local onMap = button == panel.guildButton and config and config.GuildOnMinimap and config.GuildOnMinimap()
         if button.launcher then onMap = options[button.launcher.setting] ~= false end
-        local visible = not onMap and (button == panel.bankButton or not options.trackerCollapsed)
+        local visible = (options.hideMinimap or not onMap) and (button == panel.bankButton or not options.trackerCollapsed)
         button:SetShown(visible)
         if visible then Place(button) end
     end
@@ -6144,6 +6182,16 @@ local function CreatePanel(actions)
     panel.optionsButton = quick
     quick:SetSize(18, 18)
     quick:SetPoint("RIGHT", -8, 0)
+    local config = addon.SettingsPanel and addon.SettingsPanel.Launcher
+    if config then
+        local button = IconButton(header, config.icon, config.title .. "\n" .. config.hint, function(self, mouseButton)
+            HideTooltip(self)
+            config.click(mouseButton)
+        end)
+        button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        button:SetSize(18, 18)
+        panel.configButton = button
+    end
     if addon.VendorRoute and actions.vendorRoutingChanged then
         local bag = IconButton(header, "Interface\\Icons\\INV_Misc_Bag_10", "", function(self)
             if not Tracker.CanChangeRoute() then return end
@@ -6443,6 +6491,7 @@ function Tracker.Init(savedOptions, actions)
             if options.trackerEnabled and (event == "QUEST_WATCH_LIST_CHANGED" or event == "QUEST_WATCH_UPDATE"
                 or event == "PLAYER_LEVEL_UP") then QueueVisibility() end
             if (event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED") and Readable(name) and type(name) == "number" then
+                if panel.localQuestPOIs then panel.localQuestPOIs[name] = nil end
                 questDisclosures[name], bankDisclosures[name] = nil, nil
                 panel.detailStates[name], panel.remoteOpen[name] = nil, nil
                 panel.questReadiness[name], panel.readyPulses[name] = nil, nil

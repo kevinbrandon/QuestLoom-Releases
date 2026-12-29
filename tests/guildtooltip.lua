@@ -184,7 +184,7 @@ roster[1].snapshot.builds[1].gear[4] = 0
 view.RosterChanged()
 copy.hyperlink = "item:6682"
 local data = { id=6682, hyperlink=copy.hyperlink, isBound=false }
-primary = { getterName="GetHyperlink", tooltipData=data }
+primary = { getterName="GetBagItem", getterArgs={0,4}, tooltipData=data }
 post(GameTooltip, data)
 Tick()
 assert(lines[1] == "Best guild upgrade · Cedar" and lines[2]:find("187 score"), "Shared scores work without exact links")
@@ -211,6 +211,32 @@ assert(best.row == clear and best.gain == 27)
 assert(gear.BestUpgrade(robe, wide, best) == best and gear.BestUpgrade(robe, possible, best) == best)
 local recent = Scored("Recent", 2, 5)
 assert(gear.BestUpgrade(robe, recent, best).row == recent)
+do
+    local prior = roster
+    local mine, other = Scored("Mine", 2, 15), Scored("Second", 3, 5)
+    mine.alt, other.alt = true, true
+    roster = {other, prior[1], mine}
+    view.RosterChanged()
+    lines = {}
+    post(GameTooltip, data)
+    Tick()
+    assert(lines[1] == "Best guild upgrade · Cedar", "The mail option leaves the tooltip ranking alone")
+    Attach(copy.hyperlink)
+    assert(recipient == "Mine", "Prefer the best eligible alt over a larger guild upgrade by default")
+    Attach(nil)
+    options.guildMailPreferAlts = false
+    Attach(copy.hyperlink)
+    assert(recipient == "Cedar", "Changing the preference uses the same cached comparison")
+    Attach(nil)
+    options.guildMailPreferAlts = true
+    mine.snapshot.builds[1].stale, other.ambiguous = true, true
+    view.RosterChanged()
+    Attach(copy.hyperlink)
+    Tick()
+    assert(recipient == "Cedar", "Ineligible alts do not prevent a guild fallback")
+    Attach(nil)
+    roster, options.guildMailPreferAlts = prior, nil
+end
 do
     local prior = roster
     local worn, playerLevel = nil, 30
@@ -246,8 +272,13 @@ do
     worn, playerLevel = nil, 25
     assert(Advice() == "Best guild upgrade · Clear", "Do not reserve a future upgrade")
     playerLevel = 30
-    roster = prior
+    clear.alt = true
+    roster = {clear, prior[1]}
     assert(Advice() == "Best guild upgrade · Cedar", "Equal gains still allow the guild suggestion")
+    Attach(copy.hyperlink)
+    assert(recipient == "Cedar", "Do not prefer an alt whose gain is below the player's")
+    Attach(nil)
+    clear.alt, roster = nil, prior
     GetInventoryItemID, _G.GetInventoryItemLink, UnitRace, UnitClass, UnitFactionGroup, UnitLevel = nil,nil,nil,nil,nil,nil
 end
 model.Ranges = ranges
@@ -368,6 +399,7 @@ assert(#lines == 0, "Honor exact spell knowledge even when its name is unavailab
 roster = {}
 for i=1,7 do roster[i]=Crafter("Crafter "..i, 100+i, {[101]=165}) end
 roster[8]=Crafter("Unscanned", 150)
+roster[8].alt, roster[1].alt, roster[1].identity = true, true, "own"
 view.RosterChanged()
 PatternHover(requirement)
 copy.hyperlink = falcon
@@ -376,6 +408,20 @@ assert(#lines == 0, "Discard recipe matches when the bag slot changes")
 copy.hyperlink = pattern
 PatternHover(requirement)
 assert(#lines == 7 and lines[7]:find("+2 more",1,true), "Count only ready learners beyond the first five")
+Attach(pattern)
+assert(recipient == "Crafter 1", "An eligible alt below the five visible recipe matches wins mail")
+Attach(nil)
+options.guildMailPreferAlts = false
+Attach(pattern)
+assert(recipient == "Crafter 7", "Use normal learner ranking when the preference is off")
+Attach(nil)
+options.guildMailPreferAlts = nil
+mailed.own = 2409
+mailChanged("attachments")
+Attach(pattern)
+Tick()
+assert(recipient == "Crafter 7", "Skip an alt who has already been mailed the recipe")
+Attach(nil)
 roster = {roster[8]}
 view.RosterChanged()
 PatternHover(requirement)
@@ -499,8 +545,13 @@ Hover()
 assert(lines[1] == "Best · Disenchant ~17s 39c vs Sell at AH 14s 25c" and #timers == 0)
 assert(lines[3] == "Guild enchanters · Apprentice (online), Other, Offline", "Prioritize online guildmates and skip duplicates")
 Attach(falcon)
+assert(recipient == "My alt", "Prefer an eligible alt when disenchanting is the fallback")
+Attach(nil)
+options.guildMailPreferAlts = false
+Attach(falcon)
 assert(recipient == "Apprentice", "Address the top enchanter without the online label")
 Attach(nil)
+options.guildMailPreferAlts = nil
 _G.ITEM_DISENCHANT_NOT_DISENCHANTABLE = "Cannot disenchant"
 C_TooltipInfo.GetSendMailItem = function() return {lines={{leftText="Cannot disenchant"}}} end
 Attach(falcon)

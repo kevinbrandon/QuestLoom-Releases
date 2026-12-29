@@ -372,11 +372,16 @@ function Gear.BestUpgrade(item, row, best)
     if not gain then return best end
     match.gain = gain
     match.at = match.exactAt or (build and build.observedAt) or (profile and profile.observedAt)
+    return Gear.BetterUpgrade(match, best)
+end
+
+function Gear.BetterUpgrade(match, best)
+    if not match then return best end
     if not best then return match end
     if match.state ~= best.state then return match.state == "clear" and match or best end
     if match.gain ~= best.gain then return match.gain > best.gain and match or best end
     if (match.at or 0) ~= (best.at or 0) then return (match.at or 0) > (best.at or 0) and match or best end
-    return row.name < best.row.name and match or best
+    return match.row.name < best.row.name and match or best
 end
 
 function Gear.Candidates(item, rows, hideStale, playerGain)

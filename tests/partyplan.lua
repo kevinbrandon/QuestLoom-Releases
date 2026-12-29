@@ -765,6 +765,25 @@ end
 do
     local host, helper = Client(1), Client(2)
     clients = {host, helper}
+    host.options.partyQuestSort = "items"
+    host.route = {Stop(101, "turnIn", .12), Stop(102, "turnIn", .8)}
+    helper.route = {Stop(103, "objective", .2)}
+    host.route[2].itemSource = "bags"
+    for _, client in ipairs(clients) do SetEnabled(client, true) end
+    for _ = 1, 4 do Step(2) end
+    assert(helper.plan.LeaderOptions().partyQuestSort == "items")
+    assert(host.plan.Current()[1].questID == 102)
+    CheckOrder(host, helper)
+    host.route[2].itemSource = "bank"
+    Render(host)
+    Step(2)
+    assert(host.plan.Current()[1].questID == 101, "Shared routes do not depend on a private bank visit")
+    CheckOrder(host, helper)
+end
+
+do
+    local host, helper = Client(1), Client(2)
+    clients = {host, helper}
     -- A full forty-stop route must stay stable as new proposals arrive.
     for i = 1, 20 do
         host.route[i] = Stop(700+i, "objective", .1+i*.02)

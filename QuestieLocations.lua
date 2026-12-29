@@ -319,11 +319,15 @@ end
 
 local DatabaseDestination
 
--- While the world map is open the client can show a local quest POI even
--- when GetNextWaypoint returns nothing. Read its existing context only.
-function Locations.ViewedQuestMaps()
+-- Local quest markers can exist without a next waypoint. Read the viewed
+-- map while browsing and the player's region when closed, without switching
+-- the shared POI context.
+function Locations.ViewedQuestMaps(currentArea)
     local frame, log = WorldMapFrame, C_QuestLog
-    local mapID = frame and frame.IsShown and frame:IsShown() and frame.GetMapID and frame:GetMapID()
+    local mapID = currentArea
+    if frame and frame.IsShown and frame:IsShown() then
+        mapID = frame.GetMapID and frame:GetMapID()
+    end
     if not log or not log.GetQuestsOnMap or not Readable(mapID) or type(mapID) ~= "number" then return EMPTY end
     local loaded = log.GetMapForQuestPOIs and log.GetMapForQuestPOIs()
     if not Readable(loaded) or (loaded and loaded ~= mapID) then return EMPTY end
@@ -338,7 +342,7 @@ function Locations.ViewedQuestMaps()
             if previous == nil or previous == destination then maps[id] = destination else maps[id] = false end
         end
     end
-    return maps
+    return maps, mapID
 end
 
 -- Group by the next stop. Quest categories describe the chain and can point

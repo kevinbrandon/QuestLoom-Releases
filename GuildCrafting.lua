@@ -312,10 +312,10 @@ function Crafting.SortLearners(matches)
 end
 
 function Crafting.Enchanters(rows)
-    local matches, names, seen = {}, {}, {}
+    local matches, names, seen, first, alt = {}, {}, {}
     local localized = addon.ProfessionKnowledge.SkillLabel(333)
     for _, row in ipairs(rows) do
-        if row.name and not row.current and not row.alt and row.partyAccount ~= "local" and not row.left
+        if row.name and not row.current and (row.alt or row.partyAccount ~= "local") and not row.left
             and not row.ambiguous and not (row.snapshot and row.snapshot.unverified) then
             local rank = SkillRank(row, 333, "Enchanting", localized)
             if Number(rank) and rank >= 1 and rank < 511 then
@@ -325,14 +325,17 @@ function Crafting.Enchanters(rows)
     end
     Crafting.SortLearners(matches)
     for _, match in ipairs(matches) do
-        local name = match.row.name
-        if not seen[name] then
-            seen[name] = true
-            names[#names+1] = name .. (match.row.availableNow and " (online)" or "")
-            if #names == 3 then break end
+        local row = match.row
+        if row.alt then
+            alt = alt or row
+        elseif #names < 3 and not seen[row.name] then
+            first = first or row
+            seen[row.name] = true
+            names[#names+1] = row.name .. (row.availableNow and " (online)" or "")
         end
+        if #names == 3 and alt then break end
     end
-    return names, matches[1] and matches[1].row
+    return names, first, alt
 end
 
 function Crafting.MaterialRequests(rows)

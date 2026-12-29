@@ -321,9 +321,28 @@ do
             if id == 1617 then return {{x=.6, y=.5}}, "Silverleaf" end
             return {}
         end
+        local onMap, scans, tracked, visits = true, 0, 0, 0
+        local visit = QL.Gathering.VisitTracked
+        QL.Gathering.VisitTracked = function(...)
+            visits = visits + 1
+            return visit(...)
+        end
         C_Minimap.GetNumTrackingTypes = function() return 1 end
-        C_Minimap.GetTrackingInfo = function() return {active=spell~=nil, spellID=spell} end
+        C_Minimap.GetTrackingInfo = function()
+            tracked = tracked + 1
+            return {active=spell~=nil, spellID=spell}
+        end
+        local function Event(event)
+            local listener = preview.skillTracking.events
+            assert(listener.registered[event])
+            listener:OnEvent(event)
+        end
+        local lastSpell
         local function Scan()
+            if lastSpell ~= spell then
+                Event("MINIMAP_UPDATE_TRACKING")
+                lastSpell = spell
+            end
             time = time + .3
             QL.Tracker.RedrawRouteMap(preview)
             return preview.skillTracking.pins[1]
@@ -331,10 +350,64 @@ do
         local pin = assert(Scan())
         assert(pin.visible and not pin.fill.visible and pin.x == 210 and pin.y == -40 and pin.label == "Copper Vein")
         assert(#preview.skillTracking.pins == 1 and not worldLayer.skillTracking, "Only nearby nodes on the header")
-        _G.C_VignetteInfo = {GetVignettes=function() return {"test"} end,
-            GetVignetteInfo=function() return {objectGUID="GameObject-0-1-2-3-1731-a", name="Live ore"} end,
+        _G.C_VignetteInfo = {GetVignettes=function() scans = scans + 1 return {"test"} end,
+            GetVignetteInfo=function() return {objectGUID="GameObject-0-1-2-3-1731-a", name="Live ore", onMinimap=onMap} end,
             GetVignettePosition=function() return v(.7,.2) end}
+        for _=1,100 do Event("VIGNETTE_MINIMAP_UPDATED") end
+        assert(scans == 0)
         assert(Scan().label == "Live ore" and pin.fill.visible and #preview.skillTracking.pins == 1)
+        for _=1,10 do Scan() end
+        assert(scans == 1 and visits == 2 and tracked == 1, "Idle redraws reuse skill, spawn and vignette data")
+        onMap = false
+        Event("VIGNETTES_UPDATED")
+        assert(Scan().label == "Copper Vein" and not pin.fill.visible and scans == 2)
+        do
+            local reads, hover, visible, label = 0, false, true, "Copper Vein"
+            local oldCVar, oldFacing = GetCVar, GetPlayerFacing
+            Minimap.IsVisible = function() return visible end
+            Minimap.IsMouseOver = function() return hover end
+            Minimap.GetCenter = function() return 300, 200 end
+            Minimap.GetEffectiveScale = function() return .8 end
+            local mx, my = 0, 0
+            GetCursorPosition = function() return (300+mx)*.8, (200+my)*.8 end
+            C_TooltipInfo = {GetMinimapMouseover=function()
+                reads = reads + 1
+                return {lines={{leftText=label}}}
+            end}
+            Scan()
+            hover = true
+            Scan()
+            assert(reads == 0, "No tooltip reads away from a candidate")
+            local point = preview.skillTracking.points[1].point
+            local player = {worldX=4200*position.x, worldY=2800*position.y, continentID=1}
+            local x, y = QL.MinimapOverlay.Project(point, player, 850, 1, 0)
+            mx, my = 100*x, 100*y
+            visible = false
+            Scan()
+            assert(reads == 0)
+            visible, label = true, "Tin Vein"
+            assert(not Scan().fill.visible and reads == 1)
+            label = "Copper Vein"
+            issecretvalue = function(value) return value == label end
+            assert(not Scan().fill.visible)
+            issecretvalue = nil
+            local other = {worldX=point.worldX+25,worldY=point.worldY,continentID=1}
+            preview.skillTracking.points[2] = {kind="ore",point=other,label=label,distance=1}
+            assert(not Scan().fill.visible, "Two nearby sites with the same name are ambiguous")
+            preview.skillTracking.points[2] = nil
+            label = "|cffffff00Copper Vein|r"
+            assert(Scan().recent == true and pin.fill.visible and not rawget(pin, "live"))
+            hover = false
+            time = time + 4
+            assert(not Scan().fill.visible, "Mouseover evidence expires")
+            GetCVar, GetPlayerFacing = function() return "1" end, function() return math.pi/2 end
+            mx, my, hover = 100*y, -100*x, true
+            assert(Scan().recent == true, "Match the rotated minimap at the current UI scale")
+            GetCVar, GetPlayerFacing = oldCVar, oldFacing
+            Minimap.IsVisible, Minimap.IsMouseOver, Minimap.GetCenter, Minimap.GetEffectiveScale = nil,nil,nil,nil
+            C_TooltipInfo, GetCursorPosition = nil, nil
+        end
+        QL.Gathering.VisitTracked = visit
         spell = 2383
         assert(Scan().label == "Silverleaf" and not pin.fill.visible)
         _G.C_VignetteInfo = nil
@@ -635,6 +708,18 @@ do
     local bankPin
     for _, frame in ipairs(TerrainFrames) do if frame.visible and frame.point == bank then bankPin = frame end end
     assert(bankPin, "Service data arriving while stationary refreshes the minimap")
+    -- Hiding the parent cluster should clear the old layout once and
+    -- skip even the data reads for the following hidden ticks.
+    Minimap.IsVisible = function() return false end
+    services.Get = function() error("Collected services for a hidden minimap") end
+    projections = 0
+    update(nil, .2)
+    update(nil, .2)
+    assert(not marker.visible and not dot.visible and not bankPin.visible and projections == 0)
+    Minimap.IsVisible = nil
+    services.Get = function() return points end
+    update(nil, .2)
+    assert(marker.visible and dot.visible and bankPin.visible)
     Minimap.IsShown = function() return false end
     update(nil, .2)
     assert(not marker.visible and not dot.visible and not bankPin.visible)
@@ -985,6 +1070,44 @@ do
     assert(check() and pin.elevationSymbol == "↑" and pin.elevationHint:find("Armory"))
     assert(#TerrainRoute == 0 and pin.point.kind == "possiblePickup" and pin.point.pickupGiverName == "Thatog")
     assert(pin.x == 16 and pin.elevationLabel.visible)
+    do
+        -- In Orgrimmar the header still needs city services and recipe
+        -- sellers with no waypoints, no minimap and a closed world map.
+        local oldWorld, oldVisible = WorldMapFrame.IsShown, Minimap.IsVisible
+        local oldTown, recipes = QL.QuestieLocations.GetTownService, QL.ProfessionRoutes
+        local scans, width = 0, 480
+        WorldMapFrame.IsShown, Minimap.IsVisible = function() return false end, function() return false end
+        local preview = {art={id=1454}, stopLimit=0, GetWidth=function() return width end,
+            GetHeight=function() return 320 end, GetFrameLevel=function() return 15 end, IsVisible=function() return true end}
+        preview.player = CreateFrame("Frame", nil, preview)
+        preview.player.icon = preview.player:CreateTexture()
+        QL.Tracker.routeMap = preview
+        options.minimapServices.bank = true
+        QL.QuestieLocations.GetTownService = function(kind, maps)
+            assert(kind == "BANKER" and maps[1454])
+            scans = scans + 1
+            return {{mapID=1454, x=.25, y=.75, name="City bank"}}
+        end
+        local vendors = {{mapID=1454, x=.5, y=.25, label="City cook", recipeItems={{name="Soup"}, {name="Stew"}}}}
+        QL.ProfessionRoutes = {Enabled=function() return true end, MinimapSites=function() return vendors end,
+            ItemIcon=function() return "Recipe" end}
+        update(nil, .2)
+        local bank, cook = preview.serviceLayout.services[1], preview.serviceLayout.recipes[1]
+        assert(bank.visible and bank.motion and bank.x == 120 and bank.y == -240 and bank.point.label == "City bank")
+        assert(cook.visible and cook.x == 240 and cook.y == -80 and cook.text.text == "2")
+        assert(cook.serviceIcon.path == "Recipe" and cook.level == 17 and bank.level == 17)
+        width = 960
+        QL.Tracker.RedrawRouteMap(preview)
+        assert(scans == 1 and bank.x == 240 and cook.x == 480 and bank.width == 16)
+        options.minimapServices.bank, vendors = nil, nil
+        update(nil, .2)
+        assert(not bank.visible and not cook.visible)
+        QL.Tracker.routeMap, QL.ProfessionRoutes = nil, recipes
+        QL.QuestieLocations.GetTownService = oldTown
+        WorldMapFrame.IsShown, Minimap.IsVisible = oldWorld, oldVisible
+        QL.MinimapServices.Invalidate()
+        update(nil, .2)
+    end
     local at = pin.point
     O.Update({at}, at, 200, 1, 0, 100, 100, {{x=16, y=0}}, {}, nil, {})
     assert(pin.visible and pin.x == -16 and pin.elevationLeft, "Clear the numbered stop on the right")
@@ -1893,6 +2016,36 @@ do
     state.pickups, state.bankQuests = {}, {}
     changed()
     assert(not visit() and TerrainRoute[1].questIDs[1] == id)
+    do
+        local oldSort, oldAreas, complete = options.partyQuestSort, options.trackerAllAreas, C_QuestLog.IsComplete
+        options.partyQuestSort, options.trackerAllAreas = "items", true
+        state.turnIns, state.turnInsChanged = {[92003]="bags", [id]="bank"}, true
+        state.pickups, state.bankQuests = {item}, {[id]={items={{item=item,count=2}}}}
+        changed()
+        assert(TerrainRoute[1].questID == 92003 and visit() == 2, "Deliver carried items before visiting the bank")
+        for _, entry in ipairs(TerrainRoute) do assert(entry.questID ~= id, "Do not farm the banked items") end
+        local savedSites = sites
+        sites = {}
+        rebuild()
+        assert(not visit() and #TerrainRoute == 4, "Keep the objective when there is no reachable banker")
+        sites = savedSites
+        options.bankRouting = false
+        TerrainActions.sortChanged()
+        assert(not visit() and #TerrainRoute == 4 and TerrainRoute[1].questID == 92003)
+        options.bankRouting = true
+        C_QuestLog.IsComplete = function(q) return q == id or complete(q) end
+        changed()
+        assert(visit() == 2 and TerrainRoute[3].questID == id, "The banker must precede the hand-in")
+        state.pickups, state.bankQuests, state.turnIns = {}, {}, {[id]="bags"}
+        changed()
+        assert(not visit() and TerrainRoute[1].questID == id and TerrainRoute[1].kind == "turnIn")
+        state.turnIns = {[92003]="bags"}
+        changed()
+        assert(TerrainRoute[1].questID == 92003, "Carried deliveries refresh independently of bank pickups")
+        options.partyQuestSort, options.trackerAllAreas, C_QuestLog.IsComplete = oldSort, oldAreas, complete
+        state.turnIns, state.turnInsChanged = nil, nil
+        rebuild()
+    end
     -- A delivery can lack a mapped objective. Remember the bank on a visit
     -- and combine its withdrawals even without the service database.
     local panel, oldGuid, oldName = QL.BankWindow.GetPersonalPanel, UnitGUID, UnitName

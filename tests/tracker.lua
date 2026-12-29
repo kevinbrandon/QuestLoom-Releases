@@ -317,10 +317,10 @@ local function menu()
 end
 local context, dungeonChanged, sortChanged, gatheringChanged, mapChanged
 local describeConfig
-addon.SettingsPanel = {
-    Init = function(_, build) describeConfig = build end,
-    RefreshTab = function(tab) assert(tab == "Minimap") end,
-}
+assert(loadfile("SettingsPanel.lua"))("QuestLoom", addon)
+addon.SettingsPanel.Init = function(_, build) describeConfig = build end
+addon.SettingsPanel.Refresh = nil
+addon.SettingsPanel.RefreshTab = function(tab) assert(tab == "Minimap") end
 local function ConfigMenu()
     local config = menu()
     assert(describeConfig)(config)
@@ -417,6 +417,7 @@ do
         ["Nearest first"] = "closest quest waypoints",
         ["XP per minute"] = "quest and kill XP",
         ["Gold per hour"] = "vendor value",
+        ["Quest item turn-ins"] = "bank pickup",
         ["Most teammates"] = "party members",
         Completionist = "quests with progress",
     }
@@ -449,6 +450,7 @@ do
     drag.scripts.OnDragStop(drag)
     assert(drag.detached and not picker.gesture)
     local choices = picker.rows
+    assert(choices.items and not choices.items.rank)
     assert(not choices.travel and not choices.areas and not choices.name, "Only current strategies appear in the picker")
     choices.distance:Click()
     assert(saved.partyQuestSort == "teammates" and saved.sortThen[1] == "distance")
@@ -1761,6 +1763,60 @@ do
             Redraw()
             assert(map.homeArt.id == zone and map.zoom == hearthZoom and map.panY == .6 * hearthZoom - .5,
                 "The zone refresh preserves the landing view")
+
+            -- The same point on either side of a gate uses different zone units.
+            Enum.UIMapType = {Zone=3}
+            addon.GroundPaths.Init(function(id, u, v)
+                if id == city then
+                    return {continentID=1, worldX=1540+(.5-v)*800, worldY=-4400+(.5-u)*1200}
+                elseif id == durotar then
+                    return {continentID=1, worldX=1540+(.25-v)*3200, worldY=-4400+(.375-u)*4800}
+                end
+            end)
+            local function enter(id)
+                tracker.currentArea, zone = id, id
+                addon.Tracker.LayoutRouteMap(25)
+            end
+            local function centered(u, v)
+                local px, py = map:Project({mapID=zone, x=u, y=v})
+                return math.abs(map.anchor[4]+px*map:GetWidth()-view:GetWidth()/2) < .001
+                    and math.abs(map.anchor[5]-py*map:GetHeight()+view:GetHeight()/2) < .001
+            end
+            enter(city)
+            map:TrackUnits(.5, .99)
+            assert(centered(.5,.99) and map.zoom == 1, "Center at the city edge even at 1x")
+            local tileWidth = map.terrain.tw
+            enter(durotar)
+            map:TrackUnits(nil, nil)
+            assert(map.zoom == 4 and centered(.375,.3725), "Keep the same ground in view while player coordinates load")
+            map:TrackUnits(.375,.373)
+            assert(centered(.375,.373) and map.terrain.alpha == 1 and map.terrain.tw == tileWidth,
+                "The gate and portrait keep their scale and position on the outdoor map")
+            enter(city)
+            map:TrackUnits(.5, .992)
+            assert(map.zoom == 1 and centered(.5,.992), "Returning through the gate restores the original scale")
+            x, y = .5, .5
+            Wheel(6)
+            local closeZoom, closeWidth = map.zoom, map.terrain.tw
+            assert(closeZoom > 3 and centered(.5,.992), "Zooming at the player preserves the center at the gate")
+            enter(durotar)
+            map:TrackUnits(.375,.373)
+            assert(map.zoom == closeZoom * 4 and math.abs(map.terrain.tw - closeWidth) < .001 and centered(.375,.373),
+                "Crossing at close zoom preserves the same ground scale")
+            enter(city)
+            map:TrackUnits(.5,.992)
+            assert(map.zoom == closeZoom and centered(.5,.992), "Repeated transitions do not drift")
+            enter(durotar)
+            view.scripts.OnClick(view, "RightButton")
+            map:TrackUnits(.375,.37)
+            for _ = 1, 24 do if map.scripts.OnUpdate then map.scripts.OnUpdate(map, .05) end end
+            assert(centered(.375,.37) and map.terrain.used == 0 and map.levels[2].art.id == kalimdor,
+                "At parchment scale the parent fills the exposed edges")
+            enter(city)
+            map:TrackUnits(.375,.37)
+            assert(map.zoom == .25 and map.art.id == durotar and centered(.5,.98),
+                "A wide view stays on the parent when the city is smaller than the viewport")
+            tracker.currentArea, Enum.UIMapType = nil, nil
         end
         GetCursorPosition = oldCursor
         zone = 999
@@ -3086,6 +3142,7 @@ do
     local reset
     addon.WindowMover = {
         SetEnabled = function(active) saved.movableWindows = active end,
+        SetMinimapHidden = function(hidden) saved.hideMinimap = hidden end,
         ResetPositions = function() reset = true end,
     }
     assert(loadfile("BagAuctionHighlights.lua"))("QuestLoom", addon)
@@ -3100,6 +3157,12 @@ do
     mailSettings["12 hours"].click()
     assert(warning==12)
     addon.CharacterMail = nil
+    local hideMap = windows["Hide minimap"]
+    assert(not hideMap.selected())
+    hideMap.click()
+    assert(hideMap.selected() and not saved.movableWindows)
+    hideMap.click()
+    assert(not hideMap.selected())
     local toggle = windows["Enable movable windows"]
     assert(not toggle.selected() and not context.children.Windows)
     toggle.click()
@@ -3535,6 +3598,54 @@ do
         "The active remote objective POI beats the pickup's origin without a numbered route stop")
     context = Routing("Area")
     assert(context.children["East Vale"] and not context.children["West Vale"])
+    do
+        local open, live, ready = true, 22, false
+        local originalComplete, originalSetter = C_QuestLog.IsComplete, C_QuestLog.SetMapForQuestPOIs
+        local originalDistance = C_QuestLog.GetDistanceSqToQuest
+        saved.partyNearbyOnly = true
+        C_QuestLog.GetDistanceSqToQuest = function(id) return (id == 505 and 5000 or 85)^2, true end
+        local writes = 0
+        C_QuestLog.SetMapForQuestPOIs = function() writes = writes + 1 end
+        C_Map.GetBestMapForUnit = function() return live end
+        WorldMapFrame.IsShown = function() return open end
+        C_QuestLog.IsComplete = function(id) return id == 502 and ready end
+        quests, watched = {heading("Deadmines"), quest(502), quest(503), quest(504), quest(505)}, {}
+        local pins = {{questID=502}, {questID=503, mapID=22}, {questID=504, isQuestStart=true}, {questID=505}}
+        C_QuestLog.GetQuestsOnMap = function(map)
+            assert(map == loaded)
+            return pins
+        end
+        local function refresh(event)
+            events.scripts.OnEvent(events, event or "QUEST_LOG_UPDATE")
+            flush()
+        end
+        Routing("Area").children["Current Region"].click()
+        refresh()
+        assert(shown(502) and shown(503) and not shown(504) and headers[1].label.text == "East Vale")
+        open, loaded = false, 21
+        refresh("QUEST_POI_UPDATE")
+        assert(shown(502) and shown(503), "Closing the map with M must keep local dungeon rows during a POI context change")
+        loaded, pins = 22, {}
+        refresh()
+        assert(shown(502) and shown(503) and not shown(504) and not shown(505),
+            "Keep the nearby objectives after closing the map without adding pickups or distant quests")
+        ready = true
+        refresh()
+        assert(not shown(502) and shown(503), "A local objective does not establish the turn-in location")
+        pins = {{questID=504}}
+        refresh("QUEST_POI_UPDATE")
+        assert(shown(504) and not shown(503), "Fresh local pins must replace the old set with the map closed")
+        live, pins = 21, {}
+        refresh("ZONE_CHANGED_NEW_AREA")
+        live = 22
+        refresh("ZONE_CHANGED_NEW_AREA")
+        assert(not shown(504) and writes == 0, "Local hints expire on zone changes and grouping never writes the POI context")
+        C_QuestLog.IsComplete, C_QuestLog.SetMapForQuestPOIs = originalComplete, originalSetter
+        C_QuestLog.GetDistanceSqToQuest, saved.partyNearbyOnly = originalDistance, false
+        C_Map.GetBestMapForUnit = nil
+        quests, watched = {heading("West Vale"), quest(501)}, {501}
+        Routing("Area").children["All areas"].click()
+    end
     WorldMapFrame, C_QuestLog.GetQuestsOnMap, C_QuestLog.GetMapForQuestPOIs = priorWorldMap, priorPOIs, priorPOIMap
     do
         local priorRange = saved.partyNearbyRange
@@ -4826,6 +4937,23 @@ do
     gear.launcher = {setting="lootOnMinimap"}
     addon.Tracker.LayoutHeader()
     assert(not coins:IsShown() and not gear:IsShown() and lootTracker.title.anchors.RIGHT[2] == bag)
+    local configButton = assert(lootTracker.configButton)
+    assert(not configButton:IsShown() and configButton.texture == "Interface\\AddOns\\QuestLoom\\QuestLoom.png")
+    character.hideMinimap = true
+    addon.Tracker.LayoutHeader()
+    assert(configButton:IsShown() and configButton.anchors.RIGHT[2] == lootTracker.optionsButton and bag.anchors.RIGHT[2] == configButton)
+    configButton.scripts.OnEnter(configButton)
+    assert(GameTooltip.text:find("QuestLoom Config", 1, true))
+    local oldOpen, configClicks = addon.SettingsPanel.Open, 0
+    addon.SettingsPanel.Open = function() configClicks = configClicks + 1 end
+    configButton.scripts.OnClick(configButton, "LeftButton")
+    assert(configClicks == 1 and not GameTooltip:IsShown())
+    addon.SettingsPanel.Open = oldOpen
+    assert(coins:IsShown() and gear:IsShown() and guild:IsShown())
+    character.hideMinimap = false
+    addon.Tracker.LayoutHeader()
+    assert(not configButton:IsShown() and bag.anchors.RIGHT[2] == lootTracker.optionsButton)
+    assert(not coins:IsShown() and not gear:IsShown() and not guild:IsShown())
     minimap["Show bank and bags on the minimap"].click()
     assert(coins:IsShown() and not gear:IsShown())
     minimap["Show loot on the minimap"].click()
@@ -4878,6 +5006,12 @@ do
     assert(not received[1], "Pausing clears the drawer's current quest")
     addon.Tracker.SetCollapsed(true)
     assert(closes == 1 and not gear:IsShown() and bag:IsShown() and not guild:IsShown())
+    character.hideMinimap = true
+    addon.Tracker.LayoutHeader()
+    assert(configButton:IsShown() and bag.anchors.RIGHT[2] == configButton and not gear:IsShown())
+    character.hideMinimap = false
+    addon.Tracker.LayoutHeader()
+    assert(not configButton:IsShown())
     assert(lootTracker.title.anchors.RIGHT[2] == coins and coins.anchors.RIGHT[2] == bag)
     launcher.click()
     addon.Tracker.SetCollapsed(false)

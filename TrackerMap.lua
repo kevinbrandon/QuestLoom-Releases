@@ -362,7 +362,24 @@ end
 local function TrimTerrain(pool, used)
     for i = used + 1, pool.used do pool[i]:Hide() end
     pool.used = used
-    if used == 0 then pool.zone, pool.loaded = nil, false end
+    if used == 0 then pool.zone, pool.loaded, pool.covered = nil, false, false end
+end
+
+local function TerrainZone(map, live)
+    local layer = map.layer
+    if not live or layer == map.homeLevels[1] then return addon.GroundPaths.ZoneBounds(map.art.id) end
+    -- A city can be smaller than the viewport. Its parent may be a continent
+    -- without zone bounds, but the grid still uses the same home coordinates.
+    if not layer.terrainZone then
+        local home = addon.GroundPaths.ZoneBounds(map.homeArt.id)
+        if not home then return end
+        layer.terrainZone = {
+            continentID = home.continentID,
+            west = home.west - layer.x * home.width, north = home.north - layer.y * home.height,
+            width = layer.w * home.width, height = layer.h * home.height,
+        }
+    end
+    return layer.terrainZone
 end
 
 local function DrawTerrain(map)
@@ -370,7 +387,8 @@ local function DrawTerrain(map)
     local zoom = math.min(map.layer.w, map.layer.h) * map.zoom
     local city = surfaceCities[map.art.id]
     local dungeon = map.art.dungeon
-    local zone = dungeon or (city or zoom > 3) and addon.MinimapTiles and addon.GroundPaths.ZoneBounds(map.art.id)
+    local live = map.live and map.levels == map.homeLevels
+    local zone = dungeon or (city or live or zoom > 3) and addon.MinimapTiles and TerrainZone(map, live)
     local files = dungeon and dungeon.tiles or zone and addon.MinimapTiles[zone.continentID]
     if not files then return TrimTerrain(pool, 0) end
 
@@ -378,7 +396,11 @@ local function DrawTerrain(map)
     local tw, th = TILE_YARDS * map:GetWidth() / zone.width, TILE_YARDS * map:GetHeight() / zone.height
     if tw <= 0 or th <= 0 then return TrimTerrain(pool, 0) end
     -- Fade a little later in very large zones to bound the visible grid to 7 by 7.
-    local alpha = dungeon and 1 or math.min(1, city and 1 or (zoom - 3) / 2, 6 - math.max(w / tw, h / th))
+    local span = math.max(w / tw, h / th)
+    -- A city and its surrounding zone can have very different 1x scales.
+    -- Fade by the actual ground in view so crossing the gate keeps the same tiles.
+    local fade = city and 1 or live and (5 - span) or (zoom - 3) / 2
+    local alpha = dungeon and 1 or math.min(1, fade, 6 - span)
     if alpha <= 0 then return TrimTerrain(pool, 0) end
     local west, north = 32 - zone.west / TILE_YARDS, 32 - zone.north / TILE_YARDS
     local x0, y0 = math.max(0, math.floor(west + left / tw)), math.max(0, math.floor(north + top / th))
@@ -389,17 +411,18 @@ local function DrawTerrain(map)
         and pool.x0 == x0 and pool.y0 == y0 and pool.x1 == x1 and pool.y1 == y1 then return end
     pool.zone, pool.tw, pool.th, pool.alpha = zone, tw, th, alpha
     pool.x0, pool.y0, pool.x1, pool.y1 = x0, y0, x1, y1
-    local used, loaded = 0, false
+    local used, loaded = 0, 0
     for row = y0, y1 do
         for col = x0, x1 do
             local file = files[row * 64 + col]
             if file then
                 used = used + 1
-                if TerrainTile(map, used, file, col - west, row - north) then loaded = true end
+                if TerrainTile(map, used, file, col - west, row - north) then loaded = loaded + 1 end
             end
         end
     end
-    pool.loaded = loaded
+    pool.loaded = loaded > 0
+    pool.covered = alpha == 1 and loaded == (x1 - x0 + 1) * (y1 - y0 + 1)
     TrimTerrain(pool, used)
 end
 
@@ -1133,7 +1156,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
     if not drawInspection or dungeonOwner then map.player, map.party = UnitPin(map, "player", 28), {} end
 
     local lastX, lastY, dragged, dragging, target, delay, returning
-    local pressed, source
+    local pressed, source, centerOnLoad, backing
     local function Stop()
         pressed, source, map.movingToken = nil, nil, nil
         view:SetScript("OnUpdate", nil)
@@ -1145,10 +1168,56 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         frame:SetPoint("TOPLEFT", view, "TOPLEFT", (layer.x * map.zoom - map.panX) * view:GetWidth(),
             (map.panY - layer.y * map.zoom) * view:GetHeight())
     end
+    local function Draw(frame, layer)
+        local art = layer.art
+        addon.DrawMapTiles(frame, frame.tiles, art, layer.w * map.zoom * view:GetWidth() / art.w,
+            layer.h * map.zoom * view:GetHeight() / art.h)
+        DrawExploration(frame, layer)
+        Position(frame, layer)
+    end
+    -- Only the live header can pan past the edge of a zone. The surrounding
+    -- world grid extends beyond it, with parent art underneath at wider scales.
+    local function CameraBounds(layer, zoom, x, y)
+        local levels = map.levels
+        if map.live and levels == map.homeLevels and (layer == levels[1] or layer ~= levels[#levels])
+            and math.min(layer.w, layer.h) * zoom >= .99999 then
+            return math.max(layer.x * zoom - .5, math.min((layer.x + layer.w) * zoom - .5, x)),
+                math.max(layer.y * zoom - .5, math.min((layer.y + layer.h) * zoom - .5, y))
+        end
+        return Clamp(layer, zoom, x, y)
+    end
+    local function DrawParentEdges()
+        local layer
+        if map.live and map.levels == map.homeLevels and not map.terrain.covered then
+            local x, y = Clamp(map.layer, map.zoom, map.panX, map.panY)
+            if math.abs(x - map.panX) > .00001 or math.abs(y - map.panY) > .00001 then
+                if not map.levels.minimum then LoadParents(map) end
+                layer = map.levels[map.layerIndex + 1]
+            end
+        end
+        if not layer then
+            if backing then backing:Hide() end
+            return
+        end
+        if not backing then
+            backing = CreateFrame("Frame", nil, map)
+            backing:SetFrameLevel(view:GetFrameLevel())
+            backing.tiles = {}
+        end
+        if backing.layer ~= layer or backing.zoom ~= map.zoom or backing.scale ~= map.tileScale
+            or backing.overlays.source ~= layer.explored then
+            Draw(backing, layer)
+            backing.layer, backing.zoom, backing.scale = layer, map.zoom, map.tileScale
+        else
+            Position(backing, layer)
+        end
+        backing:Show()
+    end
     local function Pan(x, y)
-        map.panX, map.panY = Clamp(map.layer, map.zoom, x, y)
+        map.panX, map.panY = CameraBounds(map.layer, map.zoom, x, y)
         Position(map, map.layer)
         DrawTerrain(map)
+        DrawParentEdges()
         if drawInspection then drawInspection(map) end
         if detail:IsShown() then Position(detail, map.levels[map.layerIndex - 1]) end
     end
@@ -1160,7 +1229,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         -- Pan and zoom use viewport units. Visibility in the full texture
         -- alone is insufficient when the player has been dragged offscreen.
         if not returning and (x < map.panX or x > map.panX + 1 or y < map.panY or y > map.panY + 1) then return end
-        return Clamp(layer, map.zoom, x - .5, y - .5)
+        return CameraBounds(layer, map.zoom, x - .5, y - .5)
     end
     local function Follow(_, elapsed)
         local x, y = CenterTarget()
@@ -1188,6 +1257,11 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
     end
     function map:TrackUnits(x, y, player)
         self.playerX, self.playerY = x, y
+        if centerOnLoad and x then
+            centerOnLoad = nil
+            local layer = self.layer
+            Pan((layer.x + x * layer.w) * self.zoom - .5, (layer.y + y * layer.h) * self.zoom - .5)
+        end
         if not dungeonOwner then DrawInterior(self, player) end
         local occupied = DrawParty(self)
         if self.showGuild then DrawGuild(self, occupied) end
@@ -1197,20 +1271,13 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         self.guildRefresh, self.guildPoints = nil, nil
         DrawGuild(self, self.showGuild and DrawParty(self))
     end
-    local function Draw(frame, layer)
-        local art = layer.art
-        addon.DrawMapTiles(frame, frame.tiles, art, layer.w * map.zoom * view:GetWidth() / art.w,
-            layer.h * map.zoom * view:GetHeight() / art.h)
-        DrawExploration(frame, layer)
-        Position(frame, layer)
-    end
     local function Render(zoom, x, y)
         map.zoom, map.panX, map.panY = zoom, x, y
-        -- Use the most detailed map that covers the viewport. Fade its
-        -- smaller child in at its real location before switching canvases.
+        -- Keep the live zone while it can cover the center. Browsing still
+        -- needs a whole viewport of art before switching canvases.
         local child
         for i, level in ipairs(map.levels) do
-            local px, py = Clamp(level, zoom, x, y)
+            local px, py = CameraBounds(level, zoom, x, y)
             if i == #map.levels or (math.abs(x - px) < .00001 and math.abs(y - py) < .00001
                 and math.min(level.w, level.h) * zoom >= .99999) then
                 map.layer, map.art, map.layerIndex = level, level.art, i
@@ -1220,8 +1287,9 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         end
         Draw(map, map.layer)
         DrawTerrain(map)
+        DrawParentEdges()
         local alpha = child and (math.min(child.w, child.h) * zoom - .6) / .4
-        if alpha and alpha > 0 then
+        if alpha and alpha > 0 and not (map.live and map.terrain.covered) then
             Draw(detail, child)
             detail:SetAlpha(math.min(1, alpha))
             detail:Show()
@@ -1235,6 +1303,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         if not map.layer or not view:IsVisible() then return end
         DrawExploration(map, map.layer)
         if detail:IsShown() then DrawExploration(detail, map.levels[map.layerIndex - 1]) end
+        if backing and backing:IsShown() then DrawExploration(backing, backing.layer) end
     end
     view:SetScript("OnShow", RefreshExploration)
     view:SetScript("OnEvent", function(_, event, unit)
@@ -1294,20 +1363,39 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         returning = true
         self:TrackUnits(point.x, point.y)
     end
-    function map:Fit(art, scale, focus)
+    -- Convert the old camera center through world coordinates while waiting
+    -- for the first player sample on the new map. All layers use home units.
+    local function RegionView(art)
+        if not addon.GroundPaths or not map.homeArt then return 1, .5, .5 end
+        local from = addon.GroundPaths.ZoneBounds(map.homeArt.id)
+        local to = addon.GroundPaths.ZoneBounds(art.id)
+        if not from or not to or from.continentID ~= to.continentID then return 1, .5, .5 end
+        local west = from.west - (map.panX + .5) * from.width / map.zoom
+        local north = from.north - (map.panY + .5) * from.height / map.zoom
+        local zoom = math.min(INTERIOR_ZOOM, map.zoom * to.width / from.width)
+        return zoom, (to.west - west) / to.width, (to.north - north) / to.height
+    end
+    function map:Fit(art, scale, focus, live)
         Stop()
+        local wasLive = self.live
+        if live ~= nil then self.live = live end
         if self.homeArt ~= art then
             local current = self.levels and self.levels[1]
-            self.homeArt = art
             if current and current.hearth and current.art.id == art.id then
                 current.art, current.hearth = art, nil
             else
+                local zoom, x, y = 1, .5, .5
+                if live and wasLive then zoom, x, y = RegionView(art) end
                 self.playerX, self.playerY = nil, nil
                 self.rects = {}
                 self.levels = {{art = art, x = 0, y = 0, w = 1, h = 1}}
-                self.zoom, self.panX, self.panY = 1, 0, 0
+                if zoom < 1 then LoadParents(self) end
+                self.zoom = math.max(zoom, self.levels.minimum or 1)
+                self.panX = math.max(0, math.min(1, x)) * self.zoom - .5
+                self.panY = math.max(0, math.min(1, y)) * self.zoom - .5
+                centerOnLoad = live
             end
-            self.homeLevels = self.levels
+            self.homeArt, self.homeLevels = art, self.levels
         end
         self.tileScale = scale
         view:SetSize(art.w * scale, art.h * scale)
@@ -1420,7 +1508,8 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         map:SetScript("OnUpdate", nil)
         delay, returning = 1, nil
         map.levels = levels
-        local px, py = Clamp(level, zoom, cx * zoom - x, cy * zoom - y)
+        centerOnLoad = nil
+        local px, py = CameraBounds(level, zoom, cx * zoom - x, cy * zoom - y)
         target = {zoom = zoom, x = px, y = py, remaining = .16}
         if branch then Render(map.zoom, map.panX, map.panY) end
         view:SetScript("OnUpdate", Animate)
@@ -1499,7 +1588,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
     end
     local function MouseDown(buttonFrame, button)
         if dragging or pressed then return end
-        dragged = false
+        dragged, centerOnLoad = false, nil
         if button ~= "LeftButton" then return end
         Stop()
         lastX, lastY = Cursor()
@@ -1526,6 +1615,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
             dungeonOwner:ShowDungeon(map.alternate)
         elseif button == "RightButton" then
             Stop()
+            centerOnLoad = nil
             map.levels = map.homeLevels
             Render(1, 0, 0)
         elseif not dragged and token and button == "LeftButton" then

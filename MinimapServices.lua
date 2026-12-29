@@ -11,7 +11,7 @@ Services.Kinds = {
     { key = "trainer", label = "Trainers", title = "Trainer", flag = "TRAINER", icon = "INV_Misc_Book_09" },
 }
 
-local nearby, viewed = {}, {}
+local nearby, viewed, previous = {}, {}, {}
 local EMPTY = {}
 
 local function EnabledMask(options)
@@ -28,7 +28,7 @@ function Services.Enabled(options)
 end
 
 function Services.Invalidate()
-    nearby.points, viewed.points = nil, nil
+    nearby.points, viewed.points, previous.points = nil, nil, nil
 end
 
 local function LocalMaps(mapID)
@@ -113,12 +113,26 @@ end
 
 if addon.Profiler then Collect = addon.Profiler.Wrap("Collect minimap services", Collect) end
 
+-- The world map and header can browse different zones at the same time.
+-- Retain both collections without evicting local minimap data.
+local function ViewedMap(mapID)
+    if viewed.id ~= mapID then
+        viewed, previous = previous, viewed
+        if viewed.id ~= mapID then
+            local info = C_Map.GetMapInfo(mapID)
+            local zone = Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3
+            viewed.id, viewed.anchor = mapID, nil
+            viewed.overview = info and info.mapType and info.mapType < zone
+        end
+    end
+    return viewed
+end
+
 function Services.Get(player, options, project, worldMap)
     local mask = EnabledMask(options)
     if mask == 0 then return end
     local now = GetTime()
-    -- Browsing another zone must not evict the minimap's collection on every redraw.
-    local cache = worldMap and viewed or nearby
+    local cache = worldMap and ViewedMap(player.mapID) or nearby
     if not cache.points or cache.map ~= player.mapID or cache.mask ~= mask or now >= cache.refreshAt then
         cache.points = Collect(player, options.minimapServices, project)
         cache.map, cache.mask, cache.refreshAt = player.mapID, mask, now + 10
@@ -132,24 +146,19 @@ function Services.WorldPoints(mapID, player, options, project, active)
     local recipes = addon.ProfessionRoutes
     local showRecipes = recipes and recipes.Enabled()
     if not Services.Enabled(options) and not showRecipes then return end
-    if viewed.id ~= mapID then
-        local info = C_Map.GetMapInfo(mapID)
-        local zone = Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3
-        viewed.id, viewed.anchor = mapID, nil
-        viewed.overview = info and info.mapType and info.mapType < zone
-    end
+    local view = ViewedMap(mapID)
     -- On an overview keep the current services and itinerary sellers in
     -- context without loading every town on the continent.
-    local here = player and player.continentID and (player.mapID == mapID or viewed.overview)
+    local here = player and player.continentID and (player.mapID == mapID or view.overview)
     if not here then
-        if viewed.overview then return end
-        if not viewed.anchor then
+        if view.overview then return end
+        if not view.anchor then
             local anchor = project(mapID, .5, .5)
             if not anchor or not anchor.continentID then return end
-            viewed.anchor = anchor
+            view.anchor = anchor
         end
     end
-    local anchor = here and player or viewed.anchor
+    local anchor = here and player or view.anchor
     local points = Services.Get(anchor, options, project, not here)
     local shops = showRecipes and recipes.MinimapSites(anchor, here and active, not here) or nil
     return points, shops

@@ -42,8 +42,29 @@ function Bank.Skip(value)
     skipped = value
 end
 
-function Bank.Insert(route, start, db, project, ready)
-    if skipped or not db.options.bankRouting then return end
+function Bank.Enabled(db)
+    return not skipped and db.options.bankRouting
+end
+
+-- Resolve reachable bankers before promoting a delivery that depends on one.
+function Bank.Sites(start, db, project, ready)
+    local sites = {}
+    local function Consider(site)
+        if start.inRegion and not start.inRegion(site) then return end
+        local info = C_Map.GetMapInfo(site.mapID)
+        if not info or info.mapType and info.mapType ~= (Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3) then return end
+        local point = project(site.mapID, site.x, site.y)
+        if not point or not site.name or (point.mapID ~= start.mapID and not
+            (start.worldX and point.worldX and point.continentID == start.continentID)) then return end
+        sites[#sites+1] = {point=point, site=site}
+    end
+    for _, site in pairs(db.bankers or {}) do Consider(site) end
+    for _, site in ipairs(addon.QuestieLocations.GetTownService("BANKER", nil, ready) or {}) do Consider(site) end
+    return sites
+end
+
+function Bank.Insert(route, start, db, project, ready, preferItems, sites)
+    if not Bank.Enabled(db) then return end
     local inventory = addon.QuestItems.Get()
     if not inventory.bagsKnown or #inventory.pickups == 0 then return end
 
@@ -72,24 +93,33 @@ function Bank.Insert(route, start, db, project, ready)
         end
         if last == i then break end
     end
+    -- When withdrawing enough to finish an objective, visit the bank
+    -- after carried deliveries even if the farming site is late or unmapped.
     local first = router.PersonalStopStart(route, start)
     if last == 1 and route[1] and not (route[1].manualNext or route[1].taxiContinuation) then first = 1 end
     last = math.max(first, last)
+    local covered = preferItems and inventory.turnIns
+    if covered then
+        for id in pairs(needs) do
+            if covered[id] == "bank" then
+                local afterBags = 1
+                while route[afterBags] and route[afterBags].itemSource == "bags" do
+                    afterBags = afterBags + 1
+                end
+                first = math.max(first, math.min(last, afterBags))
+                last = first
+                break
+            end
+        end
+    end
     local best, slot, choice, banker
-    local function Consider(site)
-        if start.inRegion and not start.inRegion(site) then return end
-        local info = C_Map.GetMapInfo(site.mapID)
-        if not info or info.mapType and info.mapType ~= (Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3) then return end
-        local point = project(site.mapID, site.x, site.y)
-        if not point or not site.name or (point.mapID ~= start.mapID and not
-            (start.worldX and point.worldX and point.continentID == start.continentID)) then return end
+    for _, candidate in ipairs(sites or Bank.Sites(start, db, project, ready)) do
+        local site, point = candidate.site, candidate.point
         local cost, index = router.PersonalStopCost(route, start, point, first, router.Distance, last)
         if not best or cost < best or (cost == best and site.name < banker.name) then
             best, slot, choice, banker = cost, index, point, site
         end
     end
-    for _, site in pairs(db.bankers or {}) do Consider(site) end
-    for _, site in ipairs(addon.QuestieLocations.GetTownService("BANKER", nil, ready) or {}) do Consider(site) end
     if not choice then return end
     local info = C_Map.GetMapInfo(choice.mapID)
     choice.kind, choice.npcID = "bank", banker.npcID
@@ -98,6 +128,17 @@ function Bank.Insert(route, start, db, project, ready)
     choice.bankItems = pickups
     choice.questIDs, choice.questNames = {}, {banker.name}
     choice.turnInCount, choice.pickupCount, choice.possiblePickupCount = 0, 0, 0
+    if covered then
+        -- The scanner will rebuild the hand-in when WoW confirms the
+        -- withdrawal. Keep mixed stops, manual targets and partial stacks.
+        for i = #route, slot, -1 do
+            local stop = route[i]
+            if stop.kind == "objective" and #stop.questIDs == 1 and needs[stop.questID]
+                and covered[stop.questID] == "bank" and not stop.manualNext and not stop.taxiContinuation then
+                table.remove(route, i)
+            end
+        end
+    end
     table.insert(route, slot, choice)
 end
 

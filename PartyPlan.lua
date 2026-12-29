@@ -39,7 +39,7 @@ local FLAGS = {
     { "keepQuestAreaHighlights", true }, { "autoDungeonFocus", true },
     { "ignoreGreenPriority" },
 }
-local SORTS = { log = true, route = true, distance = true, xp = true, gold = true, name = true, teammates = true }
+local SORTS = { log = true, route = true, distance = true, xp = true, gold = true, name = true, teammates = true, items = true }
 
 local function Readable(value, kind)
     return (not issecretvalue or not issecretvalue(value)) and type(value) == kind
@@ -660,6 +660,8 @@ local function RankWave(wave, start, priorities, strategies, needsHubs)
             if router.UsesSort(options, "name") then stop.title = QuestTitle(stop.questID, own, pending) end
             if own and own.kind == stop.kind then
                 stop.xpGroup, stop.completionWork = own.xpGroup, own.completionWork
+                -- Personal bank errands are never in the shared itinerary.
+                if own.itemSource == "bags" then stop.itemSource = "bags" end
             end
         end
         if needsHubs and stop.kind == "objective" then
@@ -729,7 +731,7 @@ local function BuildOrder(start, own, manual, revision, context, lock, recalcula
     Admit(2)
     Admit(3)
 
-    local strategies = (options.sortThen or options.partyQuestSort == "travel") and router.Strategies(options)
+    local strategies = router.PriorityOrder(options) or (options.partyQuestSort == "travel" and router.Strategies(options))
     local previous = not recalculate and not strategies and ordered and ordered[1]
     if not lock and customOrder then
         customOrder = router.RemainingCustomOrder(distinct, customOrder)
@@ -848,6 +850,11 @@ function PartyPlan.Apply(route, priorities, start, lock, recalculate)
         local parts = { space, start.routeRegion or "", limit, strategyKey, lock and "locked" or "", localStages, manual and StepKey(manual) or "",
             tostring(options.stickToRoads == true), tostring(options.terrainRouting ~= false), revision,
             ceiling or "", context and context.level or "", context and context.greenRange or "" }
+        if router.UsesSort(options, "items") then
+            for _, stop in ipairs(own) do
+                if stop.itemSource == "bags" then parts[#parts + 1] = "i" .. stop.questID end
+            end
+        end
         for _, member in ipairs(roster.members) do
             local offer = offers[member.guid]
             parts[#parts + 1] = offer and (offer.kind .. offer.body) or ""

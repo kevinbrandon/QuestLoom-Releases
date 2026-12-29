@@ -14,7 +14,7 @@ function QuestLoomRouter.NormalizeTrailLegs(value)
     return 2
 end
 
-local validSort = { route=true, travel=true, areas=true, distance=true, xp=true, gold=true, name=true, teammates=true, log=true }
+local validSort = { route=true, travel=true, areas=true, distance=true, xp=true, gold=true, name=true, teammates=true, log=true, items=true }
 
 -- The primary field remains readable by older clients and single-sort saves.
 function QuestLoomRouter.Strategies(options)
@@ -28,6 +28,12 @@ function QuestLoomRouter.Strategies(options)
         end
     end
     return order
+end
+
+-- A standalone item strategy still plans efficient travel inside each tier.
+function QuestLoomRouter.PriorityOrder(options)
+    if options.sortThen then return QuestLoomRouter.Strategies(options) end
+    if options.partyQuestSort == "items" then return {"items", "route"} end
 end
 
 function QuestLoomRouter.SetStrategies(options, order)
@@ -413,16 +419,22 @@ local function SweepLeg(row, from, to, direct)
     return seconds
 end
 
-local function NearestUnvisited(nearby, current, seen, passes)
+-- Compact in place after the first search of each pass. Preserve tie
+-- order and leave the original list intact for revisits and map shading.
+local function NearestUnvisited(input, pool, current, visited)
     local x, y, nearest, best = current.worldX, current.worldY, math.huge
-    for i = 1, #nearby do
-        local point = nearby[i]
-        if seen[point.cell] ~= passes then
+    local count = 0
+    for i = 1, #input do
+        local point = input[i]
+        if point.cell ~= visited then
+            count = count + 1
+            pool[count] = point
             local dx, dy = x - point.at.worldX, y - point.at.worldY
             local squared = dx*dx + dy*dy
             if squared < nearest then best, nearest = point, squared end
         end
     end
+    for i = #pool, count + 1, -1 do pool[i] = nil end
     if best then return best, 1.25 * math.sqrt(nearest) / 7 end
 end
 
@@ -462,6 +474,17 @@ local function ModelSweep(seed, points, requirements, level, partySize, atMax, l
         table.sort(nearby, NearerSeed)
         for index = #nearby, 53, -1 do nearby[index] = nil end
     end
+    -- A partial sweep can never satisfy a quest. Reject split objectives
+    -- before simulating revisits to a pocket missing one of the tasks.
+    for task in pairs(requirements) do
+        if not seed.credits[task] then
+            local found = false
+            for _, point in ipairs(nearby) do
+                if point.credits[task] then found = true break end
+            end
+            if not found then return end
+        end
+    end
     local current = seed.at
     local seconds, kills, killXP, firstPass, firstDrops, passes = 0, 0, 0, {}, 0, 0
     local assumedDrops, firstPassKills
@@ -479,10 +502,11 @@ local function ModelSweep(seed, points, requirements, level, partySize, atMax, l
         end
         return benefit, fraction
     end
-    local seen = {}
+    local pool, seen = uniform and {}, not uniform and {}
     while next(covered) and passes < MAX_PASSES do
         passes = passes + 1
         local actions, nextVisit = 0, seconds + REVISIT_SECONDS
+        local candidates, visited = nearby, nil
         while actions < 38 do
             local best, value, part, leg
             if passes == 1 and actions == 0 then
@@ -493,8 +517,8 @@ local function ModelSweep(seed, points, requirements, level, partySize, atMax, l
                 -- combat time, only the distance can change the winner.
                 local credit, portion = Gain(seed)
                 if credit <= 0 then break end
-                best, leg = NearestUnvisited(nearby, current, seen, passes)
-                part = portion
+                best, leg = NearestUnvisited(candidates, pool, current, visited)
+                candidates, part = pool, portion
             else
                 local costs = legs and SweepLegsFrom(legs, current)
                 for _, point in ipairs(nearby) do
@@ -526,7 +550,8 @@ local function ModelSweep(seed, points, requirements, level, partySize, atMax, l
             end
             if not best then break end
             actions = actions + 1
-            seen[best.cell], current = passes, best.at
+            if uniform then visited = best.cell else seen[best.cell] = passes end
+            current = best.at
             seconds = seconds + leg + best.combat * part
             local expectedKills = part * AVAILABILITY
             kills = kills + expectedKills
@@ -592,12 +617,15 @@ function QuestLoomRouter.PlanSpawnSweep(raw, start, native, level, partySize, at
                 local delta = source.level - level
                 point = { at = at, cell = cell, source = source,
                     combat = math.max(8, 16 + math.max(-5, delta) + 4 * math.max(0, delta)),
-                    credits = {}, distance = Distance(start, at) }
+                    distance = Distance(start, at) }
                 cell[source.npcID], points[#points + 1] = point, point
                 if terrain and not barriers then barriers = terrain.HasBarriers(at.mapID) end
+            else
+                -- Only overlapping sightings need their own credit map.
+                if not point.credits then point.credits = { [point.source.index] = point.source } end
+                point.credits[source.index] = source
             end
             requirements[source.index] = source.amount
-            point.credits[source.index] = source
         end
     end
     table.sort(points, function(a, b)
@@ -606,14 +634,27 @@ function QuestLoomRouter.PlanSpawnSweep(raw, start, native, level, partySize, at
         return a.source.label < b.source.label
     end)
     if not points[1] then return end
-    for _, point in ipairs(points) do
-        local task, source = next(point.credits)
-        if not next(point.credits, task) then
-            point.singleCredit = source.credit * AVAILABILITY
-        end
-    end
     local nativeDistance = native and DirectTravelSeconds(start, native)
     local limit = math.min(points[1].distance + 320, nativeDistance and nativeDistance * 7 / 1.25 + 320 or math.huge)
+    if points[1].distance > limit then return end
+    -- Consecutive sightings often share exactly the same drop or kill
+    -- credit. Share the read-only task mapping, never the position.
+    local shared
+    for _, point in ipairs(points) do
+        if point.distance > limit + POCKET_REACH then break end
+        if not point.credits then
+            local source = point.source
+            local prior = shared and shared[source.index]
+            if not prior or prior.credit ~= source.credit or prior.item ~= source.item or prior.assumed ~= source.assumed then
+                shared = { [source.index] = source }
+            end
+            point.credits = shared
+            point.singleCredit = source.credit * AVAILABILITY
+        else
+            local task, source = next(point.credits)
+            if not next(point.credits, task) then point.singleCredit = source.credit * AVAILABILITY end
+        end
+    end
     local visited, anchors, best, bestScore, bestSeed, bestNearby = {}, 0
     -- Memoize directed barrier checks only where needed. In open terrain,
     -- direct distances cost less than storing every pair across all anchors.
@@ -873,6 +914,11 @@ function QuestLoomRouter.StopReason(stop, sort, completionist)
         local estimate = stop.estimate
         return estimate and estimate.rate and ((estimate.partial and "At least " or "Estimated ")
             .. addon.QuestGold.Coins(estimate.rate) .. "/hr") or "Gold per hour unknown"
+    end
+    if sort == "items" then
+        if stop.itemSource == "bags" then return "Turn in items from your bags" end
+        if stop.itemSource == "bank" then return "Turn in after the bank pickup" end
+        return "Route after item turn-ins"
     end
     if sort == "areas" then return "Finish nearby work in one visit" end
     if sort == "route" then return "Optimized travel order" end
@@ -1725,6 +1771,8 @@ function QuestLoomRouter.OrderByPriority(stops, start, order, legDistance, compl
         for i, stop in ipairs(group) do
             positions[stop] = i
             if id == "completion" then values[stop] = CompletionPriority(stop)
+            elseif id == "items" then
+                values[stop] = stop.itemSource == "bags" and 1 or stop.itemSource == "bank" and 2 or 3
             elseif id == "teammates" then values[stop] = -(stop.sharedCount or 0)
             elseif id == "name" then values[stop] = (stop.title or stop.label):lower()
             elseif id == "distance" then values[stop] = Distance(origin, stop)
@@ -1961,7 +2009,7 @@ function QuestLoomRouter.AddRoutePickups(route, pickups, start, slots, different
         end
     end
     local first = route[1]
-    local protectFirst = first and (first.manualNext or first.taxiContinuation or first.recentFollowUp or first.fieldStep
+    local protectFirst = first and (first.manualNext or first.taxiContinuation or first.recentFollowUp or first.fieldStep or first.itemSource
         or (first.turnInCount > 0 and QuestLoomRouter.FindNearbyTurnIn({ first }, start)))
     local handIn, handInIndex
     for index, stop in ipairs(route) do

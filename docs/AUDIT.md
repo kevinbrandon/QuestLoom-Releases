@@ -11,6 +11,12 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.49.0 Forever beta
+
+The tracker uses local map markers and world coordinates to follow zone changes. Minimap tracking checks available game markers and matching mouseovers. Mail autofill uses existing eligibility data and leaves sending to the player. The new quest item strategy ranks carried deliveries on the leader’s shared route. Personal bank visits and item counts stay local.
+
+Lua 5.1 fixtures cover city gates, map closure, minimap visibility, buff placement, resource tracking, mail preferences and item routing. The live client build, QuestieDB integration in game, combat behavior, frame timing and WowUp installation remain untested for this release.
+
 ## 0.48.0 Forever beta
 
 Current Region filters destinations locally before planning. Predicted chain pickups stay on personal routes. The guild gear comparison reads the equipped slots it needs locally and uses existing guild data. It adds no shared fields or saved gear records.

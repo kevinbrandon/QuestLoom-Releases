@@ -510,13 +510,15 @@ end
 local function UpdateMinimapRoute(pulse, treasurePlayer)
     if not Minimap then return end
     local overlay = addon.MinimapOverlay
+    -- Hiding MinimapCluster leaves its child's own shown flag set.
+    local visible = Minimap:IsShown() and (not Minimap.IsVisible or Minimap:IsVisible())
     local showGathering = DB and DB.options.gatheringPins
     local services = addon.MinimapServices
-    local showServices = DB and services.Enabled(DB.options)
+    local showServices = visible and DB and services.Enabled(DB.options)
     local showTarget = DB and DB.options.minimapTarget
-    local selected = DB and DB.options.questIconOpacity > 0 and addon.Tracker.ExpandedQuests()
+    local selected = visible and DB and DB.options.questIconOpacity > 0 and addon.Tracker.ExpandedQuests()
     local recipes = DB and addon.ProfessionRoutes
-    local player = Minimap:IsShown() and (treasurePlayer or
+    local player = visible and (treasurePlayer or
         (routeEnabled or showGathering or showServices or showTarget or selected or recipes and recipes.Enabled()) and PlayerPosition())
     if not player or not player.worldX or not player.worldY then
         overlay.UpdateTarget(showTarget)
@@ -1125,12 +1127,10 @@ local function UpdateWorldMapRoute(pulse, preview)
             marker:Hide()
         end
     end
-    if not preview then
-        ReplaceWorldObjectives(mapFrame, numbered)
-        if layer then
-            local services, shops = addon.MinimapServices.WorldPoints(mapID, player, DB.options, MapPosition, routeEnabled)
-            addon.MinimapOverlay.WorldServices(layer, services, shops, CoordinatesOnMap)
-        end
+    if not preview then ReplaceWorldObjectives(mapFrame, numbered) end
+    if layer and DB then
+        local services, shops = addon.MinimapServices.WorldPoints(mapID, player, DB.options, MapPosition, routeEnabled)
+        addon.MinimapOverlay.WorldServices(layer, services, shops, CoordinatesOnMap, preview)
     end
     if showBind then
         SetTravelPin(worldBindPin, 1, canvas, "TOPLEFT", bx * width, -by * height + bindOffset, markerScale, bind, pulse)
@@ -2867,10 +2867,16 @@ function questLocations.LockedGoals(start, routing, lock)
     QuestLoomRouter.FitLockedFollowUps(route, start, lock.ranks, followUps, routePriorities)
 end
 
-function questLocations.PlanGoals(start, routing, recalculate)
+function questLocations.PlanGoals(start, routing, recalculate, outdoors)
     local sort = routing.partyQuestSort
     local completing = routing.completionist == true and #routeCandidates > 0
-    local strategies = routing.sortThen and QuestLoomRouter.Strategies(routing)
+    local strategies = QuestLoomRouter.PriorityOrder(routing)
+    local inventory = QuestLoomRouter.UsesSort(routing, "items") and addon.QuestItems.Get()
+    local deliveries = inventory and inventory.bagsKnown and inventory.turnIns
+    local sites
+    if deliveries and outdoors and #inventory.pickups > 0 and addon.BankRoute.Enabled(DB) and not PartyPlan.ControlsLocked() then
+        sites = addon.BankRoute.Sites(start, DB, MapPosition, QueueRebuild)
+    end
     local continuation = TaxiContinuation(start, sort)
     local compareTravel = routing.ignoreGreenPriority and not currentDungeon and (recalculate or not routing.customRoute)
         and (sort == "route" or sort == "xp" or sort == "gold")
@@ -2880,6 +2886,9 @@ function questLocations.PlanGoals(start, routing, recalculate)
         local buckets = {}
         local tierCount = QuestLoomRouter.DifficultyTiers.red
         for _, stop in ipairs(routeCandidates) do
+            local source = deliveries and stop.kind == "turnIn" and deliveries[stop.questID]
+            if source == "bank" and not (sites and sites[1]) then source = nil end
+            stop.itemSource = source or nil
             local yardsSq = questLocations.MeasureGoal(stop, start, sort, counts)
             local rank = stop.difficultyTier
             -- A ready hand-in in a different world space has no walking leg
@@ -2941,6 +2950,7 @@ function questLocations.PlanGoals(start, routing, recalculate)
         route = Gathering.AddDetours(route, nodes, start, visitedGathering, lastSortRefresh,
             route[1].manualNext or route[1].taxiContinuation or route[1].localObjective or (sort == "xp" and route[1].pickupCount > 0))
     end
+    return sites
 end
 
 function questLocations.Shopping(start, outdoors, sort, lock)
@@ -2983,10 +2993,11 @@ local function ApplyRouteOrder(start, recalculate)
     local routing = PartyPlan.RouteOptions(DB.options)
     local outdoors = start and not DungeonFocus() and not currentDungeon
         and not (IsInInstance and IsInInstance()) and not Unavailable(UnitIsDeadOrGhost)
+    local bankSites
     if lock then
         questLocations.LockedGoals(start, routing, lock)
     else
-        questLocations.PlanGoals(start, routing, recalculate)
+        bankSites = questLocations.PlanGoals(start, routing, recalculate, outdoors)
         -- Keep shop insertions, but skip chain promotions that reorder ranked quests.
         questLocations.Shopping(start, outdoors, not routing.sortThen and routing.partyQuestSort)
     end
@@ -3009,12 +3020,15 @@ local function ApplyRouteOrder(start, recalculate)
     -- Respect an explicitly dragged bank stop. A new pickup must be placed
     -- against the final quest order, including an existing custom route.
     local customBank = bank and not recalculate and routing.customRoute and routing.customRoute["bank:personal"]
-    if customBank then bank.Insert(route, start, DB, MapPosition, QueueRebuild) end
+    if customBank then bank.Insert(route, start, DB, MapPosition, QueueRebuild, false, bankSites) end
     if start and not lock and not recalculate and not partyRoute and routing.customRoute then
         routing.customRoute = QuestLoomRouter.RemainingCustomOrder(route, routing.customRoute, routePriorities, DB.skipped, skippedPickups)
         if routing.customRoute then QuestLoomRouter.ApplyCustomOrder(route, routing.customRoute, routePriorities) end
     end
-    if bank and not customBank then bank.Insert(route, start, DB, MapPosition, QueueRebuild) end
+    if bank and not customBank then
+        local preferItems = routing.partyQuestSort == "items" and not lock and (recalculate or not routing.customRoute)
+        bank.Insert(route, start, DB, MapPosition, QueueRebuild, preferItems, bankSites)
+    end
     if lock then
         if not partyRoute then
             QuestLoomRouter.ApplyCustomOrder(route, lock.ranks, routePriorities, true)
@@ -3950,8 +3964,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             if type(DB.questInventory) ~= "table" then DB.questInventory = {} end
             addon.QuestItems.Init(DB.questInventory, function(state)
                 if addon.Tracker.InventoryChanged then addon.Tracker.InventoryChanged(state) end
-                if addon.BankRoute and addon.BankRoute.InventoryChanged(state, DB, PlayerPosition)
-                    and routeEnabled and DB.options.bankRouting then QueueRouteRefresh("rank") end
+                local bankChanged = addon.BankRoute and addon.BankRoute.InventoryChanged(state, DB, PlayerPosition)
+                if routeEnabled and state.turnInsChanged and addon.Router.UsesSort(PartyPlan.RouteOptions(DB.options), "items") then
+                    QueueRebuild()
+                elseif bankChanged and routeEnabled and DB.options.bankRouting then QueueRouteRefresh("rank") end
             end)
         end
         addon.GuildProfile.Migrate(DB.options, QuestLoomAccount)
