@@ -43,7 +43,11 @@ local function React(key, title, lines)
     local index = math.random(#lines - (prior and 1 or 0))
     if prior and index >= prior then index = index + 1 end
     last[key] = index
-    if chat and chat.PerformEmote then pcall(chat.PerformEmote, "LAUGH", nil, true) end
+    if chat and chat.PerformEmote then
+        pcall(chat.PerformEmote, "LAUGH", nil, true)
+    elseif _G.DoEmote then
+        pcall(_G.DoEmote, "LAUGH")
+    end
     addon.QuestCompletionVoice.SocialLine(key, title, lines[index])
 end
 

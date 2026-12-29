@@ -845,6 +845,8 @@ local function GuildLocations(map)
     return points
 end
 
+if addon.Profiler then GuildLocations = addon.Profiler.Wrap("Collect guild map locations", GuildLocations) end
+
 local function GuildTooltip(pin)
     local point = pin.point
     GameTooltip:SetOwner(pin, "ANCHOR_LEFT")
@@ -907,7 +909,9 @@ local function PlaceUnitPin(map, pin, x, y, occupied)
 end
 
 local function DrawParty(map)
-    local occupied = {}
+    local occupied = map.unitOccupancy or {}
+    map.unitOccupancy = occupied
+    occupied.count = 0
     if map.playerX then
         addon.MinimapOverlay.Occupy(occupied, map.playerX * map:GetWidth(), map.playerY * map:GetHeight(), 16)
     end

@@ -11,6 +11,12 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.51.2 Forever beta
+
+When weapon restoration is enabled, QuestLoom saves the pole and original hand item IDs as exact item GUIDs on that character while the pole is equipped. The cast location stays in memory. The map refresh changes reuse player positions and tracking pins and build gathering indexes on demand. Neither change adds shared messages.
+
+Lua fixtures cover delayed equipment updates, duplicate weapons, shields, reloads, manual changes and map refreshes. Live equipment swaps, outdoor joke prompts, map performance and WowUp installation remain unverified.
+
 ## 0.51.1 Forever beta
 
 The header checks subzone names and the north gate courtyard when elevation is zero or unavailable. These checks use local map data and add no saved fields or shared messages.

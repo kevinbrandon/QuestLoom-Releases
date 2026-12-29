@@ -337,6 +337,8 @@ local function CandidateSites(player, route, targets, carried)
     return available, pins
 end
 
+if addon.Profiler then CandidateSites = addon.Profiler.Wrap("Collect recipe vendors", CandidateSites) end
+
 -- A pin represents a shopping opportunity, independent of the chosen detour.
 -- During a route, reuse the complete vendor scan from Insert. When paused,
 -- cache the local zone until inventory, vendor data or preferences change.

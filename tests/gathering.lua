@@ -165,6 +165,22 @@ _G.LibQuestieDB = {
     Support = { Get = function() return {private = {areaIdToUiMapId="return {[130]=1421, [85]=2}"}} end },
     Object = objects,
 }
+do
+    gathering.SetProfessions({professions={[182]={rank=100}, [186]={rank=1}, [356]={rank=1}}})
+    local tracked = {}
+    local function visit(point) tracked[#tracked+1] = point end
+    gathering.VisitTracked(player, 100, position, {ore=true}, visit)
+    assert(#tracked == 1 and tracked[1].objectID == 1731)
+    assert(touched[1731] and not touched[1622] and not touched[180663], "Index only tracked resources for the header")
+    local first = reads
+    gathering.VisitTracked(player, 100, position, {ore=true}, visit)
+    assert(first == reads and tracked[1] == tracked[2], "Reuse the cached ore sites")
+    touched = {}
+    gathering.GetAreas(player, 100, position)
+    assert(touched[1622] and touched[180663] and not touched[1731], "Minimap fills the other professions once")
+    touched = {}
+    gathering.SetProfessions(character)
+end
 local points = gathering.GetAreas(player, 100, position)
 assert(#points == 4 and not touched[1731] and not touched[180663])
 assert(not next(records) and #gathering.GetNodes(1421, position) == 0, "DB sites should not become personal detours")

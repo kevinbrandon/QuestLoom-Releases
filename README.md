@@ -398,7 +398,7 @@ In **QuestLoom Config → Questing**, enable **Auto-accept quests** and **Auto-t
 
 **QuestLoom Config → Social** has two independent joke settings. Both start off. Each plays a laugh and picks a random self-deprecating line. Outdoors, click the line to say it or choose **Skip**. Use `/ql say` to reopen a faded prompt. Inside an instance, QuestLoom tries to say the line automatically. Both reactions stay quiet in battlegrounds, arenas and chat lockdown.
 
-- **Laugh and joke after fishing** requires **Gathering → Restore weapons after fishing**. It fires once QuestLoom confirms your original weapons are back.
+- **Laugh and joke after fishing** requires **Gathering → Restore weapons after fishing**. It fires once QuestLoom confirms the main hand and any saved off hand are back in their original slots.
 - **Laugh and joke about Aspect of the Cheetah** fires once after a fight if QuestLoom saw three distinct enemies engage you or your pet during one uninterrupted stretch of Cheetah. It uses targets, mouseover and visible nameplates. Enemies with no readable engagement information may be missed.
 
 Open **QuestLoom Config → Social** and enable **Dance on level up** to use the native dance emote when you gain a level. The setting is off by default.
@@ -545,7 +545,9 @@ Counts use this character’s bags and last personal bank scan. Open your bank o
 
 **Lockboxes and treasure chests** in **QuestLoom Config → Questing** sets a range of 0–500 yards. The default is 100 yards. Keys mark lockpicking spots and chests mark ordinary treasure on the minimap, world map and expanded header. These are possible spawns from QuestieDB in your current zone. The optional lockpick sound starts on and plays when new sites come into range. Uncheck it for silent pins, or set the range to 0 to disable both.
 
-Enable **QuestLoom Config → Gathering → Restore weapons after fishing** before equipping your pole. This account-wide option starts off. Each cast resets the starting point, even without a catch. Once you move more than 50 yards from it, QuestLoom restores the main hand and any off hand you wore before fishing. Keep both items in your bags. The swap waits through combat, casting and a busy cursor. Equipping another weapon cancels it. Weapon history lasts until logout or reload.
+Enable **QuestLoom Config → Gathering → Restore weapons after fishing** while wearing your usual gear. This account-wide option starts off. Equip your pole and cast. Once you move more than 50 yards from the last cast, QuestLoom equips the original main hand, then the exact off-hand weapon, shield or other held item. Keep both in your bags. The swap waits through combat, casting and a busy cursor. Changing weapons yourself cancels it.
+
+Use `/ql fishing` to check the saved hands, distance from your last cast and joke setting. If you enabled restoration with the pole already equipped, put your weapons back on once before fishing. After a UI reload with the same pole equipped, the saved hands are still available on that character. Cast again to start the distance check.
 
 **Fishing** includes open-water catches as well as fish from schools. QuestieDB can supply known school locations. For open water, QuestLoom learns from the item links WoW supplies when you fish. A minimum for Raw Brilliant Smallfish can highlight a spot where you caught one, even if you also caught other fish there. Unidentified spots remain generic until a catch is recorded. Availability can vary by season and time of day.
 
@@ -558,6 +560,8 @@ QuestLoom reads quest and map state and can open the game's UI on request. It do
 ## Development
 
 Open **QuestLoom Config → Profiler** and click **Start capture**. You can close Config while playing and reopen it to click **Stop**. Click any scope to chart average and peak call times in one-second buckets over the last 60 seconds. The table is sorted by **Self** time, which excludes measured subcalls. **p90** and **p95** are estimated percentiles. **p100** is the exact maximum measured call. These are elapsed addon timings, not FPS measurements. **Copy report** opens a selectable text summary. `/ql profile start`, `/ql profile stop`, `/ql profile report`, and `/ql profile reset` still work. Captures start off and stay in memory until reload.
+
+For a spike in **Tracker map redraw**, check **Scan header tracking** and **Index gathering sites** to see when the addon loads gathering locations for an active spell. **Collect quest map sites**, **Collect recipe vendors** and **Collect guild map locations** show other sources of map work. A parent row’s total already includes the time spent in its child rows.
 
 To diagnose performance on a guildmate’s client, open **QuestLoom Config → Profiler → Request profile** and choose their name. Requests from either view include both timing and memory measurements when available. Both players need compatible QuestLoom versions, active guild sync and working addon whispers. The list shows online guildmates once the clients have connected.
 

@@ -468,37 +468,45 @@ end
 -- Cache the current zone separately from personal route stops. Only project
 -- candidate cells near the player onto the minimap during movement.
 local CELL = 160
-local function DatabaseZone(mapID, makePosition, lookup, kinds)
+local function IndexResources(mapID, makePosition, lookup, kind)
     local cells = {}
-    for kind in pairs(kinds) do
-        for id, resource in pairs(resources[kind]) do
-            local sites, name = lookup(mapID, id)
-            if name then byName[kind][name] = resource end
-            for index, site in ipairs(sites) do
-                local point = makePosition(mapID, site.x, site.y)
-                if point and point.worldX and point.worldY then
-                    local x, y = math.floor(point.worldX / CELL), math.floor(point.worldY / CELL)
-                    cells[x] = cells[x] or {}
-                    local bucket = cells[x][y] or {}
-                    cells[x][y] = bucket
-                    point.nodeKey = "db:" .. id .. ":" .. index
-                    point.profession, point.label = kind, name
-                    point.objectID, point.resourceID = id, resource.itemID
-                    point.detail = Gathering.Styles[kind].name .. " · QuestieDB · Possible spawn"
-                    bucket[#bucket + 1] = point
-                end
+    for id, resource in pairs(resources[kind]) do
+        local sites, name = lookup(mapID, id)
+        if name then byName[kind][name] = resource end
+        for index, site in ipairs(sites) do
+            local point = makePosition(mapID, site.x, site.y)
+            if point and point.worldX and point.worldY then
+                local x, y = math.floor(point.worldX / CELL), math.floor(point.worldY / CELL)
+                cells[x] = cells[x] or {}
+                local bucket = cells[x][y] or {}
+                cells[x][y] = bucket
+                point.nodeKey = "db:" .. id .. ":" .. index
+                point.profession, point.label = kind, name
+                point.objectID, point.resourceID = id, resource.itemID
+                point.detail = Gathering.Styles[kind].name .. " · QuestieDB · Possible spawn"
+                bucket[#bucket + 1] = point
             end
         end
     end
-    return { mapID = mapID, cells = cells }
+    return cells
 end
 
-local function NearbyZone(player, makePosition)
+if addon.Profiler then IndexResources = addon.Profiler.Wrap("Index gathering sites", IndexResources) end
+
+-- The header needs only the active tracking spells. A visible minimap
+-- can fill in the remaining learned professions without repeating work.
+local function NearbyZone(player, makePosition, kinds)
     local mapID = player.mapID
     local lookup = LibQuestieDB and addon.QuestieLocations and addon.QuestieLocations.GatheringSpawns
     if not zone or zone.mapID ~= mapID or zone.lookup ~= lookup then
-        zone = lookup and DatabaseZone(mapID, makePosition, lookup, learned) or { mapID = mapID, cells = {} }
-        zone.lookup = lookup
+        zone = { mapID = mapID, lookup = lookup }
+    end
+    if lookup then
+        for _, kind in ipairs(Gathering.Types) do
+            if kinds[kind] and not zone[kind] then
+                zone[kind] = IndexResources(mapID, makePosition, lookup, kind)
+            end
+        end
     end
     return zone
 end
@@ -522,24 +530,17 @@ end
 -- A tracking spell includes grey nodes and does not depend on stock targets.
 -- Keep its results separate from the skill-up filters and treasure alerts.
 function Gathering.VisitTracked(player, radius, makePosition, active, visit)
-    local nearby = NearbyZone(player, makePosition)
+    local nearby = NearbyZone(player, makePosition, active)
     if active.treasure and nearby.lookup then
         for _, point in ipairs(ChestCache(player, nearby.lookup, makePosition).sites) do visit(point) end
     end
     if not (active.herb or active.ore or active.fish) then return end
-    local function Include(point)
+    for _, point in ipairs(Gathering.GetNodes(player.mapID, makePosition)) do
         if active[point.profession] then visit(point) end
     end
-    for _, point in ipairs(Gathering.GetNodes(player.mapID, makePosition)) do Include(point) end
-    VisitCells(nearby.cells, Include, CellBounds(player, radius))
-    -- The tracking spell may be available before the profession scan.
-    if nearby.lookup then
-        for _, kind in ipairs(Gathering.Types) do
-            if active[kind] and not learned[kind] then
-                nearby[kind] = nearby[kind] or DatabaseZone(player.mapID, makePosition, nearby.lookup, {[kind]=true})
-                VisitCells(nearby[kind].cells, Include, CellBounds(player, radius))
-            end
-        end
+    local left, right, bottom, top = CellBounds(player, radius)
+    for _, kind in ipairs(Gathering.Types) do
+        if active[kind] and nearby[kind] then VisitCells(nearby[kind], visit, left, right, bottom, top) end
     end
 end
 
@@ -547,7 +548,7 @@ function Gathering.GetAreas(player, radius, makePosition)
     local mapID = player.mapID
     local personal = Gathering.GetNodes(mapID, makePosition)
     if not mapID or not next(learned) then return empty end
-    NearbyZone(player, makePosition)
+    NearbyZone(player, makePosition, learned)
     local left, right, bottom, top = CellBounds(player, radius)
     if zone.points and zone.personal == personal and zone.left == left and zone.right == right
         and zone.bottom == bottom and zone.top == top then
@@ -563,9 +564,12 @@ function Gathering.GetAreas(player, radius, makePosition)
             points[#points + 1] = point
         end
     end
-    VisitCells(zone.cells, function(point)
+    local function Include(point)
         if Highlight(point) then points[#points + 1] = point end
-    end, left, right, bottom, top)
+    end
+    for _, kind in ipairs(Gathering.Types) do
+        if learned[kind] and zone[kind] then VisitCells(zone[kind], Include, left, right, bottom, top) end
+    end
     zone.left, zone.right, zone.bottom, zone.top = left, right, bottom, top
     zone.personal, zone.points = personal, points
     return points

@@ -114,4 +114,12 @@ social.Fishing()
 locked, instance = false, "pvp"
 social.Fishing()
 assert(laughs == 4)
+instance = "none"
+_G.C_ChatInfo.PerformEmote = nil
+function _G.DoEmote(name)
+    assert(name == "LAUGH")
+    laughs = laughs + 1
+end
+social.Fishing()
+assert(laughs == 5 and #lines == 5)
 print("Verified opt-in fishing and Cheetah reactions, combat counting and chat restrictions")

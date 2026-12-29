@@ -507,7 +507,7 @@ function addon.MinimapOverlay.ViewRadius()
     return Minimap and MINIMAP_RADII[Minimap:GetZoom()] or 133
 end
 
-local function UpdateMinimapRoute(pulse, treasurePlayer)
+local function UpdateMinimapRoute(pulse, treasurePlayer, getPlayer)
     if not Minimap then return end
     local overlay = addon.MinimapOverlay
     -- Hiding MinimapCluster leaves its child's own shown flag set.
@@ -519,7 +519,7 @@ local function UpdateMinimapRoute(pulse, treasurePlayer)
     local selected = visible and DB and DB.options.questIconOpacity > 0 and addon.Tracker.ExpandedQuests()
     local recipes = DB and addon.ProfessionRoutes
     local player = visible and (treasurePlayer or
-        (routeEnabled or showGathering or showServices or showTarget or selected or recipes and recipes.Enabled()) and PlayerPosition())
+        (routeEnabled or showGathering or showServices or showTarget or selected or recipes and recipes.Enabled()) and getPlayer())
     if not player or not player.worldX or not player.worldY then
         overlay.UpdateTarget(showTarget)
         if not minimapLayout then return end
@@ -903,7 +903,7 @@ function questLocations.MapFocus(expanded, map, preview)
     return hover
 end
 
-local function UpdateWorldMapRoute(pulse, preview)
+local function UpdateWorldMapRoute(pulse, preview, getPlayer)
     local overlay = preview and trackerOverlay or worldOverlay
     local worldMapMarkers, worldMapDots = overlay.markers, overlay.dots
     local worldTravelPins, worldBindPin = overlay.travel, overlay.bind
@@ -957,7 +957,7 @@ local function UpdateWorldMapRoute(pulse, preview)
     local hearthAfter = QuestLoomRouter.HearthDeparture(travelAdvice)
     if pinCount > 0 and travelAdvice.index > math.max(1, stopCount) then pinCount = 0 end
     local trailLegs = routeEnabled and VisibleTrailLegs(limit) or 0
-    local player = DB and PlayerPosition()
+    local player = DB and (getPlayer or PlayerPosition)()
     local layer = preview
     if not preview and DB then
         layer = overlay.layer
@@ -1036,7 +1036,7 @@ local function UpdateWorldMapRoute(pulse, preview)
         end
         if Finite(x) and Finite(y) then return { x = x, y = y } end
     end
-    local points = {}
+    local points = trailLegs > 0 and {}
     -- Spawn icons can yield to native tooltips. Numbered buttons always
     -- receive input, including when the game's quest areas are enabled.
     local nativeHover = not preview and DB and PartyPlan.RouteOptions(DB.options).keepQuestAreaHighlights and not (_G.IsShiftKeyDown and _G.IsShiftKeyDown())
@@ -1138,6 +1138,10 @@ local function UpdateWorldMapRoute(pulse, preview)
     else
         SetTravelPin(worldBindPin, 1)
     end
+    if trailLegs == 0 then
+        for _, dot in ipairs(worldMapDots) do dot:Hide() end
+        return
+    end
     -- Carry the distance to the next dot across bends. Several short terrain
     -- segments should look like one trail, even on a zoomed-out zone map.
     local gap = 10 * (DB and DB.options.trailSpacing or 100) / 100
@@ -1204,15 +1208,22 @@ end
 UpdateWorldMapRoute = Profiler.Wrap("World map redraw", UpdateWorldMapRoute)
 local DrawRouteMaps = Profiler.Wrap("Map overlay refresh", function(pulse)
     local now = GetTime()
+    -- Share one sample across visible maps and alerts in this tick only.
+    -- An immediate redraw after a drag or zone change gets a fresh sample.
+    local sampled, position
+    local function GetPlayer()
+        if not sampled then position, sampled = PlayerPosition(), true end
+        return position
+    end
     local player = DB and (DB.options.treasureRange > 0 and LibQuestieDB
-        or DB.options.bookAlertSound and DB.options.bookAlertRange > 0) and PlayerPosition()
+        or DB.options.bookAlertSound and DB.options.bookAlertRange > 0) and GetPlayer()
     treasures = Gathering.GetTreasures(player, MapPosition, now)
     if addon.LibraryBooks then addon.LibraryBooks.CheckAlerts(player, now) end
-    UpdateMinimapRoute(pulse, player)
+    UpdateMinimapRoute(pulse, player, GetPlayer)
     addon.MinimapOverlay.UpdateGatheringTooltip()
-    UpdateWorldMapRoute(pulse)
+    UpdateWorldMapRoute(pulse, nil, GetPlayer)
     local preview = addon.Tracker.routeMap
-    if preview and preview:IsVisible() then UpdateTrackerMap(pulse, preview)
+    if preview and preview:IsVisible() then UpdateTrackerMap(pulse, preview, GetPlayer)
     elseif preview and preview.dungeonView and preview.dungeonView:IsVisible() then preview.dungeonView:RefreshDungeon() end
 end)
 
@@ -1260,7 +1271,7 @@ local function EnsureDB()
     if DB.options.gatheringPins == nil then DB.options.gatheringPins = true end
     DB.options.gatheringTypes = nil
     Gathering.Configure(DB.options)
-    addon.FishingWeapons.Init(DB.options, PlayerPosition, WorldDistanceSq)
+    addon.FishingWeapons.Init(DB.options, PlayerPosition, WorldDistanceSq, DB)
     if DB.options.gatheringDetours == nil then DB.options.gatheringDetours = true end
     QuestLoomRouter.SetTerrain(Terrain)
     if Terrain then
@@ -1538,6 +1549,8 @@ function questLocations.Get(player, selected, mapID, cache)
     cache.points[mapID] = points
     return points
 end
+
+questLocations.Get = Profiler.Wrap("Collect quest map sites", questLocations.Get)
 
 local function ObserveQuestGiver(event)
     local giver = UnitGUID("npc")
@@ -3801,6 +3814,7 @@ SlashCmdList.QUESTLOOM = function(message)
         else print("Restart WoW to load the new QuestLoom library catalog.") end
     elseif command == "review" or command == "abandon" then addon.Tracker.ShowQuestReview()
     elseif command == "flights" then ShowFlights()
+    elseif command == "fishing" then addon.FishingWeapons.Report()
     elseif command == "thanks" and addon.BuffThanks then addon.BuffThanks.Report()
     elseif command == "transit" then addon.Transit.Report()
     elseif command == "boats" then addon.Transit.Report("Boat")

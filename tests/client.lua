@@ -285,7 +285,20 @@ do
     preview.player = CreateFrame("Frame", nil, preview)
     preview.player.icon = preview.player:CreateTexture()
     QL.Tracker.routeMap = preview
-    TerrainFrames[1]:OnUpdate(.2)
+    do
+        local lookup, reads = C_Map.GetPlayerMapPosition, 0
+        C_Map.GetPlayerMapPosition = function(id, unit)
+            if unit == "player" then reads = reads + 1 end
+            return lookup(id, unit)
+        end
+        TerrainFrames[1]:OnUpdate(.2)
+        assert(reads == 1, "All three visible maps share one player position per tick")
+        TerrainFrames[1]:OnUpdate(.2)
+        assert(reads == 2, "Refresh movement on the next tick")
+        QL.Tracker.RedrawRouteMap(preview)
+        assert(reads == 3, "Immediate redraws must not use a stale sample")
+        C_Map.GetPlayerMapPosition = lookup
+    end
     assert(preview.player.visible and select(4, TrailStats()) == 1)
     local marker, dot
     for _, f in ipairs(TerrainFrames) do
@@ -361,8 +374,17 @@ do
         assert(scans == 0)
         assert(Scan().label == "Live ore" and pin.fill.visible and #preview.skillTracking.pins == 1)
         assert(pin.visible and pin.alpha == 1 and pin.halo.visible and pin.fill.tint[2] > .9)
+        local show, draws = pin.Show, 0
+        pin.Show = function(self) draws = draws + 1 show(self) end
         for _=1,10 do Scan() end
+        assert(draws == 0, "Unchanged header tracking pins need no relayout")
+        pin.Show = show
         assert(scans == 1 and visits == 2 and tracked == 1, "Idle redraws reuse skill, spawn and vignette data")
+        local width = preview.GetWidth
+        preview.GetWidth = function() return 400 end
+        QL.Tracker.RedrawRouteMap(preview)
+        assert(pin.x == 280, "Resize reprojects cached nodes between scans")
+        preview.GetWidth = width
         onMap = false
         Event("VIGNETTES_UPDATED")
         assert(not Scan().visible and scans == 2)
@@ -810,6 +832,14 @@ do
     assert(opened == "guild finder")
     QL.SettingsPanel.Open, QL.Tracker.OpenOptions = openConfig, nil
     QL.GuildFinderView.Show = openGuild
+end
+
+do
+    local originalPrint, status = print
+    print = function(line) status = line end
+    SlashCmdList.QUESTLOOM("fishing")
+    print = originalPrint
+    assert(status:find("Restoration off", 1, true) and status:find("Jokes off", 1, true))
 end
 
 do

@@ -273,6 +273,12 @@ local function Scan(state, player, project, radius, now)
         state.active, state.refresh, state.nodes = Active(), now + 5, nil
     end
     local active = state.active
+    if not active.units and not active.nodes then
+        state.radius = radius
+        if next(state.seen) then state.seen = {} end
+        if #state.points > 0 then state.points, state.dirty = {}, true end
+        return
+    end
     local rebuild = refresh or active.units or state.radius ~= radius or state.x ~= player.worldX
         or state.y ~= player.worldY or (active.nodes and not state.nodes)
     if rebuild then
@@ -314,6 +320,7 @@ local function Scan(state, player, project, radius, now)
         end
     end
     if rebuild then
+        state.dirty = true
         table.sort(state.points, function(a, b)
             if a.live ~= b.live then return a.live == true end
             if a.recent ~= b.recent then return a.recent == true end
@@ -321,6 +328,8 @@ local function Scan(state, player, project, radius, now)
         end)
     end
 end
+
+if addon.Profiler then Scan = addon.Profiler.Wrap("Scan header tracking", Scan) end
 
 function addon.DrawSkillTracking(map, player, project, coordinates, radius, hidePossible)
     local state = map.skillTracking
@@ -331,14 +340,21 @@ function addon.DrawSkillTracking(map, player, project, coordinates, radius, hide
         Watch(state)
     end
     if not player or not player.worldX or not player.worldY or not player.continentID then
-        state.points, state.nextScan, state.zone = {}, nil, nil
+        state.nextScan, state.zone = nil, nil
+        if #state.points > 0 then state.points, state.dirty = {}, true end
     elseif not state.nextScan or now >= state.nextScan or state.zone ~= player.mapID or state.radius ~= radius then
         state.nextScan = now + .25
         Scan(state, player, project, radius, now)
     end
+    -- Pins move with the canvas. A pan alone doesn't change their map
+    -- coordinates. Keep scanning above so confirmations can expire.
+    local w, h = map:GetWidth(), map:GetHeight()
+    if not state.dirty and state.art == map.art.id and state.layer == map.layer
+        and state.width == w and state.height == h and state.hidePossible == hidePossible then return end
+    state.dirty, state.art, state.layer = nil, map.art.id, map.layer
+    state.width, state.height, state.hidePossible = w, h, hidePossible
     local used, occupied, pins = 0, state.occupied, state.pins
     occupied.count = 0
-    local w, h = map:GetWidth(), map:GetHeight()
     for _, site in ipairs(state.points) do
         local resource = type(site.kind) == "string"
         local confirmed = site.live == true or site.recent == true
