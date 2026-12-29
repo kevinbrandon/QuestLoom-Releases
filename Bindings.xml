@@ -1,0 +1,5 @@
+<Bindings>
+    <Binding name="QUESTLOOM_TOGGLE_HEADER_MAP" category="QuestLoom">
+        if QuestLoomTracker then QuestLoomTracker:ToggleHeaderMap() end
+    </Binding>
+</Bindings>

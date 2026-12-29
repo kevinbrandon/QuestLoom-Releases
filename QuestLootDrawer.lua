@@ -314,7 +314,7 @@ local function CreateRow(content, hoverUnit)
         end
         GameTooltip:SetHyperlink(item.auctionLink or ("item:" .. item.id))
         GameTooltip:AddLine(item.source, .68, .77, .78, true)
-        if not item.reward and not item.auctionLink then GameTooltip:AddLine(RateText(item), .68, .77, .78, true) end
+        if not item.reward and not item.auctionLink and not item.crafters then GameTooltip:AddLine(RateText(item), .68, .77, .78, true) end
         if self.upgrade then UpgradeTip(self.upgrade) end
         if previous and previous.link then
             GameTooltip:AddLine("Hold Ctrl while hovering to see equipped gear", .68, .77, .78, true)
@@ -380,7 +380,7 @@ local function UpdatePortraits(frame)
 end
 
 local function LayoutLootRow(row, item, portrait)
-    if item and not item.auctionLink then
+    if item and not item.auctionLink and not item.crafters then
         if not row.rate then
             row.rate = Label(row, "GameFontHighlightSmall")
             row.rate:SetJustifyH("RIGHT")
@@ -415,7 +415,7 @@ function Drawer.Attach(owner, keepVisible, options)
     local controller = {}
     local frame, model, dungeon, dungeonName, dungeonMap, areaMap, areaName
     local questID, questName, questAction
-    local guideOpen, guideMap, openUnit, hoverRow, previewKey
+    local guideOpen, guideMap, openUnit, hoverRow, previewKey, pickupGuide
     local mapSettings, mapExpanded, sizing = options or {}, false
     local previewUnit, previewVisible
     local models, rows = {}, {}
@@ -429,6 +429,7 @@ function Drawer.Attach(owner, keepVisible, options)
     local qualityFilter, rankFilter
     local gear, upgrades, metric = addon.GearPlanner, false, "Item level"
     local gearSource, overrides, suggest, protectedLoadout = nil, {}, true, nil
+    local craftScan, craftScope = nil, "all"
     local auctionScan, auctionProvider, affordableOnly, showPurchase
     local waypoints, visiblePicks = addon.GearRoute, {}
     local routeMessage
@@ -443,7 +444,7 @@ function Drawer.Attach(owner, keepVisible, options)
         -- Coalesce large zone scans instead of rebuilding the loadout for every batch.
         C_Timer.After(upgrades and dataQueue and .2 or .05, function()
             filterRefreshQueued = nil
-            if upgrades or qualityFilter or classFilter then Render() end
+            if upgrades or qualityFilter or classFilter or (mode == "dungeon" and pickupGuide == dungeon) then Render() end
         end)
     end
 
@@ -513,6 +514,7 @@ function Drawer.Attach(owner, keepVisible, options)
         if quality and qualityColors[quality] == nil then qualityColors[quality] = LootColor(quality) or false end
         local text = LootLabel(item, quality and qualityColors[quality])
         if item.auctionLink then return text .. "  ·  " .. item.priceLabel .. "\n" .. pick.comparison end
+        if item.crafters then return text .. "  ·  " .. item.crafters .. "\n" .. pick.comparison end
         if pick and waypoints.Selected(item.id) then text = "|cff91f5bf[Route]|r " .. text end
         return pick and (text .. "\n" .. pick.comparison) or text
     end
@@ -683,7 +685,7 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function SetUpgrades(enabled, comparison)
-        auctionScan = nil
+        auctionScan, craftScan = nil, nil
         if not enabled then
             RestoreGearSetProtection()
             gearSource, frame.plan = nil, nil
@@ -692,6 +694,12 @@ function Drawer.Attach(owner, keepVisible, options)
         upgrades, metric = enabled, comparison or metric
         gearItems, equipmentPending = {}, {}
         frame.upgrades:SetText(enabled and "All drops" or "Find upgrades")
+        frame.upgrades:ClearAllPoints()
+        frame.upgrades:SetWidth(enabled and 84 or 112)
+        if enabled then frame.upgrades:SetPoint("TOPRIGHT", -36, -7)
+        else frame.upgrades:SetPoint("TOPLEFT", 10, -99) end
+        frame.title:SetPoint("TOPRIGHT", frame, "TOPRIGHT", enabled and -126 or -34, -12)
+        frame.dragHeader:SetPoint("TOPRIGHT", frame, "TOPRIGHT", enabled and -124 or -36, 0)
         frame.compare:SetText(metric .. "…")
         UpdateClassFilter()
         FilterChanged()
@@ -744,7 +752,7 @@ function Drawer.Attach(owner, keepVisible, options)
             for id = 0, #qualities do
                 Quality(_G["ITEM_QUALITY" .. id .. "_DESC"] or qualities[id], id)
             end
-            if gearSource == "auction" then return end
+            if gearSource == "auction" or gearSource == "professions" then return end
             menu:CreateDivider()
             menu:CreateTitle("Creature rank")
             Rank("All creature ranks")
@@ -777,7 +785,7 @@ function Drawer.Attach(owner, keepVisible, options)
         if selected == "dungeon" and not dungeon or mode == selected and not gearSource then return end
         if gearSource then
             RestoreGearSetProtection()
-            gearSource, frame.plan, auctionScan = nil, nil, nil
+            gearSource, frame.plan, auctionScan, craftScan = nil, nil, nil, nil
         end
         mode = selected
         frame.search:SetText("")
@@ -870,17 +878,59 @@ function Drawer.Attach(owner, keepVisible, options)
         end)
     end
 
+    local function ModifiedClick(button)
+        return (button and button ~= "LeftButton") or (_G.IsShiftKeyDown and _G.IsShiftKeyDown())
+            or (IsControlKeyDown and IsControlKeyDown())
+    end
+
+    local function CraftAction(pick, item)
+        local source, mail = pick.source, addon.CharacterMail
+        if source.current then
+            pick.actionHint = "Click to open the crafting recipe"
+            return function(_, button)
+                if not ModifiedClick(button) then addon.ProfessionKnowledge.OpenRecipe(source.spell) end
+            end
+        end
+        local request = mail.CraftRequest(item.id)
+        if request then
+            item.crafters = "|cff91f5bfQueued for " .. request.address .. "|r"
+            pick.actionHint = "Click to cancel the queued mail request"
+        else
+            pick.actionHint = #source.addresses > 1 and "Click to choose a crafter and queue mail"
+                or "Click to queue a mail request for " .. source.addresses[1]
+        end
+        return function(row, button)
+            if ModifiedClick(button) then return end
+            if request then mail.CancelCraftRequest(request)
+            elseif #source.addresses == 1 then
+                mail.QueueCraftRequest(item.id, item.name, source.addresses[1])
+            else
+                addon.CreateContextMenu(row, function(_, menu)
+                    if menu.SetScrollMode then menu:SetScrollMode(350) end
+                    menu:CreateTitle("Request " .. item.name .. " by mail")
+                    for i, address in ipairs(source.addresses) do
+                        menu:CreateButton(source.labels[i], function()
+                            mail.QueueCraftRequest(item.id, item.name, address)
+                        end)
+                    end
+                end)
+            end
+        end
+    end
+
     local function UpgradeRow(line, plan, pick, item)
         pick.bothHands = pick.item.loc == "2HWEAPON" and plan.equipped[17] ~= nil
         pick.comparison = UpgradeText(pick, metric)
         local action
         if pick.item.owned then
             pick.comparison = pick.comparison .. " · Already owned"
+        elseif item.crafters then
+            action = CraftAction(pick, item)
         elseif not plan.previewSetSwaps then
             visiblePicks[#visiblePicks + 1] = pick
             pick.actionHint = waypoints.Selected(item.id) and "Click to remove waypoint" or "Click to add waypoint"
-            action = function()
-                if _G.IsShiftKeyDown and _G.IsShiftKeyDown() or IsControlKeyDown and IsControlKeyDown() then return end
+            action = function(_, button)
+                if ModifiedClick(button) then return end
                 if waypoints.Selected(item.id) then waypoints.Remove({item})
                 else AddWaypoints({pick}) end
             end
@@ -1060,12 +1110,7 @@ function Drawer.Attach(owner, keepVisible, options)
             .. (pending and "Some gear data unavailable" or "Verify prices at the auction house"))
     end
 
-    local function DrawUpgrades(line, sources, loading, waiting)
-        local plan = gear.BuildDrops(sources, gearItems, metric)
-        if not plan then
-            line("Equipment comparisons are unavailable.", "muted")
-            return
-        end
+    local function CheckEquipment(plan, sources)
         for id in pairs(equipmentPending) do
             if not plan.pending[id] then equipmentPending[id] = nil end
         end
@@ -1075,6 +1120,143 @@ function Drawer.Attach(owner, keepVisible, options)
                 QueueItemData(id)
             end
         end
+    end
+
+    local function StartCrafts(prior)
+        local scan, index = {outputs={}, previous=prior}, 1
+        craftScan = scan
+        local recipes
+        local function Batch()
+            if craftScan ~= scan then return end
+            recipes = recipes or gear.KnownCrafts(craftScope)
+            for i = index, math.min(index + 23, #recipes) do
+                local entry = recipes[i]
+                local id = addon.ProfessionKnowledge.RecipeOutput(entry.spell, entry.recipe)
+                if id and availability.GearItem(id) and ReadGearType(id) ~= 0 then
+                    local sources = scan.outputs[id] or {}
+                    scan.outputs[id] = sources
+                    sources[#sources+1] = {kind="craft", spell=entry.spell, profession=entry.profession,
+                        current=entry.current, labels=entry.names, addresses=entry.addresses, names=table.concat(entry.names, ", ")}
+                    if gearItems[id] == nil then
+                        gearItems[id] = false
+                        QueueItemData(id)
+                    end
+                end
+            end
+            index = index + 24
+            if index <= #recipes then C_Timer.After(.01, Batch) return end
+            scan.ready, scan.empty, scan.previous = true, #recipes == 0, nil
+            RefreshFilteredSoon()
+        end
+        C_Timer.After(0, Batch)
+        return scan
+    end
+
+    local function DrawCrafts(line, query)
+        local scan = craftScan or StartCrafts()
+        scan = scan.previous or scan
+        if not scan.ready then
+            line("Checking known recipes…", "muted")
+            frame.footer:SetText("")
+            return
+        end
+        local matches, pending = {}, false
+        for id, sources in pairs(scan.outputs) do
+            local item = gearItems[id]
+            if not item then pending = true
+            elseif not qualityFilter or MatchesQuality(item.quality) then
+                local tradeable = item.bind == 0 or item.bind == 2 or item.bind == 3
+                for _, source in ipairs(sources) do
+                    local names = tradeable and source.names or source.current and "You"
+                    if names and (query == "" or item.name:lower():find(query, 1, true)
+                        or source.profession:lower():find(query, 1, true) or names:lower():find(query, 1, true)) then
+                        source.label = names
+                        source.short = tradeable and #source.labels > 2 and (source.labels[1] .. " +" .. (#source.labels-1)) or names
+                        -- Prefer a matching recipe the player can open and craft.
+                        if not matches[id] or source.current then matches[id] = {source} end
+                        if source.current then break end
+                    end
+                end
+            end
+        end
+        local plan = gear.BuildCrafts(matches, gearItems, metric)
+        if not plan then
+            line("Equipment comparisons are unavailable.", "muted")
+            frame.footer:SetText("")
+            return
+        end
+        CheckEquipment(plan, matches)
+        local picks = {}
+        for _, slot in ipairs(gear.slots) do
+            local pick = plan.chosen[slot[1]]
+            if pick then
+                pick.slot, pick.previous = slot[2], plan.equipped[slot[1]]
+                picks[#picks+1] = pick
+            end
+        end
+        table.sort(picks, function(a, b)
+            if a.source.profession ~= b.source.profession then return a.source.profession < b.source.profession end
+            if a.gain ~= b.gain then return a.gain > b.gain end
+            return a.slot < b.slot
+        end)
+        if #picks > 0 then Stats(line, plan, "Suggested set") end
+        local heading
+        for _, pick in ipairs(picks) do
+            local item, source = pick.item, pick.source
+            if heading ~= source.profession then
+                heading = source.profession
+                line(heading, "heading", 0, nil, nil, true)
+            end
+            UpgradeRow(line, plan, pick, {id=item.id, name=item.name, quality=item.quality,
+                crafters=source.short, source=heading .. " · " .. source.label})
+        end
+        pending = pending or next(plan.pending)
+        if #picks == 0 then
+            line(scan.empty and "Open your profession windows to scan learned recipes."
+                or pending and "Waiting for equipment details."
+                or "No wearable crafted upgrades match these filters for " .. metric:lower() .. ".",
+                "muted", 0, nil, nil, true)
+        end
+        frame.footer:SetText(#picks .. (#picks == 1 and " upgrade · " or " upgrades · ")
+            .. (pending and (dataQueue and "Checking gear…" or "Some gear data unavailable") or "Learned recipes"))
+    end
+
+    -- Guild pages arrive in bursts. Keep the current rows visible during
+    -- a background refresh and cancel it when switching views.
+    function controller.RefreshCrafters()
+        local scan = craftScan
+        if not scan or scan.queued or craftScope ~= "all" then return end
+        scan.queued = true
+        local function RefreshShared()
+            if scan ~= craftScan then return end
+            if not scan.ready then C_Timer.After(.5, RefreshShared) return end
+            StartCrafts(scan)
+        end
+        C_Timer.After(1, RefreshShared)
+    end
+
+    if addon.CharacterMail then
+        addon.CharacterMail.Listen(function(kind)
+            if kind == "craftRequests" and gearSource == "professions" then Render() end
+        end)
+    end
+
+    if addon.CharacterStorage and addon.CharacterStorage.Listen then
+        addon.CharacterStorage.Listen(function(kind)
+            if kind == "professions" and gearSource == "professions" then
+                craftScan = nil
+                RefreshFilteredSoon()
+            end
+        end)
+    end
+
+    local function DrawUpgrades(line, sources, loading, waiting)
+        local plan = gear.BuildDrops(sources, gearItems, metric)
+        if not plan then
+            line("Equipment comparisons are unavailable.", "muted")
+            return
+        end
+        CheckEquipment(plan, sources)
         if #plan.targets > 0 then Stats(line, plan, "Suggested set") end
         local count = 0
         for _, target in ipairs(plan.targets) do
@@ -1200,7 +1382,48 @@ function Drawer.Attach(owner, keepVisible, options)
         end
     end
 
+    local function RefreshPickups()
+        if pickupGuide == dungeon and mode == "dungeon" and not upgrades then RefreshFilteredSoon() end
+    end
+
+    local function DrawPickups(Line)
+        local pickups, key = addon.DungeonPickups, dungeon
+        local open = pickupGuide == key
+        Line((open and "-  " or "+  ") .. "Quest pickups  ·  Waypoints", "heading", 0, function()
+            if open then pickupGuide = nil else pickupGuide = key end
+            Render()
+        end)
+        if not open then return end
+        local offers, notice, marked, party = pickups.List(key, RefreshPickups)
+        local adding = {}
+        for _, offer in ipairs(offers) do
+            if not offer.selected then adding[#adding + 1] = offer end
+        end
+        local function Change(entries, add)
+            pickups.Set(key, entries, add)
+            Render()
+        end
+        if notice then Line(notice, "muted", 10, nil, nil, true) end
+        if #adding > 0 and not party then
+            Line("Add all pickup waypoints (" .. #adding .. ")", "heading", 10, function() Change(adding, true) end)
+        end
+        if #marked > 0 then
+            Line("Clear pickup waypoints (" .. #marked .. ")", "heading", 10, function() Change(marked, false) end)
+        end
+        for _, offer in ipairs(offers) do
+            local toggle
+            if offer.selected or not party then toggle = function() Change({offer}, not offer.selected) end end
+            local prefix = offer.selected and "|cff91f5bf[Selected]|r " or party and "" or "+  "
+            local giver = offer.pickupGiverName and (offer.pickupGiverName .. "  ·  ") or ""
+            local where = ("%s%s  ·  %.1f, %.1f"):format(giver, offer.mapName, 100*offer.x, 100*offer.y)
+            local status = offer.filtered and "  ·  Difficulty filter" or offer.outside and "  ·  Outside region" or ""
+            Line(prefix .. offer.title .. status, nil, 10, toggle, nil, true)
+            Line(where, "muted", 24, toggle, nil, true)
+        end
+    end
+
     local function DrawGuide(guide, Line)
+        DrawPickups(Line)
         Line((guideOpen and "-  " or "+  ") .. "Map & strategy  ·  Lv " .. guide.levels, "heading", 0, ToggleGuide)
         if not guideOpen then return end
         Line(("%s  ·  %.1f, %.1f"):format(guide.zone, guide.x, guide.y))
@@ -1316,11 +1539,12 @@ function Drawer.Attach(owner, keepVisible, options)
         if not frame or not frame:IsShown() or not (gearSource or model) then return end
         visiblePicks = {}
         local auctions = gearSource == "auction"
-        frame.title:SetText(auctions and "Auction House upgrades" or gearSource and "Quest gear" or model.title)
-        frame.hint:SetText(auctions and "Filter items or slots" or gearSource and "Filter quests, sources or gear"
+        local professions = gearSource == "professions"
+        frame.title:SetText(professions and "Profession upgrades" or auctions and "Auction House upgrades" or gearSource and "Quest gear" or model.title)
+        frame.hint:SetText(professions and "Filter gear, professions or crafters" or auctions and "Filter items or slots" or gearSource and "Filter quests, sources or gear"
             or "Filter creatures, objects or drops")
         frame.rarity:SetShown(gearSource ~= "quests")
-        local rank = not auctions and rankFilter
+        local rank = not auctions and not professions and rankFilter
         frame.rarity:SetText(qualityFilter and rank and "Rarity · 2"
             or (qualityFilter or rank) and "Rarity · 1" or "Rarity")
         frame.loadout:SetShown(gearSource == "quests")
@@ -1334,7 +1558,10 @@ function Drawer.Attach(owner, keepVisible, options)
         frame.auction:SetShown(upgrades)
         frame.auction:SetEnabled(not auctions)
         frame.budget:SetShown(auctions)
-        frame.waypoints:SetShown(upgrades and not auctions)
+        frame.professions:SetShown(upgrades)
+        frame.professions:SetEnabled(not professions)
+        frame.crafters:SetShown(professions)
+        frame.waypoints:SetShown(upgrades and not auctions and not professions)
         frame.waypoints:SetEnabled(not protectedLoadout)
         frame.quest:SetEnabled(gearSource ~= nil or mode ~= "quest")
         frame.area:SetEnabled(gearSource ~= nil or mode ~= "area")
@@ -1426,6 +1653,7 @@ function Drawer.Attach(owner, keepVisible, options)
             end
         end
         if auctions then DrawAuctions(Line, query)
+        elseif professions then DrawCrafts(Line, query)
         elseif gearSource then DrawQuestGear(Line, query)
         else DrawLoot(Line, query) end
         if upgrades and routeMessage then frame.footer:SetText(routeMessage) end
@@ -1763,7 +1991,40 @@ function Drawer.Attach(owner, keepVisible, options)
         end)
         frame.upgrades:SetPoint("TOPLEFT", 10, -99)
         frame.compare = Button(frame, "Item level…", 99, ComparisonMenu)
-        frame.compare:SetPoint("LEFT", frame.upgrades, "RIGHT", 5, 0)
+        frame.compare:SetPoint("TOPLEFT", 127, -99)
+        frame.professions = Button(frame, "Professions", 112, function()
+            RestoreGearSetProtection()
+            gearSource, frame.plan = "professions", nil
+            frame.search:SetText("")
+            SetUpgrades(true)
+        end)
+        frame.professions:SetPoint("TOPLEFT", 10, -99)
+        frame.crafters = Button(frame, "Crafters…", 99, function(button)
+            addon.CreateContextMenu(button, function(_, menu)
+                local function Option(label, value)
+                    menu:CreateRadio(label, function() return craftScope == value end, function()
+                        craftScope, craftScan = value, nil
+                        frame.crafters:SetText(value == "all" and "Crafters…" or value == "player" and "Me only…" or "Account…")
+                        FilterChanged()
+                    end)
+                end
+                menu:CreateTitle("Known recipes")
+                Option("Me, my alts and guildmates", "all")
+                Option("Me and my alts", "account")
+                Option("Only me", "player")
+                local requests = addon.CharacterMail.CraftRequests()
+                if #requests > 0 then
+                    if menu.SetScrollMode then menu:SetScrollMode(350) end
+                    menu:CreateTitle("Cancel queued mail")
+                    for _, request in ipairs(requests) do
+                        menu:CreateButton(request.name .. " · " .. request.address, function()
+                            addon.CharacterMail.CancelCraftRequest(request)
+                        end)
+                    end
+                end
+            end)
+        end)
+        frame.crafters:SetPoint("TOPRIGHT", -12, -99)
         frame.questGear = Button(frame, "Quest gear", 99, function() controller:ShowQuestGear() end)
         frame.questGear:SetPoint("TOPRIGHT", -12, -99)
         frame.auction = Button(frame, "Auction House", 104, function()
@@ -1831,7 +2092,8 @@ function Drawer.Attach(owner, keepVisible, options)
             if event == "PLAYER_EQUIPMENT_CHANGED" or event == "PLAYER_LEVEL_UP"
                 or event == "BAG_UPDATE_DELAYED" or event == "PLAYER_MONEY" then
                 if auctionScan and event ~= "PLAYER_MONEY" then auctionScan.picks = nil end
-                if upgrades then RefreshFilteredSoon() end
+                if upgrades then RefreshFilteredSoon()
+                elseif event == "PLAYER_LEVEL_UP" or event == "BAG_UPDATE_DELAYED" then RefreshPickups() end
                 return
             end
             if event == "ADDON_LOADED" and name == "AuctionDB" then AuctionChanged() return end
@@ -1842,14 +2104,17 @@ function Drawer.Attach(owner, keepVisible, options)
                 UpdateClassFilter()
                 UpdateLocation()
                 if mode == "dungeon" and model and model.key == dungeon and models.dungeon == model then
-                    if guideOpen then Render() end
+                    if guideOpen or pickupGuide == dungeon then Render() end
                     return
                 end
             elseif event == "ADDON_LOADED" then
                 models = {}
                 ClearNearby()
             elseif gearSource then RefreshFilteredSoon() return
-            elseif mode ~= "quest" then return end
+            elseif mode ~= "quest" then
+                if event ~= "QUEST_DATA_LOAD_RESULT" then RefreshPickups() end
+                return
+            end
             Refresh()
             if zoneChanged or event == "ADDON_LOADED" then UpdateNearby() end
         end)
@@ -1935,7 +2200,7 @@ function Drawer.Attach(owner, keepVisible, options)
             end)
         end
         for _, event in ipairs({"ADDON_LOADED", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "CALENDAR_UPDATE_EVENT_LIST",
-            "QUEST_LOG_UPDATE", "QUEST_DATA_LOAD_RESULT", "QUEST_TURNED_IN", "QUEST_REMOVED",
+            "QUEST_LOG_UPDATE", "QUEST_DATA_LOAD_RESULT", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED",
             "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED", "PLAYER_MONEY",
             "ITEM_DATA_LOAD_RESULT", "GET_ITEM_INFO_RECEIVED"}) do
             pcall(frame.RegisterEvent, frame, event)

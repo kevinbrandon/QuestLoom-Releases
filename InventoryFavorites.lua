@@ -93,6 +93,8 @@ local function CarriedSlot(guid)
     end
 end
 
+addon.CarriedItemSlot = CarriedSlot
+
 local function StackKey(info)
     if PublicTable(info) and Readable(info.itemID) and type(info.itemID) == "number"
         and Readable(info.isBound) and Readable(info.stackCount) and type(info.stackCount) == "number" then

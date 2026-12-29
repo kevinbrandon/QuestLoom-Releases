@@ -815,14 +815,19 @@ function Overlay.WorldServices(map, services, recipes, project, preview)
     local state = map.serviceLayout or {services={}, recipes={}}
     map.serviceLayout = state
     local w, h, id = map:GetWidth(), map:GetHeight(), map.art.id
-    if state.id == id and state.w == w and state.h == h
+    local surface = preview and preview.aboveUndercity
+    if state.id == id and state.w == w and state.h == h and state.surface == surface
         and state.points == services and state.shops == recipes then return end
+    state.surface = surface
     state.id, state.w, state.h = id, w, h
     state.points, state.shops = services, recipes
     local function Draw(pool, sites)
         local used = 0
         for _, point in ipairs(sites or EMPTY) do
-            local x, y = project(point, id, preview)
+            local x, y
+            if not surface or point.mapID ~= 1458 or point.serviceKind == "recipeSource" then
+                x, y = project(point, id, preview)
+            end
             if Number(x) and Number(y) and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
                 used = used + 1
                 local pin = pool[used]

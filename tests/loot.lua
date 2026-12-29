@@ -335,6 +335,36 @@ do
     C_Map.GetMapArtLayerTextures = function(id) return {id,2,3,4,5,6} end
     controller:ShowDungeon("deadmines", true)
     assert(find("18–23") and find("Westfall") and find("Strategy") and find("Cruel Barb"))
+    do
+        local marks = {}
+        addon.DungeonPickups = {
+            List=function(key)
+                assert(key == "deadmines")
+                local offers, marked = {}, {}
+                for id=1,2 do
+                    local offer = {questID=id, title="Mine quest " .. id, mapName="Westfall",
+                        pickupGiverName="Scout", x=.25, y=.32, selected=marks[id]}
+                    offers[id] = offer
+                    if marks[id] then marked[#marked+1] = offer end
+                end
+                return offers, nil, marked
+            end,
+            Set=function(key, list, add)
+                assert(key == "deadmines")
+                for _, entry in ipairs(list) do marks[entry.questID] = add end
+            end,
+        }
+        find("+  Quest pickups").parent.scripts.OnClick()
+        assert(find("Scout  ·  Westfall  ·  25.0, 32.0"))
+        find("Add all pickup waypoints (2)").parent.scripts.OnClick()
+        find("[Selected] Mine quest 2").parent.scripts.OnClick()
+        assert(marks[1] and not marks[2])
+        find("Clear pickup waypoints (1)").parent.scripts.OnClick()
+        assert(not marks[1] and find("Add all pickup waypoints (2)"))
+        find("-  Quest pickups").parent.scripts.OnClick()
+        assert(not find("Mine quest"))
+        addon.DungeonPickups = nil
+    end
     local header = frame.dragHeader
     header.scripts.OnDragStart(header)
     frame.left, frame.top = 200, 600
@@ -864,7 +894,7 @@ do
         local item = assert(info[id], "Do not load crafting items to check gear")
         if id == 79 then inspected = inspected + 1 end
         if id >= 2001 then extraReads = extraReads + 1 end
-        return item[1], id, qualities[id], item[3], item[5] or 1, "", "", 1, "INVTYPE_" .. item[2], 0, 0, 4, 2, 2
+        return item[1], id, qualities[id], item[3], item[5] or 1, "", "", 1, "INVTYPE_" .. item[2], 0, 0, 4, 2, item.bind or 2
     end
     C_Item.GetItemStats = function(id) return {ITEM_MOD_AGILITY_SHORT=info[id][4]} end
     addon.BankWindow = {Listen=noop}
@@ -872,6 +902,9 @@ do
     local function point(map, x, y) return {mapID=map, x=x, y=y, continentID=1} end
     addon.GearRoute.Init(point, function() return point(101, .21, .25) end, function() controller:RefreshWaypoints() end)
     local saved = {lootClassFilter="MAGE"}
+    local requester = {}
+    addon.CharacterStorage = {Current=function() return requester end}
+    assert(loadfile("CharacterMail.lua"))("QuestLoom", addon)
     controller = addon.QuestLootDrawer.Attach(owner, noop, saved)
     controller:SetQuest(101, "First quest", "objective")
     controller:Toggle()
@@ -1036,6 +1069,151 @@ do
     assert(frame.waypoints:IsShown() and not frame.budget:IsShown() and find("Dungeon guard"))
     _G.AuctionDB, GetServerTime, GetMoney = nil,nil,nil
     print("Verified auction filters, deferred item data, money changes, scan refresh and return to drops")
+    do
+        local function book(name, recipes)
+            return {name=name, professions={[165]={name="Leatherworking",recipes=recipes}}}
+        end
+        local function learned(id) return {learned=true,crafting={outputID=id}} end
+        local player = book("Hunter", {[701]=learned(79), [702]={learned=false}, [703]=learned(84),
+            [704]=learned(85), [705]=learned(999)})
+        local alt = book("Stitch", {[706]=learned(82), [701]=learned(79)})
+        local remote = book("Other realm", {[707]=learned(56)})
+        local other = book("Other faction", {[707]=learned(56)})
+        player.faction, other.faction = "Horde", "Alliance"
+        addon.CharacterStorage = {
+            Current=function() return player end,
+            Characters=function() return {{record=player,current=true},{record=alt},
+                {record=remote,key="remote"},{record=other}} end,
+            SameRealm=function(key) return key ~= "remote" end,
+            CharacterName=function(record) return record.name end,
+        }
+        assert(loadfile("ProfessionKnowledge.lua"))("QuestLoom", addon)
+        addon.GuildFinder = {Profiles=function() return {
+            {name="Taylor",snapshot={recipes={[702]=197,[708]=197}}},
+            {name="Unconfirmed",snapshot={recipes={[707]=197},unverified=true}},
+        } end}
+        addon.GuildCrafting = {Status=function(_,spell) if spell ~= 708 then return "Confirmed recipe" end end}
+        local checks, opened, preview = 0
+        local oldRef, oldShift = _G.SetItemRef, _G.IsShiftKeyDown
+        _G.SetItemRef = function(ref) preview = ref end
+        _G.C_TradeSkillUI = {GetRecipeItemLink=function(spell)
+            checks = checks + 1
+            if spell == 702 then return "|Hitem:80:0|h[River boots]|h" end
+            if spell == 707 or spell == 708 then return "item:56" end
+        end}
+        _G.C_TradeSkillUI.OpenRecipe = function(spell) opened = spell end
+        _G.C_TradeSkillUI.IsRecipeProfessionLearned = function() return true end
+        info[79].bind, bank, ready = 1, false, false
+        frame.professions.scripts.OnClick()
+        assert(checks == 0 and find("Checking known recipes") and not frame.waypoints:IsShown())
+        drain()
+        assert(checks == 1 and find("River boots  ·  Taylor") and find("Hunter cap  ·  Stitch (alt)"))
+        assert(find("Tailoring") and find("Leatherworking") and not find("Captain's belt") and not find("Locked cap"))
+        local craft = find("River boots").parent
+        assert(craft.scripts.OnClick and (not craft.rate or not craft.rate:IsShown()))
+        craft.scripts.OnClick(craft, "LeftButton")
+        local mail = addon.CharacterMail
+        assert(mail.CraftRequest(80).address == "Taylor" and find("Queued for Taylor"))
+        craft.scripts.OnClick(craft, "LeftButton")
+        assert(not mail.CraftRequest(80))
+        local altRow = find("Hunter cap").parent
+        altRow.scripts.OnClick(altRow, "LeftButton")
+        assert(mail.CraftRequest(82).address == "Stitch" and not opened and not preview)
+        frame.crafters.scripts.OnClick(frame.crafters)
+        rarityMenu["Hunter cap · Stitch"]()
+        assert(#mail.CraftRequests() == 0)
+        craft.scripts.OnEnter(craft)
+        assert(GameTooltip.lines[1] == "Tailoring · Taylor" and GameTooltip.lines[2]:find("Replaces Old shoes"))
+        craft.scripts.OnLeave(craft)
+        ready = true
+        frame.scripts.OnEvent(frame, "ITEM_DATA_LOAD_RESULT", 79, true)
+        drain()
+        chooseQuality("Rare or better")
+        assert(find("Marsh boots  ·  You") and not find("Marsh boots  ·  You, Stitch") and not find("River boots"))
+        local mine = find("Marsh boots").parent
+        mine.scripts.OnEnter(mine)
+        assert(GameTooltip.lines[3] == "Click to open the crafting recipe")
+        mine.scripts.OnLeave(mine)
+        _G.IsShiftKeyDown = function() return true end
+        mine.scripts.OnClick(mine, "LeftButton")
+        _G.IsShiftKeyDown = oldShift
+        mine.scripts.OnClick(mine, "RightButton")
+        assert(not opened and not preview)
+        mine.scripts.OnClick(mine, "LeftButton")
+        assert(opened == 701 and not preview and #addon.GearRoute.List() == 0)
+        opened = nil
+        _G.C_TradeSkillUI.IsRecipeProfessionLearned = function() return false end
+        mine.scripts.OnClick(mine, "LeftButton")
+        assert(not opened and preview == "spell:701")
+        _G.C_TradeSkillUI.IsRecipeProfessionLearned = nil
+        _G.C_TradeSkillUI.OpenRecipe = function() error("Window unavailable") end
+        preview = nil
+        mine.scripts.OnClick(mine, "LeftButton")
+        assert(preview == "spell:701")
+        _G.C_TradeSkillUI.OpenRecipe = function(spell) opened = spell end
+        _G.SetItemRef = oldRef
+        chooseQuality("All item qualities")
+        frame.search:SetText("taylor")
+        frame.search.scripts.OnTextChanged(frame.search, true)
+        assert(find("Feet · +5 agility") and not find("Hunter cap"))
+        frame.search:SetText("")
+        frame.search.scripts.OnTextChanged(frame.search, true)
+        local profiles = addon.GuildFinder.Profiles
+        addon.GuildFinder.Profiles = function()
+            local rows = profiles()
+            rows[#rows+1] = {name="Second Maker",snapshot={recipes={[702]=197}}}
+            return rows
+        end
+        controller:RefreshCrafters()
+        drain()
+        local shared = find("River boots").parent
+        shared.scripts.OnClick(shared, "LeftButton")
+        assert(not mail.CraftRequest(80))
+        rarityMenu["Second Maker"]()
+        assert(mail.CraftRequest(80).address == "Second Maker")
+        mail.CancelCraftRequest(mail.CraftRequest(80))
+        addon.GuildFinder.Profiles = function() return {} end
+        controller:RefreshCrafters()
+        controller:RefreshCrafters()
+        drain()
+        assert(find("Marsh boots") and not find("River boots"), "Remove withdrawn guild recipes")
+        addon.GuildFinder.Profiles = profiles
+        local function scope(label)
+            frame.crafters.scripts.OnClick(frame.crafters)
+            rarityMenu["Known recipes"][label].pick()
+            drain()
+        end
+        player.professions[165].recipes[709] = learned(82)
+        scope("Me and my alts")
+        local sameOutput = find("Hunter cap").parent
+        sameOutput.scripts.OnClick(sameOutput, "LeftButton")
+        assert(opened == 709, "Choose the current character's recipe when another spell makes the same gear")
+        player.professions[165].recipes[709] = nil
+        assert(find("Hunter cap") and find("Marsh boots") and not find("River boots"))
+        scope("Only me")
+        assert(find("Marsh boots") and not find("Hunter cap"))
+        info[80].bind, bank = 1, true
+        frame.compare.scripts.OnClick(frame.compare)
+        rarityMenu["Find upgrades by"]["Item level"].pick()
+        scope("Me, my alts and guildmates")
+        assert(find("Marsh boots") and not find("Hunter cap") and not find("River boots"))
+        info[79].bind, info[80].bind, bank = nil, nil, false
+        C_PlayerInfo.IsSelfFoundActive = function() return true end
+        scope("Me, my alts and guildmates")
+        assert(find("Marsh boots") and not find("Hunter cap") and not find("River boots"))
+        C_PlayerInfo.IsSelfFoundActive = nil
+        player.professions = {}
+        scope("Only me")
+        assert(find("Open your profession windows"))
+        frame.compare.scripts.OnClick(frame.compare)
+        rarityMenu["Find upgrades by"].Agility.pick()
+        frame.dungeon.scripts.OnClick()
+        drain()
+        assert(frame.waypoints:IsShown() and not frame.crafters:IsShown() and find("Dungeon guard"))
+        addon.CharacterStorage, addon.ProfessionKnowledge, addon.GuildFinder, addon.GuildCrafting, _G.C_TradeSkillUI = nil,nil,nil,nil,nil
+        addon.CharacterMail = nil
+        print("Verified profession scopes, recipe clicks, queued mail, crafter choices, stat and rarity filters")
+    end
     instance = nil
     frame.scripts.OnEvent(frame, "PLAYER_ENTERING_WORLD")
     drain()

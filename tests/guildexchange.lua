@@ -91,6 +91,35 @@ for id in pairs(data) do
     local sections,source = b.cache.Get(id)
     assert(source and source.trust=="Direct" and sections.talents and sections.gear and sections.history)
 end
+do
+    local raw = "2"..string.rep("0",addon.GuildManifest.latest.supplyCount-1)..",6291,11"
+    assert(not pcall(W.Parse,"supplies","7"..raw:sub(2)))
+    assert(not pcall(W.Parse,"supplies",raw..",6291,1"))
+    assert(not pcall(W.Parse,"supplies",raw..",9000,99"))
+    assert(not pcall(W.Parse,"supplies",raw..",9000"))
+    data.A.sections.supplies={{raw=raw,at=time,pages=1}}
+    C.Set(aPrefs,"A","A","supplies","Guild-wide",true,time)
+    assert(not C.Audience(aPrefs,"A","supplies"))
+    C.Set(aPrefs,"A","A","supplies","Direct",false,time)
+    local caps = a.peers.B.caps
+    a.peers.B.caps="OTPG"
+    a.Publish(data)
+    Advance(3)
+    assert(not b.cache.Get("A").supplies)
+    a.peers.B.caps=caps
+    C.Set(aPrefs,"A","A","supplies","Direct",true,time)
+    a.Publish(data)
+    Advance(5)
+    local sections,source = b.cache.Get("A")
+    local supply = addon.GuildCapture.View(sections,source,time).supplies
+    assert(supply.needs:sub(1,1)=="2" and supply.materials[6291]==185)
+    assert(not addon.GuildCapture.View(sections,{trust="Hint"},time).supplies)
+    C.Set(aPrefs,"A","A","supplies","Private",false,time)
+    data.A.sections.supplies=nil
+    a.Publish(data)
+    Advance(5)
+    assert(not b.cache.Get("A").supplies)
+end
 -- New clients exchange the validated numeric body directly. An older
 -- client should never be offered a section it cannot decode.
 do

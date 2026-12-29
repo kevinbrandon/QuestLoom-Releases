@@ -657,6 +657,7 @@ function Gathering.Observe(event, unit, castGUID, spellID, playerPosition, makeP
                 pendingGather = nil
                 local position = playerPosition()
                 if not position or not position.mapID or not HasCoordinates(position.x, position.y) then return end
+                if addon.FishingWeapons then addon.FishingWeapons.Cast(position) end
                 return RecordFishing(position, makePosition)
             end
         end

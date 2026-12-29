@@ -11,6 +11,12 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.51.0 Forever beta
+
+The new direct guild report covers consumable needs and skill-up materials. It defaults to retained sharing for new and previously fully shared profiles, expires within one day and excludes bag counts. Tests cover permission changes, older clients, malformed reports and the mailbox recipient checks. Craft requests create editable drafts and leave sending to the player.
+
+The map shortcut has no default key. Weapon restoration, vendor sparkles and both social reactions are optional. The package includes the keybinding definition alongside the existing manifest assets. Local fixtures exercise map controls, quest pickups, crafting prices and sources, equipment changes and mail drafts. Live key assignment, combat restrictions, mail delivery, map rendering and WowUp remain unverified.
+
 ## 0.50.1 Forever beta
 
 Manual panning on the outdoor header map uses the bounds of the widest available map. The view stays local to the open map and adds no saved fields or shared messages.

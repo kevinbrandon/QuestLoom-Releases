@@ -98,6 +98,7 @@ local function SaveChoice(policy,origin,subject,name,mode,retain,outfit)
     outfit = name=="outfit" and W.Outfit(outfit) or nil
     policy.managed[subject] = true
     if name == "progress" then policy.progressConfigured[subject] = true end
+    if name == "supplies" then policy.suppliesConfigured[subject] = true end
     policy.serial = policy.serial + 1
     if mode == "Private" then
         list[name] = nil
@@ -155,6 +156,7 @@ function C.Bind(settings,account,scope,origin,now)
     if type(policy.choices)~="table" then policy.choices={} end
     if type(policy.managed)~="table" then policy.managed={} end
     if type(policy.progressConfigured)~="table" then policy.progressConfigured={} end
+    if type(policy.suppliesConfigured)~="table" then policy.suppliesConfigured={} end
     policy.serial = tonumber(policy.serial) or 0
     bound[settings] = policy
     for id,list in pairs(policy.choices) do
@@ -196,19 +198,22 @@ function C.Bind(settings,account,scope,origin,now)
 
     -- Upgrade the previous all-enabled default once for this character.
     -- Preserve partial profiles, explicit opt-outs and prior withdrawals.
-    if not policy.progressConfigured[origin] and not policy.withdrawnAll then
+    local function UpgradeDefault(category, configured)
+        if configured[origin] or policy.withdrawnAll then return end
+        configured[origin] = true
         local list = policy.choices[origin]
-        local enabled = list and not list.progress
+        if not list or list[category] or settings.revoked[origin..":"..category] then return end
         for _,name in ipairs(W.order) do
-            if name ~= "outfit" and name ~= "training" and name ~= "progress"
-                and not (list and list[name] and list[name].mode == "Direct"
-                    and (name == "compare" or list[name].retain)) then
-                enabled = false
+            -- Supplies did not exist when progress became a default.
+            if name ~= "outfit" and name ~= "training" and name ~= "supplies" and name ~= category then
+                local choice = list[name]
+                if not choice or choice.mode ~= "Direct" or (name ~= "compare" and not choice.retain) then return end
             end
         end
-        if enabled then SaveChoice(policy,origin,origin,"progress","Direct",true) end
-        policy.progressConfigured[origin] = true
+        SaveChoice(policy,origin,origin,category,"Direct",true)
     end
+    UpgradeDefault("progress",policy.progressConfigured)
+    UpgradeDefault("supplies",policy.suppliesConfigured)
 
     -- A subject may publish itself. Other senders must have explicitly
     -- linked that category. Simply logging in on an alt creates no links.

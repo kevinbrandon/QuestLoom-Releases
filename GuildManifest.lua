@@ -40,6 +40,30 @@ local prototype = {
     bags = { 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32 },
 }
 
+-- Wire order within each effect runs from weakest to strongest. The second
+-- value is the First Aid use rank for bandages and player level for potions.
+-- https://questing.wiki/wow-forever/professions/first-aid/
+-- https://questing.wiki/wow-forever/professions/alchemy/
+prototype.supplyFamilies = {
+    { aid = true, {1251,1}, {2581,20}, {3530,50}, {3531,75}, {6450,100}, {6451,125}, {8544,150}, {8545,175}, {14529,200}, {14530,225} },
+    { {118,1}, {858,3}, {929,12}, {1710,21}, {3928,35}, {13446,45} }, -- healing
+    { mana = true, {2455,5}, {3385,14}, {3827,22}, {6149,31}, {13443,41}, {13444,49} },
+    { {2456,5}, {18253,50} }, -- rejuvenation
+    { rage = true, {5631,4}, {5633,25}, {13442,46} },
+    { {6049,23}, {13457,48} }, { {6050,28}, {13456,48} }, -- fire and frost
+    { {6052,28}, {13458,48} }, { {6048,17}, {13459,48} }, -- nature and shadow
+    { {6051,10}, {13460,48} }, { {13461,48} }, -- holy and arcane
+    { {4623,33}, {13455,46} }, { {3823,23}, {9172,37} }, -- stoneshield and invisibility
+    { {2459,5} }, { {6372,10} }, { {9030,32} }, { {5634,20} }, { {3387,45} }, { {13462,47} }, { {20008,47} },
+}
+prototype.supplyIndex, prototype.supplyCount = {}, 0
+for _, family in ipairs(prototype.supplyFamilies) do
+    for _, item in ipairs(family) do
+        prototype.supplyCount = prototype.supplyCount + 1
+        prototype.supplyIndex[item[1]] = prototype.supplyCount
+    end
+end
+
 Manifest.latest = prototype
 function Manifest.Get(revision) if revision == prototype.revision then return prototype end end
 

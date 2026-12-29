@@ -116,6 +116,32 @@ local function IDPages(scan,section,batches)
     for i,p in ipairs(pages) do Put(scan,section,p.raw,p.at,i,#pages) end
 end
 
+-- Bag changes only affect the fixed-length consumable prefix. Reuse the
+-- skill-up list until the profession scan changes and skip unchanged updates.
+function Capture.Supplies(scan, record, now, level, bagsOnly)
+    local craft = addon.GuildCrafting
+    if not craft or not craft.SupplyNeeds then return end
+    local old = scan.sections.supplies and scan.sections.supplies[1]
+    local raw = craft.SupplyNeeds(record, now, level, manifest.combos[scan.combo].classID)
+    if bagsOnly and old then
+        raw = raw .. old.raw:sub(manifest.supplyCount + 1)
+    else
+        local materials, codes = craft.SkillMaterials(record), manifest.professionIndex
+        local fields = { raw }
+        for _, id in ipairs(Sorted(materials)) do
+            local code = codes[materials[id]]
+            if code then
+                fields[#fields+1], fields[#fields+2] = id, code
+                if #fields >= 441 then break end
+            end
+        end
+        raw = table.concat(fields, ",")
+    end
+    if old and old.raw == raw and now - old.at < 3600 then return end
+    Put(scan, "supplies", raw, now)
+    return true
+end
+
 function Capture.Update(scope,member,settings,now,dirty)
     local record = addon.CharacterStorage.Current()
     if not record or not member or not now then return end
@@ -180,6 +206,7 @@ function Capture.Update(scope,member,settings,now,dirty)
         scan.sections.progress = nil
         if ok then Put(scan,"progress",raw,at) end
     end
+    if all or dirty.professions or dirty.supplies then Capture.Supplies(scan, record, now, id.level) end
     if all or dirty.training then
         local raw = addon.TrainerRoute and addon.TrainerRoute.Shared()
         scan.sections.training = nil
@@ -245,6 +272,7 @@ function Capture.View(sections,source,now,days)
                     end
                 elseif section == "ranks" then p.ranks[i] = value
                 elseif section == "progress" and not p.unverified then p.progress = value
+                elseif section == "supplies" and not p.unverified then p.supplies = value
                 elseif section == "training" then p.training = value
                 elseif section == "outfit" then p.outfit = value
                 elseif section == "exact" then p.exact[i] = { at=r.observedAt,value=value }

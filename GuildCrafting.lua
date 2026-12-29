@@ -86,6 +86,121 @@ function Crafting.Maximum(details, stock)
     return low
 end
 
+-- Digits describe needs, never stack counts or bag locations. Missing bags
+-- are unknown. Known bank stock rules out gifts but cannot be crafted from.
+function Crafting.SupplyNeeds(record, now, level, class)
+    local catalog = addon.GuildManifest.latest
+    local bags = record.bags
+    if not (bags and Number(bags.at) and bags.at <= now and now - bags.at < 86400
+        and bags.containers and bags.containers[1]) then return string.rep("0", catalog.supplyCount) end
+    local stock = Crafting.Stock(Crafting.Sources(record, true))
+    local carried = Crafting.Stock(Crafting.Sources(record, false))
+    local skills, possible, complete = record.professions or EMPTY, {}, {}
+    for _, id in ipairs({129, 171}) do
+        local skill = skills[id]
+        if skill and skill.scannedAt and next(skill.recipes or EMPTY) then
+            complete[id] = true
+            for _, recipe in pairs(skill.recipes) do
+                if recipe.learned then
+                    local details = recipe.crafting
+                    if not details or not details.outputID then complete[id] = nil
+                    elseif catalog.supplyIndex[details.outputID] then
+                        local plan = Crafting.PlanStock(details, 1, carried)
+                        if not plan or plan.uncertain then complete[id] = nil
+                        elseif plan.canCraft then possible[details.outputID] = true end
+                    end
+                end
+            end
+        end
+    end
+    local needs = {}
+    for _, family in ipairs(catalog.supplyFamilies) do
+        local strongest, canCraft = 0, false
+        if family.aid and stock[23684] then strongest = #family + 1 end
+        for i, item in ipairs(family) do
+            if (stock[item[1]] or 0) > 0 then strongest = math.max(strongest, i) end
+            if possible[item[1]] then canCraft = true end
+        end
+        local available = level
+        if family.aid then available = skills[129] and skills[129].rank
+        elseif family.mana and (not class or class == 1 or class == 4) then available = nil
+        elseif family.rage and class ~= 1 and class ~= 11 then available = nil end
+        local unable = complete[family.aid and 129 or 171] and not canCraft
+        for i, item in ipairs(family) do
+            local code = "0"
+            if Number(available) and available >= item[2] and strongest <= i then
+                if strongest < i then code = unable and "2" or "1"
+                elseif unable then code = "3" end
+            end
+            needs[#needs+1] = code
+        end
+    end
+    return table.concat(needs)
+end
+
+-- An offline alt's last inventory stays useful locally. Evaluate it as of
+-- the scan and show its age. Guild publication still requires recent bags.
+function Crafting.AltSupplyNeeds(record, now)
+    local at = record.bags and record.bags.at
+    if not Number(at) or at == 0 or at > now then return end
+    local xp = record.progressHistory and record.progressHistory.xp
+    local level = xp and xp[#xp] and xp[#xp].level
+    local scan = record.guildScan
+    local combo = scan and addon.GuildManifest.latest.combos[scan.combo]
+    return Crafting.SupplyNeeds(record, at, level, combo and combo.classID), at
+end
+
+-- Some older scans have neither reagents nor difficulty. Fish Bowl is
+-- already gray when learned, even though it uses the same raw fish.
+-- https://questing.wiki/wow-forever/professions/cooking/
+-- https://questing.wiki/wow-forever/professions/fishing/
+local skillRanges = {
+    [7751] = { skill=185, first=1, gray=85, material=6291, name="Brilliant Smallfish" },
+    [1229745] = { skill=356, first=20, gray=20 },
+}
+
+-- Only suggest giving away a reagent when every known use is gray. A
+-- second learned recipe with a skill-up chance (or unknown color) wins.
+-- Optional potential matches are local only. Never publish them as learned.
+function Crafting.SkillMaterials(record, potential)
+    local useful, gray, uncertain = {}, {}, {}
+    for skillID, skill in pairs(record.professions or EMPTY) do
+        for spell, recipe in pairs(skill.recipes or EMPTY) do
+            if recipe.learned then
+                local gain = recipe.canSkillUp
+                if recipe.skillUpRank ~= skill.rank then gain = nil end
+                local slots = recipe.crafting and recipe.crafting.materials
+                local range = skillRanges[spell]
+                if range and range.skill == skillID then
+                    if gain == nil and Number(skill.rank) then gain = skill.rank < range.gray end
+                    if range.material and (not slots or not slots[1]) then slots = { { items = { range.material } } } end
+                end
+                for _, slot in ipairs(slots or EMPTY) do
+                    for _, id in ipairs(slot.items or EMPTY) do
+                        if gain == false then gray[id] = true
+                        elseif gain and Number(skill.rank) and (not skill.cap or skill.rank < skill.cap) then
+                            useful[id] = math.min(useful[id] or skillID, skillID)
+                        else uncertain[id] = true end
+                    end
+                end
+            end
+        end
+    end
+    if potential then
+        for spell, range in pairs(skillRanges) do
+            local skill = record.professions and record.professions[range.skill]
+            local recipe = skill and skill.recipes and skill.recipes[spell]
+            if range.material and skill and Number(skill.rank) and skill.rank >= range.first and skill.rank < range.gray
+                and (not skill.cap or skill.rank < skill.cap) and not useful[range.material]
+                and (recipe and recipe.learned == false or not recipe and skill.scannedAt) then
+                potential[range.material] = recipe and recipe.name or range.name
+            end
+        end
+    end
+    for id in pairs(gray) do if useful[id] or uncertain[id] then gray[id] = nil end end
+    return useful, gray
+end
+
 function Crafting.ShoppingDelta(settings, source, deficits)
     local delta = {}
     for _, row in ipairs(deficits or EMPTY) do
@@ -130,6 +245,75 @@ function Crafting.Price(id)
     return Price(id, PlayerHouse())
 end
 
+local function AuctionCut(house)
+    return house == "Neutral" and 15 or 5
+end
+
+-- Cache each buyout (including misses) only for this draw. A new scan or
+-- opening the page again must pick up changes in the player's auction house.
+function Crafting.SaleContext()
+    local house = PlayerHouse()
+    if not house then return end
+    return { house = house, cut = AuctionCut(house), now = addon.GuildProfile.ServerTime(), quotes = {} }
+end
+
+local function Quote(market, id)
+    if not Number(id) or id < 1 then return end
+    local quote = market.quotes[id]
+    if quote == nil then
+        local unit, at = Price(id, market.house)
+        quote = unit and unit > 0 and market.now and at <= market.now and market.now - at <= 7 * 86400
+            and { unit = unit, at = at } or false
+        market.quotes[id] = quote
+    end
+    return quote
+end
+
+-- A craft's output and the scroll teaching it have different item IDs.
+function Crafting.RecipeBuyout(market, itemID)
+    return market and Quote(market, itemID)
+end
+
+-- Value a complete craft, even if the player already has all the reagents.
+-- A nil result excludes recipes with no auctionable product.
+function Crafting.SaleEstimate(details, market)
+    local id = details and details.outputID
+    if not Number(id) or id < 1 then return end
+    local info = C_Item and C_Item.GetItemInfo
+    local bind
+    if info then
+        local ok, _, _, _, _, _, _, _, _, _, _, _, _, _, binding = pcall(info, id)
+        if ok and Number(binding) then bind = binding end
+    end
+    if not bind then return { reason = "Item binding unknown" } end
+    if bind ~= 0 and bind ~= 2 and bind ~= 3 then return end
+    local units = details.yieldMin
+    if not Number(units) or units < 1 or not details.materials or #details.materials == 0 then
+        return { reason = "Open your profession to scan ingredients and yield" }
+    end
+    if not market then return { reason = "AuctionDB required" } end
+    local output = Quote(market, id)
+    if not output then return { reason = "No recent buyout for the result" } end
+    local cost, oldest = 0, output.at
+    for _, slot in ipairs(details.materials) do
+        if slot.currency or not Number(slot.quantity) or slot.quantity < 1 then
+            return { reason = "Unknown reagent or currency cost" }
+        end
+        local best
+        for _, item in ipairs(slot.items or EMPTY) do
+            local quote = Quote(market, item)
+            if quote and (not best or quote.unit < best.unit) then best = quote end
+        end
+        if not best then return { reason = "No recent reagent buyout", missing = slot.items and slot.items[1] } end
+        cost = cost + best.unit * slot.quantity
+        oldest = math.min(oldest, best.at)
+    end
+    local gross = units * output.unit
+    local fee = math.floor(gross * market.cut / 100)
+    return { units = units, unit = output.unit, gross = gross, cut = market.cut, fee = fee,
+        cost = cost, profit = gross - fee - cost, oldest = oldest }
+end
+
 -- Forever equip-level bands. Each row gives dust, average count, essence and shard.
 -- https://www.wow-professions.com/forever/disenchanting-guide
 local materials = {
@@ -166,7 +350,7 @@ function Crafting.DisenchantValue(item)
         buyout, oldest = Price(item.id, house)
         generic = true
     end
-    local cut = house == "Neutral" and 15 or 5
+    local cut = AuctionCut(house)
     local result = { vendor=item.vendorPrice, generic=generic }
     if buyout and buyout > 0 then result.auction = buyout - math.floor(buyout * cut / 100) end
 

@@ -39,10 +39,16 @@ function X.New(api)
     end
     self.Tell,self.Valid = Tell,Valid
 
+    -- Older clients advertise OT in that order. TO carries the same two
+    -- flags plus supplies support when there is no spare byte for B.
+    local function SupportsSupplies(caps)
+        return caps:find("B",1,true) or caps:find("TO",1,true)
+    end
     local function Allowed(r,id)
         if not r or not Valid(id) or not members[r.subject] or not members[r.origin] or r.expiresAt <= now() then return end
         local peer = peers[id]
         if not peer or not peer.started or r.dictionary ~= "ids" and peer.dictionary ~= r.dictionary then return end
+        if r.section == "supplies" and not SupportsSupplies(peer.caps) then return end
         if r.section == "outfit" and not peer.caps:find("O",1,true) then return end
         if r.section == "training" and not peer.caps:find("T",1,true) then return end
         if r.section == "progress" and not peer.caps:find("G",1,true) then return end
@@ -69,6 +75,7 @@ function X.New(api)
     end
     self.Advertise = Advertise
     local function Withdraw(id,f)
+        if f.section == "supplies" and not SupportsSupplies(peers[id].caps) then return end
         if f.section == "outfit" and not peers[id].caps:find("O",1,true) then return end
         if f.section == "training" and not peers[id].caps:find("T",1,true) then return end
         if f.section == "progress" and not peers[id].caps:find("G",1,true) then return end
@@ -151,6 +158,7 @@ function X.New(api)
         local caps = (self.relay and self.relay.Capabilities() or "0"):sub(2).."OT"
         if addon.ProfilerRequests then caps = caps.."P" end
         if #caps < 6 then caps = caps.."G" end
+        if #caps < 6 then caps = caps.."B" else caps = caps:gsub("OT","TO") end
         return table.concat({ "2",nonce,W.dictionary,caps,settings.publisher,settings.generation },"|")
     end
     function self.Discover()
@@ -375,7 +383,10 @@ function X.Init(callback)
     X.Stop()
 end
 function X.Mark(kind)
-    if kind == "progress" and engine then
+    if kind == "inventory" then
+        local grants = engine and engine.settings.grants[engine.origin]
+        if grants and grants.supplies then engine.bagsPending = true end
+    elseif kind == "progress" and engine then
         -- Batch frequent loot and XP events without delaying withdrawals.
         engine.progressPending = true
     elseif dirty then dirty[kind] = true end
@@ -477,6 +488,15 @@ function X.Tick()
     if not engine and key and members and (not retryAt or GetTime() >= retryAt) then
         retryAt = GetTime()+5
         X.Roster(key,members,false)
+    end
+    if engine and engine.bagsPending and GetTime() >= (engine.nextBags or 0) then
+        local scan, record, now = scans[engine.origin], addon.CharacterStorage.Current(), Time()
+        engine.bagsPending, engine.nextBags = nil, GetTime()+10
+        local member = engine.members[engine.origin]
+        if member and scan and record and now and scan.scope == engine.scope
+            and addon.GuildCapture.Supplies(scan,record,now,addon.GuildProfile.Identity(member).level,true) then
+            engine.Publish(scans)
+        end
     end
     if engine and engine.progressPending and GetTime() >= (engine.nextProgress or 0) then dirty.progress = true end
     if engine and next(dirty) then X.Scan() end

@@ -153,3 +153,87 @@ do
     assert(not next(db.mailedGuildRecipes))
     print("Verified recipe-only guild mail, multiple attachments, recipient edits, failures and expiry")
 end
+
+do
+    fire("MAIL_CLOSED")
+    work, items, cod = nil, false, 0
+    local function field()
+        return {text="", GetText=function(self) return self.text end, SetText=function(self,s) self.text=s end}
+    end
+    local to, title, body = field(), field(), field()
+    _G.SendMailNameEditBox, _G.SendMailSubjectEditBox, _G.SendMailBodyEditBox = to,title,body
+    _G.MailFrame = {IsShown=function() return true end}
+    _G.MailFrameTab2 = {IsShown=function() return true end}
+    local visible = false
+    _G.SendMailFrame = {IsShown=function() return visible end}
+    _G.MailFrameTab_OnClick = function(tab,id)
+        assert(tab==_G.MailFrameTab2 and id==2)
+        visible=true
+    end
+    _G.SendMail = function() error("QuestLoom must never send the mail") end
+    local function flush()
+        local task = assert(work)
+        work=nil
+        task()
+    end
+    local function reset()
+        to.text,title.text,body.text="","",""
+    end
+    local function visit()
+        fire("MAIL_CLOSED")
+        visible=false
+        fire("MAIL_SHOW")
+        flush()
+    end
+    mail.QueueCraftRequest(71,"Bronze Boots","Fern Leaf")
+    mail.QueueCraftRequest(71,"Bronze Boots","Other Maker")
+    mail.QueueCraftRequest(72,"Copper Belt","Test One")
+    assert(not work and #mail.CraftRequests()==2)
+    key,surname="one","One"
+    storage.Init(db)
+    assert(#mail.CraftRequests()==0, "Only the requesting character should draft mail")
+    key,surname="two","Two"
+    storage.Init(db)
+    assert(#mail.CraftRequests()==2)
+    body.text="My own message"
+    visit()
+    assert(not visible and to.text=="" and body.text=="My own message")
+    reset()
+    items=true
+    visit()
+    assert(not visible and to.text=="")
+    items,cod=false,100
+    visit()
+    assert(not visible and to.text=="")
+    cod=0
+    fire("MAIL_CLOSED")
+    fire("MAIL_SHOW")
+    fire("MAIL_CLOSED")
+    flush()
+    assert(not visible and to.text=="")
+    visit()
+    assert(visible and to.text=="Fern Leaf" and title.text:find("Bronze Boots") and body.text:find("Bronze Boots"))
+    assert(#mail.CraftRequests()==2 and not work)
+    before()
+    send(to.text,title.text,body.text)
+    fire("MAIL_FAILED")
+    assert(#mail.CraftRequests()==2 and not work)
+    before()
+    send("Other Maker",title.text,body.text)
+    fire("MAIL_SEND_SUCCESS")
+    assert(#mail.CraftRequests()==2 and not work)
+    reset()
+    visit()
+    body.text="Could you craft Bronze Boots? Thank you!"
+    before()
+    send(to.text,title.text,body.text)
+    fire("MAIL_SEND_SUCCESS")
+    reset()
+    flush()
+    assert(#mail.CraftRequests()==1 and to.text=="Test One" and body.text:find("Copper Belt"))
+    before()
+    send(to.text,title.text,body.text)
+    fire("MAIL_SEND_SUCCESS")
+    assert(#mail.CraftRequests()==0 and not work)
+    print("Verified editable craft requests, draft isolation, safe retries and one manual send per item")
+end

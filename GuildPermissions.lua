@@ -106,6 +106,7 @@ local function Permissions(e,id,state,rows)
             local audience = target=="P" and "Private" or target=="U" and "Guild-wide" or "Direct"
             C.Set(settings,e.origin,id,name,audience,target=="D",now,outfit)
         end
+        if changes.supplies then X.Mark("supplies") end
         C.Settle(settings,id,changes,function() Refresh(e) end)
         Refresh(e)
     end
@@ -153,7 +154,7 @@ local function Permissions(e,id,state,rows)
     local nextAll = NextMode(all)
     rows[#rows+1] = {key="all",title="All categories",heading=true,button=labels[all],buttonWidth=128,
         meta="Saves automatically. Guildmates can keep retained data for up to 90 days.",wrap=true,
-        hint="Next · "..labels[nextAll]..". Includes progress, wallet gold, exact gear and any saved look. Shift-click for Private. Live checks are session only.",
+        hint="Next · "..labels[nextAll]..". Includes supply needs, progress, wallet gold, exact gear and any saved look. Shift-click for Private. Live checks are session only.",
         action=function() Cycle(nil,nextAll) end}
     for _,key in ipairs(W.order) do
         local spec = W.sections[key]
@@ -161,6 +162,7 @@ local function Permissions(e,id,state,rows)
         local _,page = next(section or {})
         local info = key == "compare" and "Replies with the comparison only"
             or page and "Scanned "..present.Age(page.at) or "Unscanned · omitted"
+        if key == "supplies" then info = "Bandage and potion needs, plus skill-up materials · No bag counts · "..info end
         if key == "progress" then info = "Wallet gold, XP and profession history · "..info end
         if unlinked[key] then info = "Saved · not shared from this character"
         elseif modes[key]=="U" and not CanRelay(settings,key) then

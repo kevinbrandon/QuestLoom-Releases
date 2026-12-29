@@ -2,6 +2,7 @@ local _, addon = ...
 local QuestLoomRouter = addon.Router
 local Tracker = {}
 addon.Tracker = Tracker
+_G.BINDING_NAME_QUESTLOOM_TOGGLE_HEADER_MAP = "Toggle QuestLoom header map"
 
 local options, panel, returnButton, nativeTracker, hidNative
 local nativeAlphaBeforeMask, visibilityQueued
@@ -3168,6 +3169,10 @@ function Tracker.ShowGear()
     if panel.lootDrawer then panel.lootDrawer:ShowQuestGear() end
 end
 
+function Tracker.RefreshCrafters()
+    if panel and panel.lootDrawer then panel.lootDrawer:RefreshCrafters() end
+end
+
 function Tracker.RefreshGearWaypoints()
     if panel and panel.lootDrawer then panel.lootDrawer:RefreshWaypoints() end
 end
@@ -5066,7 +5071,14 @@ function Tracker.CreateGatheringEditor(parent)
     local minimumHint = Label(14, 187)
     local source = Label(14, 204)
     source:SetTextColor(.70, .80, .78)
-    local tableTop = 268
+    local restore = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
+    restore:SetPoint("TOPLEFT", 8, -224)
+    restore:SetHitRectInsets(0, -365, 0, 0)
+    restore:SetScript("OnClick", function(self) addon.FishingWeapons.SetEnabled(self:GetChecked() == true) end)
+    SetControlHint(restore, "Each cast resets the distance. Changing weapons yourself cancels the swap.")
+    Label(42, 233, "GameFontNormal"):SetText("Restore weapons after fishing (over 50 yd away)")
+    frame.restore = restore
+    local tableTop = 307
     local headers = {}
     for _, column in ipairs({{14, "Resource"}, {206, "Owned"}, {274, "Minimum"}, {363, "Need"}}) do
         local header = Label(column[1], tableTop, "GameFontNormal")
@@ -5190,6 +5202,7 @@ function Tracker.CreateGatheringEditor(parent)
     end)
     frame:SetScript("OnShow", function()
         enabled:SetChecked(options.gatheringPins)
+        restore:SetChecked(options.restoreFishingWeapons == true)
         frame.minimumSlider:SetValue(options.gatheringDefaultMinimum)
         ShowMinimum()
         frame.slider:SetValue(options.gatheringThreshold)
@@ -5664,7 +5677,7 @@ local function DescribeConfig(menu, actions)
                     addon.MinimapServices.Invalidate()
                 end, kind.key)
         end
-        minimap:CreateTitle("QuestieDB adds trainers, inns, banks, repairs and auction houses")
+        minimap:CreateTitle("QuestieDB adds mailboxes, trainers, inns, banks, repairs and auction houses")
     end
 
     menu:CreatePanel("Gathering", Tracker.CreateGatheringEditor)
@@ -5711,6 +5724,8 @@ local function DescribeConfig(menu, actions)
         auctions:CreateCheckbox("Sparkle when auction beats vendor",
             function() return options.bagAuctionHighlights ~= false end,
             function() bagHighlights.SetEnabled(options.bagAuctionHighlights == false) end)
+        ToggleOption(auctions, "Sparkling $ on vendor items", "bagVendorHighlights", bagHighlights.VendorChanged, nil,
+            "While a merchant is open, mark gray junk and spare common items that sell as well to the vendor. Selling is manual.")
         for _, tier in ipairs({ "silver", "gold" }) do
             local count = bagHighlights.GetProfitSparkles(tier)
             local amount = count == 0 and "Glow only" or tostring(count)
@@ -5789,6 +5804,11 @@ local function DescribeConfig(menu, actions)
     social:CreateTitle("Thanks go to the caster by name when available")
     social:CreateTitle("Click the return buff when available")
     ToggleOption(social, "Dance on level up", "danceOnLevelUp")
+    local reactionsChanged = addon.SocialReactions and addon.SocialReactions.SettingsChanged
+    ToggleOption(social, "Laugh and joke after fishing", "fishingPoleJokes", reactionsChanged, nil,
+        "Requires Restore weapons after fishing in Gathering. Laugh and share a random /say line after a successful swap. Click the line outdoors.")
+    ToggleOption(social, "Laugh and joke about Aspect of the Cheetah", "cheetahJokes", reactionsChanged, nil,
+        "After fighting three or more enemies with Cheetah active, laugh and share a random /say line. Click the line outdoors.")
     local emotes = {CLAP = "Clap", CHEER = "Cheer", RANDOM = "Random"}
     local reactions = social:CreateButton("Nearby level-ups · " .. (emotes[options.nearbyLevelEmote] or "Off"))
     local function Selected(value) return (options.nearbyLevelEmote or false) == value end
@@ -5818,7 +5838,7 @@ local function DescribeOptions(menu, actions)
     if not Tracker.CanChangeRoute() then menu:CreateTitle("Party leader controls the route") end
     local voice = addon.QuestCompletionVoice
     if voice and voice.PendingCount() > 0 then
-        menu:CreateButton(voice.HasChoices() and "Choose a quest saying" or "Say quest completion", voice.SayNext)
+        menu:CreateButton(voice.NextIsSocial() and "Show social saying" or voice.HasChoices() and "Choose a quest saying" or "Say quest completion", voice.SayNext)
     end
     local function DetailRangeLabel(meters) return meters > 0 and (meters .. " m") or "Manual only" end
     local details = menu:CreateButton("Auto-open quests · " .. DetailRangeLabel(options.trackerDetailRangeMeters))
@@ -6109,17 +6129,20 @@ local function CreatePanel(actions)
     end
     header:SetScript("OnDragStop", EndMove)
     header:SetScript("OnMouseUp", function(_, button) if button == "LeftButton" then EndMove() end end)
-    panel.collapse = IconButton(header, "Interface\\GossipFrame\\ActiveQuestIcon", "Hide route controls", function(self)
-        HideTooltip(self)
-        if options.trackerCollapsed then
-            panel.summaryFolded = false
-            Tracker.SetCollapsed(false)
+    function panel:ToggleHeaderMap()
+        HideTooltip(self.collapse)
+        if options.trackerCollapsed or not options.trackerEnabled then
+            self.summaryFolded = false
+            Tracker.Show()
             return
         end
-        if panel.summarySizer then FinishLayoutGesture() end
-        panel.summaryFolded = not panel.summaryFolded
+        if self.summarySizer then FinishLayoutGesture() end
+        self.summaryFolded = not self.summaryFolded
         Tracker.LayoutSections()
         Refresh()
+    end
+    panel.collapse = IconButton(header, "Interface\\GossipFrame\\ActiveQuestIcon", "Hide route controls", function()
+        panel:ToggleHeaderMap()
     end)
     panel.collapse:SetSize(19, 19)
     panel.collapse:SetPoint("LEFT", 6, 0)

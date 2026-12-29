@@ -76,10 +76,23 @@ local function Button(container, bagID, slotID)
     function button:IsVisible() return container.visible and self.visible end
     function button:GetBagID() return self.bagID end
     function button:GetID() return self.slotID end
+    function button.CreateFontString(owner)
+        assert(not owner.sign)
+        local sign = {}
+        owner.sign = sign
+        function sign:SetText(text) self.text = text end
+        function sign:SetShown(shown) self.shown = shown end
+        function sign.SetPoint() end
+        function sign.SetTextColor() end
+        function sign.SetShadowColor() end
+        function sign.SetShadowOffset() end
+        return sign
+    end
     function button.CreateTexture(owner, _, layer)
         assert(layer == "OVERLAY")
         local texture = { visible = true }
         owner.textures[#owner.textures + 1] = texture
+        function texture.ClearAllPoints() end
         function texture.SetPoint(_, _, relative) assert(relative == button.icon) end
         function texture:SetTexture(path) self.path = path end
         function texture:SetSize(w, h) self.size = { w, h } end
@@ -682,3 +695,69 @@ do
 end
 
 print("Verified auction costs, silver and gold profit sparkles in all inventory views, saved appearance, and thin-scan outliers")
+
+do
+    panel.visible, bankPhase = false, "closed"
+    local merchantBags = Container(true, {0,1}, {0,2}, {0,3}, {0,4}, {0,5}, {0,6}, {0,7}, {0,8}, {0,9}, {0,10})
+    _G.ContainerFrameCombinedBags = merchantBags
+    _G.ContainerFrameContainer.ContainerFrames = {}
+    local now = GetServerTime()
+    for i=1,10 do
+        Put(0, i, 200+i, 2)
+        bag[0][i].hasNoValue, bag[0][i].isLocked = false, false
+        if i < 9 then prices[200+i] = {now, 101, 105, 5} end
+    end
+    C_Item.GetItemInfo = function(id)
+        return "Item", nil, id == 210 and 0 or 1, 1, 1, nil, nil, 20, "", 1, 100, id == 207 and 9 or 15
+    end
+    C_Container.GetContainerItemQuestInfo = function(_, slot) return {isQuestItem=slot==3} end
+    addon.QuestItems = {Get=function() return {questTitlesByItem={[204]=true}} end}
+    addon.InventoryFavorites = {IsFavorite=function(_, slot) return slot == 5 end}
+    addon.Gathering = {Counts=function() return 2,0 end}
+    prices[202][3] = 110 -- Some gain, below the auction sparkle threshold.
+    prices[206][1] = now - 8*86400
+    local settings = {bagAuctionHighlights=false, gatheringMinimums={[208]=1}}
+    highlights.Init(settings)
+    highlights.SetEnabled(false)
+    Fire("MERCHANT_SHOW")
+    Flush()
+    ExpectLit(merchantBags)
+    settings.bagVendorHighlights = true
+    highlights.VendorChanged()
+    Flush()
+    ExpectLit(merchantBags, 1, 10)
+    local button = merchantBags.items[1]
+    assert(button.sign.text == "$" and button.sign.shown and GlintCount(button)==2 and not button.textures[1].visible)
+    bag[0][1].isLocked = true
+    Fire("BAG_UPDATE_DELAYED")
+    Flush()
+    assert(not button.sign.shown and not Lit(button))
+    bag[0][1].isLocked = false
+    highlights.SetEnabled(true)
+    prices[201] = {now, 900, 1000, 5}
+    Flush()
+    assert(not button.sign.shown and Lit(button) and button.textures[1].visible, "Reused slots switch back to auction glow")
+    Fire("MERCHANT_CLOSED")
+    Flush()
+    ExpectLit(merchantBags, 1)
+    assert(not merchantBags.items[10].sign.shown)
+    Fire("MERCHANT_SHOW")
+    Flush()
+    assert(merchantBags.items[10].sign.shown)
+    settings.bagVendorHighlights = false
+    highlights.VendorChanged()
+    Flush()
+    ExpectLit(merchantBags, 1)
+    _G.AuctionDB, events = nil, nil
+    settings.bagVendorHighlights = true
+    assert(loadfile("BagAuctionHighlights.lua"))("QuestLoom", addon)
+    merchantBags.items[10] = Button(merchantBags, 0, 10)
+    addon.BagAuctionHighlights.Init(settings)
+    Fire("MERCHANT_SHOW")
+    Flush()
+    assert(merchantBags.items[10].sign.shown, "Gray junk works without AuctionDB")
+    Fire("MERCHANT_CLOSED")
+    Flush()
+    assert(not merchantBags.items[10].sign.shown and not Lit(merchantBags.items[10]))
+end
+print("Verified merchant-only vendor signs, sale safeguards and independent auction effects")

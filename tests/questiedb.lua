@@ -272,13 +272,16 @@ LibQuestieDB.Enum = { raceMaskById = { 1 }, classKeys = { TEST = 1 }, specialFla
 local quest = LibQuestieDB.Quest
 local ids = { 81001, 81002, 81003, 81004 }
 quest.GetAllIds = function() return ids end
-quest.zoneOrSort = function() return 8 end
+quest.zoneOrSort = function(id) return id == 81002 and 8 or 10014 end
 quest.name = function(id) return "Quest " .. id end
 quest.questFlags = function() return 0 end
 quest.specialFlags = quest.questFlags
 quest.requiredSourceItems = function() return {} end
 quest.GetAll = function(id, fields)
-    if fields[1] == "startedBy" then return { { { id - 81000 } } } end
+    if fields[1] == "startedBy" then
+        assert(fields[5] == "zoneOrSort")
+        return { { { id - 81000 } }, [5]=quest.zoneOrSort(id) }
+    end
     if fields[1] == "requiredLevel" then return { id == 81003 and 22 or 10 } end
     return {}
 end
@@ -294,10 +297,21 @@ local function record(id, at)
     assert(at.mapID == 102)
     visited[id] = (visited[id] or 0) + 1
 end
+local guideReady, guidePoints = 0, {}
+local function GuideReady() guideReady = guideReady + 1 end
+local function GuidePoint(id, at, title)
+    assert(id == 81001 and title == "Quest 81001", "Exclude other dungeons, wrong faction and low level")
+    guidePoints[at.mapID] = true
+end
+assert(lib.VisitDungeonPickups("shadowfangkeep", include, GuideReady, GuidePoint))
+assert(lib.VisitDungeonPickups("shadowfangkeep", include, GuideReady, GuidePoint))
 lib.VisitPickupPoints(102, include, function() ready = true end, record)
 assert(not ready and not next(visited))
 queue[1]()
-assert(ready)
+assert(ready and guideReady == 1 and #queue == 1, "The drawer and route share one index")
+assert(not lib.VisitDungeonPickups("shadowfangkeep", include, GuideReady, GuidePoint))
+assert(guidePoints[101] and guidePoints[102], "Find outdoor givers on both maps for the dungeon floor alias")
+lib.VisitDungeonPickups("deadmines", include, GuideReady, function() error("Wrong dungeon") end)
 lib.VisitPickupPoints(102, include, function() end, record)
 assert(visited[81001] == 2 and visited[81002] == 2 and not visited[81003] and not visited[81004])
 local remote = lib.GetPickups(point(102, .5, .5), include, function() end)
@@ -407,6 +421,37 @@ queue[#queue]()
 local vendors = serviceLib.GetTownService("VENDOR", mapSet)
 assert(townsReady == 2 and #vendors == 2 and vendors[1].npcID == 1 and vendors[2].npcID == 1)
 print("Verified vendor flags, faction eligibility, requested maps and the on-demand vendor index")
+
+do
+    local original, lookups, loaded = LibQuestieDB.Object, 0, 0
+    local objectIDs = {}
+    for i=1,201 do objectIDs[i]=i end
+    LibQuestieDB.Object = {
+        GetAllIds=function() return objectIDs end,
+        GetRaw=function(id, field)
+            assert(field=="name")
+            lookups=lookups+1
+            return id==201 and "Mailbox" or "Mailbox Key"
+        end,
+        name=function() return "Boîte aux lettres" end,
+        spawns=function(id)
+            assert(id==201)
+            return {[7]={{11,22}}, [8]={{33,44},{99,98,1},{0,0},{101,40}}}
+        end,
+    }
+    local function Ready() loaded=loaded+1 end
+    local before=#queue
+    assert(not serviceLib.GetMailboxes(mapSet, Ready))
+    assert(not serviceLib.GetMailboxes({[101]=true}, Ready) and #queue==before+1 and lookups==0)
+    queue[#queue]()
+    assert(lookups>0 and lookups<201 and loaded==0)
+    for i=2,10 do if loaded==0 then queue[before+i]() end end
+    local here = serviceLib.GetMailboxes(mapSet)
+    assert(loaded==1 and #here==1 and here[1].x==.33 and here[1].y==.44 and here[1].mapID==102)
+    assert(serviceLib.GetMailboxes({[101]=true})[1].x==.11 and lookups==201)
+    LibQuestieDB.Object=original
+    print("Verified lazy mailbox lookup across locales, map filtering, phase checks and bounded work")
+end
 
 -- Database-only starts, including a cycle, a blocked branch, and multi-step rewards.
 do

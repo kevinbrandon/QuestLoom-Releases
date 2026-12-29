@@ -52,6 +52,12 @@ local S = addon.MinimapServices
 local options = { minimapServices = {} }
 local player = project(91, .5, .5)
 assert(not S.Enabled(options) and not S.Get(player, options, project) and reads == 0)
+S.SetRecipeWaypoint({spell=501,name="Recipe",detail="Possible drop",mapID=90,x=.2,y=.3})
+local pinned = S.WorldPoints(91, player, options, project, false)
+assert(S.Enabled(options) and pinned[1].serviceKind == "recipeSource" and pinned[1].x == .2 and pinned[1].detail == "Possible drop")
+assert(S.Get(player, options, project) == pinned)
+S.SetRecipeWaypoint(nil)
+assert(not S.Enabled(options) and not S.Get(player, options, project))
 options.minimapServices = { inn = true, flight = true, bank = true }
 local services = S.Get(player, options, project)
 assert(S.Enabled(options) and #services == 3 and reads == 1)
@@ -127,5 +133,23 @@ for _, pins in ipairs({S.Get(player, options, project), S.WorldPoints(90, player
     assert(#pins==1 and pins[1].detail:find("Warlock Trainer") and pins[1].detail:find("Demon Master"))
     assert(pins[1].detail:find("Journeyman Blacksmith") and pins[1].detail:find("First Aid Trainer"))
     assert(not pins[1].detail:find("Pet Trainer") and not pins[1].detail:find("Teacher"))
+end
+do
+    local loads = 0
+    addon.QuestieLocations.GetMailboxes = function(maps)
+        loads = loads + 1
+        if maps[90] then return {row("Mailbox",.5), row("Mailbox",.51), row("Mailbox",.6)} end
+        return {}
+    end
+    options.minimapServices = {mailbox=true}
+    local boxes = S.Get(player, options, project)
+    assert(#boxes == 2 and boxes[1].label == "Mailbox" and boxes[1].serviceKind == "mailbox")
+    assert(boxes[1].worldX==50 and boxes[1].worldY==40 and S.WorldPoints(91, player, options, project)==boxes)
+    O.Update(nil, player, 100, 1, 0, 100, 100, {}, {}, nil, nil, boxes)
+    assert(pin.visible and pin.serviceIcon.texture=="Interface\\Minimap\\Tracking\\Mailbox")
+    assert(#S.WorldPoints(90, player, options, project)==2 and #S.WorldPoints(92, player, options, project)==0)
+    assert(loads==3)
+    options.minimapServices.mailbox=false
+    assert(not S.Get(player, options, project) and not S.WorldPoints(90,player,options,project))
 end
 print("Verified optional service pins, cached discovery, deduplication, clipping and route priority")

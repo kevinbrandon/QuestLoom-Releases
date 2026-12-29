@@ -13,9 +13,10 @@ W.sections = {
     outfit = { "Dressing Room set", direct = true },
     training = { "Pet and demon training", direct = true, short = true },
     progress = { "Character progress", direct = true },
+    supplies = { "Consumables and skill-up materials", direct = true, short = true },
     materials = { "Material requests", short = true }, compare = { "Answer live item checks", direct = true },
 }
-W.order = { "basic","gear","talents","professions","zone","roles","ranks","exact","compare","active","pins","history","recipes","reputation","materials","outfit","training","progress" }
+W.order = { "basic","gear","talents","professions","zone","roles","ranks","exact","compare","active","pins","history","recipes","reputation","materials","outfit","training","progress","supplies" }
 for i, name in ipairs(W.order) do W.sections[name].priority = i end
 
 function W.Hash(s)
@@ -252,6 +253,17 @@ function W.Parse(section, raw, at)
     if section == "progress" then return ReadProgress(raw,at) end
     if section == "outfit" then return assert(W.Outfit(raw)) end
     local data, manifest = {}, addon.GuildManifest.latest
+    if section == "supplies" then
+        local fields = W.Split(raw, ",")
+        assert(#fields % 2 == 1 and #fields <= 441 and #fields[1] == manifest.supplyCount and not fields[1]:find("[^0-3]"))
+        local materials, previous = {}, 0
+        for i = 2, #fields, 2 do
+            local id = Number(fields[i], 2147483647, previous + 1)
+            materials[id] = assert(manifest.professions[Number(fields[i+1], #manifest.professions, 1)])
+            previous = id
+        end
+        return { needs = fields[1], materials = materials }
+    end
     if section == "gear" then
         assert(#raw == 40)
         data.combo, data.active = raw:byte(1,2)
@@ -389,7 +401,7 @@ end
 function W.Validate(r)
     assert(#r.payload <= 4268 and W.Hash(r.payload) == r.digest)
     local value = W.Parse(r.section,W.Decode(r.payload),r.observedAt)
-    if r.section == "outfit" or r.section == "training" or r.section == "progress" then assert(r.page == 1 and (not r.pages or r.pages == 1)) end
+    if r.section == "outfit" or r.section == "training" or r.section == "progress" or r.section == "supplies" then assert(r.page == 1 and (not r.pages or r.pages == 1)) end
     if r.section == "ranks" or r.section == "exact" then assert(value.group == r.page) end
     if r.section == "talents" then assert(value[1] == r.page) end
     return value

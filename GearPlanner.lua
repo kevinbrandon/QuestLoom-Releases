@@ -15,7 +15,7 @@ local positions = {
     THROWN={18}, RELIC={18},
 }
 Gear.ItemPositions = positions
-local kinds = { reward=1, choice=2, possible=3, drop=4 }
+local kinds = { reward=1, choice=2, possible=3, drop=4, craft=5 }
 
 local function Clear(value)
     if not issecretvalue or not issecretvalue(value) then return value end
@@ -576,7 +576,7 @@ local function BuildPlan(byItem, metric, level, settings)
                         local count = C_Item.GetItemCount or GetItemCount
                         local quantity = count and Clear(count(id, true))
                         owned = type(quantity) == "number" and quantity > 0
-                        if settings.drops and owned then break end
+                        if settings.skipOwned and owned then break end
                         item.owned = owned
                         item.auction = not owned and Auction(item, house, money)
                     end
@@ -626,6 +626,53 @@ function Gear.Build(quests, metric, requests, overrides, suggest, previewSetSwap
         suggest=suggest, previewSetSwaps=previewSetSwaps })
 end
 
+-- Collect known recipes once per scan. Native output and gear lookups
+-- run later in the drawer's batches, once per spell and once per item.
+function Gear.KnownCrafts(scope)
+    local storage, knowledge = addon.CharacterStorage, addon.ProfessionKnowledge
+    local player = storage.Current()
+    local selfOnly = scope == "player" or (_G.C_PlayerInfo and _G.C_PlayerInfo.IsSelfFoundActive
+        and _G.C_PlayerInfo.IsSelfFoundActive())
+    local recipes, bySpell, labels = {}, {}, {}
+    local function Add(spell, profession, name, recipe, current, alt)
+        local entry = bySpell[spell]
+        if not entry then
+            labels[profession] = labels[profession] or knowledge.SkillLabel(profession) or "Crafting"
+            entry = {spell=spell, profession=labels[profession], names={}, addresses={}, current=current, recipe=recipe}
+            bySpell[spell], recipes[#recipes+1] = entry, entry
+        elseif recipe and recipe.crafting and recipe.crafting.outputID then
+            entry.recipe = recipe
+        end
+        entry.names[#entry.names+1] = alt and (name .. " (alt)") or name
+        entry.addresses[#entry.addresses+1] = name
+    end
+    for _, row in ipairs(storage.Characters()) do
+        local record = row.record
+        if row.current or (not selfOnly and player and storage.SameRealm(row.key, record.realm)
+            and (not player.faction or not record.faction or player.faction == record.faction)) then
+            local name = row.current and "You" or storage.CharacterName(record)
+            for profession, skill in pairs(record.professions or {}) do
+                for spell, recipe in pairs(skill.recipes or {}) do
+                    if recipe.learned then Add(spell, profession, name, recipe, row.current, not row.current) end
+                end
+            end
+        end
+    end
+    if not selfOnly and scope == "all" then
+        for _, row in ipairs(addon.GuildFinder.Profiles("")) do
+            local note = row.snapshot
+            if note and not note.unverified and not row.alt and not row.ambiguous then
+                for spell, profession in pairs(note.recipes or {}) do
+                    if profession and addon.GuildCrafting.Status(row, spell, profession) == "Confirmed recipe" then
+                        Add(spell, profession, row.name)
+                    end
+                end
+            end
+        end
+    end
+    return recipes
+end
+
 -- Prefer a recorded rate to an unknown one, then nearby and ordinary targets.
 local function BetterSource(a, b)
     local ac, bc = a.drop.chance or -1, b.drop.chance or -1
@@ -638,15 +685,26 @@ local function BetterSource(a, b)
     return a.unit.key < b.unit.key
 end
 
-function Gear.BuildDrops(byItem, items, metric)
+local function ComparisonLevel()
     local level = UnitLevel and Clear(UnitLevel("player"))
-    if not (level and level > 0 and GetInventoryItemID and C_Item and C_Item.GetItemInfo
-        and _G.C_PlayerInfo and _G.C_PlayerInfo.CanUseItem) then return end
+    if level and level > 0 and GetInventoryItemID and C_Item and C_Item.GetItemInfo
+        and _G.C_PlayerInfo and _G.C_PlayerInfo.CanUseItem then return level end
+end
+
+function Gear.BuildCrafts(byItem, items, metric)
+    local level = ComparisonLevel()
+    if not level then return end
+    return BuildPlan(byItem, metric, level, {skipOwned=true, read=function(id) return items[id] end})
+end
+
+function Gear.BuildDrops(byItem, items, metric)
+    local level = ComparisonLevel()
+    if not level then return end
     local function Read(id)
         if items[id] and #byItem[id] > 1 then table.sort(byItem[id], BetterSource) end
         return items[id]
     end
-    local plan = BuildPlan(byItem, metric, level, { drops=true, read=Read })
+    local plan = BuildPlan(byItem, metric, level, { drops=true, skipOwned=true, read=Read })
     -- Keep drops from one target together, with the largest improvement first.
     local groups, targets = {}, {}
     for _, slot in ipairs(Gear.slots) do

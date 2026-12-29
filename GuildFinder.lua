@@ -79,7 +79,12 @@ local function Publishing()
     return guildKey ~= nil and options ~= nil and options.guildFinderGuild == guildKey
 end
 
+local function RefreshCrafters()
+    if addon.Tracker and addon.Tracker.RefreshCrafters then addon.Tracker.RefreshCrafters() end
+end
+
 local function RefreshGuildViews()
+    RefreshCrafters()
     if addon.SettingsPanel and addon.SettingsPanel.RefreshTab then addon.SettingsPanel.RefreshTab("Guild") end
     if addon.GuildLootView then addon.GuildLootView.RosterChanged() end
 end
@@ -1194,14 +1199,16 @@ function Finder.Init(saved, route, onChanged)
         addon.CharacterStorage.Listen(function(kind)
             if kind == "professions" then
                 addon.GuildWorkspace.InvalidatePreview()
-                if addon.GuildExchange then addon.GuildExchange.Mark(kind) end
+                if addon.GuildLootView then addon.GuildLootView.RosterChanged() end
             end
+            if (kind == "professions" or kind == "inventory") and addon.GuildExchange then addon.GuildExchange.Mark(kind) end
             if watching then changed() end
         end)
     end
     if addon.GuildLootView then addon.GuildLootView.Init(options) end
     if sync then
         sync.Init(options, Finder.GuildRoster, function()
+            RefreshCrafters()
             UpdateTicker()
             if addon.GuildLootView then addon.GuildLootView.RosterChanged() end
             if watching then changed() end
@@ -1227,6 +1234,7 @@ function Finder.Init(saved, route, onChanged)
         if exchange then
             if event == "QUEST_LOG_UPDATE" or event == "QUEST_TURNED_IN" then exchange.Mark("quests")
             elseif event == "UPDATE_FACTION" then exchange.Mark("settings")
+            elseif event == "PLAYER_LEVEL_UP" then exchange.Mark("supplies")
             elseif event == "ZONE_CHANGED_NEW_AREA" or event == "PLAYER_XP_UPDATE" then exchange.Mark("zone")
             elseif event:find("TALENT") or event:find("TRAIT") then exchange.Mark("gear") end
         end

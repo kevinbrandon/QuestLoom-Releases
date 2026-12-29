@@ -55,6 +55,8 @@ _G.C_TradeSkillUI = {
     GetRecipeLink=function(id) if id == 501 then return "|Henchant:501|h[Seaweed Stew]|h" end end,
     GetRecipeSchematic=function(id, recraft)
         assert(not recraft)
+        if id == 502 then return {outputItemID=602,quantityMin=2,reagentSlotSchematics={
+            {required=true,quantityRequired=1,reagents={{itemID=703}}}}} end
         if id == 501 then return {outputItemID=601,reagentSlotSchematics={
             {required=true,quantityRequired=2,reagents={{itemID=701}}},
             {required=false,reagentType=2,quantityRequired=1,reagents={{itemID=702}}},
@@ -62,7 +64,7 @@ _G.C_TradeSkillUI = {
     end,
     GetRecipeRequirements=function(id) if id == 501 then return {{name="Cooking Fire",met=false}} end end,
     GetRecipeInfo=function(id)
-        if id == 501 then return {name="Seaweed Stew",learned=true} end
+        if id == 501 then return {name="Seaweed Stew",learned=true,canSkillUp=true} end
         if not partial then return {name="Red Tea",learned=learned} end
     end,
 }
@@ -119,6 +121,9 @@ partial = false
 fire("TRADE_SKILL_LIST_UPDATE")
 assert(current.professions[185].scannedAt == now and current.professions[185].recipes[502].learned == false)
 assert(current.professions[185].recipes[501].link == "|Henchant:501|h[Seaweed Stew]|h")
+local future = current.professions[185].recipes[502].crafting
+assert(future.outputID == 602 and future.yieldMin == 2 and future.materials[1].items[1] == 703)
+assert(current.professions[185].recipes[501].canSkillUp and current.professions[185].recipes[501].skillUpRank == 22)
 local crafting = current.professions[185].recipes[501].crafting
 assert(crafting.outputID == 601 and #crafting.materials == 1)
 assert(crafting.materials[1].items[1] == 701 and crafting.materials[1].quantity == 2 and crafting.requirements[1] == "Cooking Fire")
@@ -403,10 +408,14 @@ db.Npc = {
     friendlyToFaction=function(id) return alliance[id] and "A" or "H" end,
 }
 db.Item = {
-    GetAllIds=function() return {217399,250378} end,
+    GetAllIds=function() return {217399,250378,300001} end,
+    teachesSpell=function(id) if id == 300001 then return 600 end end,
+    npcDrops=function(id) if id == 300001 then return {248196} end end,
+    objectDrops=function(id) if id == 300001 then return {45} end end,
+    questRewards=function(id) if id == 300001 then return {51} end end,
     class=function() return 9 end, subClass=function() return 6 end,
     name=function() return "Recipe: Lesser Arcane Elixir" end,
-    vendors=function(id) return id == 217399 and officers or {248196,256729} end,
+    vendors=function(id) if id ~= 300001 then return id == 217399 and officers or {248196,256729} end end,
 }
 local cities = {[1458]=true,[1454]=true,[1456]=true,[1453]=true,[1455]=true,[1457]=true}
 local camps = {[1413]=true,[1433]=true}
@@ -423,3 +432,13 @@ faction = "Horde"
 local vendors = locations.GetTownService("VENDOR", camps)
 assert(#vendors == 2 and vendors[1].npcID == 256384 and vendors[2].npcID == 248196)
 print("Verified Forever camp merchants and Lesser Arcane Elixir sellers without obsolete city supply officers")
+
+db.Object = {name=function() return "Cache" end, spawns=function() return {[17]={{10,20}}} end}
+db.Quest = {name=function() return "Recover the recipe" end, startedBy=function() return {{256729,256384}} end}
+local books = locations.RecipeSources(600,171,"Elixir")
+assert(#books == 1 and books[1].id == 300001 and #books[1].sources == 3)
+local points = books[1].sources
+assert(points[1].point.npcID == 256384 and points[1].label:find("Recover the recipe"))
+assert(points[2].point.mapID == 1413 and points[3].point.x == .1)
+assert(#locations.RecipeSources(601,171,"Lesser Arcane Elixir") == 2)
+assert(#locations.RecipeSources(601,197,"Lesser Arcane Elixir") == 0)

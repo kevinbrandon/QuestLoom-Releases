@@ -115,10 +115,12 @@ local record = { name = "Fixture Mage of the Long Unicode Realm · Έλενα", 
         xp = 50, xpMax = 100, hearthName = "The Sepulcher", free = 0, map = 1421 } } } }
 addon.CharacterStorage = { Current = function() return record, player end,
     CharacterName = function(row) return row.name end, Characters = function() return { { record = record, key = player, current = true } } end }
+assert(loadfile("ProfessionKnowledge.lua"))("QuestLoom", addon)
 addon.ProfessionKnowledge = {
     List = function() return { { id = 197, name = "Tailoring", skill = record.professions[197] } } end,
     RankLabel = function() return "80/150" end, SkillLabel = function() return "Tailoring" end,
     RecipeLink = function() return "spell:2963" end,
+    RecipeOutput = addon.ProfessionKnowledge.RecipeOutput,
 }
 addon.QuestItems = { Get = function() return { bankLive = bankOpen } end, GetActiveQuests = function() return {} end }
 addon.QuestGold = { Coins = function(copper) return tostring(copper) end }
@@ -788,6 +790,91 @@ do
 end
 ui.Open("Crafting")
 do
+    local previous, info = _G.AuctionDB, C_Item.GetItemInfo
+    _G.AuctionDB = nil
+    Action(ui.CurrentModel().controls, "What I can sell")
+    assert(Find(ui.CurrentModel().rows, "AuctionDB required"))
+    local recipes = record.professions[197].recipes
+    local house, refreshed = "Horde"
+    local prices = { [2589] = 50, [2996] = 70, [3000] = 100, [3001] = 100, [3002] = 50, [3003] = 0 }
+    local reads = {}
+    _G.AuctionDB = {
+        PlayerHouse = function() return house end,
+        LastPrice = function(_, id, faction)
+            assert(faction == house)
+            reads[id] = (reads[id] or 0) + 1
+            if prices[id] then return { time - (id == 2589 and 180 or 60), prices[id] } end
+        end,
+        Listen = function(_, event, callback) assert(event == "SCAN_DATA") refreshed = callback end,
+    }
+    C_Item.GetItemInfo = function(id)
+        if id == 3001 then return "Bound", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, 1 end
+        return info(id)
+    end
+    local function AddProduct(id, name)
+        recipes[id] = { learned = true, name = name, crafting = { outputID = id, yieldMin = 2, yieldMax = 3,
+            materials = { { items = { 2996, 2589 }, quantity = 1 } } } }
+    end
+    AddProduct(3000, "Pair")
+    AddProduct(3001, "Bound")
+    AddProduct(3002, "Unknown cost")
+    AddProduct(3003, "No buyout")
+    recipes[3002].crafting.materials[1].items = { 999 }
+    recipes[3004] = { learned = false, name = "Unlearned", crafting = recipe.crafting }
+    local savedMaps, locations, pinned = addon.MinimapServices, addon.QuestieLocations
+    addon.MinimapServices = { RecipeWaypoint = function() return pinned end, SetRecipeWaypoint = function(source) pinned = source end }
+    addon.QuestieLocations = { RecipeSources = function(spell, skill)
+        assert(spell == 3004 and skill == 197)
+        return { { id = 4000, name = "Pattern", sources = {
+            { label = "Quest · Sew it", point = { mapID = 1421, x = .5, y = .42 } },
+        } } }
+    end }
+    prices[4000] = 500
+    ui.Draw()
+    local rows = ui.CurrentModel().rows
+    assert(#rows == 6 and rows[1].heading and rows[2].title == "Pair" and rows[2].right:find("+140", 1, true))
+    assert(rows[2].meta:find("3 min ago") and reads[2589] == 1 and reads[2996] == 1)
+    assert(rows[3].title == recipe.name and rows[3].right:find("-33", 1, true))
+    assert(rows[5].right == "No estimate" and rows[6].meta:find("No recent reagent buyout"))
+    assert(rows[4].meta:find("Unlearned") and rows[4].right == rows[3].right and not reads[4000])
+    Action(rows, "Unlearned")
+    local sourceRows = ui.CurrentModel().detail.rows
+    assert(Find(sourceRows, "Pattern").right == "500" and Find(sourceRows, "Pattern").meta:find("AH buyout"))
+    assert(Find(sourceRows, "Waypoint").meta:find("Silverpine Forest"))
+    Action(sourceRows, "Waypoint")
+    assert(pinned.spell == 3004 and pinned.y == .42)
+    Action(ui.CurrentModel().controls, "Clear waypoint")
+    assert(not pinned)
+    Action(ui.CurrentModel().controls, "Learned only")
+    assert(#ui.CurrentModel().rows == 5 and not ui.CurrentModel().detail)
+    Action(ui.CurrentModel().controls, "Learned only")
+    addon.MinimapServices, addon.QuestieLocations = savedMaps, locations
+    Action(ui.CurrentModel().rows, "Pair")
+    local detail = ui.CurrentModel().detail.rows
+    assert(Find(detail, "Sale value").right == "200" and Find(detail, "Auction cut (5%)").right == "-10")
+    assert(Find(detail, "All materials").right == "-50" and Find(detail, "Estimated profit per craft").right:find("+140", 1, true))
+    Action(detail, "Include bank")
+    Action(ui.CurrentModel().controls, "Craftable only")
+    assert(#ui.CurrentModel().rows == 4 and Find(ui.CurrentModel().rows, recipe.name).right:find("-33", 1, true))
+    house = "Neutral"
+    refreshed()
+    Tick()
+    assert(Find(ui.CurrentModel().detail.rows, "Auction cut (15%)").right == "-30")
+    assert(ui.CurrentModel().rows[2].right:find("+120", 1, true))
+    Action(ui.CurrentModel().controls, "Clear filters")
+    assert(ui.CurrentModel().title == "What I can sell" and #ui.CurrentModel().rows == 6)
+    local evaluate = addon.GuildCrafting.SaleEstimate
+    local market = addon.GuildCrafting.SaleContext()
+    local pair = recipes[3000].crafting
+    market.now = time + 7 * 86400
+    assert(not evaluate(pair, market).profit)
+    pair.materials[1].currency = 10
+    assert(not evaluate(pair, addon.GuildCrafting.SaleContext()).profit)
+    for id = 3000, 3004 do recipes[id] = nil end
+    _G.AuctionDB, C_Item.GetItemInfo = previous, info
+    Action(ui.CurrentModel().controls, "What I can make")
+end
+do
     local instant, trades = C_Item.GetItemInfoInstant, _G.C_TradeSkillUI
     offline.recipes = {[3753]=165, [3766]=165, [2963]=197}
     _G.C_TradeSkillUI = {GetRecipeItemLink=function(id) if id ~= 2963 then return "item:6682" end end}
@@ -1145,6 +1232,11 @@ do
         assert(not window.modal:IsShown() and Row(title).button==expected,title)
     end
     local all,recipes,checks = "All categories","Learned recipes","Answer live item checks"
+    assert(Row(all).button=="Retained" and Row("Consumables and skill-up materials").button=="Retained")
+    Cycle("Consumables and skill-up materials","Private")
+    assert(Row(all).button=="Mixed")
+    Cycle("Consumables and skill-up materials","Session only")
+    Cycle("Consumables and skill-up materials","Retained")
     assert(Row(all).button=="Retained" and Row(checks).button=="Session only")
     assert(Row("Exact equipped items").button=="Retained" and Row("Dressing Room set").button=="Import set")
     Cycle(all,"Private")

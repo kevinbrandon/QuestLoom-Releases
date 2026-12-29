@@ -7,9 +7,9 @@ addon.QuestieLocations = Locations
 local provider, areaMaps, dungeons
 local startsByMap, priorSteps, observedGivers, successors = {}, {}, {}, {}
 local watchedPickupItems = {}
-local indexing, indexed
+local indexing, indexed, dungeonStarts = nil, false, {}
 local EMPTY = {}
-local START_FIELDS = { "startedBy", "nextQuestInChain", "preQuestSingle", "preQuestGroup" }
+local START_FIELDS = { "startedBy", "nextQuestInChain", "preQuestSingle", "preQuestGroup", "zoneOrSort" }
 local PLAYER_REQUIREMENTS = { "requiredLevel", "requiredMaxLevel", "requiredRaces", "requiredClasses", "questLevel" }
 local SPECIAL_REQUIREMENTS = { "requiredSkill", "requiredMinRep", "requiredMaxRep",
     "requiredSpell", "requiredSpecialization", "requiredRanks", "parentQuest" }
@@ -598,7 +598,14 @@ function Locations.FindQuestStart(questID, start, makePosition)
 end
 
 local function BuildPickupIndex(onReady)
-    indexing = true
+    -- The dungeon guide can start the index while routing is paused. Wake
+    -- both consumers if routing resumes before the last batch finishes.
+    if indexing then
+        if onReady then indexing[onReady] = true end
+        return
+    end
+    indexing = {}
+    if onReady then indexing[onReady] = true end
     local ids, giverCache = provider.Quest.GetAllIds(), {}
     local cursor = 1
     local function RecordSuccessor(from, to)
@@ -637,7 +644,13 @@ local function BuildPickupIndex(onReady)
                         end
                     end
                 end
+                local dungeon = dungeonAreas[row[5]]
                 for _, point in ipairs(EntityLocations(givers, giverCache)) do
+                    if dungeon then
+                        local maps = dungeonStarts[dungeon] or {}
+                        local quests = maps[point.mapID] or {}
+                        quests[id], maps[point.mapID], dungeonStarts[dungeon] = true, quests, maps
+                    end
                     local map = startsByMap[point.mapID] or {}
                     local locations = map[id] or { points = {}, handInItem = handInItem, handInNPCs = handInNPCs }
                     locations.points[#locations.points + 1] = point
@@ -649,8 +662,9 @@ local function BuildPickupIndex(onReady)
         if cursor <= #ids then
             C_Timer.After(0.01, Batch)
         else
-            indexing, indexed = false, true
-            onReady()
+            local listeners = indexing
+            indexing, indexed = nil, true
+            for ready in pairs(listeners) do ready() end
         end
     end
     if addon.Profiler then Batch = addon.Profiler.Wrap("QuestieDB pickup index slice", Batch) end
@@ -731,6 +745,51 @@ end
 
 function Locations.GetFlightMasters(maps, onReady)
     return GetServiceLocations(travelServices, "FLIGHT_MASTER", maps, onReady)
+end
+
+-- Mailboxes are world objects, so the NPC flag index cannot find them.
+-- Read the base name across locales and only decode spawns for matches.
+local mailboxes, mailboxListeners
+function Locations.GetMailboxes(maps, onReady)
+    if mailboxes then
+        local results = {}
+        for mapID in pairs(maps) do
+            for _, point in ipairs(mailboxes[mapID] or EMPTY) do results[#results+1] = point end
+        end
+        return results
+    end
+    if not LoadProvider() then return EMPTY end
+    local objects = provider.Object
+    if not (objects and objects.GetAllIds and objects.spawns and (objects.GetRaw or objects.name)) then return EMPTY end
+    if mailboxListeners then
+        if onReady then mailboxListeners[onReady] = true end
+        return
+    end
+    local listeners, byMap, cursor = {}, {}, 1
+    mailboxListeners = listeners
+    if onReady then listeners[onReady] = true end
+    local ids
+    local function Batch()
+        ids = ids or objects.GetAllIds()
+        local last = math.min(cursor + 95, #ids)
+        for i = cursor, last do
+            local id = ids[i]
+            local name = objects.GetRaw and objects.GetRaw(id, "name") or objects.name and objects.name(id)
+            if name == "Mailbox" then
+                for _, point in ipairs(ReadEntityLocations(objects, 2, id)) do
+                    point.name = name
+                    local sites = byMap[point.mapID] or {}
+                    sites[#sites+1], byMap[point.mapID] = point, sites
+                end
+            end
+        end
+        cursor = last + 1
+        if cursor <= #ids then C_Timer.After(.01, Batch) return end
+        mailboxes, mailboxListeners = byMap, nil
+        for listener in pairs(listeners) do listener() end
+    end
+    if addon.Profiler then Batch = addon.Profiler.Wrap("QuestieDB mailbox index slice", Batch) end
+    C_Timer.After(0, Batch)
 end
 
 function Locations.GetTownService(kind, maps, onReady)
@@ -1554,12 +1613,12 @@ end
 
 -- Also used to check quest offers at a destination in a different zone.
 -- Yield every eligible giver location so a closer alternate can't hide a hub.
-function Locations.VisitPickupPoints(mapID, canInclude, onReady, visit, projected, candidates)
+function Locations.VisitPickupPoints(mapID, canInclude, onReady, visit, projected, candidates, explicit)
     if not LoadProvider() then return end
     local map = C_Map.GetMapInfo(mapID)
     if not map or not (Enum and Enum.UIMapType) or map.mapType ~= Enum.UIMapType.Zone then return end
     if not indexed then
-        if not indexing then BuildPickupIndex(onReady) end
+        BuildPickupIndex(onReady)
         return
     end
 
@@ -1589,7 +1648,7 @@ function Locations.VisitPickupPoints(mapID, canInclude, onReady, visit, projecte
             local carried = handIn and handIn.carried
             local reason = CanSuggest(id, level, race, class, watchedPickupItems, carried, projected)
                 and (not projected or not CanSuggest(id, level, race, class, watchedPickupItems, carried))
-                and PossiblePickup(id, onReady)
+                and (explicit or PossiblePickup(id, onReady))
             if reason then
                 for _, point in ipairs(location.points) do
                     local hasAccess = true
@@ -1610,12 +1669,27 @@ function Locations.VisitPickupPoints(mapID, canInclude, onReady, visit, projecte
     end
 end
 
+-- Only inspect the chosen dungeon's indexed starts. A deliberate pickup
+-- can include grey quests, but must still pass the character and chain gates.
+function Locations.VisitDungeonPickups(key, canInclude, onReady, visit)
+    if not LoadProvider() or not provider.Quest.GetAllIds then return "Quest pickups require QuestieDB for Forever." end
+    if not indexed then
+        BuildPickupIndex(onReady)
+        return "Looking up quest givers…"
+    end
+    for mapID, ids in pairs(dungeonStarts[key] or EMPTY) do
+        Locations.VisitPickupPoints(mapID, canInclude, onReady, function(id, point)
+            visit(id, point, provider.Quest.name(id))
+        end, nil, ids, true)
+    end
+end
+
 -- Simulate ready hand-ins in itinerary order. A group prerequisite unlocks
 -- only at its last hand-in. Never assume a predicted pickup was completed.
 function Locations.ChainPickups(parents, canInclude, inRegion, onReady)
     if #parents == 0 or not LoadProvider() or not provider.Quest.GetAllIds then return EMPTY end
     if not indexed then
-        if not indexing then BuildPickupIndex(onReady) end
+        BuildPickupIndex(onReady)
         return EMPTY
     end
     local projected, found, results = {}, {}, {}
@@ -1701,7 +1775,7 @@ end
 -- game confirms it. Only known short deliveries are scored for their XP.
 function Locations.QuickHubPickups(ready, pickups, makePosition, canInclude, onReady)
     if not LoadProvider() then return EMPTY end
-    if not indexed and not indexing then BuildPickupIndex(onReady) end
+    if not indexed then BuildPickupIndex(onReady) end
     local router, quest = QuestLoomRouter, provider.Quest
     local results, seen = {}, {}
     local function Add(anchor, id, at, unlock, confirmed)
@@ -1964,7 +2038,7 @@ local function ScanProviderIDs(getIDs, current, read, done, label)
     C_Timer.After(0, Batch)
 end
 
-local recipeVendors, recipeListeners
+local recipeVendors, recipeListeners, recipeItems
 -- Nyalah Brightfire's Brilliant Smallfish listing is absent from the Forever item-to-vendor index.
 -- https://questing.wiki/wow-forever/npcs/257006/?inventory=6325
 local extraRecipeSellers = { [6325] = 257006 }
@@ -1992,8 +2066,7 @@ end
 function Locations.GetRecipeVendors(maps, onReady)
     if not LoadProvider() then return EMPTY end
     local item, npc = provider.Item, provider.Npc
-    if not (item and item.GetAllIds and item.class and item.subClass and item.vendors and item.name
-        and npc and npc.name and npc.spawns and npc.friendlyToFaction) then return EMPTY end
+    if not (item and item.GetAllIds and item.class and item.subClass and item.name) then return EMPTY end
     if recipeVendors then
         local sites, faction = {}, UnitFactionGroup("player")
         for mapID in pairs(maps) do
@@ -2009,16 +2082,24 @@ function Locations.GetRecipeVendors(maps, onReady)
     end
     recipeListeners = {}
     if onReady then recipeListeners[onReady] = true end
-    local skills, sellers, byMap = addon.ProfessionKnowledge.RecipeSkills, {}, {}
+    local skills, sellers, byMap, items = addon.ProfessionKnowledge.RecipeSkills, {}, {}, {}
+    local canMapVendors = npc and npc.name and npc.spawns and npc.friendlyToFaction
     ScanProviderIDs(item.GetAllIds, function() return true end, function(id)
         if item.class(id) ~= 9 then return end
         local skill = skills[item.subClass(id)]
         if not skill then return end
-        local vendors, extra = item.vendors(id), extraRecipeSellers[id]
-        local name = (vendors or extra) and item.name(id)
+        local name = item.name(id)
         if not name or name == "" then return end
         local spell = item.teachesSpell and item.teachesSpell(id)
         local recipe = { id = id, name = name, skill = skill, spell = spell }
+        -- Reuse this sliced pass for scrolls that only drop or come from quests.
+        -- Only match localized names when the provider lacks a taught spell.
+        local key = spell and spell > 0 and spell or skill .. ":" .. addon.ProfessionKnowledge.ShortRecipeName(name)
+        local list = items[key] or {}
+        list[#list + 1], items[key] = recipe, list
+        if not canMapVendors then return end
+        local vendors, extra = item.vendors and item.vendors(id), extraRecipeSellers[id]
+        if not vendors and not extra then return end
         local function AddSeller(npcID)
             local sites = sellers[npcID]
             if not sites then
@@ -2044,9 +2125,71 @@ function Locations.GetRecipeVendors(maps, onReady)
         if extra then AddSeller(extra) end
     end, function()
         local listeners = recipeListeners
-        recipeVendors, recipeListeners = byMap, nil
+        recipeVendors, recipeListeners, recipeItems = byMap, nil, items
         for listener in pairs(listeners) do listener() end
     end, "QuestieDB recipe vendor index slice")
+end
+
+-- Resolve spawns only for the selected recipe. World drops can list hundreds
+-- of creatures, so give a bounded set of examples, one point per source.
+function Locations.RecipeSources(spell, skill, name, onReady)
+    if not recipeItems and not Locations.GetRecipeVendors(EMPTY, onReady) then return nil, "loading" end
+    if not recipeItems then return EMPTY, "unavailable" end
+    local matches = recipeItems[spell] or recipeItems[skill .. ":" .. addon.ProfessionKnowledge.ShortRecipeName(name)]
+    local item, quest, faction = provider.Item, provider.Quest, UnitFactionGroup("player")
+    local results = {}
+    for _, recipe in ipairs(matches or EMPTY) do
+        local id, sources = recipe.id, {}
+        local function MapSource(label, entities, friendly)
+            local best, mapped
+            local supported = { provider.Npc and provider.Npc.spawns and entities[1],
+                provider.Object and provider.Object.spawns and entities[2] }
+            for _, point in ipairs(EntityLocations(supported)) do
+                mapped = true
+                if (not friendly or GiverMatchesFaction(point, faction)) and (not best or point.mapID < best.mapID) then
+                    best = point
+                end
+            end
+            if best or not mapped then
+                sources[#sources + 1] = { label = label, point = best }
+            end
+        end
+        for _, qid in ipairs(item.questRewards and item.questRewards(id) or EMPTY) do
+            local title = quest and quest.name and quest.name(qid) or ("Quest " .. qid)
+            local starters = quest and quest.startedBy and quest.startedBy(qid)
+            if starters and (starters[1] or starters[2]) then
+                MapSource("Quest · " .. title, starters, true)
+            else
+                sources[#sources + 1] = { label = "Quest · " .. title }
+            end
+        end
+        local function Drops(kind, ids, entity)
+            if not (entity and entity.spawns) then return end
+            for index, source in ipairs(ids or EMPTY) do
+                if index > 8 then break end
+                if not availability or not (availability.BetaSource(kind, source) or availability.Egg(kind, source)) then
+                    local label = entity.name and entity.name(source) or ("Source " .. source)
+                    MapSource("Possible drop · " .. label, { [kind] = { source } })
+                end
+            end
+        end
+        Drops(1, item.npcDrops and item.npcDrops(id), provider.Npc)
+        Drops(2, item.objectDrops and item.objectDrops(id), provider.Object)
+        local extra = extraRecipeSellers[id]
+        local function Vendor(npcID)
+            local npc = provider.Npc
+            if npc and npc.name and npc.spawns and not legacySupplyOfficers[npcID] then
+                MapSource("Vendor · " .. (npc.name(npcID) or npcID), { { npcID } }, true)
+            end
+        end
+        for _, npcID in ipairs(item.vendors and item.vendors(id) or EMPTY) do
+            Vendor(npcID)
+            if npcID == extra then extra = nil end
+        end
+        if extra then Vendor(extra) end
+        results[#results + 1] = { id = id, name = recipe.name, sources = sources }
+    end
+    return results
 end
 
 local function HasLootSpawns(entity)
@@ -2237,7 +2380,7 @@ end
 function Locations.HubFollowUpVisits(ready, makePosition, canInclude, onReady)
     if not LoadProvider() then return EMPTY end
     if not indexed then
-        if not indexing then BuildPickupIndex(onReady) end
+        BuildPickupIndex(onReady)
         return EMPTY
     end
     local results, quest, included, chains = {}, provider.Quest, {}, 0

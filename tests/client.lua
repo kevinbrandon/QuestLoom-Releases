@@ -256,6 +256,7 @@ end
 TerrainFrames[#TerrainFrames]:OnEvent("ADDON_LOADED","QuestLoom")
 flush(Timers)
 assert(QuestLoomDB.options.gatheringTypes == nil and QuestLoomDB.options.gatheringDetours)
+assert(QuestLoomDB.options.minimapServices.mailbox == true)
 assert(QL.CharacterStorage.Account().options.partyQuestSort == "xp" and QL.CharacterStorage.Account().options.minimapInterests == false)
 assert(QuestLoomDB.options.objectiveZones and not QL.CharacterStorage.Account().options.objectiveZones)
 do
@@ -1137,6 +1138,25 @@ do
         width = 960
         QL.Tracker.RedrawRouteMap(preview)
         assert(scans == 1 and bank.x == 240 and cook.x == 480 and bank.width == 16)
+        do
+            local city = {{mapID=1458, serviceIcon="Mailbox"}, {mapID=1420, serviceIcon="Inn"}}
+            vendors[1].mapID = 1458
+            local function project() return .5, .5 end
+            local function floorPins(surface)
+                preview.aboveUndercity = surface
+                O.WorldServices(preview, city, vendors, project, preview)
+            end
+            floorPins(false)
+            local second = preview.serviceLayout.services[2]
+            assert(bank.point == city[1] and second.visible and cook.visible)
+            floorPins(true)
+            assert(bank.point == city[2] and not second.visible and not cook.visible)
+            O.WorldServices(preview, city, vendors, project)
+            assert(second.visible and cook.visible, "The world map can browse the underground city")
+            floorPins(true)
+            floorPins(false)
+            assert(bank.point == city[1] and second.visible and cook.visible, "Restore cached city pins")
+        end
         options.minimapServices.bank, vendors = nil, nil
         update(nil, .2)
         assert(not bank.visible and not cook.visible)
@@ -3407,6 +3427,69 @@ QL.QuestieLocations.GetPickups = function(start, canInclude)
 end
 QuestLoomDB.options.minimapInterests = false
 IsInGroup = function() return false end
+do
+    local api, locations, opts = QL.DungeonPickups, QL.QuestieLocations, QuestLoomDB.options
+    local prior, normal = locations.VisitDungeonPickups, locations.GetPickups
+    local originalRegion = locations.RegionMap
+    locations.RegionMap = function(regionID) return regionID end
+    local all, region, priorOn = opts.trackerAllAreas, locations.RegionFilter, C_QuestLog.IsOnQuest
+    opts.trackerAllAreas = false
+    locations.RegionFilter = function() return function(p) return p.mapID == 1421 end end
+    locations.GetPickups = function() return {} end
+    locations.VisitDungeonPickups = function(key, include, _, visit)
+        assert(key == "shadowfangkeep")
+        for id=92511,92513 do
+            if include(id) then
+                visit(id, {mapID=id == 92513 and 1420 or 1421, x=.85, y=.70}, "Dungeon pickup " .. id)
+            end
+        end
+    end
+    rebuild()
+    local rows, _, marked = api.List("shadowfangkeep", none)
+    assert(#rows == 3 and #marked == 0 and #TerrainRoute == 1 and rows[3].outside)
+    api.Set("shadowfangkeep", rows, true)
+    flush(Timers)
+    local function Stops()
+        local result = {}
+        for _, waypoint in ipairs(TerrainRoute) do
+            for _, pickup in ipairs(waypoint.pickups or {}) do
+                assert(not result[pickup.questID])
+                result[pickup.questID] = waypoint
+            end
+        end
+        return result
+    end
+    local stops = Stops()
+    assert(#TerrainRoute == 2 and stops[92511] and stops[92511] == stops[92512] and not stops[92513],
+        "Group shared givers and queue out-of-region pickups")
+    opts.trackerAllAreas = true
+    rebuild()
+    assert(Stops()[92513], "Resume remote pickups in All areas")
+    local originalCapacity = C_QuestLog.GetMaxNumQuestsCanAccept
+    C_QuestLog.GetMaxNumQuestsCanAccept = function() return 1 end
+    rebuild()
+    assert(not next(Stops()), "No pickup waypoints with a full quest log")
+    C_QuestLog.GetMaxNumQuestsCanAccept = originalCapacity
+    rebuild()
+    assert(Stops()[92513], "Resume selected pickups when space is available")
+    TerrainActions.toggleRouteLock()
+    api.Set("shadowfangkeep", {rows[2]}, false)
+    flush(Timers)
+    assert(QL.Tracker.routeLock and not Stops()[92512] and Stops()[92511])
+    C_QuestLog.IsOnQuest = function(id) return id == 92511 or priorOn(id) end
+    events:OnEvent("QUEST_ACCEPTED", 92511)
+    flush(Timers)
+    local _, _, left = api.List("shadowfangkeep", none)
+    assert(#left == 1 and left[1].questID == 92513 and not Stops()[92511])
+    api.Set("shadowfangkeep", left, false)
+    flush(Timers)
+    assert(not next(Stops()) and #TerrainRoute == 1, "Clearing selected pickups leaves the locked quest intact")
+    TerrainActions.toggleRouteLock()
+    locations.RegionMap = originalRegion
+    opts.trackerAllAreas, locations.RegionFilter, C_QuestLog.IsOnQuest = all, region, priorOn
+    locations.VisitDungeonPickups, locations.GetPickups = prior, normal
+    rebuild()
+end
 -- The dungeon toggle filters accepted work. A new dungeon quest on the way
 -- still gets a possible pickup pin, then a confirmed pin when the game reports it.
 QuestLoomDB.options.includeDungeonQuests = false

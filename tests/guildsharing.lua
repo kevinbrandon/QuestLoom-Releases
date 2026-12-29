@@ -64,6 +64,27 @@ do
     C.Bind(prefs,prior,X.Scope(guild),"Paladin",now)
     assert(not C.Audience(prefs,"Paladin","progress"))
 end
+-- Upgrade the old full profile once, honoring saved choices and legacy withdrawals.
+do
+    local prior,prefs = Clone(account),Clone(settings)
+    local scope = X.Scope(guild)
+    local policy = prior.guildSharing[scope]
+    policy.suppliesConfigured,policy.choices.Paladin.supplies,prefs.grants.Paladin.supplies = nil,nil,nil
+    local custom,partial = Clone(prior),Clone(prefs)
+    custom.guildSharing[scope].choices.Paladin.progress = nil
+    C.Bind(partial,custom,scope,"Paladin",now)
+    assert(not C.Audience(partial,"Paladin","supplies"))
+    local withdrawn,private = Clone(prior),Clone(prefs)
+    private.revoked["Paladin:supplies"] = {untilAt=now+100}
+    C.Bind(private,withdrawn,scope,"Paladin",now)
+    assert(not C.Audience(private,"Paladin","supplies"))
+    C.Bind(prefs,prior,scope,"Paladin",now)
+    assert(C.Audience(prefs,"Paladin","supplies")=="D")
+    C.Set(prefs,"Paladin","Paladin","supplies","Private",false,now)
+    prefs.revoked = {}
+    C.Bind(prefs,prior,scope,"Paladin",now)
+    assert(not C.Audience(prefs,"Paladin","supplies"))
+end
 -- A single private category must survive the next login without disabling others.
 C.Set(settings,e.origin,"Paladin","recipes","Private",false,now)
 C.Set(settings,e.origin,"Mage","recipes","Direct",true,now)

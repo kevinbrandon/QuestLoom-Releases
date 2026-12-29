@@ -600,3 +600,129 @@ _G.AuctionDB = nil
 Hover()
 assert(#lines == 0)
 print("Verified disenchant estimates, exact roll, fees, missing prices and eligible guild enchanters")
+
+do
+    local catalog = addon.GuildManifest.latest
+    local bowl = {learned=true,crafting={materials={{items={6291}},{items={3371}}}}}
+    local current = {faction="Horde",professions={
+        [185]={rank=121,cap=150,recipes={[7751]={learned=true,skillUpRank=121,canSkillUp=false}}},
+        [356]={rank=123,cap=150,recipes={[1229745]=bowl}},
+    }}
+    local novice = {name="Novice Cook",realm="Realm",faction="Horde",
+        professions={[185]={rank=1,cap=75,recipes={[7751]={learned=false}}}}}
+    local alt = {name="Cook",realm="Realm",faction="Horde",professions={[185]={rank=18,cap=75,recipes={[7751]={learned=true}}}}}
+    addon.CharacterStorage.Current = function() return current end
+    addon.CharacterStorage.Characters = function() return {{key="alt",record=alt},{key="novice",record=novice}} end
+    addon.CharacterStorage.SameRealm = function(key) return key=="alt" or key=="novice" end
+    addon.CharacterStorage.CharacterName = function(record) return record.name end
+    local sharedNeeds = {needs="2"..string.rep("0",9).."3"..string.rep("0",catalog.supplyCount-11), materials={[6291]=185}}
+    local function Guildie(name,age)
+        return {name=name,snapshot={times={supplies=now-age},supplies=sharedNeeds}}
+    end
+    local stale, hint, own = Guildie("Stale",86400),Guildie("Hint",12),Guildie("Own",60)
+    hint.snapshot.unverified, own.alt = true,true
+    roster = { stale, hint, own, Guildie("Friend",30) }
+    view.RosterChanged()
+    local function Supply(id)
+        lines = {}
+        copy.hyperlink = "item:"..id
+        local info = { id=id, hyperlink=copy.hyperlink }
+        primary = { getterName="GetBagItem", getterArgs={0,4}, tooltipData=info }
+        post(GameTooltip,info)
+        return table.concat(lines,"/")
+    end
+    Attach("item:1251")
+    assert(recipient=="Friend", "Use a verified guild supply match even without a prior hover")
+    Attach(nil)
+    assert(Supply(1251):find("Friend") and #lines==2 and lines[2]:find("Cannot craft"))
+    assert(Supply(2581)=="")
+    assert(Supply(118):find("Cannot craft more"))
+    copy.isBound=true
+    assert(Supply(1251)=="")
+    copy.isBound=false
+    assert(Supply(6291):find("Your alt · Cook") and lines[2]:find("Cooking"))
+    assert(lines[3]=="Potential · Novice Cook" and lines[4]=="Needs recipe · Brilliant Smallfish")
+    Attach("item:6291")
+    assert(recipient=="Cook", "Prefer an alt who already knows a skill-up recipe")
+    Attach(nil)
+    current = {faction="Horde",professions=current.professions}
+    alt.faction="Alliance"
+    assert(Supply(6291):find("Novice Cook") and lines[4]:find("Cooking"))
+    Attach("item:6291")
+    assert(recipient=="Friend", "A potential recipient cannot displace a confirmed guild cook")
+    Attach(nil)
+    local scope = addon.GuildFinder.GuildScope
+    addon.GuildFinder.GuildScope = function() end
+    Attach("item:6291")
+    assert(recipient=="", "A missing recipe alone cannot address mail")
+    Attach(nil)
+    addon.GuildFinder.GuildScope = scope
+    novice.professions[185].rank,novice.professions[185].cap=85,150
+    current = {faction="Horde",professions=current.professions}
+    assert(Supply(6291):find("Guildmate · Friend") and lines[2]:find("Cooking"))
+    -- Local inventory is useful even if the alt has not logged in recently
+    -- or the current character is outside a guild.
+    local function Medic(name, age, stock)
+        return {name=name, faction="Horde", realm="Realm",
+            bags={at=now-age,containers={{items=stock}}},
+            progressHistory={xp={{level=7}}}, guildScan={combo=1},
+            professions={[129]={rank=1,scannedAt=now-age,recipes={
+                [3275]={learned=true,crafting={outputID=1251,materials={{items={2589},quantity=1}}}}
+            }}}}
+    end
+    local stocked = Medic("Medic",3600,{{id=1251,count=1}})
+    local empty = Medic("Rookie Medic",5*86400,{{id=2589,count=2}})
+    local better = Medic("Better",10,{})
+    better.bank = {containers={{items={{id=2581,count=1}}}}}
+    local enemy = Medic("Enemy",10,{})
+    enemy.faction="Alliance"
+    local reads = 0
+    addon.CharacterStorage.Characters = function()
+        reads=reads+1
+        return {{key="alt",record=stocked},{key="novice",record=empty},{key="alt",record=better},
+            {key="alt",record=enemy},{key="elsewhere",record=empty},{key="alt",record=empty,current=true}}
+    end
+    current = {faction="Horde",professions=current.professions}
+    local bandage = "|cffffffff|Hitem:1251::::::::19:::::::::|h[Linen Bandage]|h|r"
+    Attach(bandage)
+    assert(recipient=="Rookie Medic", "An empty alt comes before a guildmate or a top-up")
+    Attach("item:118",2)
+    assert(recipient=="Rookie Medic")
+    Attach(nil,2)
+    Attach(nil)
+    assert(recipient=="")
+    options.guildMailPreferAlts=false
+    Attach(bandage)
+    assert(recipient=="Friend")
+    Attach(nil)
+    options.guildMailPreferAlts=true
+    mailed.novice=1251
+    Attach(bandage)
+    assert(recipient=="Medic" and not Supply(1251):find("Rookie"), "Skip alts with a stack in the mail")
+    Attach(nil)
+    mailed.novice=nil
+    assert(Supply(1251):find("Friend") and #lines==5)
+    assert(lines[2]:find("Rookie") and lines[2]:find("5 d ago") and lines[3]:find("Medic · Cannot craft more"))
+    addon.GuildFinder.GuildScope = function() end
+    assert(Supply(1251):find("Rookie") and #lines==3)
+    assert(Supply(2581)=="" and Supply(118):find("Rookie") and Supply(2455)=="")
+    Attach(bandage)
+    assert(recipient=="Rookie Medic", "Local alt autofill also works outside a guild")
+    recipient="Chosen Friend"
+    Attach(nil)
+    assert(recipient=="Chosen Friend")
+    recipient=""
+    Attach("item:118")
+    assert(recipient=="Better", "Use the potion's own matches")
+    Attach(nil)
+    Attach("item:2581")
+    assert(recipient=="", "Skip bandages above the recipients' rank")
+    Attach(nil)
+    options.guildMailAutofill=false
+    Attach(bandage)
+    assert(recipient=="" and Supply(1251):find("Rookie"))
+    Attach(nil)
+    assert(reads==1, "Changing hovered supply must not rescan alt bags")
+    options.guildLootTooltips=false
+    assert(Supply(6291)=="" and Supply(1251)=="")
+end

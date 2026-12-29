@@ -7,11 +7,13 @@ Services.Kinds = {
     { key = "inn", label = "Inns and innkeepers", title = "Innkeeper", icon = "INV_Misc_Rune_01" },
     { key = "repair", label = "Repair vendors", title = "Repair vendor", flag = "REPAIR", icon = "Trade_BlackSmithing" },
     { key = "bank", label = "Banks", title = "Banker", flag = "BANKER", icon = "INV_Misc_Bag_10" },
+    { key = "mailbox", label = "Mailboxes", title = "Mailbox", texture = "Interface\\Minimap\\Tracking\\Mailbox" },
     { key = "auction", label = "Auction houses", title = "Auctioneer", flag = "AUCTIONEER", icon = "INV_Misc_Coin_01" },
     { key = "trainer", label = "Trainers", title = "Trainer", flag = "TRAINER", icon = "INV_Misc_Book_09" },
 }
 
 local nearby, viewed, previous = {}, {}, {}
+local recipeWaypoint
 local EMPTY = {}
 
 local function EnabledMask(options)
@@ -24,11 +26,21 @@ local function EnabledMask(options)
 end
 
 function Services.Enabled(options)
-    return EnabledMask(options) ~= 0
+    return recipeWaypoint ~= nil or EnabledMask(options) ~= 0
 end
 
 function Services.Invalidate()
     nearby.points, viewed.points, previous.points = nil, nil, nil
+end
+
+-- A manually selected source is independent of vendor routing and filters.
+function Services.SetRecipeWaypoint(source)
+    recipeWaypoint = source
+    Services.Invalidate()
+end
+
+function Services.RecipeWaypoint()
+    return recipeWaypoint
 end
 
 local function LocalMaps(mapID)
@@ -50,10 +62,11 @@ local function Collect(player, choices, project)
         if not position or not position.continentID or position.continentID ~= player.continentID
             or not position.worldX or not position.worldY or type(row.name) ~= "string" or row.name == "" then return end
         local trainer = kind.key == "trainer"
+        local mergeRange = kind.key == "mailbox" and 4 or 32
         local label = trainer and row.specialty and (row.name .. " · " .. row.specialty) or row.name
         for _, other in ipairs(points) do
             if other.serviceKind == kind.key and (other.worldX - position.worldX) ^ 2
-                + (other.worldY - position.worldY) ^ 2 <= 32 ^ 2 then
+                + (other.worldY - position.worldY) ^ 2 <= mergeRange ^ 2 then
                 -- Nearby trainers often teach different skills. Keep each in the tooltip.
                 if trainer and not other.trainers[label] then
                     other.trainers[label] = true
@@ -70,7 +83,7 @@ local function Collect(player, choices, project)
             serviceKind = kind.key, label = label,
             mapID = position.mapID, x = position.x, y = position.y,
             trainers = trainer and { [label] = true } or nil,
-            serviceIcon = "Interface\\Icons\\" .. kind.icon,
+            serviceIcon = kind.texture or "Interface\\Icons\\" .. kind.icon,
             serviceKey = string.format("%s:%s:%.2f:%.2f", kind.key, row.name, position.worldX, position.worldY),
             detail = kind.title .. " · " .. detail,
             continentID = position.continentID, worldX = position.worldX, worldY = position.worldY,
@@ -100,12 +113,26 @@ local function Collect(player, choices, project)
                         end
                     end
                 end
+            elseif kind.key == "mailbox" then
+                AddSites(kind, locations.GetMailboxes(maps, Services.Invalidate), "QuestieDB location")
             elseif kind.key == "inn" then
                 AddSites(kind, addon.Hearthstone.KnownInns(maps), "Recorded in game")
                 AddSites(kind, locations.GetBindInns(maps, Services.Invalidate), "QuestieDB location")
             else
                 AddSites(kind, locations.GetTownService(kind.flag, maps, Services.Invalidate), "QuestieDB location")
             end
+        end
+    end
+    if recipeWaypoint then
+        local source = recipeWaypoint
+        local point = project(source.mapID, source.x, source.y)
+        if point and point.continentID == player.continentID and point.worldX and point.worldY then
+            points[#points + 1] = {
+                mapID = source.mapID, x = source.x, y = source.y,
+                continentID = point.continentID, worldX = point.worldX, worldY = point.worldY,
+                label = source.name, detail = source.detail, serviceKey = "recipe:" .. source.spell,
+                serviceKind = "recipeSource", serviceIcon = "Interface\\Icons\\INV_Scroll_03",
+            }
         end
     end
     return points
@@ -130,11 +157,11 @@ end
 
 function Services.Get(player, options, project, worldMap)
     local mask = EnabledMask(options)
-    if mask == 0 then return end
+    if mask == 0 and not recipeWaypoint then return end
     local now = GetTime()
     local cache = worldMap and ViewedMap(player.mapID) or nearby
     if not cache.points or cache.map ~= player.mapID or cache.mask ~= mask or now >= cache.refreshAt then
-        cache.points = Collect(player, options.minimapServices, project)
+        cache.points = Collect(player, options.minimapServices or EMPTY, project)
         cache.map, cache.mask, cache.refreshAt = player.mapID, mask, now + 10
     end
     return cache.points

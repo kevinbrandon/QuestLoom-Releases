@@ -65,6 +65,9 @@ def release_files(root: Path, addon: str = "QuestLoom") -> tuple[str, dict[str, 
     names = [*entries, manifest_name, "README.md", "LICENSE"]
     if icon_name:
         names.append(icon_name)
+    # The client discovers this file by name, outside the Lua load order.
+    if "## X-Keybindings: Bindings.xml" in manifest.splitlines():
+        names.append("Bindings.xml")
     textures = re.search(r"(?im)^## X-QuestAreaTextures:[ \t]*([^\r\n]*)$", manifest)
     swatches = textures[1].split() if textures else []
     if any(not re.fullmatch(r"Area[A-Za-z]+\.tga", name) for name in swatches):

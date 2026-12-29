@@ -209,6 +209,110 @@ local function Amount(fn)
     return Number(value) and value or 0
 end
 
+-- Keep requests on the requesting character. Only the item and address
+-- persist. The player's edited mail never goes into SavedVariables.
+local prepared, submitted, prepareToken
+local empty = {}
+function Mail.CraftRequests()
+    local record = storage.Current()
+    return record and record.craftRequests or empty
+end
+
+function Mail.CraftRequest(id)
+    for _, request in ipairs(Mail.CraftRequests()) do
+        if request.id == id then return request end
+    end
+end
+
+local function DraftFields()
+    local frame = _G.MailFrame
+    if not (frame and frame:IsShown()) then return end
+    local to, title, body = _G.SendMailNameEditBox, _G.SendMailSubjectEditBox, _G.SendMailBodyEditBox
+    if not (to and title and body) then return end
+    for _, box in ipairs({to, title, body}) do
+        if box.IsForbidden and box:IsForbidden() then return end
+    end
+    return to, title, body
+end
+
+local function EmptyDraft()
+    local to, title, body = DraftFields()
+    if not to then return false end
+    for _, box in ipairs({to, title, body}) do
+        local text = box:GetText()
+        if not Plain(text, "string") or text ~= "" then return false end
+    end
+    for slot=1,_G.ATTACHMENTS_MAX_SEND or 12 do
+        local item = _G.HasSendMailItem and _G.HasSendMailItem(slot)
+            or _G.GetSendMailItem and _G.GetSendMailItem(slot)
+        if item or _G.GetSendMailItemLink and _G.GetSendMailItemLink(slot) then return false end
+    end
+    if _G.SendMailMoney and _G.MoneyInputFrame_GetCopper and _G.MoneyInputFrame_GetCopper(_G.SendMailMoney) ~= 0 then return false end
+    return Amount(_G.GetSendMailMoney) == 0 and Amount(_G.GetSendMailCOD) == 0
+end
+
+local function PrepareNext()
+    if not opened or prepared or prepareToken or not Mail.CraftRequests()[1] then return end
+    local token = {}
+    prepareToken = token
+    -- Let Blizzard finish opening the mailbox or resetting the previous send.
+    C_Timer.After(0, function()
+        if token ~= prepareToken then return end
+        prepareToken = nil
+        local request = Mail.CraftRequests()[1]
+        if not opened or not request or not EmptyDraft() then return end
+        local tab = _G.MailFrameTab2
+        if not tab or not tab:IsShown() or not _G.SendMailFrame then return end
+        if not _G.SendMailFrame:IsShown() then
+            if not _G.MailFrameTab_OnClick then return end
+            _G.MailFrameTab_OnClick(tab, 2)
+        end
+        if not _G.SendMailFrame:IsShown() or _G.SendMailFrame.sendMode == "reply" or not EmptyDraft() then return end
+        local to, title, body = DraftFields()
+        local subject = "Craft request - " .. request.name
+        if #subject > 64 then subject = "Craft request" end
+        local message = "Hi! Could you craft " .. request.name .. " for me and mail it back? "
+            .. "Please let me know what materials you need and how much it would cost. Thanks!"
+        prepared = {request=request, subject=subject, body=message}
+        to:SetText(request.address)
+        title:SetText(subject)
+        body:SetText(message)
+        if to.ClearFocus then to:ClearFocus() end
+    end)
+end
+
+function Mail.QueueCraftRequest(id, name, address)
+    local record = storage.Current()
+    if not record or not Number(id) or not Plain(name, "string") or not Plain(address, "string")
+        or address == "" or Mail.CraftRequest(id) then return end
+    record.craftRequests = record.craftRequests or {}
+    table.insert(record.craftRequests, {id=id, name=name, address=address})
+    Changed("craftRequests")
+    PrepareNext()
+end
+
+function Mail.CancelCraftRequest(request)
+    local list = Mail.CraftRequests()
+    for i, entry in ipairs(list) do
+        if entry == request then
+            table.remove(list, i)
+            if prepared and prepared.request == entry then prepared = nil end
+            Changed("craftRequests")
+            return
+        end
+    end
+end
+
+local function CaptureRequest(address, subject, body)
+    submitted = nil
+    if not prepared or not Plain(address, "string") then return end
+    if address:match("^%s*(.-)%s*$"):lower() == prepared.request.address:lower()
+        and ((Plain(subject, "string") and subject == prepared.subject)
+            or (Plain(body, "string") and body == prepared.body)) then
+        submitted = prepared.request
+    end
+end
+
 local function GuildRecipient(address)
     local finder, roster = addon.GuildFinder, addon.GuildRoster
     if not (finder and finder.GuildRoster and roster) then return end
@@ -263,10 +367,15 @@ local function BeforeSend()
     local address = _G.SendMailNameEditBox
     if address and not (address.IsForbidden and address:IsForbidden()) then
         pcall(Capture,address:GetText())
+        if prepared then
+            local to, title, body = DraftFields()
+            if to then CaptureRequest(to:GetText(), title:GetText(), body:GetText()) end
+        end
     end
 end
 
-local function AfterSend(address)
+local function AfterSend(address, subject, body)
+    if prepared then CaptureRequest(address, subject, body) end
     -- The default send button can clear its attachments before this hook.
     -- Keep its pre-click copy only when the actual recipient agrees.
     if sending and Plain(address,"string") and address:match("^%s*(.-)%s*$"):lower() == sending.address:lower() then return end
@@ -281,6 +390,7 @@ local function OnEvent(_, event)
             button:HookScript("PreClick",BeforeSend)
             hookedButton = button
         end
+        PrepareNext()
         -- Wait for MAIL_INBOX_UPDATE before accepting an empty mailbox.
         if _G.GetInboxNumItems then
             local ok,n = pcall(_G.GetInboxNumItems)
@@ -290,12 +400,21 @@ local function OnEvent(_, event)
         -- A closed mailbox can report zero for every character. Do not
         -- use that as evidence that the inbox is empty.
         opened, sending, draft, queued = nil,nil,nil,nil
+        prepared, prepareToken = nil, nil
     elseif event == "MAIL_INBOX_UPDATE" then
         QueueScan()
     elseif event == "MAIL_SEND_INFO_UPDATE" then
         local ok, items = pcall(Attachments)
         draft = ok and items or nil
     else
+        if event == "MAIL_SEND_SUCCESS" then
+            prepared = nil
+            if submitted then
+                Mail.CancelCraftRequest(submitted)
+                PrepareNext()
+            end
+        end
+        submitted = nil
         local sent = event == "MAIL_SEND_SUCCESS" and sending
         sending, draft = nil,nil
         if sent and sent.identity then

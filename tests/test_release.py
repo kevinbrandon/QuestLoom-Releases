@@ -2,6 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
+from xml.etree import ElementTree
 
 from scripts.package_release import build, release_files
 
@@ -50,6 +51,15 @@ class ReleaseTest(unittest.TestCase):
             self.assertTrue(0 < alpha[64*128+7] < 255)
             for color in ("Teal", "Green", "Gold", "Orange", "Red", "Pink", "Purple", "White"):
                 self.assertEqual(len(package.read(f"QuestLoom/Area{color}.tga")), 18 + 8 * 8 * 4)
+
+    def test_optional_header_map_binding(self):
+        source = Path(__file__).resolve().parents[1]
+        _, files = release_files(source)
+        bindings = ElementTree.fromstring(files["Bindings.xml"])
+        binding, = bindings.findall("Binding")
+        self.assertEqual(binding.attrib, {"name": "QUESTLOOM_TOGGLE_HEADER_MAP", "category": "QuestLoom"})
+        self.assertIn("QuestLoomTracker:ToggleHeaderMap()", binding.text)
+        self.assertIn("BINDING_NAME_" + binding.attrib["name"], files["QuestTracker.lua"].decode())
 
     def test_reject_unsafe_or_invalid_region_mask(self):
         for name in ("../RegionMask.tga", "RegionMask.tga"):

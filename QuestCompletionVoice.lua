@@ -161,6 +161,38 @@ ShowPrompt = function(preview, restart)
     end
 end
 
+-- The same one-click picker handles outdoor /say even when quest voice
+-- is off. Keep at most one unsaid line for each opt-in reaction.
+function Voice.SocialLine(key, title, line)
+    local inside = IsInInstance and IsInInstance()
+    local automatic = Readable(inside) and inside == true and Say(line)
+    local entry = {social=key, title=title, choices={{text=line, line=line}}}
+    for index, old in ipairs(pending) do
+        if old.social == key then
+            if automatic then table.remove(pending, index) else pending[index] = entry end
+            ShowPrompt(automatic and index == 1)
+            return
+        end
+    end
+    if automatic then return end
+    pending[#pending+1] = entry
+    if #pending == 1 then sample = nil end
+    ShowPrompt()
+end
+
+function Voice.ClearDisabledSocialLines()
+    local removed
+    for i = #pending, 1, -1 do
+        local key = pending[i].social
+        if key and not options[key] then table.remove(pending, i) removed = true end
+    end
+    if removed then ShowPrompt(true) end
+end
+
+function Voice.NextIsSocial()
+    return pending[1] and pending[1].social ~= nil
+end
+
 function Voice.GetMode()
     local mode = options and options.questCompletionVoice
     if mode == "standard" or mode == "funny" then return mode end
@@ -242,7 +274,7 @@ end
 function Voice.SayNext()
     local entry = pending[1]
     if not entry then
-        print("QuestLoom · No quest completion waiting to be said.")
+        print("QuestLoom · No messages waiting for /say.")
     elseif entry.choices then
         sample = nil
         ShowPrompt(false, true)
@@ -318,7 +350,10 @@ local function OnEvent(_, event, id)
 end
 
 local function Configure()
-    tracked, pending, scanQueued, draftQueued, sample = {}, {}, nil, nil, nil
+    tracked, scanQueued, draftQueued, sample = {}, nil, nil, nil
+    for i = #pending, 1, -1 do
+        if not pending[i].social then table.remove(pending, i) end
+    end
     ShowPrompt()
     if Voice.GetMode() == "off" and not Voice.SoundEnabled() then
         if frame then frame:UnregisterAllEvents() end
@@ -352,7 +387,7 @@ function Voice.SetMode(mode)
 end
 
 function Voice.Init(saved)
-    options = saved
+    options, pending = saved, {}
     addon.QuestSayPicker.Init(saved, function(entry)
         if sample == entry then sample = nil end
     end)

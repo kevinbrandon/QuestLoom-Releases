@@ -18,6 +18,7 @@ assert(loadfile("Router.lua"))("QuestLoom", addon)
 assert(loadfile("BankRoute.lua"))("QuestLoom", addon)
 assert(loadfile("QuestGold.lua"))("QuestLoom", addon)
 assert(loadfile("Gathering.lua"))("QuestLoom", addon)
+assert(loadfile("FishingWeapons.lua"))("QuestLoom", addon)
 assert(loadfile("MonsterIcons.lua"))("QuestLoom", addon)
 assert(loadfile("MinimapOverlay.lua"))("QuestLoom", addon)
 assert(loadfile("DungeonGuides.lua"))("QuestLoom", addon)
@@ -544,11 +545,19 @@ do
     assert(not context.children.Gathering)
     addon.CharacterStorage = { Listen = function(callback) inventoryChanged = callback end }
     addon.Gathering.Configure(saved)
+    addon.FishingWeapons.Init(saved)
     local content = CreateFrame("Frame")
     local editor = ConfigMenu().Gathering.create(content)
     editor:Show()
     assert(editor.slider:GetValue() == 25 and editor.enabled:GetChecked())
     assert(editor.minimumSlider:GetValue() == 0)
+    assert(not editor.restore:GetChecked())
+    editor.restore:SetChecked(true)
+    editor.restore:Click()
+    assert(saved.restoreFishingWeapons)
+    editor.restore:SetChecked(false)
+    editor.restore:Click()
+    assert(not saved.restoreFishingWeapons)
     local questing = ConfigMenu().Questing.children
     local chests = questing["Lockboxes and treasure chests"].create(content)
     chests:Show()
@@ -694,6 +703,10 @@ do
     assert(confirmed.selected() and saved.hidePossibleGathering and saved.gatheringPins)
     confirmed.click()
     assert(not confirmed.selected())
+    choices.Mailboxes.click()
+    assert(choices.Mailboxes.selected() and saved.minimapServices.mailbox)
+    choices.Mailboxes.click()
+    assert(saved.minimapServices.mailbox == false)
     local trainer, target = choices.Trainers, choices["Show current target"]
     assert(not trainer.selected() and not target.selected())
     trainer.click()
@@ -738,6 +751,12 @@ for _, f in ipairs(created) do
 end
 assert(tracker and events)
 do
+    assert(_G.BINDING_NAME_QUESTLOOM_TOGGLE_HEADER_MAP == "Toggle QuestLoom header map")
+    addon.Tracker.SetCollapsed(true)
+    tracker:ToggleHeaderMap()
+    assert(not saved.trackerCollapsed and tracker.summary:IsVisible())
+    tracker:ToggleHeaderMap()
+    assert(not tracker.summary:IsVisible() and tracker.scroll:IsVisible())
     flush()
     assert(not tracker.summary:IsVisible() and tracker.scroll:IsVisible() and tracker.header:IsVisible())
     tracker.collapse:Click()
@@ -1324,9 +1343,24 @@ do
             local normal = map.art
             map.art = {id=1458}
             map:TrackUnits(nil,nil)
-            assert(map.zoom==1 and map.interior.used>100 and map.interior.shade:IsShown())
+            assert(map.zoom==1 and map.interior.used>100 and not map.interior.shade)
             for i=1,map.interior.used do
                 assert(map.interior[i].texture~=7755931, "Omit the ruins above Undercity")
+            end
+            do
+                local here = {mapID=1458, continentID=0, worldX=1647.72, worldY=239.83,
+                    elevation=62, elevationMap=0}
+                map:TrackUnits(.5,.5,here)
+                assert(map.aboveUndercity and map.interior.used==0, "Keep the ruins above the city")
+                here.elevation = -45
+                map:TrackUnits(.5,.5,here)
+                assert(not map.aboveUndercity and map.interior.used>100, "Descend without changing map ID")
+                here.mapID, here.elevation = 1420, nil
+                map:TrackUnits(.5,.5,here)
+                assert(map.aboveUndercity and map.interior.used==0, "Fall back to the reported zone")
+                here.mapID, here.elevationMap, here.elevation = 1458, 1, 60
+                map:TrackUnits(.5,.5,here)
+                assert(not map.aboveUndercity and map.interior.used>100, "Ignore heights from other worlds")
             end
             map.art = {id=1455}
             map:TrackUnits(nil,nil)
@@ -1337,7 +1371,7 @@ do
             end
             map.art = normal
             map:TrackUnits(nil,nil)
-            assert(map.interior.used==0 and not map.interior.shade:IsShown())
+            assert(map.interior.used==0 and not map.interior.shade)
             Wheel(6)
             assert(pool.used == 4 and pool[1].alpha > 0 and pool[1].alpha < 1)
             local cave = {continentID=0, worldX=1451, worldY=1950, knownIndoors=true, elevation=19, elevationMap=0}
@@ -1348,6 +1382,12 @@ do
             local inside = map.interior
             assert(inside.used == 11 and inside[1].texture == 215383 and #inside[1].uv == 8
                 and inside.shade:IsShown(), "The Skittering Dark draws the rotated spider mine at full zoom")
+            map.art = {id=1455}
+            map:TrackUnits(nil,nil)
+            assert(inside.used>90 and not inside.shade:IsShown(), "Never carry cave shading into a city")
+            map.art = normal
+            map:TrackUnits(.5, .5, cave)
+            assert(inside.shade:IsShown())
             local firstTile = inside[1]
             do
                 -- Ratchet has both a single-room shop and a small building
@@ -3410,6 +3450,12 @@ do
     assert(not toggle.selected())
     local auctions = assert(ConfigMenu().Auction).children
     assert(not windows["Sparkle when auction beats vendor"] and not windows["Minimum above vendor · 50%"])
+    local vendor = auctions["Sparkling $ on vendor items"]
+    assert(not vendor.selected())
+    vendor.click()
+    assert(saved.bagVendorHighlights and vendor.selected())
+    vendor.click()
+    assert(not vendor.selected())
     local sparkles = auctions["Sparkle when auction beats vendor"]
     assert(sparkles.selected(), "Bag highlights default to on independently of the window mover")
     sparkles.click()
@@ -3473,6 +3519,17 @@ do
     assert(reactions.Random.selected() and ConfigMenu().Social.children["Nearby level-ups · Random"])
     reactions.Off.click()
     assert(not saved.nearbyLevelEmote)
+    for label, key in pairs({
+        ["Laugh and joke after fishing"]="fishingPoleJokes",
+        ["Laugh and joke about Aspect of the Cheetah"]="cheetahJokes",
+    }) do
+        local toggle = social[label]
+        assert(not toggle.selected())
+        toggle.click()
+        assert(saved[key] and ConfigMenu().Social.children[label].selected())
+        toggle.click()
+        assert(not saved[key])
+    end
     local dance = social["Dance on level up"]
     local thanks = social["Auto-thank players for buffs"]
     assert(not thanks.selected())

@@ -283,6 +283,14 @@ local function RoomTile(map, pool, index, file)
     return tile
 end
 
+-- The city and the Ruins of Lordaeron overlap in map coordinates.
+-- The upper courtyard is near world Z 60, the main city below Z 0.
+local function AboveUndercity(player)
+    if not player or (player.mapID ~= 1458 and player.mapID ~= 1420) then return false end
+    if player.elevationMap == 0 and Number(player.elevation) then return player.elevation >= 20 end
+    return player.mapID == 1420
+end
+
 local function DrawInterior(map, player)
     local pool = map.interior
     local zoom = map.layer and map.zoom * math.min(map.layer.w, map.layer.h) or 0
@@ -306,6 +314,9 @@ local function DrawInterior(map, player)
         end
     end
     if not inside and zoom <= MAX_ZOOM + .00001 then site = nil end
+    -- At high zoom the same building can also be selected through Tirisfal.
+    if site and map.aboveUndercity and site[1] == undergroundCities[1458].north
+        and site[2] == undergroundCities[1458].west then site = nil end
     if pool.site == site and (not site or (pool.zone == zone and pool.level == level and pool.city == city
         and pool.width == map:GetWidth() and pool.height == map:GetHeight())) then return end
     pool.site, pool.level, pool.zone, pool.city = site, level, zone, city
@@ -329,12 +340,14 @@ local function DrawInterior(map, player)
     end
     for i = used+1, pool.used do pool[i]:Hide() end
     pool.used = used
-    if used > 0 then
+    -- City rooms sit directly on the surrounding terrain. Only darken
+    -- the ground when inspecting an indoor floor such as a cave.
+    if used > 0 and not city then
         if not pool.shade then
             pool.shade = map:CreateTexture(nil, "ARTWORK", nil, 3)
             pool.shade:SetAllPoints(map)
         end
-        pool.shade:SetColorTexture(0, 0, 0, city and 1 or .88)
+        pool.shade:SetColorTexture(0, 0, 0, .88)
         pool.shade:Show()
     elseif pool.shade then pool.shade:Hide() end
 end
@@ -1453,7 +1466,10 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
             local layer = self.layer
             Pan((layer.x + x * layer.w) * self.zoom - .5, (layer.y + y * layer.h) * self.zoom - .5)
         end
-        if not dungeonOwner then DrawInterior(self, player) end
+        if not dungeonOwner then
+            self.aboveUndercity = AboveUndercity(player)
+            DrawInterior(self, player)
+        end
         local occupied = DrawParty(self)
         if self.showGuild then DrawGuild(self, occupied) end
         ResumeFollow()

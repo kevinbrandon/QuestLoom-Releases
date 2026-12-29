@@ -1224,6 +1224,14 @@ routeVisualUpdater:SetScript("OnUpdate", function(_, elapsed)
     DrawRouteMaps(GetTime() * 4)
 end)
 
+local function WorldDistanceSq(player, stop)
+    if player and stop and stop.continentID and player.continentID == stop.continentID
+        and stop.worldX and stop.worldY and player.worldX and player.worldY then
+        local dx, dy = player.worldX - stop.worldX, player.worldY - stop.worldY
+        return dx * dx + dy * dy
+    end
+end
+
 local function EnsureDB()
     if type(QuestLoomDB) ~= "table" then QuestLoomDB = {} end
     if type(QuestLoomAccount) ~= "table" then QuestLoomAccount = {} end
@@ -1236,6 +1244,7 @@ local function EnsureDB()
     Gathering.SetRecordedSpawns(DB.gatheringSpawns)
     DB.options.danceOnLevelUp = DB.options.danceOnLevelUp == true
     if type(DB.options.minimapServices) ~= "table" then DB.options.minimapServices = {} end
+    if DB.options.minimapServices.mailbox == nil then DB.options.minimapServices.mailbox = true end
     if type(DB.options.preferGameWaypoints) ~= "table" then DB.options.preferGameWaypoints = {} end
     if type(DB.options.objectiveZones) ~= "table" then DB.options.objectiveZones = {} end
     if type(DB.options.customRoute) ~= "table" then DB.options.customRoute = nil end
@@ -1251,6 +1260,7 @@ local function EnsureDB()
     if DB.options.gatheringPins == nil then DB.options.gatheringPins = true end
     DB.options.gatheringTypes = nil
     Gathering.Configure(DB.options)
+    addon.FishingWeapons.Init(DB.options, PlayerPosition, WorldDistanceSq)
     if DB.options.gatheringDetours == nil then DB.options.gatheringDetours = true end
     QuestLoomRouter.SetTerrain(Terrain)
     if Terrain then
@@ -2145,14 +2155,6 @@ local function AddSmartRoutePickups(active, start, groups)
     QuestLoomRouter.AddPickups(active, detours, start)
 end
 
-local function WorldDistanceSq(player, stop)
-    if player and stop and stop.continentID and player.continentID == stop.continentID
-        and stop.worldX and stop.worldY and player.worldX and player.worldY then
-        local dx, dy = player.worldX - stop.worldX, player.worldY - stop.worldY
-        return dx * dx + dy * dy
-    end
-end
-
 local function NearRecentTurnIn(player, now)
     local distanceSq = recentTurnIn and WorldDistanceSq(player, recentTurnIn)
     return distanceSq and player.mapID == recentTurnIn.mapID and now < recentTurnIn.expiresAt
@@ -2710,7 +2712,7 @@ function questLocations.SnapshotOrder()
     for _, stop in ipairs(personal) do
         for _, pickup in ipairs(stop.pickups or EMPTY) do
             -- Re-evaluate conditional offers against the restored hand-in order.
-            if not pickup.chainParent then lock.pickups[#lock.pickups + 1] = pickup end
+            if not pickup.chainParent and not pickup.dungeonPickup then lock.pickups[#lock.pickups + 1] = pickup end
         end
         if stop.nodeKey then lock.nodes[#lock.nodes + 1] = stop end
     end
@@ -3015,6 +3017,7 @@ local function ApplyRouteOrder(start, recalculate)
     if addon.TrainerRoute and outdoors and not partyRoute and not PartyPlan.ControlsLocked() then
         addon.TrainerRoute.Insert(route, start, DB, MapPosition, QueueRebuild)
     end
+    if start and not partyRoute and not PartyPlan.ControlsLocked() then addon.DungeonPickups.Insert(start) end
     addon.GearRoute.Insert(route, start, currentDungeon, DungeonFocus(), skippedTasks, questLocations.moved)
     if addon.LibraryBooks then addon.LibraryBooks.Insert(route, start, currentDungeon, DungeonFocus(), skippedTasks) end
     local bank = outdoors and not partyRoute and not PartyPlan.ControlsLocked() and addon.BankRoute
@@ -3105,6 +3108,7 @@ local function Rebuild()
             for _, stop in ipairs(pickupCandidates) do minimapInterests[#minimapInterests + 1] = stop end
         end
     end
+    addon.DungeonPickups.Refresh(start)
     ApplyRouteOrder(start, recalculate)
 end
 
@@ -3420,6 +3424,7 @@ local function SkipWaypoint(source, selectedID)
                 DB.skipped[questID] = true
             else
                 skippedPickups[questID] = true
+                addon.DungeonPickups.Clear(questID)
             end
         end
     end
@@ -3446,6 +3451,129 @@ local function KnownQuestOffer(id)
     if offer and offer.expiresAt > GetTime() and offer.pickupGiver then return offer end
     for _, candidate in ipairs(pickupCandidates) do
         if candidate.questID == id and candidate.nativeOffer then return candidate end
+    end
+end
+
+-- Personal dungeon preparation is session-only. Keep quest IDs rather than
+-- frozen stops so new offers, alternate givers and completed steps stay current.
+do
+    local pickups, selected, candidates = {}, {}, {}
+    addon.DungeonPickups = pickups
+
+    function pickups.Clear(id)
+        selected[id] = nil
+    end
+
+    function pickups.Set(key, rows, add)
+        if add and (PartyPlan.Current() or PartyPlan.ControlsLocked()) then return end
+        for _, row in ipairs(rows) do
+            local id = row.questID
+            if add then
+                selected[id] = key
+                skippedPickups[id], DB.skipped[id] = nil, nil
+            elseif selected[id] == key then
+                selected[id] = nil
+            end
+        end
+        if routeEnabled then QueueRebuild() elseif add then StartRoute() end
+    end
+
+    local function Collect(key, start, ready, selectedOnly)
+        local locations, nearest, rows = addon.QuestieLocations, {}, {}
+        local function Eligible(id)
+            return (not selectedOnly or selected[id] == key) and not C_QuestLog.IsOnQuest(id)
+                and not C_QuestLog.IsQuestFlaggedCompleted(id)
+        end
+        local function Visit(id, point, title, live)
+            local old = nearest[id]
+            if old and old.kind == "pickup" then return end
+            local stop = MakeQuestStop(point.mapID, point.x, point.y, id, title, live and "pickup" or "possiblePickup")
+            stop.outside = start and start.inRegion and not start.inRegion(point) or false
+            if old and not live then
+                if old.outside ~= stop.outside then
+                    if stop.outside then return end
+                elseif not start or QuestLoomRouter.Distance(start, old) <= QuestLoomRouter.Distance(start, stop) then return end
+            end
+            locations.DescribePickup(stop, live and point.pickupGiver or point.giver)
+            stop.pickupGiverName = point.pickupGiverName or stop.pickupGiverName
+            stop.pickupReason = locations.DungeonLabel(key)
+            stop.dungeonPickup, stop.selected = key, selected[id] == key
+            nearest[id] = stop
+        end
+        local notice = locations.VisitDungeonPickups(key, Eligible, ready, Visit)
+        -- Speaking with a giver suppresses predictions at that NPC. Prefer
+        -- the actual offer, even if no predicted point survived the scan.
+        for id, offer in pairs(questOffers) do
+            if offer.expiresAt > GetTime() and Eligible(id) and locations.MatchesDungeon(key, id) then
+                Visit(id, offer, offer.title, true)
+            end
+        end
+        local context = QuestLoomRouter.DifficultyContext()
+        for id, stop in pairs(nearest) do
+            stop.difficulty, stop.level = QuestLoomRouter.QuestDifficulty(id, nil, context)
+            stop.filtered = not QuestLoomRouter.WithinDifficulty(stop.difficulty, DB.options.questDifficulty)
+            rows[#rows + 1] = stop
+        end
+        table.sort(rows, function(a, b)
+            if a.outside ~= b.outside then return not a.outside end
+            if a.mapName ~= b.mapName then return a.mapName < b.mapName end
+            if a.title ~= b.title then return a.title < b.title end
+            return a.questID < b.questID
+        end)
+        return rows, notice
+    end
+
+    function pickups.List(key, ready)
+        local start = PlayerPosition()
+        if start then questLocations.Scope(start, PartyPlan.RouteOptions(DB.options)) end
+        local rows, notice = Collect(key, start, ready)
+        local marked = {}
+        for id, dungeon in pairs(selected) do
+            if dungeon == key then marked[#marked + 1] = {questID=id} end
+        end
+        local party = PartyPlan.Current() or PartyPlan.ControlsLocked()
+        if #rows == 0 then
+            return rows, notice or "No eligible pickups with a known location.", marked, party
+        end
+        if party then notice = "Pickup waypoints need a personal route."
+        elseif currentDungeon or (IsInInstance and IsInInstance()) then notice = "Pickup waypoints resume outside the instance."
+        elseif DungeonFocus() and DungeonFocus() ~= key then notice = "Change the dungeon filter to route these pickups."
+        elseif not hasQuestRoom then notice = "Pickup waypoints resume when you have quest log space."
+        elseif rows[#rows].outside then notice = "Choose All areas to route outside this region." end
+        return rows, notice, marked, party
+    end
+
+    -- Resolve eligibility once per rebuild, not on each moving-player sort.
+    function pickups.Refresh(start)
+        if #candidates > 0 then candidates = {} end
+        if not next(selected) or not start or not hasQuestRoom or currentDungeon or (IsInInstance and IsInInstance()) then return end
+        local focus, keys = DungeonFocus(), {}
+        for id, key in pairs(selected) do
+            if not CanPickUp(id) then selected[id] = nil
+            elseif not focus or focus == key then keys[key] = true end
+        end
+        for key in pairs(keys) do
+            for _, stop in ipairs(Collect(key, start, QueueRebuild, true)) do
+                if not stop.outside and not stop.filtered then
+                    addon.MinimapOverlay.ApplyGiverElevation(stop, DB.questGiverElevations, stop.pickupGiver)
+                    candidates[#candidates + 1] = stop
+                end
+            end
+        end
+    end
+
+    function pickups.Insert(start)
+        if #candidates == 0 then return end
+        local offers = {}
+        for _, stop in ipairs(candidates) do
+            if selected[stop.questID] and not FindRoutedQuest(stop.questID) then offers[#offers + 1] = stop end
+        end
+        if #offers == 0 then return end
+        table.sort(offers, function(a, b) return a.questID < b.questID end)
+        local first = QuestLoomRouter.PersonalStopStart(route, start)
+        for _, group in ipairs(MergeNearbyStops(offers)) do
+            QuestLoomRouter.InsertPersonalStop(route, start, group, first, QuestLoomRouter.Distance)
+        end
     end
 end
 
@@ -3722,7 +3850,7 @@ for _, event in ipairs({
     "SKILL_LINES_CHANGED", "CHAT_MSG_SKILL", "SPELLS_CHANGED", "MODIFIER_STATE_CHANGED",
     "ZONE_CHANGED_NEW_AREA", "GOSSIP_SHOW", "GOSSIP_OPTIONS_REFRESHED",
     "QUEST_GREETING", "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE", "QUEST_FINISHED", "UNIT_SPELLCAST_START",
-    "UNIT_SPELLCAST_SUCCEEDED", "LOOT_READY", "LOOT_OPENED", "PLAYER_XP_UPDATE", "PLAYER_FLAGS_CHANGED",
+    "UNIT_SPELLCAST_CHANNEL_START", "UNIT_SPELLCAST_SUCCEEDED", "LOOT_READY", "LOOT_OPENED", "PLAYER_XP_UPDATE", "PLAYER_FLAGS_CHANGED",
     "PLAYER_LEAVING_WORLD", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
     "PLAYER_DEAD", "PLAYER_ALIVE", "PLAYER_UNGHOST", "GROUP_ROSTER_UPDATE",
     "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN",
@@ -3985,6 +4113,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         end)
         addon.PartyQuestChat.SetEnabled(DB.options.partyQuestChat)
         if addon.QuestCompletionVoice then addon.QuestCompletionVoice.Init(DB.options) end
+        addon.SocialReactions.Init(DB.options)
         if DB.options.routePaused then
             if XPMonitor then XPMonitor.Tick() end
     if Unavailable(UnitOnTaxi) then
@@ -4007,6 +4136,14 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     elseif DB and event == "ADDON_LOADED" and arg1 == "AuctionDB" then
         if addon.BagAuctionHighlights then addon.BagAuctionHighlights.ProviderLoaded() end
     elseif DB and event ~= "ADDON_LOADED" then
+        if event == "PLAYER_ENTERING_WORLD" then
+            addon.FishingWeapons.EquipmentChanged()
+        elseif event == "PLAYER_EQUIPMENT_CHANGED" then
+            addon.FishingWeapons.EquipmentChanged(arg1)
+        elseif event == "UNIT_SPELLCAST_CHANNEL_START" or event == "UNIT_SPELLCAST_SUCCEEDED" then
+            addon.FishingWeapons.Spell(arg1, arg3)
+            if event == "UNIT_SPELLCAST_CHANNEL_START" then return end
+        end
         if event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_XP_UPDATE" then
             addon.CharacterProgress.ObserveXP()
         elseif event == "PLAYER_LEVEL_UP" then
@@ -4109,8 +4246,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             elseif event == "QUEST_TURNED_IN" then
                 questLocations.RememberHandIn(arg1)
             end
-            if (event == "QUEST_ACCEPTED" or event == "QUEST_TURNED_IN")
-                and manualNext and manualNext.restart and manualNext.id == arg1 then manualNext = nil end
+            if event == "QUEST_ACCEPTED" or event == "QUEST_TURNED_IN" then
+                addon.DungeonPickups.Clear(arg1)
+                if manualNext and manualNext.restart and manualNext.id == arg1 then manualNext = nil end
+            end
             if event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED" then
                 questLocations.moved[arg1] = nil
                 knownTurnIns[arg1], DB.options.objectiveZones[arg1] = nil, nil

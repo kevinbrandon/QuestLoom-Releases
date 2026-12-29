@@ -112,6 +112,7 @@ local function ReadSkills(forgetMissing)
         end
     end
     if changed then storage.Changed("professions") end
+    return changed
 end
 
 local function BaseID(info)
@@ -133,6 +134,18 @@ end
 
 function Knowledge.RecipeLink(spell, recipe)
     return recipe.link or NativeLink(_G.C_TradeSkillUI, spell) or ("spell:" .. spell)
+end
+
+-- The profession window takes the recipe spell, not the crafted item ID.
+function Knowledge.OpenRecipe(spell)
+    local api = _G.C_TradeSkillUI
+    if api and api.OpenRecipe and Call(api.IsRecipeProfessionLearned, spell) ~= false then
+        local ok, opened = pcall(api.OpenRecipe, spell)
+        if ok and Readable(opened) and opened ~= false then return end
+    end
+    local ref = "spell:" .. spell
+    if _G.SetItemRef and pcall(_G.SetItemRef, ref, NativeLink(api, spell) or ref, "LeftButton") then return end
+    print("QuestLoom: Could not open this recipe. Check your profession window.")
 end
 
 local function SchematicMaterials(schematic)
@@ -206,10 +219,43 @@ local function ReadCraftingDetails(api, spell, cached)
         requirements = requirements or (cached and cached.requirements), yieldMin = minimum, yieldMax = maximum }
 end
 
+-- Shared scans can identify a recipe by spell alone. Resolve its result
+-- without reading reagents or requiring the profession window to be open.
+function Knowledge.RecipeOutput(spell, recipe)
+    local cached = recipe and recipe.crafting and recipe.crafting.outputID
+    if cached then return cached end
+    local api = _G.C_TradeSkillUI
+    if not api then return end
+    local link = Call(api.GetRecipeItemLink, spell)
+    local id = Valid(link, "string") and tonumber(link:match("item:(%d+)"))
+    if id and id > 0 then return id end
+    local schematic = Call(api.GetRecipeSchematic, spell, false)
+    id = Valid(schematic, "table") and schematic.outputItemID
+    if Valid(id, "number") and id > 0 then return id end
+end
+
 function Knowledge.CraftingDetails(spell, recipe)
     local details = ReadCraftingDetails(_G.C_TradeSkillUI, spell, recipe.crafting)
     if details and details.materials then recipe.crafting = details end
     return details
+end
+
+-- Keep unknown difficulty distinct from a gray recipe. The game reports
+-- difficulty for the current rank, so a green recipe can age out on skill-up.
+local function SkillUp(info, skill)
+    local difficulty = info.relativeDifficulty
+    local trivial = Enum and Enum.TradeskillRelativeDifficulty and Enum.TradeskillRelativeDifficulty.Trivial or 3
+    if Valid(difficulty, "number") and difficulty >= 0 and difficulty <= trivial then return difficulty < trivial end
+    -- At the training cap a false flag alone does not mean a recipe is gray.
+    if Valid(info.canSkillUp, "boolean") and (info.canSkillUp or not skill.cap or skill.rank < skill.cap) then
+        return info.canSkillUp
+    end
+end
+
+local function ClearLearnedWaypoint(spell)
+    local services = addon.MinimapServices
+    local source = services and services.RecipeWaypoint and services.RecipeWaypoint()
+    if source and source.spell == spell then services.SetRecipeWaypoint(nil) end
 end
 
 local function ScanBook()
@@ -235,9 +281,13 @@ local function ScanBook()
         if Valid(info, "table") and Valid(info.name, "string") and info.name ~= "" and Valid(info.learned, "boolean") then
             local old = before[spell]
             local link = info.learned and (NativeLink(api, spell) or (old and old.link))
-            local crafting = info.learned and ReadCraftingDetails(api, spell, old and old.crafting)
-            recipes[spell] = { name = info.name, learned = info.learned, link = link or nil, crafting = crafting or nil }
+            -- The sale planner can price an unlearned product. Keep the
+            -- knowledge flag independent of the scanned schematic.
+            local crafting = ReadCraftingDetails(api, spell, old and old.crafting)
+            recipes[spell] = { name = info.name, learned = info.learned, link = link or nil, crafting = crafting or nil,
+                canSkillUp = SkillUp(info, skill), skillUpRank = skill.rank }
             observed[spell] = info.learned
+            if info.learned then ClearLearnedWaypoint(spell) end
         else
             complete = false
         end
@@ -247,7 +297,9 @@ local function ScanBook()
     for spell, recipe in pairs(before) do if not recipes[spell] then recipes[spell] = recipe end end
     for spell, recipe in pairs(recipes) do
         local old = before[spell]
-        if not old or old.name ~= recipe.name or old.learned ~= recipe.learned or old.link ~= recipe.link then
+        if not old or old.name ~= recipe.name or old.learned ~= recipe.learned or old.link ~= recipe.link
+            or old.canSkillUp ~= recipe.canSkillUp or old.skillUpRank ~= recipe.skillUpRank
+            or not old.crafting and recipe.crafting then
             changed = true
             break
         end
@@ -292,6 +344,7 @@ local function LearnRecipe(spell, baseSpell)
             if not known or not known.learned then
                 skill.recipes = skill.recipes or {}
                 local recipeID = recipes[spell] and spell or key
+                ClearLearnedWaypoint(recipeID)
                 skill.recipes[recipeID] = { name = title, learned = true, link = NativeLink(api, recipeID),
                     crafting = ReadCraftingDetails(api, recipeID, known and known.crafting) }
                 storage.Changed("professions")
@@ -394,7 +447,10 @@ function Knowledge.Init()
             bookScanned = nil
             QueueBook(1)
         else
-            ReadSkills(event ~= "CHAT_MSG_SKILL")
+            if ReadSkills(event ~= "CHAT_MSG_SKILL") and open then
+                bookScanned = nil
+                QueueBook(1)
+            end
         end
     end)
     ReadSkills(false)

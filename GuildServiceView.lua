@@ -75,15 +75,85 @@ local function ShoppingDelta(spell, needed)
     ui.Popup("Review shopping changes", lines)
 end
 
-local function RecipeDetail(state, entry, record, stock, exact)
-    local rows = {}
+local function ProfitLabel(sale)
+    if not sale.profit then return "No estimate" end
+    if sale.profit == 0 then return "Break even" end
+    return (sale.profit > 0 and "|cff8fe3a1+" or "|cffff8585") .. Coins(sale.profit) .. "|r"
+end
+
+local function SaleReason(sale)
+    return sale.reason .. (sale.missing and " · " .. present.Item(sale.missing) or "")
+end
+
+local function SaleDetail(sale)
+    if not sale.profit then
+        return { { title = SaleReason(sale), meta = "Check your profession and scan the auction house with AuctionDB.", wrap = true } }
+    end
+    return {
+        { title = "Estimated profit per craft", right = ProfitLabel(sale), heading = true },
+        { title = "Sale value", right = Coins(sale.gross),
+            meta = ("%d minimum yield × %s each"):format(sale.units, Coins(sale.unit)) },
+        { title = ("Auction cut (%d%%)"):format(sale.cut), right = Coins(-sale.fee) },
+        { title = "All materials", right = Coins(-sale.cost), meta = "Includes owned stock at the lowest available buyout." },
+        { title = "Oldest price · " .. present.Age(sale.oldest),
+            meta = "Assumes a successful sale at the last scanned buyout. Relisting costs excluded.", wrap = true },
+    }
+end
+
+local function RecipeSourceRows(rows, entry, market)
+    rows[#rows + 1] = { title = "Learn this recipe", heading = true,
+        meta = "Recipe purchase is a one-time cost, excluded from profit per craft.", wrap = true }
+    local locations = addon.QuestieLocations
+    local items, status
+    if locations and locations.RecipeSources then
+        items, status = locations.RecipeSources(entry.spell, entry.profession, entry.name, ui.Refresh)
+    end
+    if not items or #items == 0 then
+        rows[#rows + 1] = { title = status == "loading" and "Looking up recipe sources…" or "No recipe item recorded",
+            meta = status == "unavailable" and "Enable QuestieDB for recipe sources." or nil }
+        return
+    end
+    local pins = addon.MinimapServices
+    local selected = pins.RecipeWaypoint()
+    for _, item in ipairs(items) do
+        local quote = craft.RecipeBuyout(market, item.id)
+        rows[#rows + 1] = { title = item.name, link = "item:" .. item.id,
+            right = quote and Coins(quote.unit) or nil, wrap = true,
+            meta = quote and ("AH buyout seen · " .. present.Age(quote.at) .. " · Check availability")
+                or (market and "No recent AH buyout for this recipe" or "Enable AuctionDB to check recipe buyouts") }
+        for _, source in ipairs(item.sources) do
+            local point = source.point
+            local row = { title = source.label, meta = "Location unknown", wrap = true }
+            if point then
+                local label = ("%s · %.1f, %.1f"):format(present.Zone(point.mapID) or ("Map " .. point.mapID), point.x*100, point.y*100)
+                local pinned = selected and selected.spell == entry.spell and selected.mapID == point.mapID
+                    and selected.x == point.x and selected.y == point.y
+                row.meta = source.label .. " · " .. label
+                row.title = pinned and "Unpin" or "Waypoint"
+                row.button = row.title
+                row.action = function()
+                    if pinned then pins.SetRecipeWaypoint(nil)
+                    else
+                        pins.SetRecipeWaypoint({ mapID = point.mapID, x = point.x, y = point.y, spell = entry.spell,
+                            name = item.name, detail = source.label .. " · " .. label })
+                    end
+                end
+            end
+            rows[#rows + 1] = row
+        end
+    end
+end
+
+local function RecipeDetail(state, entry, record, stock, exact, market)
+    local rows = entry.sale and SaleDetail(entry.sale) or {}
+    if entry.unlearned then RecipeSourceRows(rows, entry, market) end
     local spell, recipe = entry.spell, entry.recipe
     local materials = recipe and recipe.crafting
     if not materials and knowledge.CraftingDetails then materials=knowledge.CraftingDetails(spell,recipe or {}) end
     local count = state.count or 1
     if not exact or materials then
-        rows[1] = CountStepper("Crafts", count, function(value) state.count = value end, 1000)
-        rows[2] = present.Check("Include bank", state.useBank == true,
+        rows[#rows + 1] = CountStepper("Crafts", count, function(value) state.count = value end, 1000)
+        rows[#rows + 1] = present.Check("Include bank", state.useBank == true,
             function() state.useBank = not state.useBank or nil end, BankStatus(record))
         if materials then
             local plan = craft.PlanStock(materials, count, stock, craft.Price)
@@ -97,7 +167,7 @@ local function RecipeDetail(state, entry, record, stock, exact)
                         link = reagent.items[1] and ("item:" .. reagent.items[1]) or nil }
                 end
                 if plan.minimum then rows[#rows + 1] = { title = ("%d–%d items produced"):format(plan.minimum, plan.maximum or plan.minimum) } end
-                if plan.cost then rows[#rows + 1] = { title = "Estimated cost " .. Coins(plan.cost), meta = "AuctionDB observations" } end
+                if plan.cost then rows[#rows + 1] = { title = (entry.sale and "Missing materials " or "Estimated cost ") .. Coins(plan.cost), meta = "AuctionDB observations" } end
                 for _, price in ipairs(plan.deficits) do
                     if price.unit then rows[#rows + 1] = { title = present.Item(price.id), right = Coins(price.unit), meta = present.Age(price.at) } end
                 end
@@ -248,14 +318,7 @@ end
 -- Guild recipe pages may carry only the spell and profession. Prefer a
 -- scanned output, then ask the client for the result of the shared spell.
 local function ItemCategory(entry)
-    local output = entry.recipe and entry.recipe.crafting and entry.recipe.crafting.outputID
-    local trades = _G.C_TradeSkillUI
-    if not output and trades and trades.GetRecipeItemLink then
-        local ok, link = pcall(trades.GetRecipeItemLink, entry.spell)
-        if ok and (not issecretvalue or not issecretvalue(link)) and type(link) == "string" then
-            output = tonumber(link:match("item:(%d+)"))
-        end
-    end
+    local output = knowledge.RecipeOutput(entry.spell, entry.recipe)
     if output and C_Item and C_Item.GetItemInfoInstant then
         local _, kind, sub = C_Item.GetItemInfoInstant(output)
         if (not issecretvalue or not issecretvalue(kind)) and type(kind) == "string" and kind ~= "" then
@@ -332,8 +395,33 @@ local function SharedRecipes(state, results, member)
     return member and rows or CategoryRows(state, rows)
 end
 
+local listening
+local function SaleRows(state, results, market)
+    if market and not listening and _G.AuctionDB.Listen then
+        listening = pcall(_G.AuctionDB.Listen, _G.AuctionDB, "SCAN_DATA", function()
+            if ui.Current() == "Crafting" and ui.State("Crafting").selling then ui.Refresh() end
+        end)
+    end
+    if #results == 0 then
+        return { { title = "No sellable recipes match.", meta = "Open your professions to scan learned recipes or clear the filters." } }
+    end
+    local rows = { { heading = true, title = market and ("Estimated profit per craft · " .. market.house) or "AuctionDB required",
+        meta = market and "AuctionDB buyouts from the last 7 days, after materials and the auction cut."
+            or "Enable AuctionDB and scan your auction house for buyout prices.", wrap = true } }
+    for _, entry in ipairs(results) do
+        local sale = entry.sale
+        local meta = sale.profit and ("Materials " .. Coins(sale.cost) .. " · " .. present.Age(sale.oldest)) or SaleReason(sale)
+        if entry.unlearned then meta = "|cffffcf63Unlearned|r · " .. meta
+        elseif (entry.maximum or 0) > 0 then meta = meta .. " · " .. entry.maximum .. " craftable" end
+        rows[#rows + 1] = RecipeRow(state, entry, meta, { icon = entry.icon, right = ProfitLabel(sale), wrap = true })
+    end
+    return rows
+end
+
 local function Crafting(state)
     local remote = state.remote == true
+    local selling = not remote and state.selling == true
+    local market = selling and craft.SaleContext()
     local roster = remote and finder.Profiles("")
     local member, shared
     if state.crafter then
@@ -374,9 +462,13 @@ local function Crafting(state)
     local selected
     for _, entry in pairs(entries) do
         if (not state.profession or state.profession == entry.profession) and RecipeMatches(entry, query, spell, item) then
-            if remote or entry.recipe and entry.recipe.learned then
-                local count = entry.recipe and craft.Maximum(entry.recipe.crafting, stock)
-                if not state.craftable or (count and count > 0 and (not remote or #entry.people>0)) then
+            entry.unlearned = selling and entry.recipe and entry.recipe.learned == false
+            if remote or entry.recipe and entry.recipe.learned or entry.unlearned and not state.craftable and not state.learnedOnly then
+                local details = entry.recipe and entry.recipe.crafting
+                if selling then entry.sale = craft.SaleEstimate(details, market) end
+                local include = not selling or entry.sale
+                local count = include and not entry.unlearned and craft.Maximum(details, stock)
+                if include and (not state.craftable or (count and count > 0 and (not remote or #entry.people>0))) then
                     entry.maximum = count
                     results[#results + 1] = entry
                     if state.selected == entry.spell then selected = entry end
@@ -385,14 +477,18 @@ local function Crafting(state)
         end
     end
     table.sort(results, function(a, b)
-        if not remote then
+        if selling then
+            local profitA, profitB = a.sale.profit or -math.huge, b.sale.profit or -math.huge
+            if profitA ~= profitB then return profitA > profitB end
+        elseif not remote then
             local readyA, readyB = (a.maximum or 0) > 0, (b.maximum or 0) > 0
             if readyA ~= readyB then return readyA end
         end
         if a.name ~= b.name then return a.name < b.name end
         return a.spell < b.spell
     end)
-    local rows = remote and SharedRecipes(state, results, member) or PersonalRecipes(state, results, choices, selected)
+    local rows = selling and SaleRows(state, results, market)
+        or remote and SharedRecipes(state, results, member) or PersonalRecipes(state, results, choices, selected)
     if #rows == 0 and member then
         rows[1] = { title="No shared recipes match.", meta="Try another search or clear the filters." }
     elseif #rows == 0 then
@@ -401,10 +497,12 @@ local function Crafting(state)
     end
     local controls = {
         member and { label="Back to character", action=BackToCharacter } or
-            { label = "What I can make", selected = not remote, action = function() state.remote, state.selected, state.anchor = nil, nil, {} end },
+            { label = "What I can make", selected = not remote and not selling, action = function()
+                state.remote, state.selling, state.selected, state.anchor = nil, nil, nil, {}
+            end },
         { label = "Find a crafter", selected = remote and not member, action = function()
             if member then ui.Clear(state, { remote=true })
-            else state.remote, state.selected, state.anchor = true, nil, {} end
+            else state.remote, state.selling, state.selected, state.anchor = true, nil, nil, {} end
         end },
         { label = state.profession and knowledge.SkillLabel(state.profession) or (member and "All professions" or "Profession"),
             filter = not member, selected = state.profession, action = function()
@@ -412,11 +510,24 @@ local function Crafting(state)
         end },
         { label = "Craftable only", filter = true, selected = state.craftable, hint = "Uses your current stock and known ingredients.",
             action = function() state.craftable = not state.craftable or nil end },
-        { label = "Clear filters", filter = true, action = function() ui.Clear(state, { remote = remote, crafter = state.crafter }) end },
+        { label = "Clear filters", filter = true, action = function() ui.Clear(state, { remote = remote, selling = selling, crafter = state.crafter }) end },
     }
-    return { title = member and ("Recipes · "..member.name) or remote and "Find a crafter" or "What I can make",
+    if selling then
+        table.insert(controls, #controls, { label = "Learned only", filter = true, selected = state.learnedOnly,
+            action = function() state.learnedOnly, state.anchor = not state.learnedOnly or nil, {} end })
+        local pins = addon.MinimapServices
+        if pins and pins.RecipeWaypoint() then
+            controls[#controls + 1] = { label = "Clear waypoint", action = function() pins.SetRecipeWaypoint(nil) end }
+        end
+    end
+    if not member then
+        table.insert(controls, 2, { label = "What I can sell", selected = selling, action = function()
+            state.remote, state.selling, state.selected, state.anchor = nil, true, nil, {}
+        end })
+    end
+    return { title = member and ("Recipes · "..member.name) or remote and "Find a crafter" or selling and "What I can sell" or "What I can make",
         back = member and not selected and BackToCharacter or nil, search = "Search recipe, result item or recipe link",
-        rows = rows, controls = controls, detail = selected and RecipeDetail(state, selected, record, stock, remote and selected.people or nil) }
+        rows = rows, controls = controls, detail = selected and RecipeDetail(state, selected, record, stock, remote and selected.people or nil, market) }
 end
 
 local function NewMaterial(state, id)
