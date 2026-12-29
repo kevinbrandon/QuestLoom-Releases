@@ -258,6 +258,21 @@ local function ClearLearnedWaypoint(spell)
     if source and source.spell == spell then services.SetRecipeWaypoint(nil) end
 end
 
+-- A delayed schematic can fill in ingredients after the output is known.
+-- Refresh material matches even when the recipe and rank did not change.
+local function SameMaterials(before, after)
+    local a, b = before and before.materials, after and after.materials
+    if a == b then return true end
+    if not a or not b or #a ~= #b then return false end
+    for index, slot in ipairs(a) do
+        local other = b[index]
+        local items, nextItems = slot.items or EMPTY, other.items or EMPTY
+        if slot.quantity ~= other.quantity or #items ~= #nextItems then return false end
+        for i, id in ipairs(items) do if id ~= nextItems[i] then return false end end
+    end
+    return true
+end
+
 local function ScanBook()
     local record, api = storage.Current(), _G.C_TradeSkillUI
     if not (record and LocalBook(api)) then return true end
@@ -299,7 +314,7 @@ local function ScanBook()
         local old = before[spell]
         if not old or old.name ~= recipe.name or old.learned ~= recipe.learned or old.link ~= recipe.link
             or old.canSkillUp ~= recipe.canSkillUp or old.skillUpRank ~= recipe.skillUpRank
-            or not old.crafting and recipe.crafting then
+            or (not old.crafting and recipe.crafting) or not SameMaterials(old.crafting, recipe.crafting) then
             changed = true
             break
         end

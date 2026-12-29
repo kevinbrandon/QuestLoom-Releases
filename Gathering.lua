@@ -147,6 +147,12 @@ Register("fish", 21163, "Bloated Firefin Snapper")
 Register("fish", 21164, "Bloated Rockscale Cod")
 Register("fish", 21243, "Bloated Mightfish")
 
+-- Bag tooltips can arrive before the client caches the reagent flag.
+function Gathering.IsHerbOrOre(id)
+    local item = byItem[id]
+    return item and (item.kind == "herb" or item.kind == "ore")
+end
+
 -- Fishing depends on the water, even when collecting for a minimum.
 local fishingMinimum = {
     [1411]=1, [1412]=1, [1413]=1, [1420]=1, [1421]=1, [1426]=1, [1429]=1,

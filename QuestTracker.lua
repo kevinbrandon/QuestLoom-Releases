@@ -6440,7 +6440,10 @@ function Tracker.Init(savedOptions, actions)
     if options.trackerEnabled == nil then options.trackerEnabled = true end
     local order = Tracker.AvailableStrategies(options)
     if #order == 0 or (options.partyQuestSort == nil and options.sortThen == nil) then
-        order = {"route", "xp"}
+        order = {"items", "route", "xp", "distance"}
+        -- Keep Most teammates unchecked above the numbered priorities.
+        -- The picker appends the remaining inactive choices in menu order.
+        options.strategyOrder = {"teammates", unpack(order)}
     end
     QuestLoomRouter.SetStrategies(options, order)
     CreatePanel(actions)

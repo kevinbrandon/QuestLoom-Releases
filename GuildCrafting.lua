@@ -157,48 +157,71 @@ end
 local skillRanges = {
     [7751] = { skill=185, first=1, gray=85, material=6291, name="Brilliant Smallfish" },
     [1229745] = { skill=356, first=20, gray=20 },
+    -- https://1mw.io/en/professions/alchemy/recipes?q=Stranglekelp
+    [7179] = { skill=171, first=90, gray=160, material=3820, name="Draught of Water Breathing" },
+    [3173] = { skill=171, first=120, gray=185, material=3820, name="Lesser Mana Potion" },
+    [3177] = { skill=171, first=130, gray=195, material=3820, name="Elixir of Lesser Defense" },
+    [6624] = { skill=171, first=150, gray=215, material=3820, name="Free Action Potion" },
+    [3452] = { skill=171, first=160, gray=220, material=3820, name="Mana Potion" },
+    [11449] = { skill=171, first=185, gray=245, material=3820, name="Elixir of Agility" },
+    [7259] = { skill=171, first=190, gray=250, material=3820, name="Nature Protection Potion" },
 }
 
--- Only suggest giving away a reagent when every known use is gray. A
--- second learned recipe with a skill-up chance (or unknown color) wins.
+-- Keep uncertain uses separate from ingredients with no learned use.
+-- Both uncertain and skill-up recipes protect the sender's materials.
 -- Optional potential matches are local only. Never publish them as learned.
-function Crafting.SkillMaterials(record, potential)
+function Crafting.SkillMaterials(record, potential, review)
     local useful, gray, uncertain = {}, {}, {}
+    local function Include(id, skillID, gain, uncapped)
+        if gain == false then gray[id] = true
+        elseif gain and uncapped then useful[id] = math.min(useful[id] or skillID, skillID)
+        else
+            uncertain[id] = true
+            if review and uncapped then review[id] = math.min(review[id] or skillID, skillID) end
+        end
+    end
     for skillID, skill in pairs(record.professions or EMPTY) do
+        local uncapped = Number(skill.rank) and (not skill.cap or skill.rank < skill.cap)
         for spell, recipe in pairs(skill.recipes or EMPTY) do
-            if recipe.learned then
-                local gain = recipe.canSkillUp
-                if recipe.skillUpRank ~= skill.rank then gain = nil end
-                local slots = recipe.crafting and recipe.crafting.materials
-                local range = skillRanges[spell]
-                if range and range.skill == skillID then
-                    if gain == nil and Number(skill.rank) then gain = skill.rank < range.gray end
-                    if range.material and (not slots or not slots[1]) then slots = { { items = { range.material } } } end
-                end
+            local gain = recipe.canSkillUp
+            if recipe.skillUpRank ~= skill.rank then gain = nil end
+            local range = skillRanges[spell]
+            if range and range.skill == skillID and recipe.learned then
+                if gain == nil and Number(skill.rank) and skill.rank >= range.first then gain = skill.rank < range.gray end
+                if range.material then Include(range.material, skillID, gain, uncapped) end
+            end
+            local slots = recipe.crafting and recipe.crafting.materials
+            if recipe.learned or (potential and recipe.learned == false and gain and uncapped and recipe.name) then
                 for _, slot in ipairs(slots or EMPTY) do
                     for _, id in ipairs(slot.items or EMPTY) do
-                        if gain == false then gray[id] = true
-                        elseif gain and Number(skill.rank) and (not skill.cap or skill.rank < skill.cap) then
-                            useful[id] = math.min(useful[id] or skillID, skillID)
-                        else uncertain[id] = true end
+                        if recipe.learned then Include(id, skillID, gain, uncapped)
+                        elseif not potential[id] or recipe.name < potential[id] then potential[id] = recipe.name end
                     end
                 end
             end
         end
     end
     if potential then
+        local earliest = {}
         for spell, range in pairs(skillRanges) do
             local skill = record.professions and record.professions[range.skill]
             local recipe = skill and skill.recipes and skill.recipes[spell]
-            if range.material and skill and Number(skill.rank) and skill.rank >= range.first and skill.rank < range.gray
-                and (not skill.cap or skill.rank < skill.cap) and not useful[range.material]
-                and (recipe and recipe.learned == false or not recipe and skill.scannedAt) then
-                potential[range.material] = recipe and recipe.name or range.name
+            local id = range.material
+            if id and skill and Number(skill.rank) and skill.rank >= range.first and skill.rank < range.gray
+                and (not skill.cap or skill.rank < skill.cap) and not useful[id] then
+                if not recipe and not skill.scannedAt then
+                    if review then review[id] = range.skill end
+                elseif (not recipe or (recipe.learned == false and not (recipe.skillUpRank == skill.rank
+                    and recipe.canSkillUp == false))) and (not earliest[id] or range.first < earliest[id]) then
+                    earliest[id] = range.first
+                    potential[id] = recipe and recipe.name or range.name
+                end
             end
         end
+        for id in pairs(useful) do potential[id] = nil end
     end
     for id in pairs(gray) do if useful[id] or uncertain[id] then gray[id] = nil end end
-    return useful, gray
+    return useful, gray, uncertain
 end
 
 function Crafting.ShoppingDelta(settings, source, deficits)
@@ -526,7 +549,7 @@ function Crafting.MaterialRequests(rows)
     local out = {}
     for _, row in ipairs(rows) do
         local snapshot = row.snapshot
-        local block = snapshot and snapshot.blocks.E
+        local block = snapshot and snapshot.blocks and snapshot.blocks.E
         if block then
             for _, request in ipairs(block.requests) do
                 local item = request.item or addon.GuildManifest.Get(snapshot.revision).materials[request.id]

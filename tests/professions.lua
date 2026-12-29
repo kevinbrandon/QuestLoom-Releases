@@ -129,6 +129,18 @@ assert(crafting.outputID == 601 and #crafting.materials == 1)
 assert(crafting.materials[1].items[1] == 701 and crafting.materials[1].quantity == 2 and crafting.requirements[1] == "Cooking Fire")
 fire("TRADE_SKILL_CLOSE")
 
+do
+    local changes = 0
+    storage.Listen(function(kind) if kind == "professions" then changes = changes + 1 end end)
+    crafting.materials[1].items = {}
+    fire("TRADE_SKILL_SHOW")
+    assert(changes == 1, "Refresh reagent recommendations when a missing item ID arrives")
+    fire("TRADE_SKILL_CLOSE")
+    fire("TRADE_SKILL_SHOW")
+    assert(changes == 1, "Identical ingredients should reuse the index")
+    fire("TRADE_SKILL_CLOSE")
+end
+
 local options, updates = {}, 0
 local send, tickMail
 _G.SendMail = function() end

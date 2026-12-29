@@ -3,7 +3,7 @@ local View = {}
 addon.GuildLootView = View
 local ui, gear, present = addon.GuildWorkspace, addon.GuildGear, addon.GuildPresentation
 local settings, tooltipRows, tooltipJob, registered
-local materialOwner, grayMaterials, altMaterials, supplyOwner, altSupplies
+local materialCache, supplyOwner, altSupplies
 local tooltipCache, tooltipKeys = {}, {}
 local MAX_RECIPE_NAMES, CAN_LEARN = 5, "Can learn now"
 local waypointMatches, waypointRefresh = {}
@@ -387,17 +387,27 @@ local function TooltipItem(tooltip, data)
         local info = tooltip:GetPrimaryTooltipInfo()
         if not Public(info) or not Public(info.tooltipData) or info.tooltipData ~= data
             or not Plain(info.getterName, "string") then return end
-        if info.getterName == "GetBagItem" then
-            -- Tooltip data can omit binding or the rolled suffix. Check the
-            -- exact slot, since even identical links can have different owners.
-            local args = info.getterArgs
-            if not (Public(args) and Plain(args[1], "number") and Plain(args[2], "number")
-                and C_Container and C_Container.GetContainerItemInfo) then return end
-            local copy = C_Container.GetContainerItemInfo(args[1], args[2])
-            if not Public(copy) or not Plain(copy.isBound, "boolean") then return end
-            if Plain(data.id, "number") and data.id ~= gear.ItemID(copy.hyperlink) then return end
-            ref, bound, bag = copy.hyperlink, copy.isBound, true
+        local args = info.getterArgs
+        local container, slot
+        if info.getterName == "GetBagItem" and Public(args) and Plain(args[1], "number") and Plain(args[2], "number") then
+            container, slot = args[1], args[2]
+        elseif (info.getterName == "GetBagItem" or info.getterName == "GetHyperlink") and tooltip.GetOwner then
+            -- Combined bags can rebuild a tooltip from the link. Only trust
+            -- the owning bag button if its exact slot still matches the item.
+            local owner = tooltip:GetOwner()
+            if owner and owner.GetBagID and owner.GetID and not (owner.IsForbidden and owner:IsForbidden()) then
+                container, slot = owner:GetBagID(), owner:GetID()
+                if not Plain(container, "number") or not Plain(slot, "number") then return end
+            end
         end
+        if container then
+            if not (C_Container and C_Container.GetContainerItemInfo) then return end
+            local copy = C_Container.GetContainerItemInfo(container, slot)
+            if not Public(copy) or not Plain(copy.isBound, "boolean") then return end
+            local id = Plain(data.id, "number") and data.id or gear.ItemID(ref)
+            if not id or id ~= gear.ItemID(copy.hyperlink) then return end
+            ref, bound, bag = copy.hyperlink, copy.isBound, true
+        elseif info.getterName == "GetBagItem" then return end
     end
     if bound or not gear.ItemID(ref) then return end
     return ref, bound, bag
@@ -633,8 +643,7 @@ end
 local function AltMaterials(current)
     local result, storage = {}, addon.CharacterStorage
     local function Add(id, name, key, label)
-        if not grayMaterials[id] then return end
-        local match = result[id] or { learned = {}, potential = {} }
+        local match = result[id] or { learned = {}, potential = {}, review = {} }
         result[id] = match
         local groups = match[key]
         for _, group in ipairs(groups) do
@@ -647,19 +656,54 @@ local function AltMaterials(current)
     end
     for _, alt in ipairs(storage.Characters()) do
         if CanSendToAlt(storage, current, alt) then
-            local potential = {}
-            local useful = addon.GuildCrafting.SkillMaterials(alt.record, potential)
+            local potential, review = {}, {}
+            local useful = addon.GuildCrafting.SkillMaterials(alt.record, potential, review)
             local name = storage.CharacterName(alt.record)
             for id, profession in pairs(useful) do Add(id, name, "learned", profession) end
             for id, recipe in pairs(potential) do Add(id, name, "potential", recipe) end
+            for id, skill in pairs(review) do
+                if not useful[id] and not potential[id] then Add(id, name, "review", skill) end
+            end
         end
     end
     return result
 end
 
+-- A looted reagent need not appear in any of the sender's recipes.
+-- Local recipes also identify ingredients without the client reagent flag.
+local function IsReagent(ref, id)
+    local gathering = addon.Gathering
+    if gathering and gathering.IsHerbOrOre and gathering.IsHerbOrOre(id) then return true end
+    if not (C_Item and C_Item.GetItemInfo) then return false end
+    local _, _, _, _, _, _, _, _, equip, _, _, class, _, _, _, _, reagent = C_Item.GetItemInfo(ref)
+    if (issecretvalue and issecretvalue(equip)) or (equip and equip ~= "") then return false end
+    return (Plain(reagent, "boolean") and reagent) or (Plain(class, "number") and (class == 5 or class == 7))
+end
+
+local function GuildSupplies()
+    local rows = SuggestionRows()
+    if rows.recipients then return rows end
+    rows.recipients = {}
+    for _, row in ipairs(rows.gear) do
+        local snapshot = row.snapshot
+        if snapshot and (snapshot.supplies or (snapshot.blocks and snapshot.blocks.E))
+            and not snapshot.unverified and not row.left and not row.current
+            and not row.ambiguous and not row.alt and row.partyAccount ~= "local" then
+            rows.recipients[#rows.recipients+1] = row
+        end
+    end
+    return rows
+end
+
+local function Recent(at, now)
+    return at and now >= at and now - at < 86400
+end
+
 -- Match the actual item for both bag hovers and mail attachments. A player
 -- can attach an item without hovering, or change mail preferences in between.
-local function SupplyMatches(id, guild)
+local function SupplyMatches(ref, guild)
+    local id = gear.ItemID(ref)
+    if not id then return end
     local craft, storage = addon.GuildCrafting, addon.CharacterStorage
     if not (craft and craft.SkillMaterials and storage) then return end
     local grade = addon.GuildManifest.latest.supplyIndex[id]
@@ -667,16 +711,22 @@ local function SupplyMatches(id, guild)
     local materials
     if not grade then
         if not current then return end
-        if not grayMaterials or materialOwner ~= current then
-            local _, gray = craft.SkillMaterials(current)
-            grayMaterials, materialOwner, altMaterials = gray, current, nil
+        if not materialCache or materialCache.owner ~= current then
+            local useful, gray, uncertain = craft.SkillMaterials(current)
+            materialCache = { owner=current, useful=useful, gray=gray, uncertain=uncertain }
         end
-        if not grayMaterials[id] then return end
-        altMaterials = altMaterials or AltMaterials(current)
-        materials = altMaterials[id]
+        if materialCache.useful[id] then
+            return nil, "Keep · Can level " .. (addon.ProfessionKnowledge.SkillLabel(materialCache.useful[id]) or "your profession")
+        end
+        if materialCache.uncertain[id] then return nil, "Keep · Check your recipe difficulty" end
+        if current.faction then
+            materialCache.alts = materialCache.alts or AltMaterials(current)
+            materials = materialCache.alts[id]
+        end
+        if not materials and not materialCache.gray[id] and not IsReagent(ref, id) then return end
     end
     local now = addon.GuildProfile.ServerTime()
-    local matches = { alts={}, guild={}, materials=materials }
+    local matches = { alts={}, guild={}, materials=materials, reagent=not grade }
     if grade then
         MatchAltSupplies(matches.alts, current, id, grade, now)
         matches.alt = matches.alts[1] and matches.alts[1].row
@@ -685,12 +735,21 @@ local function SupplyMatches(id, guild)
         if settings.guildMailPreferAlts ~= false then return matches end
     end
     if not guild or not now then return matches end
-    for _, row in ipairs(SuggestionRows().gear) do
+    local rows = GuildSupplies()
+    if not grade then
+        -- A direct request is stronger evidence than a possible skill-up.
+        rows.requests = rows.requests or craft.MaterialRequests(rows.recipients)
+        for _, request in ipairs(rows.requests) do
+            if request.item == id and Recent(request.at, now) then
+                matches.guild[1] = { row=request.row, reason="Requested ×" .. request.quantity }
+                return matches
+            end
+        end
+    end
+    for _, row in ipairs(rows.recipients) do
         local snapshot = row.snapshot
-        local supplies = snapshot and not snapshot.unverified and snapshot.supplies
-        local at = supplies and snapshot.times and snapshot.times.supplies
-        if at and now >= at and now - at < 86400 and not row.left and not row.current
-            and not row.ambiguous and not row.alt and row.partyAccount ~= "local" then
+        local supplies = snapshot.supplies
+        if supplies and snapshot.times and Recent(snapshot.times.supplies, now) then
             if grade then
                 local reason = supplyAdvice[tonumber(supplies.needs:sub(grade, grade))]
                 if reason then
@@ -706,9 +765,17 @@ local function SupplyMatches(id, guild)
     return matches
 end
 
-local function SupplyAdvice(tooltip, id, guild)
-    local matches = SupplyMatches(id, guild)
+local function SupplyAdvice(tooltip, ref, guild)
+    local matches, keep = SupplyMatches(ref, guild)
+    if keep then
+        tooltip:AddLine(keep, .55, 1, .75, true)
+        return true
+    end
     if not matches then return end
+    if matches.reagent and not matches.materials and not matches.guild[1] then
+        tooltip:AddLine("Mail · No confirmed recipient", .78, .82, .85, true)
+        return true
+    end
     local function SkillTip(name, profession, prefix)
         local label = addon.ProfessionKnowledge.SkillLabel(profession) or "their profession"
         tooltip:AddLine(prefix .. name, 1, .82, .35, true)
@@ -718,6 +785,10 @@ local function SupplyAdvice(tooltip, id, guild)
     if materials then
         for _, group in ipairs(materials.learned) do
             SkillTip(table.concat(group, ", "), group.label, #group == 1 and "Your alt · " or "Your alts · ")
+        end
+        for _, group in ipairs(materials.review) do
+            local skill = addon.ProfessionKnowledge.SkillLabel(group.label) or "the profession"
+            tooltip:AddLine("Open " .. skill .. " on " .. table.concat(group, ", ") .. " to check", .78, .82, .85, true)
         end
         for _, group in ipairs(materials.potential) do
             tooltip:AddLine("Potential · " .. table.concat(group, ", "), 1, .82, .35, true)
@@ -863,7 +934,8 @@ function View.MailChanged(event)
         job.filled = row.name
         address:SetText(row.name)
     end
-    local matches = SupplyMatches(gear.ItemID(ref), scope)
+    local matches, keep = SupplyMatches(ref, scope)
+    if keep then return end
     if matches then
         local guild = matches.guild[1] and matches.guild[1].row
         if settings.guildMailPreferAlts ~= false and matches.alt then AddressTo(matches.alt)
@@ -883,7 +955,7 @@ function View.Init(options)
     registered = true
     if addon.CharacterStorage and addon.CharacterStorage.Listen then
         addon.CharacterStorage.Listen(function(kind)
-            if kind == "professions" then grayMaterials, altMaterials, altSupplies = nil, nil, nil end
+            if kind == "professions" then materialCache, altSupplies = nil, nil end
         end)
     end
     if addon.CharacterMail then
@@ -917,7 +989,7 @@ function View.Init(options)
         local ref, bound, bag = TooltipItem(self, data)
         if not ref then return end
         local guild = addon.GuildFinder.GuildScope()
-        if bag and SupplyAdvice(self, gear.ItemID(ref), guild) then return end
+        if bag and SupplyAdvice(self, ref, guild) then return end
         if not guild then return end
         local key = AdviceKey(ref, bound, bag)
         local result = tooltipCache[key]

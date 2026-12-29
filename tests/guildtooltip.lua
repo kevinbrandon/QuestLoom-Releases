@@ -61,6 +61,8 @@ addon.CharacterMail = {
     Listen=function(fn) mailChanged=fn end,
     HasItem=function(identity, id) return mailed[identity] and mailed[identity] == id end,
 }
+local storageChanged
+addon.CharacterStorage = { Listen=function(fn) storageChanged = fn end }
 local view, options = addon.GuildLootView, {}
 view.Init(options)
 local attachments, recipient, open = {}, "", true
@@ -295,7 +297,7 @@ post(GameTooltip, data)
 assert(#lines == 0 and #timers == 0)
 print("Verified guild tooltip scoring, active outfits, eligibility, exact bag copies and delayed hover cancellation")
 
-addon.CharacterStorage = { Current = function() return {} end }
+addon.CharacterStorage.Current = function() return {} end
 for _, name in ipairs({"ProfessionKnowledge", "GuildCrafting"}) do
     assert(loadfile(name .. ".lua"))("QuestLoom", addon)
 end
@@ -660,6 +662,112 @@ do
     novice.professions[185].rank,novice.professions[185].cap=85,150
     current = {faction="Horde",professions=current.professions}
     assert(Supply(6291):find("Guildmate · Friend") and lines[2]:find("Cooking"))
+    -- A character without Alchemy can still send Stranglekelp. Check the
+    -- actual attachment before any hover, then reuse the same recipe index.
+    do
+        local info, characters, reads = C_Item.GetItemInfo, addon.CharacterStorage.Characters, 0
+        C_Item.GetItemInfo = function(ref)
+            if ref == "item:3820" or ref == "item:900001" then
+                local trade = ref == "item:3820"
+                return "Reagent", ref, 1, 1, 1, nil,nil,20,"",nil,100,trade and 7 or 0,9,0,nil,nil,not trade
+            end
+            return info(ref)
+        end
+        addon.CharacterStorage.Characters = function() reads = reads + 1 return characters() end
+        local recipe = {learned=true,canSkillUp=true,skillUpRank=100,
+            crafting={materials={{items={3820},quantity=1},{items={900001},quantity=2}}}}
+        alt.faction = "Horde"
+        alt.professions[171] = {rank=100,cap=150,recipes={[900002]=recipe}}
+        sharedNeeds.materials[3820], sharedNeeds.materials[900001] = 171,171
+        local request = {name="Requester",snapshot={times={materials=now-60},
+            blocks={E={priority=2,requests={{item=3820,quantity=5}}}}}}
+        roster[#roster+1] = request
+        view.RosterChanged()
+        storageChanged("professions")
+        Attach("item:3820")
+        assert(recipient=="Cook", "A learned alt recipe takes priority even over a guild request")
+        Attach(nil)
+        assert(Supply(3820):find("Your alt · Cook") and lines[2]:find("Alchemy") and #lines==2)
+        assert(Supply(900001):find("Your alt · Cook") and reads==1, "Reagents reuse the alt index")
+        options.guildMailPreferAlts=false
+        Attach("item:3820")
+        assert(recipient=="Requester", "Respect the existing mail preference")
+        Attach(nil)
+        options.guildMailPreferAlts=true
+        alt.professions[171].cap=100
+        storageChanged("professions")
+        assert(Supply(3820):find("Requester · Requested ×5"))
+        Attach("item:3820")
+        assert(recipient=="Requester")
+        Attach(nil)
+        assert(Supply(900001):find("Guildmate · Friend"), "Check flagged ingredients outside trade goods")
+        local beforeExpiry = now
+        now=beforeExpiry+86350
+        assert(Supply(3820):find("Guildmate · Friend") and lines[2]:find("Alchemy"),
+            "An expired request gives way to a recent guild skill-up")
+        Attach("item:3820")
+        assert(recipient=="Friend")
+        Attach(nil)
+        now=now+20
+        assert(Supply(3820)=="Mail · No confirmed recipient", "Stale, unverified and own guild reports never qualify")
+        Attach("item:3820")
+        assert(recipient=="")
+        Attach(nil)
+        -- A scanned alchemist on a client that did not return a reagent
+        -- list or recipe color can still be matched by the learned spell.
+        local alchemy = alt.professions[171]
+        alchemy.cap, alchemy.recipes = 150, {[7179]={learned=true}}
+        storageChanged("professions")
+        assert(Supply(3820):find("Your alt · Cook") and lines[2]:find("Alchemy"))
+        Attach("item:3820")
+        assert(recipient=="Cook")
+        Attach(nil)
+        alchemy.recipes[7179].learned=false
+        storageChanged("professions")
+        assert(Supply(3820):find("Potential · Cook") and lines[2]:find("Draught of Water Breathing"))
+        Attach("item:3820")
+        assert(recipient=="", "A potential Alchemy match never addresses mail")
+        Attach(nil)
+        alchemy.recipes = {}
+        storageChanged("professions")
+        assert(Supply(3820)=="Open Alchemy on Cook to check", "Identify a missing scan without assuming a recipe")
+        Attach("item:3820")
+        assert(recipient=="")
+        Attach(nil)
+        alchemy.rank, alchemy.cap = 250,300
+        storageChanged("professions")
+        assert(loadfile("Gathering.lua"))("QuestLoom", addon)
+        C_Item.GetItemInfo = function() return nil end
+        GameTooltip.GetOwner = function() return {GetBagID=function() return 0 end, GetID=function() return 4 end} end
+        local bagData = {id=3820, hyperlink="item:3820"}
+        primary = {getterName="GetHyperlink", tooltipData=bagData}
+        lines = {}
+        post(GameTooltip,bagData)
+        assert(lines[1]=="Mail · No confirmed recipient", "A bag link identifies an herb without cached item data")
+        lines, copy.isBound = {}, true
+        post(GameTooltip,bagData)
+        assert(#lines==0, "Bound copies must stay silent")
+        copy.isBound, copy.hyperlink = false, "item:900001"
+        post(GameTooltip,bagData)
+        assert(#lines==0, "The bag button no longer holds the hovered item")
+        GameTooltip.GetOwner = nil
+        now=beforeExpiry
+        current.professions[171] = {rank=100,cap=150,recipes={[900002]=recipe}}
+        storageChanged("professions")
+        assert(Supply(3820)=="Keep · Can level Alchemy", "Explain why the sender should keep it")
+        recipe.skillUpRank=99
+        storageChanged("professions")
+        assert(Supply(3820)=="Keep · Check your recipe difficulty")
+        Attach("item:3820")
+        assert(recipient=="", "An outdated sender difficulty does not justify a donation")
+        Attach(nil)
+        current.professions[171], alt.professions[171] = nil,nil
+        sharedNeeds.materials[3820], sharedNeeds.materials[900001] = nil,nil
+        table.remove(roster)
+        addon.CharacterStorage.Characters, C_Item.GetItemInfo = characters, info
+        view.RosterChanged()
+        storageChanged("professions")
+    end
     -- Local inventory is useful even if the alt has not logged in recently
     -- or the current character is outside a guild.
     local function Medic(name, age, stock)

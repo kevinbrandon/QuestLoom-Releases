@@ -3,6 +3,24 @@ for _, name in ipairs({ "GearPlanner", "GuildFlags", "GuildManifest", "GuildGear
     "GuildGearModel", "GuildGear", "GuildQuestCatalog", "GuildQuestHistory", "GuildQuestCoverage",
     "GuildServices", "GuildCrafting", "GuildProfile" }) do assert(loadfile(name .. ".lua"))("QuestLoom", addon) end
 local craft = addon.GuildCrafting
+do
+    local skill = {cap=300}
+    local alchemist = {professions={[171]=skill}}
+    for spell, grayAt in pairs({[7179]=160,[3173]=185,[3177]=195,[6624]=215,[3452]=220,[11449]=245,[7259]=250}) do
+        skill.recipes, skill.rank = {[spell]={learned=true}}, grayAt-1
+        assert(craft.SkillMaterials(alchemist)[3820]==171)
+        skill.rank = grayAt
+        local useful, gray = craft.SkillMaterials(alchemist)
+        assert(not useful[3820] and gray[3820])
+    end
+    skill.rank = 155
+    skill.recipes = {[7179]={learned=true, skillUpRank=155, canSkillUp=false}}
+    assert(not craft.SkillMaterials(alchemist)[3820], "Use the current client's difficulty before the fallback")
+    skill.recipes[90001] = {learned=false, name="Test recipe", skillUpRank=155, canSkillUp=true,
+        crafting={materials={{items={90002}}}}}
+    local potential = {}
+    assert(not craft.SkillMaterials(alchemist,potential)[90002] and potential[90002]=="Test recipe")
+end
 local record = {}
 addon.CharacterStorage = {}
 local bag = { key = "local bag", snapshot = { containers = { { items = { { id = 2589, count = 5 } } } } } }

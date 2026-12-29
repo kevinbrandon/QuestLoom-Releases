@@ -4417,8 +4417,8 @@ assert(appearance.themeButton.text == "Custom" and themeMenu().children["Pale Da
 assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
 local newCharacter = {}
 InitManualDetails(newCharacter, {})
-assert(newCharacter.partyQuestSort == "route" and table.concat(newCharacter.sortThen, ",") == "xp",
-    "Fresh settings use Route order first and XP per minute second")
+assert(newCharacter.partyQuestSort == "items" and table.concat(newCharacter.sortThen, ",") == "route,xp,distance",
+    "Fresh settings prioritize item turn-ins, route order, XP and distance")
 appearance = currentAppearance()
 assert(appearance.textSizeSlider:GetValue() == 100 and newCharacter.trackerTextSize == 100)
 assert(appearance.paddingSlider:GetValue() == 8 and appearance.fontButton.text == "Default" and not newCharacter.trackerFooter)
@@ -4456,11 +4456,21 @@ appearance = currentAppearance()
 assert(tracker.alpha == 1 and appearance.fade:GetChecked())
 
 assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
-InitManualDetails(newCharacter, {})
+InitManualDetails(newCharacter, {sortChanged=noop})
 tracker = currentTracker()
 appearance = currentAppearance()
 assert(appearance.fade:GetChecked() and tracker.scripts.OnUpdate, "Idle fade should persist on reload")
-assert(newCharacter.partyQuestSort == "route" and table.concat(newCharacter.sortThen, ",") == "xp")
+assert(newCharacter.partyQuestSort == "items" and table.concat(newCharacter.sortThen, ",") == "route,xp,distance")
+do
+    tracker.strategyButton:Click()
+    local strategyPicker = assert(tracker.strategyPicker)
+    assert(table.concat(strategyPicker.order, ",") == "teammates,items,route,xp,distance,log,gold")
+    for index, id in ipairs(strategyPicker.order) do
+        local rank = index >= 2 and index <= 5 and index - 1 or nil
+        assert(strategyPicker.rows[id].rank == rank and strategyPicker.rows[id].check:IsShown() == (rank ~= nil), id)
+    end
+    strategyPicker.done:Click()
+end
 addon.Router.SetStrategies(newCharacter, {"route"})
 appearance.fade:SetChecked(false)
 appearance.fade.scripts.OnClick(appearance.fade)
@@ -4481,7 +4491,12 @@ do
     legacy.partyQuestSort, legacy.sortThen = "travel", {"areas", "name"}
     assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
     InitManualDetails(legacy, {})
-    assert(legacy.partyQuestSort == "route" and table.concat(legacy.sortThen, ",") == "xp")
+    assert(legacy.partyQuestSort == "items" and table.concat(legacy.sortThen, ",") == "route,xp,distance")
+    local existing = {partyQuestSort="route", sortThen={"xp"}, strategyOrder={"log", "route", "xp"}}
+    assert(loadfile("QuestTracker.lua"))("QuestLoom", addon)
+    InitManualDetails(existing, {})
+    assert(existing.partyQuestSort == "route" and table.concat(existing.sortThen, ",") == "xp")
+    assert(table.concat(existing.strategyOrder, ",") == "log,route,xp", "Keep saved priorities and inactive rows")
 end
 
 do
