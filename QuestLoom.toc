@@ -6,7 +6,7 @@
 ## X-RegionMask: RegionMask.tga
 ## Notes: Shortens backtracking through your active quests and points to the next stop.
 ## Author: OpenAI
-## Version: 0.50.0
+## Version: 0.50.1
 ## OptionalDeps: QuestieDB, AuctionDB, DropTables_Data, ForeverDB
 ## SavedVariables: QuestLoomAccount
 ## SavedVariablesPerCharacter: QuestLoomDB

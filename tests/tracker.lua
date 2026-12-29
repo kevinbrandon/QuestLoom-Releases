@@ -1928,6 +1928,56 @@ do
             local neighbor = sheet(durotar)
             assert(math.abs(neighbor.anchor[4]+.5*neighbor:GetWidth()-.75*view:GetWidth()) < .001)
             assert(math.abs(neighbor.anchor[5]-.5*neighbor:GetHeight()+.25*view:GetHeight()) < .001)
+            do
+                local function drag(dx, dy)
+                    x, y = .5, .5
+                    view.scripts.OnMouseDown(view, "LeftButton")
+                    view.scripts.OnDragStart(view)
+                    x, y = x - dx, y - dy
+                    view.scripts.OnUpdate(view)
+                    view.scripts.OnDragStop(view)
+                    view.scripts.OnClick(view, "LeftButton")
+                end
+                enter(city)
+                view.scripts.OnClick(view, "RightButton")
+                map:TrackUnits(.5,.5)
+                drag(.2, .1)
+                map:TrackUnits(.5,.5)
+                assert(not map.scripts.OnUpdate, "A terrain drag holds the view while the portrait is visible")
+                drag(0, .8)
+                assert(map.art.id == durotar and math.abs(map.panY - .9) < .001 and map.zoom == 1,
+                    "Pan south past the Orgrimmar gate at city scale")
+                assert(map.terrain.used > 0 and map.terrain.alpha == 1, "Keep outdoor detail past the gate")
+                drag(-.2, -.9)
+                assert(map.art.id == city and centered(.5,.5), "Reversing the drag returns to the same coordinates")
+                drag(0, .9)
+                x, y = .5, .5
+                Wheel(1)
+                assert(math.abs(map.panY - (1.4 * map.zoom - .5)) < .001, "Zoom stays on the dragged location")
+                Wheel(-1)
+                local world = map.levels[#map.levels]
+                assert(world.art.id == 947)
+                drag(-500, -500)
+                assert(map.art.id == 947 and map.panX == world.x and map.panY == world.y and map.terrain.used == 0,
+                    "Pan to the northwest world edge")
+                drag(500, 500)
+                assert(map.panX == world.x + world.w - 1 and map.panY == world.y + world.h - 1,
+                    "Keep the entire viewport inside the southeast world edge")
+                local previousLookup = C_Map.GetMapInfoAtPosition
+                C_Map.GetMapInfoAtPosition = function(id, u, v)
+                    if id == 947 then return C_Map.GetMapInfo(barrens) end
+                    return previousLookup(id, u, v)
+                end
+                local bx = world.x + (.1 + .4 * .4) * world.w
+                local by = world.y + (.2 + .4 * .5) * world.h
+                drag(bx - .5 - map.panX, by - .5 - map.panY)
+                assert(map.art.id == barrens and map.homeArt.id == city, "A new region never replaces the tracked zone")
+                assert(math.abs(map.panX + .5 - bx) < .001 and math.abs(map.panY + .5 - by) < .001)
+                C_Map.GetMapInfoAtPosition = previousLookup
+                view.scripts.OnClick(view, "RightButton")
+                map:TrackUnits(.55,.55)
+                assert(map.art.id == city and map.scripts.OnUpdate, "Right-click restores player follow")
+            end
             -- The native continent rectangles overlap over the ocean and
             -- already span more than 60% of the world at minimum zoom.
             local eastern, arathi = 1415, 1417

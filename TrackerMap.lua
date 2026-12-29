@@ -87,12 +87,13 @@ local function Branch(map, id, cx, cy, depth)
     return levels, common
 end
 
-local function CursorBranch(map, cx, cy)
+local function CursorBranch(map, cx, cy, start)
     local locate = C_Map.GetMapInfoAtPosition
     if not locate then return end
     if not map.levels.minimum then LoadParents(map) end
     -- Some clients expose the neighboring zone only on the continent.
-    for i = map.layerIndex, math.min(map.layerIndex + 1, #map.levels) do
+    start = start or map.layerIndex
+    for i = start, math.min(start + 1, #map.levels) do
         local level = map.levels[i]
         local x, y = (cx - level.x) / level.w, (cy - level.y) / level.h
         if x >= 0 and x <= 1 and y >= 0 and y <= 1 then
@@ -367,6 +368,8 @@ end
 
 local function TerrainZone(map, live)
     local layer = map.layer
+    -- A composite world view has no single outdoor tile grid.
+    if layer == map.world then return end
     if not live or layer == map.homeLevels[1] then return addon.GroundPaths.ZoneBounds(map.art.id) end
     -- A city can be smaller than the viewport. Its parent may be a continent
     -- without zone bounds, but the grid still uses the same home coordinates.
@@ -1250,7 +1253,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
     if not drawInspection or dungeonOwner then map.player, map.party = UnitPin(map, "player", 28), {} end
 
     local lastX, lastY, dragged, dragging, target, delay, returning
-    local pressed, source, centerOnLoad, backing
+    local pressed, source, centerOnLoad, backing, browsing
     local function Stop()
         pressed, source, map.movingToken = nil, nil, nil
         view:SetScript("OnUpdate", nil)
@@ -1395,7 +1398,8 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         used = count
     end
     local function Pan(x, y)
-        map.panX, map.panY = CameraBounds(map.layer, map.zoom, x, y)
+        if not browsing then x, y = CameraBounds(map.layer, map.zoom, x, y) end
+        map.panX, map.panY = x, y
         Position(map, map.layer)
         DrawTerrain(map)
         DrawParentEdges()
@@ -1404,7 +1408,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         if detail:IsShown() then Position(detail, map.levels[map.layerIndex - 1]) end
     end
     local function CenterTarget()
-        if not map.playerX or not map.layer or dragging or target or lastX then return end
+        if browsing or not map.playerX or not map.layer or dragging or target or lastX then return end
         local layer = map.layer
         local x = (layer.x + map.playerX * layer.w) * map.zoom
         local y = (layer.y + map.playerY * layer.h) * map.zoom
@@ -1453,20 +1457,19 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         self.guildRefresh, self.guildPoints = nil, nil
         DrawGuild(self, self.showGuild and DrawParty(self))
     end
-    local function Render(zoom, x, y)
-        map.zoom, map.panX, map.panY = zoom, x, y
-        -- Keep the live zone while it can cover the center. Browsing still
-        -- needs a whole viewport of art before switching canvases.
-        local child
+    -- The pin canvas can change at a gate without bounding the drag there.
+    local function LayerIndex(zoom, x, y)
         for i, level in ipairs(map.levels) do
             local px, py = CameraBounds(level, zoom, x, y)
             if i == #map.levels or (math.abs(x - px) < .00001 and math.abs(y - py) < .00001
-                and math.min(level.w, level.h) * zoom >= .99999) then
-                map.layer, map.art, map.layerIndex = level, level.art, i
-                child = map.levels[i - 1]
-                break
-            end
+                and math.min(level.w, level.h) * zoom >= .99999) then return i end
         end
+    end
+    local function Render(zoom, x, y)
+        map.zoom, map.panX, map.panY = zoom, x, y
+        local i = LayerIndex(zoom, x, y)
+        map.layer, map.art, map.layerIndex = map.levels[i], map.levels[i].art, i
+        local child = map.levels[i - 1]
         local index = Outdoor() and Regions(map)
         if index then
             if not map.mosaic then
@@ -1512,6 +1515,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
             -- Death and releasing spirit can put the player outside the viewport.
             -- Allow one return, even if the next valid position arrives later.
             Stop()
+            browsing = nil
             returning = true
             if not map.playerX and map.levels ~= map.homeLevels then
                 map.levels = map.homeLevels
@@ -1554,6 +1558,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
             levels = {{art = art, x = 0, y = 0, w = 1, h = 1, hearth = true}}
         end
         Stop()
+        browsing = nil
         if self.layer ~= levels[1] then
             self.levels = levels
             local x, y = Clamp(levels[1], zoom, point.x * zoom - .5, point.y * zoom - .5)
@@ -1579,6 +1584,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         local wasLive = self.live
         if live ~= nil then self.live = live end
         if self.homeArt ~= art then
+            browsing = nil
             local current = self.levels and self.levels[1]
             if current and current.hearth and current.art.id == art.id then
                 current.art, current.hearth = art, nil
@@ -1708,7 +1714,9 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         delay, returning = 1, nil
         map.levels = levels
         centerOnLoad = nil
-        local px, py = CameraBounds(level, zoom, cx * zoom - x, cy * zoom - y)
+        local px, py = cx * zoom - x, cy * zoom - y
+        if browsing then px, py = Clamp(levels[#levels], zoom, px, py)
+        else px, py = CameraBounds(level, zoom, px, py) end
         target = {zoom = zoom, x = px, y = py, remaining = .16}
         if branch then Render(map.zoom, map.panX, map.panY) end
         view:SetScript("OnUpdate", Animate)
@@ -1723,6 +1731,24 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
     wheel:EnableMouse(false)
     wheel:EnableMouseWheel(true)
     wheel:SetScript("OnMouseWheel", Zoom)
+    local function DragPan(x, y)
+        if drawInspection then return Pan(x, y) end
+        if not map.levels.minimum then LoadParents(map) end
+        local levels, zoom = map.levels, map.zoom
+        if #levels == 1 then return Pan(x, y) end
+        x, y = Clamp(levels[#levels], zoom, x, y)
+        if x == map.panX and y == map.panY then return end
+        browsing = true
+        local i = LayerIndex(zoom, x, y)
+        if i > 1 or levels[i] == map.continent then
+            local branch = CursorBranch(map, (x + .5) / zoom, (y + .5) / zoom, i)
+            if branch then map.levels = branch end
+        end
+        -- Reproject pins only on a canvas change. Ordinary motion reuses
+        -- the map frames and only updates the visible terrain grid.
+        if map.levels ~= levels or i ~= map.layerIndex then Render(zoom, x, y)
+        else Pan(x, y) end
+    end
     local function Drag()
         local x, y = Cursor()
         -- Only a press on terrain owns a pan. A fixed or temporarily
@@ -1735,7 +1761,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
             return
         end
         if x == lastX and y == lastY then return end
-        Pan(map.panX + lastX - x, map.panY + lastY - y)
+        DragPan(map.panX + lastX - x, map.panY + lastY - y)
         lastX, lastY = x, y
     end
     local function DragStop()
@@ -1814,7 +1840,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
             dungeonOwner:ShowDungeon(map.alternate)
         elseif button == "RightButton" then
             Stop()
-            centerOnLoad = nil
+            centerOnLoad, browsing = nil, nil
             map.levels = map.homeLevels
             Render(1, 0, 0)
         elseif not dragged and token and button == "LeftButton" then
