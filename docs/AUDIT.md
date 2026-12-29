@@ -11,6 +11,12 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.51.1 Forever beta
+
+The header checks subzone names and the north gate courtyard when elevation is zero or unavailable. These checks use local map data and add no saved fields or shared messages.
+
+Lua fixtures cover the courtyard, adjacent underground rooms, localized ruins names and cached service pins. Live elevator transitions and WowUp installation remain unverified.
+
 ## 0.51.0 Forever beta
 
 The new direct guild report covers consumable needs and skill-up materials. It defaults to retained sharing for new and previously fully shared profiles, expires within one day and excludes bag counts. Tests cover permission changes, older clients, malformed reports and the mailbox recipient checks. Craft requests create editable drafts and leave sending to the player.

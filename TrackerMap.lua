@@ -283,12 +283,33 @@ local function RoomTile(map, pool, index, file)
     return tile
 end
 
--- The city and the Ruins of Lordaeron overlap in map coordinates.
--- The upper courtyard is near world Z 60, the main city below Z 0.
+local ruinsName
+local function InRuins(readZone)
+    if not readZone then return false end
+    local name = readZone()
+    if (issecretvalue and issecretvalue(name)) or type(name) ~= "string" or name == "" then return false end
+    if name == "Ruins of Lordaeron" or name == "The Ruins of Lordaeron" then return true end
+    if ruinsName == nil and C_Map and C_Map.GetAreaInfo then
+        local localized = C_Map.GetAreaInfo(153)
+        if not issecretvalue or not issecretvalue(localized) then ruinsName = localized or false end
+    end
+    return name == ruinsName
+end
+
 local function AboveUndercity(player)
     if not player or (player.mapID ~= 1458 and player.mapID ~= 1420) then return false end
-    if player.elevationMap == 0 and Number(player.elevation) then return player.elevation >= 20 end
-    return player.mapID == 1420
+    -- UnitPosition can return a placeholder zero on both floors. A real
+    -- height takes priority while riding the lift across a subzone boundary.
+    if player.elevationMap == 0 and Number(player.elevation) and player.elevation ~= 0 then
+        return player.elevation >= 20
+    end
+    if player.mapID == 1420 or InRuins(_G.GetSubZoneText) or InRuins(_G.GetMinimapZoneText) then return true end
+    -- Some parts of the gate courtyard report only "Undercity". In the
+    -- room data the central tunnels end 137 yards north of the origin.
+    -- Leave the underground wings on either side visible.
+    local city = undergroundCities[1458]
+    return player.continentID == 0 and Number(player.worldX) and Number(player.worldY)
+        and player.worldX > city.north + 138 and math.abs(player.worldY - city.west) < 70
 end
 
 local function DrawInterior(map, player)

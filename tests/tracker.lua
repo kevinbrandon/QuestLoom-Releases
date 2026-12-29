@@ -1361,6 +1361,39 @@ do
                 here.mapID, here.elevationMap, here.elevation = 1458, 1, 60
                 map:TrackUnits(.5,.5,here)
                 assert(not map.aboveUndercity and map.interior.used>100, "Ignore heights from other worlds")
+
+                -- UnitPosition can supply a placeholder zero on both floors.
+                local services = {{mapID=1458, serviceIcon="Mailbox"}}
+                local function project() return .5,.5 end
+                local function checkFloor(above)
+                    map:TrackUnits(.5,.5,here)
+                    addon.MinimapOverlay.WorldServices(map, services, nil, project, map)
+                    assert(map.aboveUndercity == above and (map.interior.used == 0) == above,
+                        "Switch floors with the same city ID and no usable height")
+                    local pin = map.serviceLayout.services[1]
+                    assert((pin and pin:IsShown() or false) == not above, "City pins must follow the artwork")
+                end
+                local subzone, minimap = "Trade Quarter", "Undercity"
+                local oldArea, oldZone, oldMini = C_Map.GetAreaInfo, _G.GetSubZoneText, _G.GetMinimapZoneText
+                C_Map.GetAreaInfo = function(id) assert(id == 153) return "Ruines de Lordaeron" end
+                _G.GetSubZoneText = function() return subzone end
+                _G.GetMinimapZoneText = function() return minimap end
+                here.elevationMap, here.elevation = 0, 0
+                checkFloor(false)
+                subzone = "Ruins of Lordaeron"
+                checkFloor(true)
+                subzone, minimap = "", "Ruines de Lordaeron"
+                here.elevation = nil
+                checkFloor(true)
+                here.elevation = -45
+                checkFloor(false)
+                here.elevation, here.worldX, minimap = 0, 1805, "Undercity"
+                checkFloor(true) -- north courtyard with no specific subzone
+                here.worldY = 390
+                checkFloor(false) -- underground wing at the same latitude
+                here.mapID, here.worldY = 1420, 240
+                checkFloor(true)
+                C_Map.GetAreaInfo, _G.GetSubZoneText, _G.GetMinimapZoneText = oldArea, oldZone, oldMini
             end
             map.art = {id=1455}
             map:TrackUnits(nil,nil)
