@@ -554,6 +554,54 @@ do
     assert(not frame.portraits[1].shown, "Folding the boss hides the portrait")
     frame.search:SetText("")
     LibQuestieDB.Npc.GetAllIds, LibQuestieDB.Npc.zoneID, LibQuestieDB.Item.npcDrops = ids, zone, drops
+    do
+        local info, rect, children = C_Map.GetMapInfo, C_Map.GetMapRectOnMap, C_Map.GetMapChildrenInfo
+        local parents = {[1454]=1411, [1411]=1414, [1414]=947}
+        C_Map.GetMapInfo = function(id)
+            return {mapID=id, mapType=id == 947 and 1 or id == 1414 and 2 or 3, parentMapID=parents[id]}
+        end
+        C_Map.GetMapRectOnMap = function(id)
+            if id == 1454 then return .25, .5, .125, .375 end
+            if id == 1411 then return .5, .7, .3, .5 end
+            if id == 1414 then return .1, .5, .2, .6 end
+        end
+        C_Map.GetMapChildrenInfo = function(_, kind)
+            if kind == 3 then return {C_Map.GetMapInfo(1411), C_Map.GetMapInfo(1454)} end
+            return {}
+        end
+        function widget:CreateMaskTexture() return self:CreateTexture() end
+        local guide = addon.DungeonGuides.ragefirechasm
+        map:Display("ragefirechasm", guide, 1454, 360, 240)
+        assert(canvas.art.id == 1454 and canvas.entrance.shown and canvas.entranceGuide)
+        Wheel(.526, .49, -1)
+        assert(canvas.art.id == 1411 and canvas.mosaic)
+        Wheel(.5, .5, -6)
+        assert(canvas.art.id == 1414 and canvas.entrance.shown)
+        Wheel(.5, .5, -60)
+        local wx = .1 + .4 * (.5 + .2 * (.25 + .25 * .526))
+        local wy = .2 + .4 * (.3 + .2 * (.125 + .25 * .49))
+        local function CheckWorld()
+            assert(canvas.art.id == 947 and canvas.entrance.shown and not map.pins[1].shown)
+            assert(math.abs(canvas.entrance.anchor[4] / canvas.width - wx) < .0001)
+            assert(math.abs(canvas.entrance.anchor[5] / canvas.height + wy) < .0001)
+        end
+        CheckWorld()
+        Wheel(.5, .5, -1)
+        map:Display("ragefirechasm", guide, 1454, 540, 360)
+        CheckWorld()
+        Wheel(wx, wy, 60)
+        assert(canvas.art.id == 1454 and canvas.zoom == 16 and canvas.entrance.shown)
+        Wheel(wx, wy, 1)
+        assert(canvas.art.dungeon and not canvas.entrance.shown)
+        Wheel(.5, .5, -1)
+        assert(canvas.art.id == 1454 and canvas.zoom == 16)
+        Wheel(.5, .5, -60)
+        CheckWorld()
+        map.scripts.OnClick(map, "RightButton")
+        assert(canvas.art.id == 1454 and canvas.zoom == 1 and not opened)
+        C_Map.GetMapInfo, C_Map.GetMapRectOnMap, C_Map.GetMapChildrenInfo = info, rect, children
+        _G.GetCursorPosition, widget.CreateMaskTexture = cursor, nil
+    end
     addon.DungeonTiles, addon.DungeonSpawns = nil, nil
     npcNames[4829], npcNames[4805], npcNames[4977] = nil, nil, nil
     controller:Close()

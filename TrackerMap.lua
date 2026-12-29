@@ -388,7 +388,9 @@ local function DrawTerrain(map)
     local city = surfaceCities[map.art.id]
     local dungeon = map.art.dungeon
     local live = map.live and map.levels == map.homeLevels
-    local zone = dungeon or (city or live or zoom > 3) and addon.MinimapTiles and TerrainZone(map, live)
+    local regional = map.mosaic and map.layer.w < map.continent.w
+    local zone = dungeon or (city or live or regional or zoom > 3)
+        and addon.MinimapTiles and TerrainZone(map, live)
     local files = dungeon and dungeon.tiles or zone and addon.MinimapTiles[zone.continentID]
     if not files then return TrimTerrain(pool, 0) end
 
@@ -399,7 +401,11 @@ local function DrawTerrain(map)
     local span = math.max(w / tw, h / th)
     -- A city and its surrounding zone can have very different 1x scales.
     -- Fade by the actual ground in view so crossing the gate keeps the same tiles.
-    local fade = city and 1 or live and (5 - span) or (zoom - 3) / 2
+    local fade
+    if map.mosaic then fade = (6 - span) / 2
+    elseif city then fade = 1
+    elseif live then fade = 5 - span
+    else fade = (zoom - 3) / 2 end
     local alpha = dungeon and 1 or math.min(1, fade, 6 - span)
     if alpha <= 0 then return TrimTerrain(pool, 0) end
     local west, north = 32 - zone.west / TILE_YARDS, 32 - zone.north / TILE_YARDS
@@ -1137,9 +1143,91 @@ local function ShowDungeon(owner, key)
     map.viewport:Show()
 end
 
+-- Index rectangles once per continent in camera units. A zone can be
+-- nested (e.g. a city), and its parent need not have any art of its own.
+local function RegionIndex(map, continent)
+    local root = continent.art.id
+    local zone = Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3
+    local ok, children = pcall(C_Map.GetMapChildrenInfo, root, zone, true)
+    if not ok or type(children) ~= "table" then return end
+    local index, byID = {}, {[root]=continent}
+    local function Place(id, depth)
+        if byID[id] then return byID[id] end
+        if depth >= 4 then return end
+        local rect = Parent(map.rects, id)
+        if not rect or rect.w >= 1 or rect.h >= 1 then return end
+        local base = Place(rect.id, depth + 1)
+        if not base then return end
+        local layer = {id=id, x=base.x + rect.x * base.w, y=base.y + rect.y * base.h,
+            w=rect.w * base.w, h=rect.h * base.h, nested=base ~= continent}
+        byID[id] = layer
+        -- Keep city rectangles for projection and navigation. The surrounding
+        -- zone fades directly into terrain or the playable underground rooms.
+        if not surfaceCities[id] and not undergroundCities[id] then index[#index+1] = layer end
+        return layer
+    end
+    for _, info in ipairs(children) do
+        if Number(info.mapID) and info.mapID > 0 and (not info.mapType or info.mapType == zone) then
+            Place(info.mapID, 0)
+        end
+    end
+    -- Keep the selected area even if the client's child list omits it.
+    for _, level in ipairs(map.levels) do
+        if level == continent then break end
+        local layer = Place(level.art.id, 0)
+        if not layer then return end
+        layer.art = level.art
+    end
+    if #index == 0 then return end
+    -- Stable order through changes of the active pin canvas. Smaller maps
+    -- go over the larger maps they overlap.
+    table.sort(index, function(a, b)
+        if a.w == b.w then return a.id < b.id end
+        return a.w > b.w
+    end)
+    return index
+end
+
+local function Regions(map)
+    if not C_Map or not C_Map.GetMapChildrenInfo or not map.CreateMaskTexture then return end
+    if not map.levels.minimum then LoadParents(map) end
+    if map.regionLevels ~= map.levels then
+        map.regionLevels, map.continent, map.regions, map.world = map.levels, nil, nil, nil
+        for i, layer in ipairs(map.levels) do
+            local ok, info = pcall(C_Map.GetMapInfo, layer.art.id)
+            if ok and info and info.mapType == (Enum and Enum.UIMapType and Enum.UIMapType.Continent or 2) then
+                if layer.regions == nil then layer.regions = RegionIndex(map, layer) or false end
+                map.continent, map.regions, map.world = layer, layer.regions, map.levels[i + 1]
+                break
+            end
+        end
+    end
+    if map.continent and (map.layer.w <= map.continent.w
+        or map.layer == map.world and map.zoom > map.levels.minimum) then return map.regions end
+end
+
+-- One continuous mask across the whole sheet, including exploration
+-- overlays. Never trim individual tile seams, terrain or interactive pins.
+local function MaskSheet(frame)
+    if not frame.mask then
+        frame.mask = frame:CreateMaskTexture()
+        frame.mask:SetTexture("Interface\\AddOns\\QuestLoom\\RegionMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        frame.mask:SetAllPoints(frame)
+    end
+    local function Apply(pool)
+        for i = (pool.masked or 0) + 1, #pool do pool[i]:AddMaskTexture(frame.mask) end
+        pool.masked = #pool
+    end
+    Apply(frame.tiles)
+    Apply(frame.overlays)
+end
+
+-- Reserve one level between the world and the region pool for a continent.
+local MAX_SHEETS = 32
+
 -- The header and its dungeon view follow player events. The objective
 -- inspector uses the same camera with a fixed zone and its own pin pool.
-function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
+function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
     local view = CreateFrame("Button", nil, summary)
     view:SetClipsChildren(true)
     view:EnableMouse(true)
@@ -1147,6 +1235,12 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
     view:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     view:RegisterForDrag("LeftButton")
     local map = CreateFrame("Frame", nil, view)
+    if not drawInspection or entrance then map:SetFrameLevel(view:GetFrameLevel() + MAX_SHEETS + 2) end
+    -- The guide's outdoor page can display a parent map without
+    -- changing floors. Interior pages keep their own coordinate system.
+    local function Outdoor()
+        return not drawInspection or entrance and map.homeArt.id == entrance.mapID
+    end
     map.viewport, map.tiles, map.Project = view, {}, Project
     map.terrain = {used = 0}
     map.interior = {used = 0}
@@ -1187,8 +1281,22 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         return Clamp(layer, zoom, x, y)
     end
     local function DrawParentEdges()
+        if map.terrain.covered then
+            if backing then backing:Hide() end
+            return
+        end
         local layer
-        if map.live and map.levels == map.homeLevels and not map.terrain.covered then
+        if map.mosaic then
+            -- Skip the world underneath when the viewport lies wholly
+            -- within the opaque center of the continent mask.
+            local c, z, x, y = map.continent, map.zoom, map.panX, map.panY
+            if not map.world then
+                layer = c
+            elseif (c.x + .14 * c.w) * z > x or (c.x + .86 * c.w) * z < x + 1
+                or (c.y + .14 * c.h) * z > y or (c.y + .86 * c.h) * z < y + 1 then
+                layer = map.world
+            end
+        elseif map.live and map.levels == map.homeLevels then
             local x, y = Clamp(map.layer, map.zoom, map.panX, map.panY)
             if math.abs(x - map.panX) > .00001 or math.abs(y - map.panY) > .00001 then
                 if not map.levels.minimum then LoadParents(map) end
@@ -1211,13 +1319,87 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         else
             Position(backing, layer)
         end
+        if backing.wash then backing.wash:Hide() end
         backing:Show()
+    end
+    local sheets, used = {}, 0
+    local function DrawSheet(slot, layer, fade)
+        if layer.art == nil then
+            local ok, art = pcall(addon.MapArt, layer.id)
+            layer.art = ok and art or false
+        end
+        if not layer.art then return false end
+        local frame = sheets[slot]
+        if not frame then
+            frame = CreateFrame("Frame", nil, map)
+            frame:SetFrameLevel(view:GetFrameLevel() + slot + 1)
+            frame.tiles = {}
+            sheets[slot] = frame
+        end
+        if frame.layer ~= layer or frame.zoom ~= map.zoom or frame.scale ~= map.tileScale
+            or frame.overlays.source ~= layer.explored then
+            Draw(frame, layer)
+            MaskSheet(frame)
+            frame.layer, frame.zoom, frame.scale = layer, map.zoom, map.tileScale
+            frame:SetAlpha(fade * fade * (3 - 2 * fade))
+        else
+            Position(frame, layer)
+        end
+        frame:Show()
+        return true
+    end
+    -- Start with only the native world art, even when the continent
+    -- already spans more than 60% of the viewport at minimum zoom.
+    local function DetailFade(layer)
+        local size = math.min(layer.w, layer.h)
+        local start = math.max(.6, size * (map.levels.minimum or 0))
+        return math.min(1, (size * map.zoom - start) / (1 - start))
+    end
+    local function DrawRegions()
+        local count = 0
+        local visible = map.mosaic and not map.terrain.covered
+        local continentFade = visible and map.world and DetailFade(map.continent)
+        if continentFade and continentFade > 0 then DrawSheet(0, map.continent, continentFade)
+        elseif sheets[0] then sheets[0]:Hide() end
+        if visible then
+            local zoom, x, y = map.zoom, map.panX, map.panY
+            -- Soften enlarged pixels in gaps between zones. Keep this
+            -- wash on the continent even when the world below is culled.
+            local base = map.world and sheets[0] or backing
+            local wash = .35 * math.min(1, math.max(0, (map.continent.w * zoom - 3) / 3))
+            if wash > 0 and not base.wash then
+                base.wash = base:CreateTexture(nil, "OVERLAY")
+                base.wash:SetAllPoints(base)
+                base.wash:SetColorTexture(.52, .54, .48, 1)
+                if base.mask then base.wash:AddMaskTexture(base.mask) end
+            end
+            if base.wash then
+                base.wash:SetAlpha(wash)
+                base.wash:SetShown(wash > 0)
+            end
+            -- Leave the overview intact at continent scale. Fade by each
+            -- sheet's on-screen size, independent of the active pin canvas.
+            local overview = (math.min(map.continent.w, map.continent.h) * zoom - 1) / .6
+            for _, layer in ipairs(map.regions) do
+                local size = math.min(layer.w, layer.h) * zoom
+                local fade = math.min(1, overview, (size - (layer.nested and .6 or .24)) / .4)
+                if fade > 0 and layer.x * zoom < x + 1 and layer.y * zoom < y + 1
+                    and (layer.x + layer.w) * zoom > x and (layer.y + layer.h) * zoom > y
+                    and DrawSheet(count + 1, layer, fade) then
+                    count = count + 1
+                    if count == MAX_SHEETS then break end
+                end
+            end
+        end
+        for i = count + 1, used do sheets[i]:Hide() end
+        used = count
     end
     local function Pan(x, y)
         map.panX, map.panY = CameraBounds(map.layer, map.zoom, x, y)
         Position(map, map.layer)
         DrawTerrain(map)
         DrawParentEdges()
+        if map.mosaic then DrawRegions() end
         if drawInspection then drawInspection(map) end
         if detail:IsShown() then Position(detail, map.levels[map.layerIndex - 1]) end
     end
@@ -1285,13 +1467,27 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
                 break
             end
         end
-        Draw(map, map.layer)
+        local index = Outdoor() and Regions(map)
+        if index then
+            if not map.mosaic then
+                for _, tile in ipairs(map.tiles) do tile:Hide() end
+                for _, tile in ipairs(map.overlays or {}) do tile:Hide() end
+                map.tiles.art = nil
+                if map.overlays then map.overlays.source = nil end
+            end
+            map:SetSize(map.layer.w * zoom * view:GetWidth(), map.layer.h * zoom * view:GetHeight())
+            Position(map, map.layer)
+        else
+            Draw(map, map.layer)
+        end
+        map.mosaic = index and true or false
         DrawTerrain(map)
         DrawParentEdges()
-        local alpha = child and (math.min(child.w, child.h) * zoom - .6) / .4
+        DrawRegions()
+        local alpha = not index and child and DetailFade(child)
         if alpha and alpha > 0 and not (map.live and map.terrain.covered) then
             Draw(detail, child)
-            detail:SetAlpha(math.min(1, alpha))
+            detail:SetAlpha(alpha)
             detail:Show()
         else detail:Hide() end
         if drawInspection then
@@ -1301,7 +1497,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
     end
     local function RefreshExploration()
         if not map.layer or not view:IsVisible() then return end
-        DrawExploration(map, map.layer)
+        if map.mosaic then DrawRegions() else DrawExploration(map, map.layer) end
         if detail:IsShown() then DrawExploration(detail, map.levels[map.layerIndex - 1]) end
         if backing and backing:IsShown() then DrawExploration(backing, backing.layer) end
     end
@@ -1334,6 +1530,9 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         if not map.levels then return end
         for _, layer in ipairs(map.levels) do layer.explored = nil end
         for _, layer in ipairs(map.homeLevels) do layer.explored = nil end
+        if map.regions then
+            for _, layer in ipairs(map.regions) do layer.explored = nil end
+        end
         RefreshExploration()
     end)
     pcall(view.RegisterEvent, view, "MAP_EXPLORATION_UPDATED")
@@ -1461,10 +1660,10 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         local previous = target and target.zoom or map.zoom
         local zoom = previous * 1.25 ^ delta
         if dungeonOwner and zoom < 1 then dungeonOwner:ShowDungeon(nil) return end
-        if zoom < 1 and not drawInspection and not map.levels.minimum then LoadParents(map) end
+        if zoom < 1 and Outdoor() and not map.levels.minimum then LoadParents(map) end
         local x, y = Cursor()
         local cx, cy = (map.panX + x) / map.zoom, (map.panY + y) / map.zoom
-        if map.entranceGuide and zoom < 1 and previous <= 1 and map.art.id ~= map.entranceGuide.mapID then
+        if map.entranceGuide and zoom < 1 and previous <= 1 and not Outdoor() then
             map.changeFloor(false)
             return
         end
@@ -1481,9 +1680,9 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner)
         local branch, adjacent
         if delta > 0 and not drawInspection then branch, adjacent = CursorBranch(map, cx, cy) end
         local levels = branch or map.levels
-        if adjacent then
-            -- Cross directly to the neighboring zone without stopping on
-            -- an enlarged continent for several wheel steps.
+        if adjacent and not map.mosaic then
+            -- Only skip the intervening zoom steps on clients that
+            -- cannot show neighboring sheets over the continent.
             zoom = math.max(zoom, 1 / math.min(levels[1].w, levels[1].h))
         end
         local level, limited = levels[#levels], false

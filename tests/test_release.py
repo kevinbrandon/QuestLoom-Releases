@@ -40,8 +40,24 @@ class ReleaseTest(unittest.TestCase):
             self.assertIn(r"## IconTexture: Interface\AddOns\QuestLoom\QuestLoom.png", manifest)
             self.assertEqual(package.read("QuestLoom/QuestLoom.png"), (source / "QuestLoom.png").read_bytes())
             self.assertEqual(package.read("QuestLoom/Strategy.tga"), (source / "Strategy.tga").read_bytes())
+            mask = package.read("QuestLoom/RegionMask.tga")
+            self.assertEqual(mask, (source / "RegionMask.tga").read_bytes())
+            alpha = mask[21::4]
+            self.assertEqual(alpha[64*128+64], 255)
+            self.assertEqual(alpha[64*128+2], 0)
+            self.assertEqual(alpha[123*128+64], 0)
+            self.assertEqual(alpha[120*128+122], 0)
+            self.assertTrue(0 < alpha[64*128+7] < 255)
             for color in ("Teal", "Green", "Gold", "Orange", "Red", "Pink", "Purple", "White"):
                 self.assertEqual(len(package.read(f"QuestLoom/Area{color}.tga")), 18 + 8 * 8 * 4)
+
+    def test_reject_unsafe_or_invalid_region_mask(self):
+        for name in ("../RegionMask.tga", "RegionMask.tga"):
+            with self.subTest(name=name):
+                (self.root / name).write_bytes(b"invalid")
+                self.manifest.write_text(f"## Version: 1.2.3\n## X-RegionMask: {name}\nQuestLoom.lua\n")
+                with self.assertRaises(ValueError):
+                    release_files(self.root)
 
     def test_reject_unsafe_or_invalid_strategy_icon(self):
         for name in ("../Strategy.tga", "Strategy.tga"):

@@ -349,6 +349,9 @@ do
         end
         local pin = assert(Scan())
         assert(pin.visible and not pin.fill.visible and pin.x == 210 and pin.y == -40 and pin.label == "Copper Vein")
+        assert(pin.alpha < .5 and not pin.halo.visible, "Unconfirmed veins stay faint by default")
+        QuestLoomDB.options.hidePossibleGathering = true
+        assert(not Scan().visible, "Hiding possible sites leaves a candidate available for confirmation")
         assert(#preview.skillTracking.pins == 1 and not worldLayer.skillTracking, "Only nearby nodes on the header")
         _G.C_VignetteInfo = {GetVignettes=function() scans = scans + 1 return {"test"} end,
             GetVignetteInfo=function() return {objectGUID="GameObject-0-1-2-3-1731-a", name="Live ore", onMinimap=onMap} end,
@@ -356,11 +359,28 @@ do
         for _=1,100 do Event("VIGNETTE_MINIMAP_UPDATED") end
         assert(scans == 0)
         assert(Scan().label == "Live ore" and pin.fill.visible and #preview.skillTracking.pins == 1)
+        assert(pin.visible and pin.alpha == 1 and pin.halo.visible and pin.fill.tint[2] > .9)
         for _=1,10 do Scan() end
         assert(scans == 1 and visits == 2 and tracked == 1, "Idle redraws reuse skill, spawn and vignette data")
         onMap = false
         Event("VIGNETTES_UPDATED")
-        assert(Scan().label == "Copper Vein" and not pin.fill.visible and scans == 2)
+        assert(not Scan().visible and scans == 2)
+        -- No loot or interaction is needed for either tracking spell.
+        local vignettes = _G.C_VignetteInfo
+        local originalInfo, originalPos = vignettes.GetVignetteInfo, vignettes.GetVignettePosition
+        local resourceName, guid = "Copper Vein", nil
+        vignettes.GetVignetteInfo = function() return {name=resourceName,objectGUID=guid,onMinimap=true} end
+        vignettes.GetVignettePosition = function() return v(.66,.3) end
+        Event("VIGNETTES_UPDATED")
+        assert(Scan().visible and pin.live and pin.x == 198 and pin.y == -60 and pin.label == resourceName)
+        guid = "Creature-0-1-2-3-22-b"
+        Event("VIGNETTES_UPDATED")
+        assert(not Scan().visible, "A creature named after a resource cannot confirm it")
+        guid, resourceName, spell = nil, "Silverleaf", 2383
+        assert(Scan().visible and pin.live and pin.halo.visible and pin.label == resourceName)
+        vignettes.GetVignetteInfo, vignettes.GetVignettePosition = originalInfo, originalPos
+        QuestLoomDB.options.hidePossibleGathering, spell = false, 2580
+        assert(Scan().label == "Copper Vein" and not pin.fill.visible and pin.alpha < .5)
         do
             local reads, hover, visible, label = 0, false, true, "Copper Vein"
             local oldCVar, oldFacing = GetCVar, GetPlayerFacing
@@ -395,11 +415,29 @@ do
             preview.skillTracking.points[2] = {kind="ore",point=other,label=label,distance=1}
             assert(not Scan().fill.visible, "Two nearby sites with the same name are ambiguous")
             preview.skillTracking.points[2] = nil
-            label = "|cffffff00Copper Vein|r"
+            label = "Vendor\n  |cffffff00Copper Vein|r  "
+            QuestLoomDB.options.hidePossibleGathering = true
             assert(Scan().recent == true and pin.fill.visible and not rawget(pin, "live"))
+            assert(pin.visible and pin.alpha == 1 and pin.halo.visible)
             hover = false
             time = time + 4
-            assert(not Scan().fill.visible, "Mouseover evidence expires")
+            assert(not Scan().visible, "Mouseover evidence expires")
+            QuestLoomDB.options.hidePossibleGathering = false
+            assert(Scan().visible and not pin.fill.visible and not pin.halo.visible and pin.alpha < .5)
+            local oldTip, oldLine, owner = GameTooltip, _G.GameTooltipTextLeft1, UIParent
+            C_TooltipInfo = nil
+            GameTooltip = {IsOwned=function(_, frame) return owner == frame end, IsShown=function() return true end,
+                NumLines=function() return 1 end}
+            _G.GameTooltipTextLeft1 = {GetText=function() return "Copper Vein" end}
+            hover = true
+            assert(not Scan().fill.visible, "An unrelated tooltip cannot confirm a vein")
+            owner = Minimap
+            assert(Scan().recent and pin.halo.visible, "Classic minimap tooltip confirms without mining")
+            hover = false
+            time = time + 4
+            assert(not Scan().fill.visible)
+            GameTooltip, _G.GameTooltipTextLeft1 = oldTip, oldLine
+            C_TooltipInfo = {GetMinimapMouseover=function() return {lines={{leftText=label}}} end}
             GetCVar, GetPlayerFacing = function() return "1" end, function() return math.pi/2 end
             mx, my, hover = 100*y, -100*x, true
             assert(Scan().recent == true, "Match the rotated minimap at the current UI scale")
@@ -1533,6 +1571,13 @@ do
     assert(#Pins()==2, "Selected quests can combine nearby game and historical sites without duplicate icons")
     SlashCmdList.QUESTLOOM("stop")
     assert(#TerrainRoute==0 and #Pins()==2, "Personal quest pins stay visible with routing paused")
+    TerrainActions.toggleWaypointAdvice()
+    flush(Timers)
+    assert(not QuestLoomDB.options.routePaused and #TerrainRoute > 0, "The header can resume a slash-command pause")
+    TerrainActions.toggleWaypointAdvice()
+    flush(Timers)
+    assert(QuestLoomDB.options.routePaused and #TerrainRoute == 0 and #Pins() == 2,
+        "The header pauses routing without hiding tracked quest sites")
     C_QuestLog.IsComplete = function(id) return id==99156 end
     local findTurnIn = QL.QuestieLocations.FindTurnIn
     QL.QuestieLocations.FindTurnIn = function() return {mapID=1420, x=oldX, y=oldY, giver="1:123"} end

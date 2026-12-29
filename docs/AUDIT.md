@@ -11,6 +11,12 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.50.0 Forever beta
+
+The header and dungeon guide assemble visible map layers locally. The new mask trims their decorative edges. Pausing waypoint advice uses the existing character setting and stops route sharing. Gathering highlights use game markers and short-lived observations from matching minimap tooltips. These changes add no new shared data.
+
+Lua 5.1 fixtures cover zoom and pin placement, the Orgrimmar approach, waypoint controls and gathering sightings. Actual terrain rendering, live minimap tooltips, QuestieDB integration, combat behavior, frame timing and WowUp installation still need in-game or client checks.
+
 ## 0.49.0 Forever beta
 
 The tracker uses local map markers and world coordinates to follow zone changes. Minimap tracking checks available game markers and matching mouseovers. Mail autofill uses existing eligibility data and leaves sending to the player. The new quest item strategy ranks carried deliveries on the leader’s shared route. Personal bank visits and item counts stay local.

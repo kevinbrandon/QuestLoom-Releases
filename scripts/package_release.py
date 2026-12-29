@@ -70,11 +70,15 @@ def release_files(root: Path, addon: str = "QuestLoom") -> tuple[str, dict[str, 
     if any(not re.fullmatch(r"Area[A-Za-z]+\.tga", name) for name in swatches):
         raise ValueError("Quest area textures must be top-level Area*.tga files")
     names.extend(swatches)
-    strategy = re.search(r"(?im)^## X-StrategyIcon:[ \t]*([^\r\n]*)$", manifest)
-    if strategy:
-        if strategy[1].strip() != "Strategy.tga":
-            raise ValueError("The strategy icon must be Strategy.tga")
-        names.append("Strategy.tga")
+    textures_by_key = {"StrategyIcon": ("Strategy.tga", 64), "RegionMask": ("RegionMask.tga", 128)}
+    sizes = {}
+    for key, (expected, size) in textures_by_key.items():
+        match = re.search(rf"(?im)^## X-{key}:[ \t]*([^\r\n]*)$", manifest)
+        if match:
+            if match[1].strip() != expected:
+                raise ValueError(f"X-{key} must be {expected}")
+            names.append(expected)
+            sizes[expected] = size
     for name in names:
         path = source / name
         if path.is_symlink() or not path.is_file():
@@ -83,10 +87,11 @@ def release_files(root: Path, addon: str = "QuestLoom") -> tuple[str, dict[str, 
         if name == icon_name:
             if not files[name].startswith(b"\x89PNG\r\n\x1a\n"):
                 raise ValueError(f"{name} must be a PNG")
-        elif name == "Strategy.tga":
-            header = bytes.fromhex("000002000000000000000000400040002008")
-            if not files[name].startswith(header) or len(files[name]) != 18 + 64 * 64 * 4:
-                raise ValueError("Strategy.tga must be an uncompressed 64x64 BGRA texture")
+        elif name in sizes:
+            size = sizes[name]
+            header = bytes.fromhex("000002000000000000000000") + bytes((size, 0, size, 0, 32, 8))
+            if not files[name].startswith(header) or len(files[name]) != 18 + size * size * 4:
+                raise ValueError(f"{name} must be an uncompressed {size}x{size} BGRA texture")
         elif name in swatches:
             # Only ship solid 8x8 BGRA swatches with no embedded metadata.
             header = bytes.fromhex("000002000000000000000000080008002008")

@@ -187,6 +187,7 @@ end
 
 function addon.CreateDungeonMap(parent)
     local pages, page, selected, currentMap, key = {}, 1
+    local entrance = {}
     local held, hovered, cache, pins = nil, nil, {}, {}
     local function Sites(art, unit)
         if not unit or art.id == selected.mapID then return end
@@ -203,8 +204,14 @@ function addon.CreateDungeonMap(parent)
             map.interior.zone, map.interior.used = nil, 0
         end
         local pin = map.entrance
-        pin:SetShown(art.id == selected.mapID)
-        if pin:IsShown() then pin:SetPoint("CENTER", map, "TOPLEFT", selected.x*w/100, -selected.y*h/100) end
+        if map.homeArt.id == entrance.mapID then
+            local x, y = map:Project(entrance)
+            pin:SetShown(x ~= nil)
+            if x then pin:SetPoint("CENTER", map, "TOPLEFT", x*w, -y*h) end
+            for _, dot in ipairs(pins) do dot:Hide() end
+            return
+        end
+        pin:Hide()
         local used = 0
         local function Mark(unit, preview)
             local sites = Sites(art, unit)
@@ -237,11 +244,16 @@ function addon.CreateDungeonMap(parent)
         Mark(hovered, true)
         for i = used + 1, #pins do pins[i]:Hide() end
     end
-    local map = addon.CreateRouteMap(parent, Draw)
+    local map = addon.CreateRouteMap(parent, Draw, nil, entrance)
     local view = map.viewport
-    map.entrance = map:CreateTexture(nil, "OVERLAY")
-    map.entrance:SetTexture("Interface\\WorldMap\\WorldMapPartyIcon")
+    -- Keep the entrance above the fading detail layer at every zoom.
+    map.entrance = CreateFrame("Frame", nil, map)
+    map.entrance:SetFrameLevel(map:GetFrameLevel() + 2)
+    map.entrance:EnableMouse(false)
     map.entrance:SetSize(18, 18)
+    local icon = map.entrance:CreateTexture(nil, "OVERLAY")
+    icon:SetAllPoints()
+    icon:SetTexture("Interface\\WorldMap\\WorldMapPartyIcon")
     local bg = view:CreateTexture(nil, "BACKGROUND")
     bg:SetAllPoints()
     bg:SetColorTexture(.02, .025, .025, 1)
@@ -283,6 +295,7 @@ function addon.CreateDungeonMap(parent)
         self.maxWidth, self.maxHeight = width, height
         if changed then
             key, selected, currentMap, pages, page = id, guide, playerMap, {}, 1
+            entrance.mapID, entrance.x, entrance.y = guide.mapID, guide.x/100, guide.y/100
             cache, held, hovered = {}, nil, nil
             local function Add(native)
                 local ok, art = pcall(addon.MapArt, native)

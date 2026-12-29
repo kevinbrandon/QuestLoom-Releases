@@ -183,6 +183,13 @@ local treasureTypes = {
 }
 local treasureZone, nextAlert
 
+-- Includes localized names learned from the zone's gathering database.
+function Gathering.TrackingKindByName(name)
+    for _, kind in ipairs(Gathering.Types) do
+        if byName[kind][name] then return kind end
+    end
+end
+
 function Gathering.TrackingKind(objectID)
     for kind, objects in pairs(resources) do
         if objects[objectID] then return kind end

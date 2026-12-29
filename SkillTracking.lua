@@ -76,6 +76,12 @@ local function Public(value)
     return type(Read(value)) == "table" and not (_G.issecrettable and _G.issecrettable(value))
 end
 
+local function CleanName(value)
+    if type(Read(value)) == "string" then
+        return value:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):match("^%s*(.-)%s*$")
+    end
+end
+
 local function Vignettes(player, active, project)
     local api, nodes = _G.C_VignetteInfo, {}
     if not (api and api.GetVignettes and api.GetVignetteInfo and api.GetVignettePosition) then return nodes end
@@ -83,16 +89,50 @@ local function Vignettes(player, active, project)
     if not Public(list) then return nodes end
     for _, guid in ipairs(list) do
         local info = Read(guid) and api.GetVignetteInfo(guid)
-        local object = Public(info) and Read(info.onMinimap) == true and Read(info.isDead) ~= true
-            and Read(info.objectGUID)
-        local id = type(object) == "string" and object:match("^GameObject%-[^-]+%-[^-]+%-[^-]+%-[^-]+%-(%d+)%-")
-        local kind = id and Gathering.TrackingKind(tonumber(id))
-        if active[kind] then
-            local point = Position(api.GetVignettePosition(guid, player.mapID), player.mapID, project)
-            if point then nodes[#nodes+1] = {point=point, kind=kind, name=Read(info.name)} end
+        if Public(info) and Read(info.onMinimap) == true and Read(info.isDead) ~= true
+            and not (issecretvalue and issecretvalue(info.objectGUID)) then
+            local object = info.objectGUID
+            local id = type(object) == "string" and object:match("^GameObject%-[^-]+%-[^-]+%-[^-]+%-[^-]+%-(%d+)%-")
+            local name = CleanName(info.name)
+            local kind = id and Gathering.TrackingKind(tonumber(id))
+            -- Some resource markers supply a name and position without
+            -- an object ID. Never classify a player or NPC by name.
+            if not kind and name and (id or object == nil or object == "") then
+                kind = Gathering.TrackingKindByName(name)
+            end
+            if active[kind] then
+                local point = Position(api.GetVignettePosition(guid, player.mapID), player.mapID, project)
+                if point then nodes[#nodes+1] = {point=point, kind=kind, name=name} end
+            end
         end
     end
     return nodes
+end
+
+local function MinimapLabels()
+    local labels = {}
+    local function Add(text)
+        if type(Read(text)) ~= "string" then return end
+        -- A single minimap tooltip line can contain several names.
+        for label in text:gsub("|n", "\n"):gmatch("[^\r\n]+") do
+            labels[CleanName(label)] = true
+        end
+    end
+    local getter = C_TooltipInfo and C_TooltipInfo.GetMinimapMouseover
+    if getter then
+        local ok, data = pcall(getter)
+        if not ok or not Public(data) or not Public(data.lines) then return end
+        for _, line in ipairs(data.lines) do
+            if Public(line) then Add(line.leftText) end
+        end
+    elseif GameTooltip and GameTooltip:IsOwned(Minimap) and GameTooltip:IsShown() then
+        -- Classic clients can expose only the already displayed tooltip.
+        for i = 1, math.min(8, Read(GameTooltip:NumLines()) or 0) do
+            local line = _G["GameTooltipTextLeft" .. i]
+            if line then Add(line:GetText()) end
+        end
+    end
+    return labels
 end
 
 -- Ordinary herb and mineral blips often have only a native mouseover.
@@ -111,17 +151,8 @@ local function Mouseover(points, player, radius, x, y)
         if not site.live and type(site.kind) == "string" then
             local dx, dy = addon.MinimapOverlay.Project(site.point, player, radius, cos, sin)
             if dx and (dx*hw-x)^2 + (dy*hh-y)^2 <= 8^2 then
-                if not labels then
-                    local ok, data = pcall(C_TooltipInfo.GetMinimapMouseover)
-                    if not ok or not Public(data) or not Public(data.lines) then return end
-                    labels = {}
-                    for _, line in ipairs(data.lines) do
-                        local text = Public(line) and Read(line.leftText)
-                        if type(text) == "string" then
-                            labels[text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")] = true
-                        end
-                    end
-                end
+                labels = labels or MinimapLabels()
+                if not labels then return end
                 if labels[site.label] then
                     if match and (match.worldX ~= site.point.worldX or match.worldY ~= site.point.worldY) then return end
                     match = site.point
@@ -204,6 +235,11 @@ local function NewPin(map)
     -- Tooltip scripts can enable clicks implicitly. Let the map handle drags.
     if pin.SetMouseClickEnabled then pin:SetMouseClickEnabled(false) end
     if pin.SetMouseMotionEnabled then pin:SetMouseMotionEnabled(true) end
+    pin.halo = pin:CreateTexture(nil, "BACKGROUND", nil, -1)
+    pin.halo:SetPoint("CENTER")
+    pin.halo:SetSize(19, 19)
+    pin.halo:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask")
+    pin.halo:SetVertexColor(1, .82, .14, .32)
     pin.edges = {}
     for _, x in ipairs({-5, 5}) do
         for _, y in ipairs({-5, 5}) do
@@ -251,16 +287,17 @@ local function Scan(state, player, project, radius, now)
         end
         if active.units then Units(player, active, project, Add, state.cache) end
         if active.nodes then
-            state.nodes = state.nodes or Vignettes(player, active, project)
-            for _, node in ipairs(state.nodes) do Add(node.point, node.kind, node.name, true) end
+            -- Load localized resource names before matching markers without IDs.
             Gathering.VisitTracked(player, radius, project, active, function(point)
                 Add(point, point.profession, point.label or point.title)
             end)
+            state.nodes = state.nodes or Vignettes(player, active, project)
+            for _, node in ipairs(state.nodes) do Add(node.point, node.kind, node.name, true) end
         end
         state.points = points
     end
     local seen = state.seen
-    if active.nodes and C_TooltipInfo and C_TooltipInfo.GetMinimapMouseover and #state.points > 0 then
+    if active.nodes and #state.points > 0 then
         local x, y = addon.MinimapOverlay.MinimapCursor()
         if x then
             local match = Mouseover(state.points, player, radius, x, y)
@@ -285,7 +322,7 @@ local function Scan(state, player, project, radius, now)
     end
 end
 
-function addon.DrawSkillTracking(map, player, project, coordinates, radius)
+function addon.DrawSkillTracking(map, player, project, coordinates, radius, hidePossible)
     local state = map.skillTracking
     local now = GetTime()
     if not state then
@@ -303,7 +340,10 @@ function addon.DrawSkillTracking(map, player, project, coordinates, radius)
     occupied.count = 0
     local w, h = map:GetWidth(), map:GetHeight()
     for _, site in ipairs(state.points) do
-        local x, y = coordinates(site.point, map.art.id, map)
+        local resource = type(site.kind) == "string"
+        local confirmed = site.live == true or site.recent == true
+        local x, y
+        if not hidePossible or confirmed or not resource then x, y = coordinates(site.point, map.art.id, map) end
         if x and y and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
             x, y = x*w, y*h
             if addon.MinimapOverlay.HasSpace(x, y, occupied, 5) then
@@ -316,8 +356,11 @@ function addon.DrawSkillTracking(map, player, project, coordinates, radius)
                     pin.kind, pin.label, pin.live, pin.recent = site.kind, site.label, site.live, site.recent
                     local c = Gathering.Styles[site.kind] or (site.kind == "treasure" and treasure or creature)
                     for _, edge in ipairs(pin.edges) do edge:SetColorTexture(c[1], c[2], c[3], 1) end
-                    pin.fill:SetVertexColor(c[1], c[2], c[3])
-                    pin.fill:SetShown(site.live == true or site.recent == true)
+                    pin:SetAlpha(resource and not confirmed and .45 or 1)
+                    pin.halo:SetShown(resource and confirmed)
+                    if resource then pin.fill:SetVertexColor(1, .94, .24)
+                    else pin.fill:SetVertexColor(c[1], c[2], c[3]) end
+                    pin.fill:SetShown(confirmed)
                 end
                 if pin.drawX ~= x or pin.drawY ~= y then
                     pin:SetPoint("CENTER", map, "TOPLEFT", x, -y)

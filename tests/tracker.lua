@@ -351,6 +351,10 @@ end
 InitManualDetails(saved, {
     rebuild=noop,skip=noop,
     withdrawBank=function(stop) addon.withdrawn = stop end,
+    toggleWaypointAdvice=function()
+        saved.routePaused = not saved.routePaused or nil
+        addon.Tracker.SetRouteState(not saved.routePaused, {}, nil, {})
+    end,
     toggleRouteLock=function() addon.Tracker.routeLock = not addon.Tracker.routeLock and {} or nil end,
     showFlights=function() flightCalls.list=flightCalls.list+1 end,
     flightsChanged=function() flightCalls.changed=flightCalls.changed+1 end,
@@ -684,6 +688,12 @@ do
     assert(saved.worldMapWaypoints == false and not waypoints.selected())
     waypoints.click()
     assert(waypoints.selected())
+    local confirmed = choices["Hide unconfirmed gathering sites on the header map"]
+    assert(not confirmed.selected())
+    confirmed.click()
+    assert(confirmed.selected() and saved.hidePossibleGathering and saved.gatheringPins)
+    confirmed.click()
+    assert(not confirmed.selected())
     local trainer, target = choices.Trainers, choices["Show current target"]
     assert(not trainer.selected() and not target.selected())
     trainer.click()
@@ -1816,6 +1826,152 @@ do
             map:TrackUnits(.375,.37)
             assert(map.zoom == .25 and map.art.id == durotar and centered(.5,.98),
                 "A wide view stays on the parent when the city is smaller than the viewport")
+            -- Southern Durotar exposes both the Barrens and open water.
+            -- All parchment sheets must move together through the 1x switch.
+            local enumerated, distant = 0, 1999
+            parents[distant] = kalimdor
+            local getRect, getArt = C_Map.GetMapRectOnMap, C_Map.GetMapArtLayers
+            C_Map.GetMapRectOnMap = function(id)
+                if id == distant then return .01, .21, .01, .21 end
+                return getRect(id)
+            end
+            local distantReads = 0
+            C_Map.GetMapArtLayers = function(id)
+                if id == distant then distantReads = distantReads + 1 end
+                return getArt(id)
+            end
+            C_Map.GetMapChildrenInfo = function(id, kind, recursive)
+                enumerated = enumerated + 1
+                assert(id == kalimdor and kind == 3 and recursive)
+                return {C_Map.GetMapInfo(durotar), C_Map.GetMapInfo(barrens), C_Map.GetMapInfo(city),
+                    C_Map.GetMapInfo(distant), C_Map.GetMapInfo(durotar), C_Map.GetMapInfo(999)}
+            end
+            function widget:CreateMaskTexture() return self:CreateTexture() end
+            function widget:AddMaskTexture(mask) assert(not self.maskApplied); self.maskApplied = mask end
+            local function sheet(id)
+                for _, frame in ipairs(created) do
+                    if frame.parent == map and frame.mask and frame.layer.id == id and frame:IsShown() then
+                        return frame
+                    end
+                end
+            end
+            enter(durotar)
+            map:TrackUnits(.58,.83)
+            local function aligned()
+                local west, east = sheet(barrens), sheet(durotar)
+                assert(west and east and west:GetFrameLevel() < east:GetFrameLevel()
+                    and east:GetFrameLevel() < map:GetFrameLevel())
+                assert(math.abs(west:GetWidth() - 2*east:GetWidth()) < .001)
+                assert(math.abs(west.anchor[4]+west:GetWidth()/2-east.anchor[4]) < .001)
+                assert(math.abs(west.anchor[5]-east.anchor[5]) < .001)
+                assert(math.abs(east.anchor[4]+.58*east:GetWidth()-view:GetWidth()/2) < .001)
+                assert(math.abs(east.anchor[5]-.83*east:GetHeight()+view:GetHeight()/2) < .001)
+                assert(east.mask.allPoints == east and east.mask.texture == "Interface\\AddOns\\QuestLoom\\RegionMask")
+                assert(east.tiles[1].maskApplied == east.mask and east.overlays[1].maskApplied == east.mask)
+                assert(not map.tiles[1]:IsShown(), "No untrimmed sheet underneath the mosaic")
+            end
+            aligned()
+            assert(centered(.58,.83) and not sheet(city) and not sheet(distant))
+            local first = sheet(durotar)
+            local coast
+            for _, frame in ipairs(created) do
+                if frame.parent == map and frame.wash and frame:IsShown() then coast = frame end
+            end
+            assert(coast and coast.tiles.art.id == kalimdor and coast.wash.maskApplied == coast.mask)
+            local shade = coast.wash.alpha
+            assert(shade < .5, "Keep the underlying coastline visible in gaps between regions")
+            map:TrackUnits(.58,.99)
+            for _ = 1, 24 do if map.scripts.OnUpdate then map.scripts.OnUpdate(map, .05) end end
+            assert(coast:IsShown() and coast.wash.alpha == shade and centered(.58,.99))
+            map:TrackUnits(.58,.83)
+            for _ = 1, 24 do if map.scripts.OnUpdate then map.scripts.OnUpdate(map, .05) end end
+            aligned()
+            x, y = .5, .5
+            Wheel(-1)
+            assert(map.art.id == kalimdor and centered(.58,.83))
+            aligned()
+            Wheel(-2)
+            assert(first.alpha > 0 and first.alpha < 1, "Region fades in at continent scale")
+            aligned()
+            Wheel(3)
+            aligned()
+            assert(sheet(durotar) == first and enumerated == 1 and distantReads == 0)
+            discoveries[durotar][2] = {textureWidth=80,textureHeight=64,offsetX=4,offsetY=5,fileDataIDs={79}}
+            view.scripts.OnEvent(view, "MAP_EXPLORATION_UPDATED")
+            assert(first.overlays[2].texture == 79 and first.overlays[2].maskApplied == first.mask)
+            Wheel(-60)
+            assert(map.art.id == 947 and not sheet(durotar) and map.tiles[1]:IsShown())
+            view.scripts.OnClick(view, "RightButton")
+            assert(sheet(durotar) and enumerated == 1, "Return from the world reuses regional art")
+            -- Follow the player north to Orgrimmar. The regional parchment
+            -- should fade directly into terrain without a separate city inset.
+            map:TrackUnits(.375,.25)
+            for _ = 1, 24 do if map.scripts.OnUpdate then map.scripts.OnUpdate(map, .05) end end
+            x, y = .5, .5
+            Wheel(3)
+            assert(sheet(durotar) and not sheet(city) and map.terrain.used > 0
+                and map.terrain.alpha > 0 and map.terrain.alpha < 1, "Fade from Durotar into terrain")
+            local tiles = addon.MinimapTiles
+            addon.MinimapTiles = nil
+            Wheel(2)
+            assert(sheet(durotar) and not sheet(city), "Keep Durotar at intermediate zoom without terrain")
+            addon.MinimapTiles = tiles
+            Wheel(3)
+            assert(map.art.id == city and map.terrain.used > 0 and map.terrain.alpha == 1 and not sheet(city),
+                "The city still provides close-up coordinates")
+            enter(barrens)
+            view.scripts.OnClick(view, "RightButton")
+            x, y = .75, .25
+            Wheel(1)
+            assert(map.zoom == 1.25 and sheet(durotar) and sheet(barrens),
+                "A wheel step over a neighbor no longer skips to its 1x zoom")
+            local neighbor = sheet(durotar)
+            assert(math.abs(neighbor.anchor[4]+.5*neighbor:GetWidth()-.75*view:GetWidth()) < .001)
+            assert(math.abs(neighbor.anchor[5]-.5*neighbor:GetHeight()+.25*view:GetHeight()) < .001)
+            -- The native continent rectangles overlap over the ocean and
+            -- already span more than 60% of the world at minimum zoom.
+            local eastern, arathi = 1415, 1417
+            parents[eastern], parents[arathi] = 947, eastern
+            C_Map.GetMapInfo = function(id)
+                local continent = id == kalimdor or id == eastern
+                return {mapID=id, mapType=id == 947 and 1 or continent and 2 or 3, parentMapID=parents[id]}
+            end
+            C_Map.GetMapRectOnMap = function(id)
+                if id == kalimdor then return -.04, .63, .07, .89 end
+                if id == eastern then return .37, 1.04, .08, .9 end
+                if id == arathi then return .42, .62, .4, .6 end
+                return getRect(id)
+            end
+            C_Map.GetMapChildrenInfo = function(id)
+                return {C_Map.GetMapInfo(id == kalimdor and durotar or arathi)}
+            end
+            for _, id in ipairs({durotar, arathi}) do
+                enter(id)
+                local continent = parents[id]
+                x, y = id == durotar and .3 or .7, .5
+                Wheel(-60)
+                assert(map.art.id == 947 and map.tiles[1]:IsShown())
+                local function continentFrame()
+                    for _, frame in ipairs(created) do
+                        if frame.parent == map and frame.tiles and frame.tiles.art
+                            and frame.tiles.art.id == continent and frame:IsShown() then return frame end
+                    end
+                end
+                assert(not continentFrame(), "The full world view must not contain a second continent rectangle")
+                wheel.scripts.OnMouseWheel(wheel, 1)
+                view.scripts.OnUpdate(view, .02)
+                local overlay = assert(continentFrame())
+                assert(map.art.id == 947 and overlay.alpha > 0 and overlay.alpha < 1)
+                assert(overlay.mask and overlay.mask.allPoints == overlay and overlay.tiles[1].maskApplied == overlay.mask)
+                assert(overlay:GetFrameLevel() < map:GetFrameLevel())
+                view.scripts.OnUpdate(view, .2)
+                assert(map.art.id == continent and continentFrame() == overlay and overlay.alpha == 1,
+                    "Keep the same trimmed edges through the continent handoff")
+                Wheel(-60)
+                assert(not continentFrame() and map.tiles[1]:IsShown())
+            end
+            widget.CreateMaskTexture, widget.AddMaskTexture = nil, nil
+            C_Map.GetMapChildrenInfo, C_Map.GetMapRectOnMap, C_Map.GetMapArtLayers = nil, getRect, getArt
             tracker.currentArea, Enum.UIMapType = nil, nil
         end
         GetCursorPosition = oldCursor
@@ -2444,6 +2600,19 @@ do
     local shortcut = assert(tracker.strategyButton)
     assert(shortcut.parent == tracker.summary and shortcut.tooltip == "Routing Strategy")
     assert(shortcut.anchors.RIGHT[2] == tracker.guildMapButton and shortcut.texture)
+    local advice = assert(tracker.waypointButton)
+    assert(advice.parent == tracker.summary and advice.anchors.RIGHT[2] == shortcut)
+    assert(advice.symbol.text == "1" and advice.selectedWash:IsShown() and advice.tooltip:find("Waypoint advice · On",1,true))
+    advice:Click()
+    flush()
+    assert(saved.routePaused and tracker.routeLabel.text == "Route paused")
+    assert(advice.symbol.text == "II" and not advice.selectedWash:IsShown() and advice.tooltip:find("resume"))
+    assert(tracker.routeLabel.anchors.TOPRIGHT[4] <= -90, "A narrow header reserves space for all three icons")
+    advice:Click()
+    flush()
+    assert(not saved.routePaused and advice.symbol.text == "1" and advice.selectedWash:IsShown(),
+        "Advice remains enabled even when the current region has no waypoints")
+    SetWidth(268)
     assert(tracker.guildMapButton.tooltip:find("Guild Info > Sharing > Live profile", 1, true))
     assert(Routing()["Sort · XP/min"].children["XP per minute"].selected())
     assert(roads:GetText() == "" and roads.icon:IsShown(), "Keep the road icon on a narrow tracker")

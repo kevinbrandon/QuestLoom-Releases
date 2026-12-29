@@ -986,7 +986,8 @@ local function UpdateWorldMapRoute(pulse, preview)
         local selected = hover and hover.selected or expanded
         local sites = player and selected ~= EMPTY and questLocations.Get(player, selected, zone, selected ~= expanded and hover)
         if preview then
-            addon.DrawSkillTracking(preview, player, MapPosition, CoordinatesOnMap, addon.MinimapOverlay.ViewRadius())
+            addon.DrawSkillTracking(preview, player, MapPosition, CoordinatesOnMap, addon.MinimapOverlay.ViewRadius(),
+                DB.options.hidePossibleGathering)
         end
         local focus = hover and hover.focus
         if not focus and preview and routeEnabled and expanded ~= EMPTY and DB.options.keepQuestAreaHighlights then
@@ -3361,6 +3362,10 @@ local function StopRoute()
     UpdateDisplay()
 end
 
+function addon.Tracker.ToggleWaypointAdvice()
+    if routeEnabled then StopRoute() else StartRoute() end
+end
+
 local function SkipWaypoint(source, selectedID)
     local stop = route[1]
     if source then stop = QuestLoomRouter.CurrentWaypoint(route, source) end
@@ -3821,6 +3826,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         end
         addon.Tracker.Init(DB.options, {
             rebuild = RebuildResettingSkips,
+            toggleWaypointAdvice = addon.Tracker.ToggleWaypointAdvice,
             toggleRouteLock = function()
                 if PartyPlan.ControlsLocked() then return end
                 if addon.Tracker.routeLock then

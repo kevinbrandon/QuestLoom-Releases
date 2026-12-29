@@ -661,6 +661,14 @@ local function UpdateRouteControls()
     for key, button in pairs(panel.routeToggles) do
         local enabled = (button.localOnly and options or routing)[key] == true
         if key == "ignoreGreenPriority" then enabled = not enabled end
+        if key == "routePaused" then
+            enabled = panel.waypointAdvice
+            if enabled then button.icon:SetVertexColor(1, .84, .08)
+            else button.icon:SetVertexColor(.85, .85, .85) end
+            button.symbol:SetText(enabled and "1" or "II")
+            button.hint = enabled and "Click to pause routing and hide route pins and trails."
+                or "Click to resume routing for this character."
+        end
         if key == "routeLock" then
             enabled = Tracker.RouteLocked()
             button.icon:SetTexture(enabled and 525906 or 525908)
@@ -806,6 +814,7 @@ end
 
 local function UpdateHeaderLayout()
     local titleInset = 36 + (panel.strategyButton and panel.strategyButton:GetWidth() + 4 or 0)
+        + (panel.waypointButton and panel.waypointButton:GetWidth() + 4 or 0)
     panel.routeLabel:SetPoint("TOPLEFT", panel.summary, "TOPLEFT", 12, -5)
     panel.routeLabel:SetPoint("TOPRIGHT", panel.summary, "TOPRIGHT", -titleInset, -5)
     local bottom = math.max(25, math.ceil(panel.routeLabel:GetStringHeight()) + 8)
@@ -4110,6 +4119,10 @@ end
 
 function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, numberedDistances, travel, proximity, player)
     Tracker.PartySettingsChanged()
+    if panel.waypointButton and panel.waypointAdvice ~= enabled then
+        panel.waypointAdvice = enabled
+        UpdateRouteControls()
+    end
     if panel.recipeAlert then
         panel.recipeAlert.player = enabled and player or nil
         Tracker.UpdateRecipeAlert()
@@ -4305,6 +4318,7 @@ end
 function Tracker.CreateSummaryGrip(map, flip)
     local view = map.viewport
     local grip = Tracker.ResizeHandle(view, flip, "Drag to set the larger map size. Right-click to reset it and return to tracker width.")
+    grip:SetFrameLevel(map:GetFrameLevel() + 7)
     grip:SetPoint(flip and "BOTTOMLEFT" or "BOTTOMRIGHT")
     grip:RegisterForClicks("RightButtonUp")
     grip:SetScript("OnClick", function()
@@ -4391,7 +4405,7 @@ local function CreateListControls(parent, actions)
             HideTooltip(self)
             toggle(actions)
         end)
-        if localOnly then button:SetPoint("TOPRIGHT", -9, -4)
+        if localOnly and anchor:GetParent() ~= parent then button:SetPoint("TOPRIGHT", -9, -4)
         else button:SetPoint("RIGHT", anchor, "LEFT", -4, 0) end
         button.icon = button:CreateTexture(nil, "ARTWORK")
         if key == "routeLock" then
@@ -4445,7 +4459,16 @@ local function CreateListControls(parent, actions)
         end)
         button:SetPoint("RIGHT", anchor, "LEFT", -4, 0)
         button:GetNormalTexture():SetTexCoord(6/64, 53/64, 2/64, 49/64)
-        panel.strategyButton = button
+        panel.strategyButton, anchor = button, button
+    end
+    if actions.toggleWaypointAdvice then
+        local button = RouteToggle("routePaused", "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask",
+            "Waypoint advice", "", actions.toggleWaypointAdvice, true)
+        button.symbol = button:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        button.symbol:SetPoint("CENTER")
+        button.symbol:SetTextColor(0, 0, 0, 1)
+        button.symbol:SetShadowOffset(0, 0)
+        panel.waypointButton, panel.waypointAdvice = button, not options.routePaused
     end
     UpdateRouteControls()
 
@@ -5625,6 +5648,8 @@ local function DescribeConfig(menu, actions)
         function() options.worldMapWaypoints = options.worldMapWaypoints == false end)
     ToggleOption(minimap, "Show quest pickup and turn-in pins", "minimapInterests", actions.minimapChanged)
     ToggleOption(minimap, "Show gathering areas", "gatheringPins")
+    ToggleOption(minimap, "Hide unconfirmed gathering sites on the header map", "hidePossibleGathering", nil, nil,
+        "Keep live markers and recent minimap sightings. Hover a yellow dot on the WoW minimap to confirm a matching site.")
     ToggleOption(minimap, "Show current target", "minimapTarget")
     Tracker.AddTargetNameplateSetting(minimap)
     minimap:CreateDivider()

@@ -3,9 +3,10 @@
 ## IconTexture: Interface\AddOns\QuestLoom\QuestLoom.png
 ## X-QuestAreaTextures: AreaTeal.tga AreaGreen.tga AreaGold.tga AreaOrange.tga AreaRed.tga AreaPink.tga AreaPurple.tga AreaWhite.tga
 ## X-StrategyIcon: Strategy.tga
+## X-RegionMask: RegionMask.tga
 ## Notes: Shortens backtracking through your active quests and points to the next stop.
 ## Author: OpenAI
-## Version: 0.49.0
+## Version: 0.50.0
 ## OptionalDeps: QuestieDB, AuctionDB, DropTables_Data, ForeverDB
 ## SavedVariables: QuestLoomAccount
 ## SavedVariablesPerCharacter: QuestLoomDB

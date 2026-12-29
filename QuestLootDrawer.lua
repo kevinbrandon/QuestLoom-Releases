@@ -1120,7 +1120,7 @@ function Drawer.Attach(owner, keepVisible, options)
 
     local function MapGrip(flip)
         local grip = addon.WindowLayout.ResizeGrip(guideMap, flip)
-        grip:SetFrameLevel(guideMap:GetFrameLevel() + 6)
+        grip:SetFrameLevel(guideMap.canvas:GetFrameLevel() + 6)
         grip:SetPoint(flip and "BOTTOMLEFT" or "BOTTOMRIGHT")
         grip:RegisterForClicks("RightButtonUp")
         grip:SetScript("OnEnter", function(self)
