@@ -1253,7 +1253,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
     if not drawInspection or dungeonOwner then map.player, map.party = UnitPin(map, "player", 28), {} end
 
     local lastX, lastY, dragged, dragging, target, delay, returning
-    local pressed, source, centerOnLoad, backing, browsing
+    local pressed, source, centerOnLoad, backing, useWorldBounds
     local function Stop()
         pressed, source, map.movingToken = nil, nil, nil
         view:SetScript("OnUpdate", nil)
@@ -1282,6 +1282,12 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
                 math.max(layer.y * zoom - .5, math.min((layer.y + layer.h) * zoom - .5, y))
         end
         return Clamp(layer, zoom, x, y)
+    end
+    -- Manual panning changes the camera limits only. A visible portrait
+    -- still resumes follow once the gesture and its delay have ended.
+    local function ViewBounds(layer, zoom, x, y)
+        if useWorldBounds then return Clamp(map.levels[#map.levels], zoom, x, y) end
+        return CameraBounds(layer, zoom, x, y)
     end
     local function DrawParentEdges()
         if map.terrain.covered then
@@ -1398,8 +1404,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         used = count
     end
     local function Pan(x, y)
-        if not browsing then x, y = CameraBounds(map.layer, map.zoom, x, y) end
-        map.panX, map.panY = x, y
+        map.panX, map.panY = ViewBounds(map.layer, map.zoom, x, y)
         Position(map, map.layer)
         DrawTerrain(map)
         DrawParentEdges()
@@ -1408,14 +1413,14 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         if detail:IsShown() then Position(detail, map.levels[map.layerIndex - 1]) end
     end
     local function CenterTarget()
-        if browsing or not map.playerX or not map.layer or dragging or target or lastX then return end
+        if not map.playerX or not map.layer or dragging or target or lastX then return end
         local layer = map.layer
         local x = (layer.x + map.playerX * layer.w) * map.zoom
         local y = (layer.y + map.playerY * layer.h) * map.zoom
         -- Pan and zoom use viewport units. Visibility in the full texture
         -- alone is insufficient when the player has been dragged offscreen.
         if not returning and (x < map.panX or x > map.panX + 1 or y < map.panY or y > map.panY + 1) then return end
-        return CameraBounds(layer, map.zoom, x - .5, y - .5)
+        return ViewBounds(layer, map.zoom, x - .5, y - .5)
     end
     local function Follow(_, elapsed)
         local x, y = CenterTarget()
@@ -1515,7 +1520,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
             -- Death and releasing spirit can put the player outside the viewport.
             -- Allow one return, even if the next valid position arrives later.
             Stop()
-            browsing = nil
+            useWorldBounds = nil
             returning = true
             if not map.playerX and map.levels ~= map.homeLevels then
                 map.levels = map.homeLevels
@@ -1558,7 +1563,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
             levels = {{art = art, x = 0, y = 0, w = 1, h = 1, hearth = true}}
         end
         Stop()
-        browsing = nil
+        useWorldBounds = nil
         if self.layer ~= levels[1] then
             self.levels = levels
             local x, y = Clamp(levels[1], zoom, point.x * zoom - .5, point.y * zoom - .5)
@@ -1584,7 +1589,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         local wasLive = self.live
         if live ~= nil then self.live = live end
         if self.homeArt ~= art then
-            browsing = nil
+            useWorldBounds = nil
             local current = self.levels and self.levels[1]
             if current and current.hearth and current.art.id == art.id then
                 current.art, current.hearth = art, nil
@@ -1714,9 +1719,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         delay, returning = 1, nil
         map.levels = levels
         centerOnLoad = nil
-        local px, py = cx * zoom - x, cy * zoom - y
-        if browsing then px, py = Clamp(levels[#levels], zoom, px, py)
-        else px, py = CameraBounds(level, zoom, px, py) end
+        local px, py = ViewBounds(level, zoom, cx * zoom - x, cy * zoom - y)
         target = {zoom = zoom, x = px, y = py, remaining = .16}
         if branch then Render(map.zoom, map.panX, map.panY) end
         view:SetScript("OnUpdate", Animate)
@@ -1738,7 +1741,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         if #levels == 1 then return Pan(x, y) end
         x, y = Clamp(levels[#levels], zoom, x, y)
         if x == map.panX and y == map.panY then return end
-        browsing = true
+        useWorldBounds = true
         local i = LayerIndex(zoom, x, y)
         if i > 1 or levels[i] == map.continent then
             local branch = CursorBranch(map, (x + .5) / zoom, (y + .5) / zoom, i)
@@ -1840,7 +1843,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
             dungeonOwner:ShowDungeon(map.alternate)
         elseif button == "RightButton" then
             Stop()
-            centerOnLoad, browsing = nil, nil
+            centerOnLoad, useWorldBounds = nil, nil
             map.levels = map.homeLevels
             Render(1, 0, 0)
         elseif not dragged and token and button == "LeftButton" then

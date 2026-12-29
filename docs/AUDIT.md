@@ -15,7 +15,7 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 
 Manual panning on the outdoor header map uses the bounds of the widest available map. The view stays local to the open map and adds no saved fields or shared messages.
 
-Lua 5.1 fixtures check the Orgrimmar gate, zoom after dragging, world corners, region changes and resuming player follow. Live rendering, frame timing and WowUp installation remain unverified.
+Lua 5.1 fixtures check the Orgrimmar gate, zoom after dragging, world corners, region changes, delayed centering of a visible portrait and uninterrupted browsing with the portrait offscreen. Live rendering, frame timing and WowUp installation remain unverified.
 
 ## 0.50.0 Forever beta
 

@@ -1943,11 +1943,27 @@ do
                 map:TrackUnits(.5,.5)
                 drag(.2, .1)
                 map:TrackUnits(.5,.5)
-                assert(not map.scripts.OnUpdate, "A terrain drag holds the view while the portrait is visible")
+                assert(map.scripts.OnUpdate, "A terrain drag resumes follow for a visible player")
+                map.scripts.OnUpdate(map, 1)
+                assert(math.abs(map.panX - .2) < .001 and math.abs(map.panY - .1) < .001,
+                    "The map waits a second before returning")
+                map.scripts.OnUpdate(map, .04)
+                assert(map.panX > 0 and map.panX < .2 and map.panY > 0 and map.panY < .1)
+                for _ = 1, 24 do
+                    map:TrackUnits(.5,.5)
+                    if map.scripts.OnUpdate then map.scripts.OnUpdate(map, .05) end
+                end
+                assert(centered(.5,.5) and not map.scripts.OnUpdate, "Player refreshes do not restart the delay")
+                drag(.2, .1)
                 drag(0, .8)
                 assert(map.art.id == durotar and math.abs(map.panY - .9) < .001 and map.zoom == 1,
                     "Pan south past the Orgrimmar gate at city scale")
                 assert(map.terrain.used > 0 and map.terrain.alpha == 1, "Keep outdoor detail past the gate")
+                map:TrackUnits(map:Project({mapID=city, x=.5, y=.5}))
+                if map.scripts.OnUpdate then map.scripts.OnUpdate(map, .05) end
+                assert(not map.scripts.OnUpdate, "Leave the view alone while the portrait is offscreen")
+                map:TrackUnits(map:Project({mapID=city, x=.5, y=.95}))
+                assert(map.scripts.OnUpdate, "Resume follow when the player walks back into the viewport")
                 drag(-.2, -.9)
                 assert(map.art.id == city and centered(.5,.5), "Reversing the drag returns to the same coordinates")
                 drag(0, .9)
