@@ -33,7 +33,7 @@ end
 local function Load(account,options)
     frames={}
     local addon = {GuildProfile={ServerTime=GetServerTime}}
-    for _,name in ipairs({"QuestGold","GuildTransport","AuctionMarket","AuctionScan","AuctionGraph","AuctionPeers","GearPlanner","GuildCrafting"}) do
+    for _,name in ipairs({"QuestGold","GuildTransport","AuctionMarket","AuctionScan","AuctionGraph","AuctionPeers","AuctionJournal","GearPlanner","GuildCrafting"}) do
         assert(loadfile(name .. ".lua"))("QuestLoom",addon)
     end
     addon.AuctionMarket.Init(account,options)
@@ -178,6 +178,7 @@ local reloaded=Load(account,settings)
 Event("AUCTION_HOUSE_SHOW")
 Tick(1)
 assert(requests==4 and reloaded.AuctionMarket:LastPrice(3820,"Neutral")[2]==18)
+Event("AUCTION_HOUSE_CLOSED")
 _G.UnitFactionGroup=function() return "Horde" end
 print("Verified native scanning, pricing consumers, interruption, cooldown, history and provider selection")
 
@@ -295,6 +296,7 @@ do
     assert(scan.Request():find("Waiting") and not barPanel.button.enabled and requests == calls+1)
     Event("REPLICATE_ITEM_LIST_UPDATE")
     barPanel:OnUpdate(.2)
+    assert(barPanel.button.text == "Scanning")
     assert(barPanel.title.text:find("300/605 · 49%%") and barPanel.bar.value == 300/605)
     Tick(0)
     barPanel:OnUpdate(.2)
@@ -306,6 +308,7 @@ do
     assert(history:find(date("%b %d %H:%M", GetServerTime()), 1, true) and barPanel.timer.text:find("15:00"))
     Tick(61)
     barPanel:OnUpdate(1)
+    assert(barPanel.button.text == "Cooldown")
     assert(barPanel.timer.text:find("13:59") and not barPanel.button.enabled)
     assert(scan.Request():find("13:59") and requests == calls+1)
     Tick(839)
@@ -314,6 +317,7 @@ do
     assert(scan.Request():find("Waiting") and requests == calls+2)
     Tick(17)
     barPanel:OnUpdate(1)
+    assert(barPanel.button.text == "Requested" and barPanel.title.text:find("Manual scan"))
     assert(barPanel.timer.text:find("17s elapsed") and barPanel.title.text:find("Waiting for WoW"))
     Tick(73)
     barPanel:OnUpdate(1)
@@ -378,12 +382,112 @@ do
 end
 print("Verified scan panel, Shift and manual starts, progress, failure feedback, countdown and cleanup")
 
+-- Read and browse can finish in either order. Simulate a 10 microsecond
+-- listing operation to hit the time budget before the hard count cap.
+do
+    local prior, clock = C_AuctionHouse.GetReplicateItemInfo, 0
+    _G.GetTimePreciseSec = function() return now + clock end
+    C_AuctionHouse.GetReplicateItemInfo = function(i)
+        clock = clock + .00001
+        return prior(i)
+    end
+    local native = Load({}, {auctionMode="Native"})
+    local market, scan = native.AuctionMarket, native.AuctionScan
+    count, reads = 4800, 0
+    Event("AUCTION_HOUSE_SHOW")
+    Tick(0)
+    Event("REPLICATE_ITEM_LIST_UPDATE")
+    assert(reads >= 450 and reads <= 550, "Bound expensive slices by elapsed time")
+    Event("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    assert(not market:SavedHouse("Horde"), "An early browse result cannot publish partial prices")
+    Tick(0)
+    assert(market:LastPrice(3820,"Horde")[4] == 35 and market:LastPrice("24:12721","Horde")[4] == 4797)
+    Tick(901)
+    Event("AUCTION_HOUSE_SHOW")
+    Tick(0)
+    Event("REPLICATE_ITEM_LIST_UPDATE")
+    Tick(4.1)
+    assert(scan.Report():find("Browse timed out") and market:LastPrice(3820,"Horde")[4] == 12)
+    Event("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    assert(market:LastPrice(3820,"Horde")[4] == 12, "Ignore late browse replies")
+    Event("AUCTION_HOUSE_CLOSED")
+    count, C_AuctionHouse.GetReplicateItemInfo, _G.GetTimePreciseSec = 605, prior, nil
+end
+print("Verified timed auction batches, earlier browse results and bounded extra wait")
+
+do
+    _G.AuctionDB = nil
+    local calls, before, beforeRead = requests, pages, reads
+    local native = Load({}, {auctionMode="Native"})
+    local scan = native.AuctionScan
+    Event("AUCTION_HOUSE_SHOW")
+    assert(requests==calls+1 and scan.Status():find("Auto scan"), "Request immediately on open")
+    Tick(.3)
+    assert(pages==before+1 and reads==beforeRead, "Browse while waiting without reading stale listings")
+    Event("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    Tick(15)
+    assert(scan.Status():find("Browse complete") and scan.Status():find("Waiting for WoW"))
+    assert(not native.AuctionMarket:SavedHouse("Horde") and reads==beforeRead)
+    count=0
+    Event("REPLICATE_ITEM_LIST_UPDATE")
+    Tick(.3)
+    count=605
+    Tick(.3)
+    assert(scan.Report():find("First listing event 15.30 s · Browse pages 1",1,true))
+    assert(scan.Report():find("First browse page 0.30 s",1,true))
+    assert(native.AuctionMarket:LastPrice(3820,"Horde")[4]==35 and pages==before+1)
+    assert(requests==calls+1 and reads==beforeRead+605, "Recover one empty notification without another scan")
+    Event("AUCTION_HOUSE_CLOSED")
+
+    -- A visit during the last few seconds of cooldown gets one automatic
+    -- attempt. A player search prevents the background browse pass.
+    Tick(880)
+    Event("AUCTION_HOUSE_SHOW")
+    assert(scan.Status():find("Auto scan in"))
+    C_AuctionHouse.SendBrowseQuery({searchString="my search"})
+    before=pages
+    Tick(7)
+    assert(requests==calls+2 and pages==before and scan.Status():find("Auto scan"))
+    Event("REPLICATE_ITEM_LIST_UPDATE")
+    Tick(901)
+    assert(requests==calls+2 and pages==before and scan.Status():find("Ready"))
+    Event("AUCTION_HOUSE_CLOSED")
+
+    _G.InCombatLockdown=function() return true end
+    Event("AUCTION_HOUSE_SHOW")
+    Tick(2)
+    assert(requests==calls+2 and scan.Status():find("combat"))
+    _G.InCombatLockdown=nil
+    Tick(1)
+    assert(requests==calls+3)
+    Event("AUCTION_HOUSE_CLOSED")
+    Event("AUCTION_HOUSE_SHOW")
+    Tick(1)
+    Event("AUCTION_HOUSE_CLOSED")
+    Tick(901)
+    assert(requests==calls+3, "Closing the auction house cancels a queued scan")
+
+    more=0
+    Event("AUCTION_HOUSE_SHOW")
+    Tick(.3)
+    Event("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    Tick(21)
+    assert(scan.Report():find("Browse timed out") and scan.Status():find("Waiting for WoW"))
+    before=pages
+    Event("REPLICATE_ITEM_LIST_UPDATE")
+    Tick(0)
+    assert(scan.Status():find("Full scan complete") and pages==before)
+    assert(native.AuctionMarket:LastPrice(3820,"Horde")[4]==12)
+    Event("AUCTION_HOUSE_CLOSED")
+end
+print("Verified automatic eligibility, early browsing and recovery from an empty first update")
+
 -- Two real protocol handlers on the same synthetic channel.
 _G.AuctionDB, C_AuctionHouse = nil,nil
 _G.IsInGuild=function() return true end
 local peers, messages, blocked,activeChannel={}, {}, false, "GUILD"
-local function Peer(name)
-    local saved,opt={},{}
+local function Peer(name,priorSaved)
+    local saved,opt=priorSaved or {},{}
     _G.C_ChatInfo={
         RegisterAddonMessagePrefix=function(prefix) return prefix=="QLMarket1" end,
         SendAddonMessage=function(prefix,body,channel)
@@ -397,7 +501,7 @@ local function Peer(name)
     }
     local a=Load(saved,opt)
     local frame=frames.CHAT_MSG_ADDON
-    peers[name]={market=a.AuctionMarket,gear=a.GearPlanner,saved=saved,options=opt,
+    peers[name]={market=a.AuctionMarket,gear=a.GearPlanner,saved=saved,options=opt,journal=a.AuctionJournal,sync=a.AuctionPeers,scan=a.AuctionScan,
         fire=function(...) frame.callback(frame,"CHAT_MSG_ADDON",...) end}
     return peers[name]
 end
@@ -490,3 +594,200 @@ assert(native.market:LastPrice(42,"Horde")[2]==70 and not native.market:LastPric
 Tick(86401)
 assert(not native.market:SavedHouse("Horde"),"Expire peer data based on original scan time")
 print("Verified bounded auction exchange, exact variants, scope, atomicity, freshness and opt-out")
+
+-- Lose the initial offer, then recover via the periodic poll. Use more than
+-- 20,000 rows so the previous cap would leave the second client empty.
+native.market.Configure("Disabled")
+provider.market.Configure("Disabled")
+peers, messages, blocked, _G.AuctionDB = {}, {}, true, nil
+local sender, reader = Peer("Writer"), Peer("Reader")
+local all = {["24:12721"]="88,99,17"}
+for i=1,29000 do all[i]="30,40,2" end
+sender.market.Commit("Horde",GetServerTime(),all)
+Tick(15)
+assert(not reader.market:SavedHouse("Horde"))
+blocked, messages = false, {}
+Tick(60)
+assert(reader.sync.Status():find("Receiving"))
+Tick(750)
+local original = assert(reader.market:SavedHouse("Horde"))
+assert(original.items[29000] and original.items["24:12721"] and original.shared)
+local function CountPackets(who, ops)
+    local packets = 0
+    for _, msg in ipairs(messages) do
+        if msg[1]==who and ops:find(msg[2]:sub(1,1),1,true) then packets=packets+1 end
+    end
+    return packets
+end
+messages = {}
+Tick(120)
+assert(CountPackets("Reader","Q")==2 and CountPackets("Writer","Q")==2)
+assert(CountPackets("Writer","DEOUZ")==0, "No prices when current")
+local changed = {}
+for k,v in pairs(all) do changed[k]=v end
+changed[2], changed[3], changed[4], changed[5] = "30,40,5","30,43,2","29,40,2",nil
+changed["24:12721"], changed["24:12722"] = nil, "88,99,2"
+sender.market.Commit("Horde",GetServerTime(),changed)
+Tick(15)
+local patched = assert(reader.market:SavedHouse("Horde"))
+assert(patched ~= original and patched.shared and original.items[5] and not patched.items[5])
+assert(not patched.items["24:12721"] and patched.items["24:12722"] == "88,99,2")
+for k,v in pairs(changed) do assert(patched.items[k]==v) end
+assert(CountPackets("Writer","DE")==0 and CountPackets("Writer","UZ")==1 and CountPackets("Reader","P")==1)
+assert(reader.sync.Status():find("6 changes") and reader.sync.Status():find("2 removed"))
+assert(not next(reader.saved.auctions))
+local peerReport = reader.scan.Report()
+assert(peerReport:find("\nPeer patch · 6 changes",1,true) and peerReport:find("PARTY · Last poll"))
+assert(not peerReport:find("Writer") and sender.scan.Report():find("Last sent · Patch · 6 changes"))
+-- Ignore the wrong base and a gap, without altering the published table.
+local function BadPatch(revision, seq)
+    local h="|us-2-Horde|"..GetServerTime().."|123455|"
+    local function Give(body) reader.fire("QLMarket1",body,"PARTY","Writer") end
+    Give("O"..h)
+    Give("P"..h..patched.revision)
+    Give("U"..h..revision.."|1|80")
+    Give("Z"..h..revision.."|"..seq.."|GA")
+    assert(reader.market:SavedHouse("Horde")==patched and patched.items[1])
+end
+BadPatch("1:2",2)
+BadPatch(patched.revision,3)
+Tick(65)
+messages = {}
+sender.market.Commit("Horde",GetServerTime(),changed)
+Tick(12)
+local fresh = assert(reader.market:SavedHouse("Horde"))
+assert(fresh.at > patched.at and fresh.items[1] and reader.sync.Status():find("0 changes"))
+assert(CountPackets("Writer","Z")==1)
+-- A fresh listener and a patch-capable listener get one shared full stream.
+Tick(60)
+messages = {}
+local newcomer=Peer("Third")
+sender.market.Commit("Horde",GetServerTime(),all)
+Tick(750)
+assert(CountPackets("Writer","Z")==0 and CountPackets("Writer","E")==1)
+assert(newcomer.market:LastPrice(5,"Horde")[2]==30 and reader.market:LastPrice(5,"Horde")[2]==30)
+assert(reader.sync.Status():find("Full peer scan"))
+messages = {}
+reader.market.Configure("Disabled")
+Tick(130)
+assert(CountPackets("Reader","QPR")==0)
+print("Verified minute polling, large scans, variant and quantity patches, removals, invalid patches and mixed listeners")
+
+-- Simulate a fresh UI process by discarding all timers and recreating peers
+-- from the account data alone. No live addon state crosses this boundary.
+do
+    local day, scope = 86400, "us-2-Horde"
+    local writer, client
+    local function Restart()
+        messages, peers, timers = {}, {}, {}
+        writer, client = Peer("Archive",writer and writer.saved), Peer("Client",client and client.saved)
+    end
+    Restart()
+    local today = math.floor(now/day)
+    local function At(age) return (today-age)*day+60 end
+    local prior, recent = {}, {}
+    for i=1,29000 do prior[i],recent[i]="50,200,10","50,200,10" end
+    prior[2], prior[3], prior["24:12721"] = nil, "80,90,40", "88,98,1"
+    recent[4], recent["24:12345"] = nil, "5,6,100"
+    writer.market.Commit("Horde",At(30),{[1]="7,9,1"})
+    writer.market.Commit("Horde",At(3),prior)
+    writer.market.Commit("Horde",At(2),recent)
+    writer.market.Commit("Horde",GetServerTime(),{[1]="15,25,4",[3]="30,40,10"})
+    Tick(10)
+    assert(client.market:LastPrice(1,"Horde")[2]==15)
+    Restart()
+    assert(client.market:LastPrice(1,"Horde")[2]==15, "Restore the live price immediately")
+    assert(not client.market:LastPrice(1,"Alliance") and not client.market:LastPrice(1,"Neutral"))
+    Tick(510)
+    local journal = client.saved.auctionJournal[scope]
+    local page = assert(journal.partial).next
+    assert(page > 2 and not journal.days[today-2] and #client.market:DailyHistory(1,"Horde")==1)
+    Restart()
+    Tick(553)
+    local resumed
+    for _, msg in ipairs(messages) do
+        if msg[1]=="Client" and msg[2]:sub(1,1)=="B" then resumed=msg[2]:match("|0:"..page.."$") break end
+    end
+    assert(resumed, "Request the next missing page after reload")
+    for _, msg in ipairs(messages) do
+        if msg[2]:sub(1,1)=="J" then
+            assert(msg[2]:find("|0:"..page.."|",1,true),"Sender must skip the saved pages")
+            break
+        end
+    end
+    assert(journal.days[today-2] and journal.days[today-2].blocks and not journal.partial)
+    Tick(120)
+    assert(journal.days[today-3] and not journal.days[today-30])
+    local patches = 0
+    for _, msg in ipairs(messages) do
+        if msg[1]=="Archive" and msg[2]:find("|"..At(3).."|",1,true) and msg[2]:match("^[JK]") then
+            patches = patches+1
+            assert(msg[2]:find("|"..At(2)..":1|",1,true))
+        end
+    end
+    assert(patches==1, "Sparse reverse patch fits one page")
+    for key,value in pairs(prior) do
+        local point = client.market:DailyHistory(key,"Horde")[1]
+        assert(point[1]==At(3) and table.concat(point,",",2,4)==value)
+    end
+    local history=client.market:DailyHistory(3,"Horde")
+    assert(#history==3 and history[1][2]==80 and history[2][2]==50 and history[3][2]==30 and history[1][5])
+    assert(#client.market:DailyHistory(2,"Horde")==1 and #client.market:DailyHistory(4,"Horde")==1)
+    assert(client.market:DailyHistory("24:12721","Horde")[1][2]==88)
+    assert(client.market:DailyHistory("24:12345","Horde")[1][4]==100)
+    assert(not client.market:LastPrice(2,"Horde"), "Do not trade on a historical price")
+    assert(not next(client.saved.auctions) and CountPackets("Client","AJK")==0)
+    messages={}
+    Tick(125)
+    assert(CountPackets("Archive","AJK")==0, "No replay of covered days")
+    client.market.Commit("Horde",At(2),{[3]="90,99,1"})
+    assert(client.market:DailyHistory(3,"Horde")[2][2]==90, "Prefer own observation")
+    Restart()
+    assert(#client.market:DailyHistory(3,"Horde")==3 and client.scan.Report():find("Peer history"))
+    timers, peers = {}, {}
+    now = now + 86401
+    client = Peer("Client",client.saved)
+    assert(not client.market:LastPrice(1,"Horde") and #client.market:DailyHistory(1,"Horde")==3)
+    now = now + day*28
+    Restart()
+    assert(#client.market:DailyHistory(1,"Horde")==1)
+    local disable
+    client.market.Menu({CreateButton=function(self) return self end,CreateTitle=function() end,
+        CreateCheckbox=function(_,_,_,set) disable=set end, CreateRadio=function() end})
+    disable()
+    assert(not next(client.saved.auctionJournal) and not client.market.Sharing())
+end
+print("Verified durable peer prices, resumable history, reverse deltas, UTC expiry and opt-out")
+
+do
+    messages, peers, timers = {}, {}, {}
+    local writer, client = Peer("Writer"), Peer("Client")
+    local day = 86400
+    local utc = math.floor(now/day)
+    local earlier = (utc-5)*day+37
+    local catalog = {}
+    for i=1,1200 do catalog[i]="24,69,2" end
+    writer.market.Commit("Horde",earlier,{["24:12721"]="2,4,6",[24]="1,2,3"})
+    writer.market.Commit("Horde",GetServerTime(),catalog)
+    Tick(11)
+    local partial = assert(client.journal.Pending())
+    assert(partial.next>1 and not client.market:SavedHouse("Horde"))
+    client.market.Configure("Disabled")
+    Tick(46)
+    local total = CountPackets("Writer","DE")
+    messages = {}
+    client = Peer("Client",client.saved)
+    Tick(45)
+    assert(CountPackets("Client","L")==1 and CountPackets("Writer","DE")==total-partial.next+1)
+    assert(not client.journal.Pending() and client.market:LastPrice(1200,"Horde")[2]==24)
+    -- Simulate pinning an exact variant without sending the entire day.
+    writer.market.Commit("Horde",GetServerTime(),catalog)
+    client.journal.Focus("24:12721","Horde",{})
+    Tick(4)
+    local result = client.market:DailyHistory("24:12721","Horde")
+    assert(#result==1 and result[1][1]==earlier and result[1][2]==2 and result[1][4]==6 and result[1][5])
+    assert(CountPackets("Client","I")==1 and CountPackets("Writer","V")==1)
+    assert(#client.market:DailyHistory("24:12721","Alliance")==0)
+    assert(not client.market:LastPrice("24:12721","Horde"))
+end
+print("Verified interrupted live scan recovery and priority variant history")

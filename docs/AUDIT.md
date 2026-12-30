@@ -11,6 +11,12 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.53.0 Forever beta
+
+The native auction scanner stores aggregate prices and quantities by market. It skips owner and bidder fields. Sharing starts enabled for the guild and home group. Messages contain market scope, scan time, transfer metadata and item prices with quantities. A pinned graph can request its item ID, variant and missing dates. Ordinary hover sends no request. QuestLoom stores the sender name, completed observations and resumable progress by market in the account’s peer journal. Current prices expire after 24 hours. The graph can fill gaps across 30 UTC days with labeled peer prices. It excludes temporary browse prices. Turning off sharing in **QuestLoom Config → Auction** removes received auction data across the account. QuestLoom never forwards its peer journal.
+
+The native scanner makes one automatic attempt per eligible visit. A player search takes priority over optional browse checks. Full prices require the replicated listings. Tests cover simulated cooldowns, combat, empty updates, large transfers, malformed packets, recovery across reloads, price variants, historical patches and expiry. Server timing, live multiplayer synchronization and WowUp installation still need in-game or desktop verification.
+
 ## 0.52.0 Forever beta
 
 The native auction scanner stores aggregate prices and quantities by market. It skips owner and bidder fields. Sharing starts enabled for the guild and home group. Messages contain market scope, scan time, transfer metadata and item prices with quantities. Only complete, recent transfers are used, and received snapshots stay in memory. Players can turn off sharing in **QuestLoom Config → Auction**. Item graphs read the selected provider’s daily prices and exclude QuestLoom peer quotes and temporary browse prices.

@@ -2,7 +2,7 @@
 local _, addon = ...
 local Market = { sv = true }
 addon.AuctionMarket = Market
-local options, store, external, scope, player, peer
+local options, store, external, scope, player
 local listeners, observed, previews = {}, {}, {}
 local DAY = 86400
 
@@ -90,8 +90,7 @@ function Market.Stamp(data)
 end
 
 local function Shared(house)
-    if peer and house == player and Market.Enabled() and options.auctionSharing ~= false
-        and GetServerTime() - peer.at < DAY then return peer end
+    if house and house == player then return addon.AuctionJournal.Current() end
 end
 
 function Market.SavedHouse(_, house)
@@ -100,17 +99,12 @@ function Market.SavedHouse(_, house)
     return data
 end
 
-function Market.Receive(at, items)
+function Market.Receive(at, items, source, revision)
     local now = GetServerTime()
     if not Market.Sharing() or at > now or now - at >= DAY or at <= Market.Stamp(Market:SavedHouse(player)) then return end
-    peer = { at=at, scans={{at}}, items=items, shared=true }
-    C_Timer.After(DAY - (GetServerTime() - at) + 1, function()
-        if peer and peer.at == at then
-            peer = nil
-            Market.Changed()
-        end
-    end)
+    addon.AuctionJournal.Save({ at=at, scans={{at}}, items=items, shared=true, source=source, revision=revision })
     Market.Changed()
+    return true
 end
 
 local function Decode(data, key)
@@ -141,16 +135,28 @@ function Market.LastPrice(_, key, house)
     return row
 end
 
+-- Only the selected provider's own records may be advertised. In particular,
+-- a peer filling a hole in a graph cannot become a source for another peer.
+function Market.NativeDays()
+    local data = Market.Native() and Market.LocalHouse(Market:PlayerHouse())
+    local days = {}
+    if data then
+        days[math.floor(data.at/DAY)] = data
+        for _, day in ipairs(data.history) do days[math.floor(day.at/DAY)] = day end
+    end
+    return days
+end
+
 function Market.DailyHistory(_, key, house)
     local data = Market.LocalHouse(house)
-    if not data then return end
-    if external then
-        if external.DailyHistory then return external:DailyHistory(key, house) end
-        return
-    end
     local result = {}
-    for _, day in ipairs(data.history) do result[#result + 1] = Decode(day, key) end
-    result[#result + 1] = Decode(data, key)
+    if external then
+        if data and external.DailyHistory then result = external:DailyHistory(key, house) or {} end
+    elseif data then
+        for _, day in ipairs(data.history) do result[#result + 1] = Decode(day, key) end
+        result[#result + 1] = Decode(data, key)
+    end
+    if house and house == player then return addon.AuctionJournal.Merge(key, result) end
     return result
 end
 
@@ -189,7 +195,8 @@ function Market.Commit(house, at, items)
     if not key or not Market.Native() or not next(items) then return end
     local old, history = store[key], {}
     local function Keep(day)
-        if at - day.at < 30 * DAY and math.floor(day.at / DAY) < math.floor(at / DAY) then
+        local age = math.floor(at / DAY) - math.floor(day.at / DAY)
+        if age >= 1 and age < 30 then
             history[#history + 1] = { at=day.at, items=day.items }
         end
     end
@@ -237,7 +244,6 @@ function Market.Configure(mode)
     end
     if not Market.Native() then addon.AuctionScan.Cancel()
     elseif not wasNative then addon.AuctionScan.Resume() end
-    if not Market.Sharing() then peer = nil end
     addon.AuctionPeers.Reset()
     Market.Changed()
 end
@@ -294,6 +300,7 @@ function Market.Init(account, settings)
         if GetServerTime and GetServerTime() - data.at >= DAY * 30 then store[key] = nil end
     end
     addon.AuctionScan.Init(account)
+    addon.AuctionJournal.Init(account)
     addon.AuctionPeers.Init()
     Market.Configure(Market.Mode())
     local kind = Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item
@@ -323,7 +330,7 @@ function Market.Menu(menu)
     menu:CreateCheckbox("Share auction scans with guild and group", function() return options.auctionSharing ~= false end,
         function()
             options.auctionSharing = options.auctionSharing == false
-            if not options.auctionSharing then peer = nil end
+            if not options.auctionSharing then addon.AuctionJournal.Clear() end
             addon.AuctionPeers.Reset()
             Market.Changed()
         end)

@@ -1,5 +1,4 @@
--- The active price provider supplies daily observations. Live peer quotes and
--- browse previews are deliberately separate from this time series.
+-- The selected provider has priority. Peer observations fill missing UTC days.
 local _, addon = ...
 local Market, Graph = addon.AuctionMarket, {}
 addon.AuctionGraph = Graph
@@ -35,7 +34,7 @@ local function Inspect(index)
     local row = chart.rows[chart.first + index]
     chart.cursor:SetPoint("BOTTOM", chart, "BOTTOMLEFT", index*W/(days-1), 0)
     chart.cursor:Show()
-    frame.day:SetText(Day(chart.first + index))
+    frame.day:SetText(Day(chart.first + index) .. (row and row[5] == true and " · Peer" or ""))
     frame.low:SetText("Min  " .. (row and Market:Money(row[2]) or "—"))
     frame.mid:SetText("Median  " .. (row and Market:Money(row[3]) or "—"))
     frame.units:SetText(row and row[4] .. " listed" or "No listing data")
@@ -85,6 +84,10 @@ local function Draw()
     local exact = rows and next(rows)
     if not exact then rows = item and History(item, house, first, now) or {} end
     local source = Market.Native() and "Native" or "AuctionDB"
+    if pinned and item then addon.AuctionJournal.Focus(suffix or item,house,suffix and not exact and {} or rows) end
+    for _, row in pairs(rows) do
+        if row[5] == true then source = source .. " + Peer" break end
+    end
     local variant = exact and " · Exact variant" or suffix and " · All variants" or ""
     local name = item and C_Item and C_Item.GetItemNameByID and Read(C_Item.GetItemNameByID(item))
     frame.title:SetText(name or (item and "Item " .. item or "Auction price history"))
