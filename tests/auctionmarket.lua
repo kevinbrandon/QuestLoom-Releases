@@ -33,7 +33,7 @@ end
 local function Load(account,options)
     frames={}
     local addon = {GuildProfile={ServerTime=GetServerTime}}
-    for _,name in ipairs({"QuestGold","GuildTransport","AuctionMarket","AuctionScan","AuctionGraph","AuctionPeers","AuctionJournal","AuctionNetwork","AuctionConsensus","AuctionBuckets","GearPlanner","GuildCrafting"}) do
+    for _,name in ipairs({"QuestGold","GuildTransport","ProfessionKnowledge","AuctionMarket","AuctionScan","AuctionGraph","AuctionPeers","AuctionDownload","AuctionJournal","AuctionNetwork","AuctionConsensus","AuctionBuckets","GearPlanner","GuildCrafting"}) do
         assert(loadfile(name .. ".lua"))("QuestLoom",addon)
     end
     addon.AuctionMarket.Init(account,options)
@@ -73,6 +73,9 @@ _G.hooksecurefunc=function(api,name,fn)
     api[name]=function(...) old(...) fn() end
 end
 _G.TooltipDataProcessor={AddTooltipPostCall=function(_,fn) tool=fn end}
+local function CopperIcon(amount)
+    return amount .. "|TInterface\\MoneyFrame\\UI-CopperIcon:12:12:2:0|t"
+end
 local lines={}
 GameTooltip={AddDoubleLine=function(_,left,right) lines[left]=right end}
 local account,settings={},{}
@@ -115,7 +118,7 @@ _G.C_Item={GetItemInfo=function() return nil,nil,nil,nil,nil,nil,nil,nil,nil,nil
 local recipe={outputID=24,yieldMin=1,materials={{quantity=5,items={3820}}}}
 assert(addon.GuildCrafting.SaleEstimate(recipe,addon.GuildCrafting.SaleContext()).profit==765)
 tool(GameTooltip,{id=3820})
-assert(lines["AH median"]=="50c")
+assert(lines["AH median"]==CopperIcon(50))
 tool(GameTooltip,{id=secret,hyperlink=secret})
 Event("AUCTION_HOUSE_CLOSED")
 Event("AUCTION_HOUSE_SHOW")
@@ -198,7 +201,7 @@ do
     Event("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
     lines = {}
     tool(GameTooltip,{id=3820})
-    assert(lines["AH browse min (0m ago)"] == "18c" and not lines["AH median"])
+    assert(lines["AH browse min (0m ago)"] == CopperIcon(18) and not lines["AH median"])
     assert(not market:SavedHouse("Horde") and not market:LastPrice(3820, "Horde"))
     Event("AUCTION_HOUSE_CLOSED")
     Tick(901)
@@ -243,6 +246,7 @@ do
 end
 print("Verified native scan recovery, mode changes, browser-only minimums and interruption feedback")
 
+local NewWidget
 do
     local original, barPanel, calls = _G.CreateFrame, nil, requests
     local widget, graph = {}
@@ -255,6 +259,7 @@ do
         widget[key] = noop
     end
     local function New() return setmetatable({}, {__index=widget}) end
+    NewWidget = New
     function widget:SetPoint(...) self.point = {...} end
     function widget:SetScript(key, fn) self[key] = fn end
     function widget:SetText(text) self.text = text end
@@ -338,7 +343,7 @@ do
     assert(graph.title.text == "Item 24")
     graph.pin:OnClick()
     tool(GameTooltip, {id=3820})
-    assert(graph.title.text == "Item 3820" and graph.low.text == "Min  18c" and graph.mid.text == "Median  50c")
+    assert(graph.title.text == "Item 3820" and graph.low.text == "Min  " .. CopperIcon(18) and graph.mid.text == "Median  " .. CopperIcon(50))
     assert(graph.hint.text:find("One day") and graph.units.text == "35 listed")
     local market, day = native.AuctionMarket, 86400
     local t = GetServerTime()
@@ -357,19 +362,19 @@ do
     _G.GetCursorPosition = function() return 256 end
     chart:OnEnter()
     chart:OnUpdate()
-    assert(graph.low.text == "Min  40c" and graph.units.text == "7 listed")
+    assert(graph.low.text == "Min  " .. CopperIcon(40) and graph.units.text == "7 listed")
     chart:OnLeave()
-    assert(graph.low.text == "Min  15c")
+    assert(graph.low.text == "Min  " .. CopperIcon(15))
     Tick(2)
     market.Receive(GetServerTime(), {[3820]="1,1,45"})
-    assert(market:LastPrice(3820,"Horde")[2] == 15 and graph.low.text == "Min  15c", "Unsolicited observation ignored")
+    assert(market:LastPrice(3820,"Horde")[2] == 15 and graph.low.text == "Min  " .. CopperIcon(15), "Unsolicited observation ignored")
     market.Commit("Neutral", GetServerTime(), {[3820]="23,26,2"})
     _G.UnitFactionGroup = function(unit) if unit == "player" then return "Horde" end end
     _G.IsShiftKeyDown = function() return true end
     Event("AUCTION_HOUSE_SHOW")
     graph:OnEvent()
     Tick(0)
-    assert(graph.source.text:find("Neutral") and graph.low.text == "Min  23c")
+    assert(graph.source.text:find("Neutral") and graph.low.text == "Min  " .. CopperIcon(23))
     _G.IsShiftKeyDown = nil
     _G.UnitFactionGroup = function() return "Horde" end
     native.AuctionGraph.Open("99999")
@@ -382,7 +387,7 @@ do
     assert(barPanel.visible)
     Event("AUCTION_HOUSE_CLOSED")
     assert(not barPanel.visible)
-    _G.CreateFrame, AuctionHouseFrame = original, nil
+    _G.CreateFrame, AuctionHouseFrame, _G.UIParent = original, nil, nil
 end
 print("Verified scan panel, Shift and manual starts, progress, failure feedback, countdown and cleanup")
 
@@ -486,6 +491,78 @@ do
 end
 print("Verified automatic eligibility, early browsing and recovery from an empty first update")
 
+-- A recycled profession row can represent a different recipe from the selected craft.
+do
+    _G.AuctionDB, C_AuctionHouse = nil, nil
+    local enter, shown, followed, button = nil, 0, nil, {}
+    _G.EventRegistry = {RegisterCallback=function(_, event, fn, owner)
+        assert(event == "Professions.RecipeListOnEnter")
+        enter = function(info) fn(owner, button, {recipeInfo=info}) end
+    end}
+    local original = GameTooltip
+    GameTooltip = {
+        SetOwner=function(_, anchor, side) assert(anchor == button and side == "ANCHOR_RIGHT") end,
+        SetText=function(_, name) lines = {title=name} end,
+        AddDoubleLine=original.AddDoubleLine,
+        Show=function() shown=shown+1 end,
+    }
+    local client = Load({}, {})
+    local market = client.AuctionMarket
+    client.AuctionGraph.Observe = function(id) followed=id end
+    _G.C_TradeSkillUI = {
+        GetRecipeOutputItemData=function(spell)
+            if spell == 2666 then return {itemID=2857} end
+            if spell == 123 then return {hyperlink=link} end
+            return {itemID=secret, hyperlink=secret}
+        end,
+        GetRecipeSchematic=function(spell)
+            if spell == 456 then return {outputItemID=12345} end
+            if spell == 2666 or spell == 123 then
+                return {quantityMin=spell==123 and 2 or 1, reagentSlotSchematics={
+                    {quantityRequired=10, reagents={{itemID=2840}}}}}
+            end
+        end,
+    }
+    market.Commit("Horde", GetServerTime()-86400, {[2857]="20,25,1"})
+    market.Commit("Horde", GetServerTime(), {[2857]="30,45,8", [2840]="4,5,30", [2666]="1,2,3", ["24:12721"]="50,60,1"})
+    local belt = {recipeID=2666, name="Runed Copper Belt"}
+    enter(belt)
+    assert(followed==2857 and lines.title==belt.name and lines["AH min (0m ago, 8 listed)"]==CopperIcon(30))
+    assert(lines["AH median"]==CopperIcon(45) and lines["AH 30 days"] and lines["AH confidence"]:find("Verified"))
+    assert(lines["Materials per craft"]==CopperIcon(40) and lines["AH cut (5%)"]==CopperIcon(1))
+    assert(lines["Est. profit per craft"]=="|cffff8585-" .. CopperIcon(11) .. "|r")
+    assert(lines["AH 30 days"]==CopperIcon(20) .. " - " .. CopperIcon(25))
+    _G.C_CurrencyInfo = {GetCoinTextureString=function(value, size)
+        assert(size==12)
+        return value .. "|Tcoin|t"
+    end}
+    enter({recipeID=123, name="Rolled gear"})
+    assert(followed==24 and lines["AH median"]=="60|Tcoin|t")
+    assert(lines["Est. profit per craft"]=="|cff8fe3a1+55|Tcoin|t|r","Price both units using the exact variant")
+    _G.C_CurrencyInfo = nil
+    enter({recipeID=456, name="Unlisted craft"})
+    assert(followed==12345 and not lines["AH median"] and lines["Auction House"]=="No buyout recorded")
+    enter({recipeID=789, name="Spell only"})
+    enter({recipeID=secret, name="Restricted"})
+    enter(secret)
+    market.Configure("Disabled")
+    enter(belt)
+    assert(shown==3, "Skipped recipes leave the stock tooltip alone")
+    _G.AuctionDB={sv={}, PlayerHouse=function() return "Horde" end, SavedHouse=function() return {} end,
+        LastPrice=function(_, id) if id==2857 then return {GetServerTime(),77,23456,4} end end}
+    market.Configure("Automatic")
+    enter(belt)
+    assert(lines["Est. profit per craft"]=="No recent reagent buyout")
+    assert(shown==4 and lines["AH median"]=="2|TInterface\\MoneyFrame\\UI-GoldIcon:12:12:2:0|t "
+        .. "34|TInterface\\MoneyFrame\\UI-SilverIcon:12:12:2:0|t " .. CopperIcon(56),
+        "AuctionDB recipe prices include gold, silver and copper icons")
+    lines={}
+    tool(GameTooltip,{id=2857})
+    assert(not lines["AH median"], "Ordinary item tooltips still defer to AuctionDB")
+    GameTooltip, _G.EventRegistry, _G.C_TradeSkillUI = original, nil, nil
+end
+print("Verified profession recipe hover, output variants, history and price providers")
+
 -- Two real protocol handlers on the same synthetic channel.
 _G.AuctionDB, C_AuctionHouse = nil,nil
 _G.IsInGuild=function() return true end
@@ -504,9 +581,10 @@ local function Peer(name,priorSaved,options)
         end,
     }
     local a=Load(saved,opt)
+    a.DragWindow = function() end
     function a.AuctionMarket:Display(key,house) return self:Quote(key,house,true) end
     local frame, handlers=frames.CHAT_MSG_ADDON, frames
-    peers[name]={buckets=a.AuctionBuckets,network=a.AuctionNetwork,craft=a.GuildCrafting,market=a.AuctionMarket,gear=a.GearPlanner,saved=saved,options=opt,journal=a.AuctionJournal,sync=a.AuctionPeers,scan=a.AuctionScan,
+    peers[name]={download=a.AuctionDownload,buckets=a.AuctionBuckets,network=a.AuctionNetwork,craft=a.GuildCrafting,market=a.AuctionMarket,gear=a.GearPlanner,saved=saved,options=opt,journal=a.AuctionJournal,sync=a.AuctionPeers,scan=a.AuctionScan,
         event=function(event) handlers[event].callback(handlers[event],event) end,
         fire=function(...) frame.callback(frame,"CHAT_MSG_ADDON",...) end}
     return peers[name]
@@ -517,7 +595,17 @@ for i=1,9000 do items[i]=i..",50000,200" end
 first.market.Commit("Horde",GetServerTime(),items)
 Tick(7)
 assert(not second.market:SavedHouse("Horde"),"Do not publish a partial stream")
-Tick(840)
+Tick(73)
+do
+    local status = second.scan.Report()
+    assert(status:find("/9003 entries",1,true) and status:find("entries/s") and status:find("B/s"))
+    assert(status:match("~%d+:%d%d left") and status:find("Next page") and status:find("0/30 days saved"))
+    assert(status:find("New requests paused") and tonumber(status:match("Last beacon (%d+)s")) < 61)
+    assert(not second.market:SavedHouse("Horde"),"No publication before the final checksum")
+end
+Tick(200)
+assert(second.market:SavedHouse("Horde"),"9,003 prices should finish within 280 simulated seconds")
+Tick(567)
 assert(#messages<700,"Bound packet count for a large scan")
 local received=assert(second.market:SavedHouse("Horde"))
 assert(received.shared and second.gear.AuctionScan().shared)
@@ -713,6 +801,8 @@ do
     Tick(510)
     local journal = client.saved.auctionJournal[scope]
     local page = assert(journal.partial).next
+    local progress = client.scan.Report()
+    assert(progress:find("entries/s") and not progress:find(" left"),"Historical pages have no total for an ETA")
     assert(page > 2 and not journal.days[today-2] and #client.market:DailyHistory(1,"Horde")==1)
     Restart()
     Tick(553)
@@ -1102,3 +1192,83 @@ do
     assert(not client.scan.Report():find("Two"))
 end
 print("Verified conflict labels, retraction, correlated outliers and private reputation")
+
+-- Simulate competing guild traffic, then a client refusing an upload.
+do
+    messages, peers, timers = {}, {}, {}
+    local source = Peer("Source")
+    local channel = source.sync.Channels()[activeChannel]
+    local wire, transfer = source.sync, {}
+    local packet = ("x"):rep(240)
+    for _=1,3 do assert(wire.Send(channel,packet)) end
+    local delay
+    local function Pump()
+        delay = wire.SendPage(channel,packet,transfer,Pump)
+    end
+    Pump()
+    assert(delay==false and source.sync.Report():find("Upload budget waits 1"))
+    Tick(.41)
+    assert(#messages==3)
+    Tick(.02)
+    assert(#messages==4 and delay==.48, "Resume once the 210 missing bytes refill")
+    Tick(.5)
+    local send = _G.C_ChatInfo.SendAddonMessage
+    _G.C_ChatInfo.SendAddonMessage = function() return false end
+    Pump()
+    assert(delay==false and source.sync.Report():find("Failed sends 1"))
+    _G.C_ChatInfo.SendAddonMessage = send
+    Tick(.75)
+    assert(#messages==4,"Preserve backoff after a failed client send")
+    Tick(1.1)
+    assert(#messages==5 and delay==.48)
+end
+print("Verified byte pacing, shared budget refill and client send backoff")
+
+do
+    messages, peers, timers = {}, {}, {}
+    local writer, client = Peer("Writer"), Peer("Client")
+    local savedCreateFrame, panel, close = _G.CreateFrame
+    _G.UIParent = {}
+    _G.CreateFrame = function(_,name,parent,template)
+        local widget = NewWidget()
+        if name == "QuestLoomAuctionDownload" then
+            assert(not panel and parent==_G.UIParent)
+            panel = widget
+        elseif template=="UIPanelCloseButton" then close=widget end
+        return widget
+    end
+    local data = {}
+    for i=1,1500 do data[i]="3,10,1" end
+    writer.market.Commit("Horde",GetServerTime(),data)
+    Tick(18)
+    assert(panel.visible and panel.label.text=="Guild · Current prices")
+    panel:OnUpdate(.5)
+    assert(panel.bar.visible and panel.bar.value>0 and panel.bar.value<1)
+    assert(panel.speed.text:find("entries/s") and panel.time.text:find("left"))
+    assert(panel.count.text:find("/ 1500") and not client.market:SavedHouse("Horde"))
+    local fraction = panel.bar.value
+    close:OnClick()
+    Tick(3)
+    assert(not panel.visible)
+    client.download.Open()
+    assert(panel.visible and panel.bar.value > fraction, "Hiding the panel must not interrupt a download")
+    Tick(30)
+    panel:OnUpdate(1)
+    assert(panel.label.text=="Download complete" and panel.bar.value==1)
+    assert(client.market:SavedHouse("Horde").items[1500]=="3,10,1")
+    close:OnClick()
+    client.options.showAuctionDownloads=false
+    local updates = {}
+    for i=1,1500 do updates[i]="4,10,1" end
+    writer.market.Commit("Horde",GetServerTime(),updates)
+    Tick(17)
+    assert(not panel.visible)
+    client.download.Open()
+    assert(panel.label.text=="Guild · Price changes" and not panel.bar.visible)
+    assert(panel.count.text:find("changes") and not panel.time.text:find("left"))
+    client.market.Configure("Disabled")
+    panel:OnUpdate(.6)
+    assert(panel.label.text=="Download interrupted")
+    _G.CreateFrame, _G.UIParent = savedCreateFrame, nil
+end
+print("Verified live download UI, dismissal, progress, manual reopening and patch display")

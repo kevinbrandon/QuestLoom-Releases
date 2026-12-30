@@ -3738,7 +3738,7 @@ local function InspectQuest(id)
 end
 
 local function PrintHelp()
-    print("QuestLoom: /ql options, /ql config, /ql windows [on|off|status], /ql show, /ql hide, /ql start, /ql stop, /ql rebuild, /ql next, /ql guild, /ql party, /ql share [all], /ql say, /ql items, /ql gear, /ql books, /ql abandon, /ql review, /ql hearth, /ql flights, /ql transit, /ql boats, /ql zeppelins, /ql tracker [on|off], /ql xp reset, /ql reset-skips, /ql profile, /ql scan [debug], /ql graph [item], /ql path, /ql debug, /ql errors")
+    print("QuestLoom: /ql options, /ql config, /ql windows [on|off|status], /ql show, /ql hide, /ql start, /ql stop, /ql rebuild, /ql next, /ql guild, /ql party, /ql share [all], /ql say, /ql items, /ql gear, /ql books, /ql abandon, /ql review, /ql hearth, /ql flights, /ql transit, /ql boats, /ql zeppelins, /ql tracker [on|off], /ql xp reset, /ql reset-skips, /ql profile, /ql scan [debug], /ql download, /ql graph [item], /ql path, /ql debug, /ql errors")
 end
 
 local function DescribeTable(value)
@@ -3884,6 +3884,7 @@ SlashCmdList.QUESTLOOM = function(message)
     elseif command == "profile" or command:match("^profile%s") then
         Profiler.Command(command:match("^profile%s+(%S+)$"))
     elseif command == "peers" or command:match("^peers%s") then addon.AuctionNetwork.Command(command)
+    elseif command == "download" then addon.AuctionDownload.Open()
     elseif command == "scan debug" then addon.ShowCopyableReport("QuestLoom auction scan", addon.AuctionScan.Report())
     elseif command == "scan" then print("QuestLoom · " .. addon.AuctionScan.Request())
     elseif command == "graph" or command:match("^graph%s") then

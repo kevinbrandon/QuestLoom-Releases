@@ -166,31 +166,13 @@ function Money.Init()
     events:SetScript("OnEvent", OnEvent)
 end
 
-local function Coins(amount)
-    local api = _G.C_CurrencyInfo
-    local format = _G.GetCoinTextureString or (api and api.GetCoinTextureString)
-    if format then
-        local ok, value = pcall(format, amount, 12)
-        if ok and Readable(value) and type(value) == "string" and value ~= "" then return value end
-    end
-    -- Keep the same artwork if the client formatter rejects a large total.
-    local parts = {}
-    local function Add(count, kind)
-        parts[#parts + 1] = count .. "|TInterface\\MoneyFrame\\UI-" .. kind .. "Icon:12:12:2:0|t"
-    end
-    if amount >= 10000 then Add(math.floor(amount / 10000), "Gold") end
-    if amount % 10000 >= 100 then Add(math.floor(amount / 100) % 100, "Silver") end
-    if amount % 100 > 0 or amount == 0 then Add(amount % 100, "Copper") end
-    return table.concat(parts, " ")
-end
-
 local function Balance(label, money, missing)
     if not Recorded(money) then return { title = label, meta = missing } end
     local status = money == liveWallet and "Live" or "Last known"
     if money ~= liveWallet and type(money.at) == "number" then
         status = "Last seen " .. date("%b %d at %H:%M", money.at)
     end
-    return { title = label .. " · " .. Coins(money.copper), meta = status }
+    return { title = label .. " · " .. addon.QuestGold.CoinIcons(money.copper), meta = status }
 end
 
 local function AccountTotal(characters)
@@ -203,7 +185,7 @@ local function AccountTotal(characters)
         end
     end
     local title = "Account total"
-    if known > 0 then title = title .. " · " .. Coins(total) end
+    if known > 0 then title = title .. " · " .. addon.QuestGold.CoinIcons(total) end
     local meta = ("%d of %d characters recorded"):format(known, #characters)
     if known < #characters then meta = meta .. " · Log in on each remaining character" end
     return { title = title, meta = meta }

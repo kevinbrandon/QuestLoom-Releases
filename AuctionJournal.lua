@@ -407,7 +407,7 @@ local function Stream(state, offer, requested, offset)
     elseif not base or base.at ~= requested or requested <= offer.at then base, offset = nil, 1 end
     local prefix = offer.header .. (base and base.at or 0) .. ":"
     local buckets, count, key, deleting = {}, 0
-    local index, pos, seq, body, tries = 0, 1, 1, "", 0
+    local index, pos, seq, body = 0, 1, 1, ""
     local list, packet, final
     sending = offer
     local function Active()
@@ -440,14 +440,12 @@ local function Stream(state, offer, requested, offset)
             if not final and not full then C_Timer.After(0,Pump) return end
             packet = (final and "K" or "J") .. prefix .. seq .. "|" .. body
         end
-        if Wire.Send(state,packet) then
+        local delay = Wire.SendPage(state,packet,offer,Pump)
+        if delay then
             if final then sending = nil return end
-            seq, body, packet, tries = seq+1, "", nil, 0
-            C_Timer.After(.65,Pump)
-        elseif tries < 6 then
-            tries = tries+1
-            C_Timer.After(1,Pump)
-        else sending = nil end
+            seq, body, packet = seq+1, "", nil
+            C_Timer.After(delay,Pump)
+        elseif delay == nil then sending = nil end
     end
     local function Prepare()
         if not Active() then return end
@@ -557,7 +555,10 @@ local function Page(job, data, tail, final, now)
     Compact(data, part, base, function() return receiving == job and Wire.Active(job.state) end, function(total)
         receiving = nil
         last = total > 0 and total <= LIMIT and ("Recovered "..total.." prices · "..count+removed.." changes") or nil
-        if last then Market.Changed() end
+        if last then
+            addon.AuctionDownload.Complete(job)
+            Market.Changed()
+        end
     end)
     return true
 end
@@ -758,8 +759,14 @@ function Journal.Message(state, sender, message, now)
         if not ok then
             receiving = nil
             if reason ~= "gap" then addon.AuctionNetwork.Invalid(sender) end
+        elseif receiving and receiving.part then
+            addon.AuctionDownload.Page(receiving,#message)
         end
     end
+end
+
+function Journal.Download()
+    if receiving and receiving.started then return receiving end
 end
 
 function Journal.Status()
@@ -768,8 +775,8 @@ function Journal.Status()
     local n = 0
     for _ in pairs(data.days) do n = n+1 end
     if data.current and not data.days[Day(data.current.at)] then n = n+1 end
-    local status = "Peer history · "..n.."/30 days"
-    if data.live then return status.." · Current scan · Page "..data.live.next end
+    local status = "Peer history · "..n.."/30 days saved"
+    if data.live then return status.." · Current scan · Next page "..data.live.next end
     if data.partial then return status.." · "..(receiving and "Receiving" or "Paused").." · Page "..data.partial.next end
     if sending then return status.." · Sharing history" end
     return last and status.." · "..last or status

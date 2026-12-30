@@ -208,7 +208,7 @@ function Market.Age(_, at)
 end
 
 function Market.Money(_, amount)
-    return _G.GetCoinTextureString and _G.GetCoinTextureString(amount) or addon.QuestGold.Coins(amount)
+    return addon.QuestGold.CoinIcons(amount)
 end
 
 -- Keep the latest scan on each UTC day. A new scan replaces the whole
@@ -278,15 +278,29 @@ function Market.ProviderLoaded()
     end
 end
 
-local function Tooltip(tip, data)
-    if tip ~= GameTooltip or not Market.Enabled() or not Read(data) or (_G.issecrettable and _G.issecrettable(data))
-        or (tip.IsForbidden and tip:IsForbidden()) then return end
-    local id, link = Read(data.id), Read(data.hyperlink)
-    if type(id) ~= "number" and type(link) == "string" then id = tonumber(link:match("item:(%d+)")) end
-    local house = addon.AuctionScan.House() or Market:PlayerHouse()
-    if type(id) ~= "number" or not house then return end
+local function AddProfit(tip, spell, id, key, house)
+    local details = addon.ProfessionKnowledge.SaleDetails(spell, id)
+    if not details then return end
+    local craft = addon.GuildCrafting
+    local sale = craft.SaleEstimate(details, craft.SaleContext(house), key)
+    if not sale then return end
+    local label = "Est. profit per craft"
+    if not sale.profit then
+        tip:AddDoubleLine(label, sale.reason, .6,.9,1, .8,.8,.8)
+        return
+    end
+    local profit = sale.profit
+    local amount = profit == 0 and "Break even" or (profit < 0 and "-" or "+") .. Market:Money(math.abs(profit))
+    local color = profit < 0 and "|cffff8585" or profit > 0 and "|cff8fe3a1" or "|cffffffff"
+    tip:AddDoubleLine("Materials per craft", Market:Money(sale.cost), .6,.9,1)
+    tip:AddDoubleLine(("AH cut (%d%%)"):format(sale.cut), Market:Money(sale.fee), .6,.9,1)
+    tip:AddDoubleLine(label, color .. amount .. "|r", .6,.9,1)
+end
+
+local function AddPrices(tip, id, link, house, recipe)
     addon.AuctionGraph.Observe(id, link)
-    if external and not Shared(house) then return end
+    -- AuctionDB adds its own lines to item tooltips, but recipe rows use plain text.
+    if external and not recipe and not Shared(house) then return end
     local suffix = Market:SuffixKey(link)
     local key = suffix or id
     local row, confidence = Market:Quote(key,house,true)
@@ -304,13 +318,16 @@ local function Tooltip(tip, data)
         local low = snapshot and snapshot.prices[id]
         if low then
             tip:AddDoubleLine("AH browse min (" .. Market:Age(snapshot.at) .. " ago)", Market:Money(low), .6,.9,1)
+        elseif recipe then
+            tip:AddDoubleLine("Auction House", "No buyout recorded", .6,.9,1)
         end
         return
     end
-    if external and row[5] ~= true then return end
+    if external and not recipe and row[5] ~= true then return end
     local source = row[5] and "Peer AH" or house == "Neutral" and "Neutral AH" or "AH"
     tip:AddDoubleLine(("%s min (%s ago, %d listed)"):format(source, Market:Age(row[1]), row[4]), Market:Money(row[2]), .6,.9,1)
     tip:AddDoubleLine(source .. " median", Market:Money(row[3]), .6,.9,1)
+    if recipe then AddProfit(tip, recipe, id, key, house) end
     if external then return end
     local low, median = {}, {}
     for _, point in ipairs(Market:DailyHistory(key, house) or {}) do
@@ -326,6 +343,38 @@ local function Tooltip(tip, data)
     end
 end
 
+local function Tooltip(tip, data)
+    if tip ~= GameTooltip or not Market.Enabled() or not Read(data) or (_G.issecrettable and _G.issecrettable(data))
+        or (tip.IsForbidden and tip:IsForbidden()) then return end
+    local id, link = Read(data.id), Read(data.hyperlink)
+    if type(id) ~= "number" and type(link) == "string" then id = tonumber(link:match("item:(%d+)")) end
+    local house = addon.AuctionScan.House() or Market:PlayerHouse()
+    if type(id) ~= "number" or not house then return end
+    AddPrices(tip, id, link, house)
+end
+
+local function PublicTable(value)
+    return type(Read(value)) == "table" and not (_G.issecrettable and _G.issecrettable(value))
+end
+
+-- The recipe list supplies the hovered row, which can differ from the
+-- selected craft. Its own OnLeave hides GameTooltip when the pointer moves.
+local function RecipeTooltip(_, button, data)
+    local tip = GameTooltip
+    if not Market.Enabled() or not tip or (tip.IsForbidden and tip:IsForbidden())
+        or not Read(button) or not PublicTable(data) or not PublicTable(data.recipeInfo) then return end
+    local spell, name = Read(data.recipeInfo.recipeID), Read(data.recipeInfo.name)
+    if type(spell) ~= "number" or spell <= 0 or type(name) ~= "string" then return end
+    local id, link = addon.ProfessionKnowledge.RecipeOutput(spell)
+    if not id then return end
+    local house = addon.AuctionScan.House() or Market:PlayerHouse()
+    if not house then return end
+    tip:SetOwner(button, "ANCHOR_RIGHT")
+    tip:SetText(name)
+    AddPrices(tip, id, link, house, spell)
+    tip:Show()
+end
+
 function Market.Init(account, settings)
     account.auctions = account.auctions or {}
     store, options = account.auctions, settings
@@ -337,10 +386,17 @@ function Market.Init(account, settings)
     addon.AuctionJournal.Init(account)
     addon.AuctionPeers.Init()
     Market.Configure(Market.Mode())
+    if _G.EventRegistry and _G.EventRegistry.RegisterCallback then
+        _G.EventRegistry:RegisterCallback("Professions.RecipeListOnEnter", RecipeTooltip, Market)
+    end
     local kind = Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item
     if kind and TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall then
         TooltipDataProcessor.AddTooltipPostCall(kind, Tooltip)
     end
+end
+
+function Market.ShowDownloads()
+    return options.showAuctionDownloads ~= false
 end
 
 function Market.Menu(menu)
@@ -369,6 +425,12 @@ function Market.Menu(menu)
             addon.AuctionPeers.Reset()
             Market.Changed()
         end)
+    if Market.Sharing() then
+        menu:CreateButton("View peer download", addon.AuctionDownload.Open)
+        menu:CreateCheckbox("Show peer downloads automatically", Market.ShowDownloads, function()
+            options.showAuctionDownloads = not Market.ShowDownloads()
+        end)
+    end
     menu:CreateCheckbox("QuestLoom Auction Network", function() return options.auctionNetwork == true end,
         function()
             if options.auctionNetwork then

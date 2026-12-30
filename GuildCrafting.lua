@@ -274,14 +274,15 @@ end
 
 -- Cache each buyout (including misses) only for this draw. A new scan or
 -- opening the page again must pick up changes in the player's auction house.
-function Crafting.SaleContext()
-    local house = PlayerHouse()
+function Crafting.SaleContext(house)
+    house = house or PlayerHouse()
     if not house then return end
     return { house = house, cut = AuctionCut(house), now = addon.GuildProfile.ServerTime(), quotes = {} }
 end
 
-local function Quote(market, id)
+local function Quote(market, id, variant)
     if not Number(id) or id < 1 then return end
+    id = variant or id
     local quote = market.quotes[id]
     if quote == nil then
         local unit, at = Price(id, market.house)
@@ -299,7 +300,7 @@ end
 
 -- Value a complete craft, even if the player already has all the reagents.
 -- A nil result excludes recipes with no auctionable product.
-function Crafting.SaleEstimate(details, market)
+function Crafting.SaleEstimate(details, market, variant)
     local id = details and details.outputID
     if not Number(id) or id < 1 then return end
     local info = C_Item and C_Item.GetItemInfo
@@ -315,7 +316,7 @@ function Crafting.SaleEstimate(details, market)
         return { reason = "Open your profession to scan ingredients and yield" }
     end
     if not market then return { reason = "Auction prices unavailable" } end
-    local output = Quote(market, id)
+    local output = Quote(market, id, variant)
     if not output then return { reason = "No recent buyout for the result" } end
     local cost, oldest = 0, output.at
     for _, slot in ipairs(details.materials) do

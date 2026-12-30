@@ -29,13 +29,41 @@ local function Send(state, body)
     -- Share the regular token bucket with guild profiles when available.
     local engine = addon.GuildExchange and addon.GuildExchange.Current()
     local queue = engine and engine.queue or budget
-    if queue and not queue.Allow(#body) then return false end
+    if queue then
+        local allowed, wait = queue.Allow(#body)
+        if not allowed then return false, wait end
+    end
     local ok, result = pcall(chat.SendAddonMessage, PREFIX, body, state.channel)
     local success = Enum and Enum.SendAddonMessageResult and Enum.SendAddonMessageResult.Success or 0
     if ok and (Read(result) == true or Read(result) == success) then
         if queue then queue.sent = queue.sent + #body end
         return true
     end
+    return false
+end
+
+-- Pace successful pages by their wire size. A temporarily empty guild
+-- budget has a known refill time. Reserve longer retries for client errors.
+-- Return a delay on success, false while retrying, nil on abandonment.
+function Peers.SendPage(state, packet, transfer, pump)
+    local sent, wait = Send(state, packet)
+    if sent then
+        transfer.retries, transfer.blockedAt = 0, nil
+        return math.max(.1, #packet / addon.GuildTransport.BytesPerSecond)
+    end
+    local now = GetTime()
+    transfer.blockedAt = transfer.blockedAt or now
+    if wait then
+        state.budgetWaits = (state.budgetWaits or 0) + 1
+        wait = math.max(.05, wait)
+    else
+        state.sendFailures = (state.sendFailures or 0) + 1
+        transfer.retries = (transfer.retries or 0) + 1
+        if transfer.retries > 6 then return end
+        wait = .8 + math.random()
+    end
+    if now - transfer.blockedAt + wait > 12 then return end
+    C_Timer.After(wait, pump)
     return false
 end
 
@@ -160,12 +188,12 @@ local function Stream(state, offer)
     -- Keep the exact bytes for one stream. The provider can change iteration
     -- order, so regenerating the tail by page number could produce gaps.
     state.replay = {header=offer.header, at=offer.at, pages={}}
-    local seq, key, sent, retry, count = 1, nil, 0, 0, 0
+    local seq, key, sent, count = 1, nil, 0, 0
     local packet, last, removing
     local removed = 0
     local body, lastPage = "", GetServerTime()
     local header = offer.header .. (base and base.revision .. "|" or "")
-    local limit = math.min(185, 240-#header-6)
+    local limit = 240-#header-6 -- operation, up to four sequence digits and separator
     local function Pump()
         if not Active(state) or state.stream ~= offer then return end
         local source = removing and base.items or data.items
@@ -213,7 +241,8 @@ local function Stream(state, offer)
             packet = op .. header .. seq .. "|" .. body
         end
         offer.sent = sent
-        if Send(state, packet) then
+        local delay = Peers.SendPage(state, packet, offer, Pump)
+        if delay then
             state.replay.pages[seq] = packet
             if last then
                 state.replay.complete = true
@@ -222,12 +251,9 @@ local function Stream(state, offer)
                     or ("Full scan · " .. sent .. " entries")
                 return
             end
-            seq, packet, retry, body, lastPage = seq+1, nil, 0, "", GetServerTime()
-            C_Timer.After(.5, Pump)
-        elseif retry < 6 then
-            retry = retry+1
-            C_Timer.After(.8 + math.random(), Pump)
-        else state.stream = nil end
+            seq, packet, body, lastPage = seq+1, nil, "", GetServerTime()
+            C_Timer.After(delay, Pump)
+        elseif delay == nil then state.stream = nil end
     end
     offer.patch = base ~= nil
     state.stream, state.nextStream = offer, GetServerTime()+POLL
@@ -296,18 +322,27 @@ local function Replay(state, header, first, now)
     local function Pump()
         if not Active(state) or state.stream ~= replay then return end
         local packet = saved.pages[first]
-        if not packet or Market.Stamp(Market.LocalHouse(Market:PlayerHouse())) ~= saved.at or not Send(state,packet) then
+        if not packet or Market.Stamp(Market.LocalHouse(Market:PlayerHouse())) ~= saved.at then
             state.stream = nil
-            state.lastSent = "Resumed · "..replay.sent.." pages"
             return
         end
-        first, replay.sent = first+1, replay.sent+1
-        C_Timer.After(.5,Pump)
+        local delay = Peers.SendPage(state,packet,replay,Pump)
+        if delay then
+            first, replay.sent = first+1, replay.sent+1
+            if saved.pages[first] then return C_Timer.After(delay,Pump) end
+            state.lastSent = "Resumed · "..replay.sent.." pages"
+            state.stream = nil
+        elseif delay == nil then state.stream = nil end
     end
     C_Timer.After(.5,Pump)
 end
 
+function Peers.Download()
+    return incoming or addon.AuctionJournal.Download()
+end
+
 local function Watch(job)
+    job.total = Unpack(job.root,1)
     incoming = job
     local function Expire()
         if incoming ~= job then return end
@@ -489,6 +524,7 @@ local function Publish(job)
         end
         job.state.forceFull = nil
         if Active(job.state) and next(items) and Market.Receive(job.at, items, job.sender, job.revision) then
+            addon.AuctionDownload.Complete(job)
             lastTransfer = (job.patch and "Peer patch" or "Full peer scan") .. " · " .. job.count
                 .. (job.patch and (" changes · " .. job.removed .. " removed") or " entries")
         end
@@ -599,6 +635,8 @@ local function Receive(prefix, message, channel, sender)
         if not ok then
             incoming = nil
             if reason ~= "gap" then addon.AuctionNetwork.Invalid(sender) end
+        elseif incoming then
+            addon.AuctionDownload.Page(incoming,#message)
         end
     end
 end
@@ -641,8 +679,13 @@ end
 function Peers.Status()
     if not registered then return "Auction sharing unavailable" end
     if not Market.Sharing() then return end
-    if incoming then return (incoming.patch and "Receiving peer patch · " or "Receiving peer prices · ")
-        .. incoming.count .. " entries" end
+    if incoming then
+        if incoming.finished then return "Verifying peer prices · " .. incoming.count .. " entries" end
+        if incoming.patch then return "Receiving peer patch · " .. incoming.count .. " changes" end
+        if not incoming.progress then return "Waiting for peer prices" end
+        return ("Receiving peer prices · %d/%d entries (%d%%)"):format(incoming.count, incoming.total,
+            math.floor(100*incoming.count/incoming.total))
+    end
     for _, state in pairs(channels) do
         if state.stream and state.stream.replaying then return "Resuming peer scan" end
         if state.stream then return (state.stream.patch and "Sharing patch · " or "Sharing prices · ")
@@ -664,6 +707,8 @@ function Peers.Report()
         return "Auction Network paused · WoW chat restrictions"
     end
     local lines = {Peers.Status(), addon.AuctionJournal.Status(), addon.AuctionNetwork.Report()}
+    local download = Peers.Download()
+    if download then lines[#lines+1] = addon.AuctionDownload.Report(download) end
     if running then lines[#lines+1] = "Coordinating · Scanning locally"
     elseif bid then lines[#lines+1] = "Coordinating · Choosing scanner" end
     for name, state in pairs(channels) do
@@ -672,7 +717,16 @@ function Peers.Report()
             lines[#lines+1] = name .. (other.ready and " · Peer prices announced" or " · Peer scanning")
         end
         local poll = state.lastPoll and (GetServerTime()-state.lastPoll .. "s ago") or "pending"
-        lines[#lines+1] = name .. " · Last poll " .. poll .. " · Last sent · " .. (state.lastSent or "None")
+        local status = "Last poll " .. poll
+        if incoming or state.stream then
+            local beacon = state.hello and (GetServerTime()-state.hello .. "s ago") or "pending"
+            status = "Last beacon " .. beacon .. " · New requests paused during transfer"
+        end
+        lines[#lines+1] = name .. " · " .. status .. " · Last sent · " .. (state.lastSent or "No completed uploads")
+        if state.budgetWaits or state.sendFailures then
+            lines[#lines+1] = ("%s · Upload budget waits %d · Failed sends %d"):format(name,
+                state.budgetWaits or 0, state.sendFailures or 0)
+        end
     end
     return table.concat(lines, "\n")
 end

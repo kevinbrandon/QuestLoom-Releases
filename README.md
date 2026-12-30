@@ -168,6 +168,10 @@ Hold **Shift** when opening to skip the automatic scan. Click **Scan Now** or ty
 
 For a slow scan, run `/ql scan debug` during or after the scan, before reloading or logging out. Press **Ctrl+C** in the report window to copy the timings. It shows when the first browse page and full listing event arrived, then separates the wait for listings, reading batches, price calculations and commodity checks. The report stays local until you choose to share it. It contains counts and timings without item lists or player names.
 
+Hover a recipe name in the profession window to see the crafted item’s saved auction prices without selecting it. The tooltip shows the minimum and median per item, scan age and quantity listed when available. **No buyout recorded** means QuestLoom has no saved price for that output. An open, unpinned price graph follows the hovered recipe.
+
+**Est. profit per craft** uses the minimum output quantity at the lowest buyout, less the auction cut and the cost of buying all required materials, including those in your bags. Green shows a gain and red shows a loss. The estimate assumes a successful sale. It uses the same price checks as **What I can sell** and requires trusted or local buyouts from the past seven days.
+
 Click **Price graph** below **Scan Now** or type `/ql graph` anywhere. Hover an item in your bags or the auction house to see daily minimum and median unit prices from the active provider. Choose **7d** or **30d**, then hover the chart for a date, both prices and the listed quantity. Gaps mark days without data. A single day shows dots until you have more history.
 
 Click **Pin item** to keep the chart on one item while browsing, or open it pinned with `/ql graph 3820` or `/ql graph` followed by an item link. **Follow hover** resumes item tracking. The chart labels the auction house, source and variant coverage. It uses UTC days and excludes temporary browse minimums. Your price provider takes priority for each item and day. The chart marks dates filled by other QuestLoom users with **Peer**.
@@ -179,6 +183,10 @@ If you change to **Native** during a visit, QuestLoom can read a full auction li
 ### QuestLoom Auction Network
 
 Turn on **QuestLoom Config → Auction → QuestLoom Auction Network** on each character you want to participate. It starts off, including after an upgrade. Each participating character discovers compatible players in the same faction market through guild and home party or raid addon messages. About once a minute, clients exchange native scan timestamps and available dates. A remembered contact must announce participation again after login. Upgrading clears the older peer cache and keeps your own scans.
+
+**Peer downloads** appear in a movable window when a transfer lasts more than two seconds. Drag its title to move it. Close it to keep downloading in the background. Use `/ql download` or **QuestLoom Config → Auction → View peer download** to reopen it anywhere. Turn off **Show peer downloads automatically** to open it only on demand.
+
+Full downloads show entries received, percentage, speed and estimated time left. Patches and older days show counts and speed because the sender does not announce their total size. The estimate pauses when pages stop arriving. QuestLoom exchanges timestamps during a transfer and waits for it to finish before requesting another scan. `/ql scan debug` counts only saved days. Senders can check the same report for bandwidth waits and failed sends.
 
 Use `/ql peers` to inspect names and local scores. Use `/ql peers revoke Name-Realm` with a name from that list to remove that sender’s prices, history and pending transfers. Graphs and recommendations refresh using the remaining sources. `/ql peers restore Name-Realm` allows rediscovery with a neutral score. `/ql scan debug` shows counts, timing and transfer status without listing peer names or scores. It also tells you if the network is switched off, waiting for a channel or paused by game restrictions.
 

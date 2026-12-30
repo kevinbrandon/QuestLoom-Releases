@@ -76,3 +76,21 @@ function Gold.Coins(copper)
     if coins > 0 or value == 0 then parts[#parts + 1] = coins .. "c" end
     return (copper < 0 and value > 0 and "-" or "") .. table.concat(parts, " ")
 end
+
+function Gold.CoinIcons(amount)
+    local api = _G.C_CurrencyInfo
+    local format = _G.GetCoinTextureString or (api and api.GetCoinTextureString)
+    if format then
+        local ok, value = pcall(format, amount, 12)
+        if ok and Readable(value) and type(value) == "string" and value ~= "" then return value end
+    end
+    -- Keep the same artwork if the client formatter rejects a large total.
+    local parts = {}
+    local function Add(count, kind)
+        parts[#parts + 1] = count .. "|TInterface\\MoneyFrame\\UI-" .. kind .. "Icon:12:12:2:0|t"
+    end
+    if amount >= 10000 then Add(math.floor(amount / 10000), "Gold") end
+    if amount % 10000 >= 100 then Add(math.floor(amount / 100) % 100, "Silver") end
+    if amount % 100 > 0 or amount == 0 then Add(amount % 100, "Copper") end
+    return table.concat(parts, " ")
+end

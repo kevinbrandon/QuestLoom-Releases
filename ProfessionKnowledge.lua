@@ -52,6 +52,11 @@ local function Valid(value, kind)
     return Readable(value) and type(value) == kind
 end
 
+local function Public(value, kind)
+    return Valid(value, kind)
+        and (kind ~= "table" or not _G.issecrettable or not _G.issecrettable(value))
+end
+
 local function Call(fn, ...)
     if not fn then return end
     local ok, value = pcall(fn, ...)
@@ -149,17 +154,20 @@ function Knowledge.OpenRecipe(spell)
 end
 
 local function SchematicMaterials(schematic)
-    if not Valid(schematic, "table") or not Valid(schematic.reagentSlotSchematics, "table") then return end
+    if not Public(schematic, "table") or not Public(schematic.reagentSlotSchematics, "table") then return end
     local basic = Enum and Enum.CraftingReagentType and Enum.CraftingReagentType.Basic
     local materials = {}
     for _, slot in ipairs(schematic.reagentSlotSchematics) do
+        if not Public(slot, "table") or not Readable(slot.required) or not Readable(slot.reagentType) then return end
         local required = slot.required == true or slot.reagentType == nil or slot.reagentType == basic
         if required then
             local quantity = slot.quantityRequired
             if not Valid(quantity, "number") then return end
             if quantity > 0 then
                 local items, currency = {}, nil
-                for _, reagent in ipairs(slot.reagents or EMPTY) do
+                if not Public(slot.reagents, "table") then return end
+                for _, reagent in ipairs(slot.reagents) do
+                    if not Public(reagent, "table") then return end
                     if Valid(reagent.itemID, "number") and reagent.itemID > 0 then
                         items[#items + 1] = reagent.itemID
                     elseif Valid(reagent.currencyID, "number") and reagent.currencyID > 0 then
@@ -226,12 +234,30 @@ function Knowledge.RecipeOutput(spell, recipe)
     if cached then return cached end
     local api = _G.C_TradeSkillUI
     if not api then return end
-    local link = Call(api.GetRecipeItemLink, spell)
-    local id = Valid(link, "string") and tonumber(link:match("item:(%d+)"))
-    if id and id > 0 then return id end
-    local schematic = Call(api.GetRecipeSchematic, spell, false)
-    id = Valid(schematic, "table") and schematic.outputItemID
+    local output = Call(api.GetRecipeOutputItemData, spell)
+    local id, link
+    if Public(output, "table") then
+        id, link = output.itemID, output.hyperlink
+    end
+    if not Valid(link, "string") then link = Call(api.GetRecipeItemLink, spell) end
+    local linkedID = Valid(link, "string") and tonumber(link:match("item:(%d+)"))
+    if linkedID and linkedID > 0 then return linkedID, link end
     if Valid(id, "number") and id > 0 then return id end
+    local schematic = Call(api.GetRecipeSchematic, spell, false)
+    id = Public(schematic, "table") and schematic.outputItemID
+    if Valid(id, "number") and id > 0 then return id end
+end
+
+-- Read just the hovered craft. Don't rescan the profession or change the
+-- selected recipe when the player moves down the list.
+function Knowledge.SaleDetails(spell, outputID)
+    local api = _G.C_TradeSkillUI
+    local schematic = api and Call(api.GetRecipeSchematic, spell, false)
+    if not Public(schematic, "table") or not Valid(schematic.quantityMin, "number") then return end
+    local materials = SchematicMaterials(schematic) or LegacyMaterials(api, spell)
+    if materials and #materials > 0 then
+        return {outputID=outputID, yieldMin=schematic.quantityMin, materials=materials}
+    end
 end
 
 function Knowledge.CraftingDetails(spell, recipe)
@@ -382,11 +408,6 @@ function Knowledge.SkillLabel(id)
     local record = storage.Current()
     local skill = record and record.professions and record.professions[id]
     return skill and skill.name or SKILLS[id]
-end
-
-local function Public(value, kind)
-    return (not issecretvalue or not issecretvalue(value)) and type(value) == kind
-        and (kind ~= "table" or not _G.issecrettable or not _G.issecrettable(value))
 end
 
 -- Recipe tooltips can include the crafted item's level and stats. Only the

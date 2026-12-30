@@ -11,6 +11,12 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.55.0 Forever beta
+
+Recipe hover reads the crafted item, yield and materials locally. The display can show provisional prices. Profit uses the existing trading checks. The download panel keeps session counters and saves its display preference and position locally. Page pacing uses the existing guild transport budget. This update adds no new message types or sharing permissions.
+
+The supplied game screenshots show recipe prices and coin icons. Synthetic clients cover profit and loss, interrupted and resumed transfers, the progress display and bandwidth limits. The new profit lines, panel placement, multiplayer timing and WowUp update path still need live verification.
+
 ## 0.54.0 Forever beta
 
 The Auction Network requires explicit participation under Auction, including for upgrades. The new prefix isolates legacy clients. Native scans, auction keys, summaries, session numbers and transfer controls use guild and home party or raid addon messages. The network stores sender names, transfer state, price evidence and private scores locally. Sample checks use the auction catalog. Pinning a graph requests that item. Optional one-hop responses require a separate opt-in and are graph-only. The receiving client cannot prove account independence or authenticate the truth of a quote. Checksums detect inconsistent transfers. Live bandwidth, timing, display and interactions with other addons still need multiplayer testing.

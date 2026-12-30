@@ -1,6 +1,7 @@
 local _, addon = ...
 local T,W = {},addon.GuildWire
 addon.GuildTransport = T
+T.BytesPerSecond = 500
 local function Random()
     return ("%04x%04x"):format(math.random(0,65535),math.random(0,65535))
 end
@@ -12,8 +13,10 @@ function T.New(send,clock,jitter)
     local self = { sent=0,received=0,throttles=0,invalid=0,retries=0,peak=0,depth=0,peakParts=0 }
     function self.Allow(bytes,urgent)
         local t = clock()
-        tokens,last = math.min(750,tokens+math.max(0,t-last)*500),t
-        if not urgent and (t < backoff or tokens < bytes) then return end
+        tokens,last = math.min(750,tokens+math.max(0,t-last)*T.BytesPerSecond),t
+        if not urgent and (t < backoff or tokens < bytes) then
+            return nil, math.max(backoff-t, (bytes-tokens)/T.BytesPerSecond)
+        end
         tokens = math.max(-500,tokens-bytes)
         return true
     end
