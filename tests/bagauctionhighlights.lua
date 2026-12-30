@@ -723,12 +723,17 @@ do
     highlights.Init(settings)
     Flush()
     assert(settings.bagAuctionDollars and not settings.bagVendorHighlights and highlights.DollarThreshold()==100)
-    local function Marked(button) return button.sign and button.sign.shown and button.sign.text=="$" end
+    local function Marked(button)
+        return button.sign and button.sign.shown and button.sign.text == "$" or false
+    end
     local function Check(...)
         local expected = {}
         for _,n in ipairs({...}) do expected[n]=true end
-        for i,button in ipairs(targets.items) do assert(not not Marked(button)==not not expected[i],"Wrong $ on slot "..i) end
-        assert(not not Marked(slots[1])==not not expected[2] and not not Marked(snapshot)==not not expected[2])
+        for i, button in ipairs(targets.items) do
+            assert(Marked(button) == (expected[i] == true), "Wrong $ on slot " .. i)
+        end
+        local second = expected[2] == true
+        assert(Marked(slots[1]) == second and Marked(snapshot) == second)
     end
     ExpectLit(targets)
     Check(2,7)
