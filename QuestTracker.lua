@@ -5833,14 +5833,14 @@ local function DescribeConfig(menu, actions)
     social:CreateTitle("Click the return buff when available")
     ToggleOption(social, "Dance on level up", "danceOnLevelUp")
     local reactionsChanged = addon.SocialReactions and addon.SocialReactions.SettingsChanged
-    ToggleOption(social, "Laugh and joke after fishing", "fishingPoleJokes", reactionsChanged, nil,
-        "Requires Restore weapons after fishing in Gathering. Laugh and share a random /say line after a successful swap. Click the line outdoors.")
-    ToggleOption(social, "Laugh and joke about Aspect of the Cheetah", "cheetahJokes", reactionsChanged, nil,
-        "After fighting three or more enemies with Cheetah active, laugh and share a random /say line. Click the line outdoors.")
-    local addons = _G.C_AddOns
-    if addons and addons.IsAddOnLoaded and addons.GetAddOnLocalTable and addons.IsAddOnLoaded("QuestLoomVoices") then
-        local ok, pack = pcall(addons.GetAddOnLocalTable, "QuestLoomVoices")
-        if ok and type(pack) == "table" and type(pack.Menu) == "function" then pack.Menu(social) end
+    ToggleOption(social, "Play a private joke after fishing", "fishingPoleJokes", reactionsChanged, nil,
+        "Requires QuestLoom Voices and Restore weapons after fishing in Gathering. Only you hear the joke after the swap.")
+    ToggleOption(social, "Play a private Aspect of the Cheetah joke", "cheetahJokes", reactionsChanged, nil,
+        "Requires QuestLoom Voices. Play a joke for you after fighting three or more enemies with Cheetah active.")
+    local pack = addon.SocialReactions and addon.SocialReactions.VoicePack()
+    if pack and type(pack.Menu) == "function" then pack.Menu(social) end
+    if not pack or type(pack.PlayJoke) ~= "function" then
+        social:CreateTitle("Install or update QuestLoom Voices for private jokes")
     end
     local emotes = {CLAP = "Clap", CHEER = "Cheer", RANDOM = "Random"}
     local reactions = social:CreateButton("Nearby level-ups · " .. (emotes[options.nearbyLevelEmote] or "Off"))
@@ -5871,7 +5871,7 @@ local function DescribeOptions(menu, actions)
     if not Tracker.CanChangeRoute() then menu:CreateTitle("Party leader controls the route") end
     local voice = addon.QuestCompletionVoice
     if voice and voice.PendingCount() > 0 then
-        menu:CreateButton(voice.NextIsSocial() and "Show social saying" or voice.HasChoices() and "Choose a quest saying" or "Say quest completion", voice.SayNext)
+        menu:CreateButton(voice.HasChoices() and "Choose a quest saying" or "Say quest completion", voice.SayNext)
     end
     local function DetailRangeLabel(meters) return meters > 0 and (meters .. " m") or "Manual only" end
     local details = menu:CreateButton("Auto-open quests · " .. DetailRangeLabel(options.trackerDetailRangeMeters))

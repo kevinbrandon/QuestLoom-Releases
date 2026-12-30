@@ -455,12 +455,12 @@ To post quest updates in party chat, turn on **Options → Quest tools → Party
 
 In **QuestLoom Config → Questing**, enable **Auto-accept quests** and **Auto-turn in completed quests** separately. Both start off. Open a quest dialog as usual, or hold Shift when you open it to read it yourself. QuestLoom leaves incomplete quests, payments, reward choices and NPC conversation menus to you.
 
-**QuestLoom Config → Social** has two independent joke settings. Both start off. Each plays a laugh and picks a random self-deprecating line. Outdoors, click the line to say it or choose **Skip**. Use `/ql say` to reopen a faded prompt. Inside an instance, QuestLoom tries to say the line automatically. Both reactions stay quiet in battlegrounds, arenas and chat lockdown.
+**QuestLoom Config → Social** has two private joke settings. Both start off and require [QuestLoom Voices 0.2.0 or later](https://github.com/kevinbrandon/QuestLoom-Voices/releases/latest) with joke playback enabled. You hear a random line in your character’s voice through WoW’s Dialog channel. QuestLoom skips the last line it played for that activity. These jokes never open a picker, post in chat or trigger a public emote. They stay silent in battlegrounds and arenas.
 
-- **Laugh and joke after fishing** requires **Gathering → Restore weapons after fishing**. It fires once QuestLoom confirms the main hand and any saved off hand are back in their original slots.
-- **Laugh and joke about Aspect of the Cheetah** fires once after a fight if QuestLoom saw three distinct enemies engage you or your pet during one uninterrupted stretch of Cheetah. It uses targets, mouseover and visible nameplates. Enemies with no readable engagement information may be missed.
+- **Play a private joke after fishing** requires **Gathering → Restore weapons after fishing**. It fires once QuestLoom confirms the main hand and any saved off hand are back in their original slots.
+- **Play a private Aspect of the Cheetah joke** fires once after a fight if QuestLoom saw three distinct enemies engage you or your pet during one uninterrupted stretch of Cheetah. It uses targets, mouseover and visible nameplates. Enemies with no readable engagement information may be missed.
 
-If you have the optional **QuestLoom Voices** companion installed, use `/qlv test` or `/qlv cheetah` for a private preview. Social lets you choose a voice for your jokes and opt in to hearing nearby players' matching lines. Playback uses WoW's Dialog channel when a joke appears in `/say`. Choosing **Skip** stays silent.
+Use `/qlv fishing` or `/qlv cheetah` for a private preview. **Preview voice** lets you audition other voices. Automatic jokes always match your character’s race and sex. If the companion is unavailable, both reactions stay silent.
 
 Open **QuestLoom Config → Social** and enable **Dance on level up** to use the native dance emote when you gain a level. The setting is off by default.
 

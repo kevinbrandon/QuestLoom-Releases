@@ -524,24 +524,3 @@ UserAction(voice.SaySample)
 assert(not panel.visible and #notices == 1 and notices[1]:find("Lore & Disorder", 1, true))
 
 print("Verified Lore & Disorder loads on demand, displays five lines, and falls back to manual Say")
-
-inside, locked, rejectSend = false, false, false
-saved.questCompletionVoice, saved.fishingPoleJokes, saved.cheetahJokes = "off", true, true
-voice.Init(saved)
-local beforeSocial = attempts
-voice.SocialLine("fishingPoleJokes", "Fishing pole", "Old line")
-voice.SocialLine("fishingPoleJokes", "Fishing pole", "New line")
-voice.SocialLine("cheetahJokes", "Aspect of the Cheetah", "Too fast")
-assert(voice.PendingCount() == 2 and voice.NextIsSocial() and panel.visible)
-assert(#panel.entry.choices == 1 and attempts == beforeSocial and #sent == 0)
-voice.ToggleSound()
-Click(1)
-Expect("New line")
-assert(panel.visible and panel.entry.title == "Aspect of the Cheetah")
-saved.cheetahJokes = false
-voice.ClearDisabledSocialLines()
-assert(voice.PendingCount() == 0 and not panel.visible)
-inside = true
-voice.SocialLine("fishingPoleJokes", "Fishing pole", "Caught one")
-Expect("Caught one")
-assert(voice.PendingCount() == 0)

@@ -11,6 +11,12 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.56.0 Forever beta
+
+Fishing and Cheetah reactions now pass a known joke directly to the optional QuestLoom Voices companion. The main addon sends no emote, message or chat draft for these reactions. A missing, disabled or incompatible pack leaves them silent. The quest completion picker continues to handle quest announcements independently. The main release excludes recordings, the companion and its development tools.
+
+Mock tests cover character matching, repeated triggers, combat counting, missing companions, and disabled playback. Live audio and WowUp installation still need verification.
+
 ## 0.55.3 Forever beta
 
 A listener can retry an unanswered page request after eight seconds. An updated sender can replay gaps larger than 16 pages, yielding to the live stream every eight replayed pages. Both use the existing auction channel and byte budget. Local diagnostics add request timing and replay counts. Only contiguous pages advance the saved position, and the full snapshot still needs verification. Sharing permissions and storage are unchanged.

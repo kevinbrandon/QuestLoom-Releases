@@ -18,6 +18,7 @@ assert(loadfile("Router.lua"))("QuestLoom", addon)
 assert(loadfile("BankRoute.lua"))("QuestLoom", addon)
 assert(loadfile("QuestGold.lua"))("QuestLoom", addon)
 assert(loadfile("Gathering.lua"))("QuestLoom", addon)
+assert(loadfile("SocialReactions.lua"))("QuestLoom", addon)
 assert(loadfile("FishingWeapons.lua"))("QuestLoom", addon)
 assert(loadfile("MonsterIcons.lua"))("QuestLoom", addon)
 assert(loadfile("MinimapOverlay.lua"))("QuestLoom", addon)
@@ -3595,8 +3596,8 @@ do
     reactions.Off.click()
     assert(not saved.nearbyLevelEmote)
     for label, key in pairs({
-        ["Laugh and joke after fishing"]="fishingPoleJokes",
-        ["Laugh and joke about Aspect of the Cheetah"]="cheetahJokes",
+        ["Play a private joke after fishing"]="fishingPoleJokes",
+        ["Play a private Aspect of the Cheetah joke"]="cheetahJokes",
     }) do
         local toggle = social[label]
         assert(not toggle.selected())

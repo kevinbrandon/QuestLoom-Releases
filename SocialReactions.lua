@@ -29,30 +29,34 @@ local function Read(value)
     return value
 end
 
-local function React(key, title, lines)
+-- The companion loads after QuestLoom. Look it up when opening Social or playing a joke.
+function Reactions.VoicePack()
+    local addons = _G.C_AddOns
+    if not (addons and addons.IsAddOnLoaded and addons.GetAddOnLocalTable
+        and addons.IsAddOnLoaded("QuestLoomVoices")) then return end
+    local ok, pack = pcall(addons.GetAddOnLocalTable, "QuestLoomVoices")
+    if ok and type(Read(pack)) == "table" and not (_G.issecrettable and _G.issecrettable(pack)) then return pack end
+end
+
+local function React(key, lines)
     if not options or options[key] ~= true then return end
-    local chat = _G.C_ChatInfo
-    if chat and chat.InChatMessagingLockdown and Read(chat.InChatMessagingLockdown()) ~= false then return end
     if UnitIsDeadOrGhost and Read(UnitIsDeadOrGhost("player")) ~= false then return end
     if IsInInstance then
         local _, kind = IsInInstance()
         kind = Read(kind)
         if kind == "arena" or kind == "pvp" then return end
     end
+    local pack = Reactions.VoicePack()
+    if not pack or type(Read(pack.PlayJoke)) ~= "function" then return end
     local prior = last[key]
     local index = math.random(#lines - (prior and 1 or 0))
     if prior and index >= prior then index = index + 1 end
-    last[key] = index
-    if chat and chat.PerformEmote then
-        pcall(chat.PerformEmote, "LAUGH", nil, true)
-    elseif _G.DoEmote then
-        pcall(_G.DoEmote, "LAUGH")
-    end
-    addon.QuestCompletionVoice.SocialLine(key, title, lines[index])
+    local ok, played = pcall(pack.PlayJoke, lines[index])
+    if ok and Read(played) then last[key] = index end
 end
 
 function Reactions.Fishing()
-    React("fishingPoleJokes", "Fishing pole", fishing)
+    React("fishingPoleJokes", fishing)
 end
 
 local function CheetahActive()
@@ -114,7 +118,7 @@ local function OnEvent(self, event, unit)
         seen, triggered = nil, nil
         self:UnregisterEvent("UNIT_AURA")
         for _, name in ipairs(combatEvents) do self:UnregisterEvent(name) end
-        if react then React("cheetahJokes", "Aspect of the Cheetah", cheetah) end
+        if react then React("cheetahJokes", cheetah) end
     elseif event == "UNIT_AURA" then CheckAspect()
     elseif event == "PLAYER_TARGET_CHANGED" then Observe("target")
     elseif event == "UPDATE_MOUSEOVER_UNIT" then Observe("mouseover")
@@ -127,7 +131,6 @@ end
 
 function Reactions.SettingsChanged()
     if not options then return end
-    addon.QuestCompletionVoice.ClearDisabledSocialLines()
     if options.cheetahJokes ~= true or select(2, UnitClass("player")) ~= "HUNTER" then
         if watcher then watcher:UnregisterAllEvents() end
         seen, triggered = nil, nil
