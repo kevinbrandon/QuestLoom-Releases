@@ -3,7 +3,7 @@
 local _, addon = ...
 local Download, Peers, Market = {}, addon.AuctionPeers, addon.AuctionMarket
 addon.AuctionDownload = Download
-local panel, automatic, displayed, ended
+local panel, automatic, displayed, ended, dismissed
 local white = "Interface\\Buttons\\WHITE8X8"
 local channels = { GUILD="Guild", PARTY="Party", RAID="Raid" }
 
@@ -20,6 +20,10 @@ local function Fraction(job)
 end
 
 local function Metrics(job)
+    if job.paused then
+        return job.online and "Retry on next poll" or "Waiting for source", "Next page " .. job.next
+    end
+    if job.waitingPage then return "Waiting for missing page " .. job.waitingPage, "" end
     local progress = job.progress
     if not progress then return "Waiting for the first page", "" end
     local elapsed = GetTime() - progress.start
@@ -75,14 +79,16 @@ local function Refresh()
     local format = BreakUpLargeNumbers or tostring
     local name = job.total and (job.patch and "Price changes" or "Current prices")
         or ("History · " .. date("!%b %d",job.at))
-    panel.label:SetText((channels[job.state.channel] or "") .. " · " .. name)
+    local channel = job.channel or job.state.channel
+    panel.label:SetText((channels[channel] or "") .. " · " .. (job.paused and "Paused" or name))
     if fraction then
         panel.count:SetText(("%s / %s  ·  %d%%"):format(format(Count(job)),format(job.total),math.floor(100*fraction)))
     else
         panel.count:SetText(format(Count(job)) .. (job.patch and " changes" or " entries"))
     end
     panel.bar:SetShown(fraction ~= nil)
-    panel.bar:SetStatusBarColor(.15,.76,.92)
+    if job.paused or job.waitingPage then panel.bar:SetStatusBarColor(.95,.65,.18)
+    else panel.bar:SetStatusBarColor(.15,.76,.92) end
     panel.bar:SetValue(fraction or 0)
     local speed, time = Metrics(job)
     panel.speed:SetText(job.finished and "Verifying and saving prices" or speed)
@@ -105,7 +111,10 @@ local function Build()
     close:SetPoint("TOPRIGHT")
     close:SetScript("OnClick",function()
         local job = Peers.Download()
-        if job then job.dismissed = true end
+        if job then
+            job.dismissed = true
+            dismissed = job.header
+        end
         panel:Hide()
     end)
     local function Text(point,x,y,font)
@@ -145,6 +154,16 @@ function Download.Open()
     Refresh()
 end
 
+-- Saved pages survive a reload, but per-session speed counters do not.
+-- Show the saved fraction even if the source has not answered yet.
+function Download.Restore()
+    if not UIParent or not Market.ShowDownloads() or (panel and panel:IsShown()) then return end
+    local job = Peers.Download()
+    if not job or not (job.paused or job.waitingPage) or job.header == dismissed then return end
+    Download.Open()
+    automatic = true
+end
+
 function Download.Page(job, size)
     if job.progress then
         job.progress.bytes = job.progress.bytes + size
@@ -158,7 +177,7 @@ function Download.Page(job, size)
     -- automatic reopening for the rest of this download.
     C_Timer.After(2,function()
         local active = Peers.Download()
-        if not active or active.progress ~= progress or active.dismissed
+        if not active or active.progress ~= progress or active.dismissed or (active.header and active.header == dismissed)
             or not Market.ShowDownloads() or (panel and panel:IsShown()) then return end
         Download.Open()
         automatic = true

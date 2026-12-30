@@ -11,6 +11,12 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.55.2 Forever beta
+
+Auction downloads reuse the existing request for missing pages. A sender can repeat up to 16 recent pages per repair under the shared bandwidth limit. The receiver accepts pages in order and checks the entire snapshot before publishing prices. Paused progress uses the existing saved page and entry counts. This update adds no new sharing permissions or saved fields.
+
+Simulated clients cover a dropped page 138, a lost final page, a second listener, panel dismissal, reload and rediscovery. Live multiplayer recovery, panel layout and WowUp updating still need verification.
+
 ## 0.55.1 Forever beta
 
 **Request scan debug** uses a private addon whisper between compatible online guildmates. The existing **Auto-reply to guild requests** setting defaults on and now covers auction diagnostics. The reply includes scan timings, transfer progress and aggregate peer counts. Item lists, peer names and trust scores stay out of the report. The receiver checks the sender, session, request ID and report format. Reports expire after ten minutes and bypass saved profiles and relays.

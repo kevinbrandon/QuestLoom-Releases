@@ -1272,3 +1272,76 @@ do
     _G.CreateFrame, _G.UIParent = savedCreateFrame, nil
 end
 print("Verified live download UI, dismissal, progress, manual reopening and patch display")
+
+do
+    messages, peers, timers = {}, {}, {}
+    local writer, client, other = Peer("Writer"), Peer("Reader"), Peer("Other")
+    local deliver, missed, missedEnd = client.fire
+    client.fire = function(prefix,body,...)
+        if not missed and body:match("^D|[^|]+|%d+|%d+|138|") then
+            missed = true
+            assert(client.journal.Pending().next == 138)
+            return
+        end
+        if not missedEnd and body:match("^E|") then
+            missedEnd = true
+            return
+        end
+        deliver(prefix,body,...)
+    end
+    writer.market.Commit("Horde",GetServerTime(),items)
+    Tick(100)
+    assert(missed and client.journal.Pending().next > 139 and writer.sync.Busy())
+    assert(CountPackets("Reader","L")==1 and CountPackets("Other","L")==0)
+    assert(not client.journal.Current() and not other.journal.Current())
+    Tick(180)
+    assert(missedEnd and CountPackets("Reader","L")==2 and CountPackets("Writer","E")==2)
+    assert(client.journal.Current().items[9000] == items[9000] and other.journal.Current().items[9000]==items[9000])
+    assert(not client.journal.Pending() and client.network.Peer("Writer").score==50)
+end
+print("Verified live gap repair, duplicate pages for other listeners and lost final page recovery")
+
+do
+    messages, peers, timers = {}, {}, {}
+    local writer, client = Peer("Writer"), Peer("Reader")
+    writer.market.Commit("Horde",GetServerTime(),items)
+    Tick(24)
+    local saved = assert(client.journal.Pending())
+    client.market.Configure("Disabled")
+    Tick(260)
+    local state = writer.sync.Channels().GUILD
+    assert(state.replay.complete)
+    -- Reload with a saved cursor but no source online.
+    peers, timers, messages = {}, {}, {}
+    client = Peer("Reader",client.saved)
+    local savedCreateFrame, panel, close = _G.CreateFrame
+    _G.UIParent = {}
+    _G.CreateFrame = function(_,name,_,template)
+        local widget = NewWidget()
+        if name=="QuestLoomAuctionDownload" then panel=widget
+        elseif template=="UIPanelCloseButton" then close=widget end
+        return widget
+    end
+    Tick(9)
+    local report = client.scan.Report()
+    assert(report:find("Peer download paused") and report:find("Next page "..saved.next))
+    assert(not report:find("Checking peers every minute") and not report:find("Writer"))
+    assert(panel.visible and panel.label.text=="Guild · Paused" and panel.bar.visible)
+    assert(panel.bar.value==saved.count/9003 and panel.time.text=="Next page "..saved.next and panel.speed.text=="Waiting for source")
+    assert(not client.sync.Busy() and not client.market:SavedHouse("Horde"))
+    close:OnClick()
+    Tick(62)
+    assert(not panel.visible and CountPackets("Reader","L")==0)
+    client.download.Open()
+    assert(panel.visible and panel.bar.value==saved.count/9003)
+    -- The original peer returns just after a poll. Its beacon triggers a
+    -- request immediately without discarding the verified page sequence.
+    peers.Writer = writer
+    writer.network.Beacon(state,true)
+    Tick(3)
+    panel:OnUpdate(.5)
+    assert(CountPackets("Reader","L")==1 and panel.bar.value>saved.count/9003)
+    assert(panel.label.text=="Guild · Current prices" and not client.journal.Current())
+    _G.CreateFrame, _G.UIParent = savedCreateFrame, nil
+end
+print("Verified paused download UI after reload, preserved fraction, dismissal and resume on discovery")
