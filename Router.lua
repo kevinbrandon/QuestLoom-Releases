@@ -66,6 +66,7 @@ function QuestLoomRouter.QuestLess(a, b, sort)
         return a.sharedCount > b.sharedCount
     end
     if a.logIndex ~= b.logIndex then return a.logIndex < b.logIndex end
+    if a.questID and a.questID == b.questID then return (a.objectiveIndex or 0) < (b.objectiveIndex or 0) end
     return (a.id or a.questID) < (b.id or b.questID)
 end
 
@@ -696,7 +697,8 @@ local function WaypointKeys(stop, priorities)
         local bit = 1
         while bit <= stop.owners do
             if math.floor(stop.owners / bit) % 2 == 1 then
-                keys[#keys + 1] = table.concat({"party", stop.questID, stop.kind, bit}, ":")
+                local key = table.concat({"party", stop.questID, stop.kind, bit}, ":")
+                keys[#keys + 1] = stop.objectives and key .. ":" .. stop.objectives or key
             end
             bit = bit * 2
         end
@@ -710,7 +712,7 @@ local function WaypointKeys(stop, priorities)
             local candidate = priorities[id]
             key = key .. ":" .. (candidate and candidate.kind or "pickup")
         end
-        keys[i] = key
+        keys[i] = stop.objectiveIndex and id == stop.questID and key .. ":" .. stop.objectiveIndex or key
     end
     if #keys == 0 then
         local key = stop.nodeKey or stop.bookID or stop.vendorGiver
@@ -800,7 +802,8 @@ function QuestLoomRouter.RemainingCustomOrder(stops, ranks, priorities, skipped,
             if not rank and priorities then
                 -- Migrate older per-character orders that stored only the quest ID.
                 local legacy = key:match("^(quest:%d+):")
-                rank = legacy and ranks[legacy]
+                local stage = key:match("^(quest:%d+:objective):%d+$")
+                rank = stage and ranks[stage] or legacy and ranks[legacy]
             end
             if type(rank) == "number" then remaining[key] = rank end
         end
@@ -851,6 +854,7 @@ function QuestLoomRouter.RestoreDraggedShops(stops, ranks, priorities)
 end
 
 function QuestLoomRouter.StopReason(stop, sort, completionist)
+    if stop.kind == "corpse" then return "Recover your body" end
     if stop.approachHint then return stop.approachHint end
     if stop.manualNext then return "Chosen as next stop" end
     if stop.customOrder and #stop.questIDs > 0 and not stop.fieldStep then return "Custom route" end
@@ -1172,6 +1176,8 @@ end
 -- quests. Charge up to 50% extra per second while XP is still unearned.
 
 local function XPVisit(stop)
+    -- A multi-objective quest pays out only once, after all its stops.
+    if stop.objectiveIndex then return end
     local estimate = stop.estimate
     if not estimate or (estimate.xp or 0) <= 0 or stop.fieldStep or stop.xpGroup then return end
     if stop.kind == "turnIn" then

@@ -377,6 +377,21 @@ local function Public(value)
     return Plain(value, "table") and not (_G.issecrettable and _G.issecrettable(value))
 end
 
+-- Merchant tooltips can contain just an item ID or a stock index. Use
+-- the recipe being sold, even when its tooltip also describes the food.
+local function MerchantRecipe(data, args)
+    local id = Plain(data.id, "number") and data.id or gear.ItemID(data.hyperlink)
+    if not id and Public(args) and Plain(args[1], "number") and _G.GetMerchantItemID then
+        id = _G.GetMerchantItemID(args[1])
+    end
+    if not Plain(id, "number") or id <= 0 or id >= 2^31 then return end
+    if waypointMatches[id] then return id end
+    if C_Item and C_Item.GetItemInfoInstant then
+        local class = select(6, C_Item.GetItemInfoInstant(id))
+        if Plain(class, "number") and class == 9 then return id end
+    end
+end
+
 local function TooltipItem(tooltip, data)
     if not Public(data) or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
     local ref = data.hyperlink
@@ -388,6 +403,10 @@ local function TooltipItem(tooltip, data)
         if not Public(info) or not Public(info.tooltipData) or info.tooltipData ~= data
             or not Plain(info.getterName, "string") then return end
         local args = info.getterArgs
+        if info.getterName == "GetMerchantItem" then
+            local recipe = MerchantRecipe(data, args)
+            if recipe then return nil, nil, nil, recipe end
+        end
         local container, slot
         if info.getterName == "GetBagItem" and Public(args) and Plain(args[1], "number") and Plain(args[2], "number") then
             container, slot = args[1], args[2]
@@ -438,7 +457,8 @@ end
 local function SuggestionRows()
     if not tooltipRows then
         local gearRows, crafters = {}, {}
-        for _, row in ipairs(addon.GuildFinder.Profiles("")) do
+        local roster = addon.GuildFinder.Profiles("")
+        for _, row in ipairs(roster) do
             if row.snapshot or (row.detail and row.detail.gear and row.detail.gear.live) then
                 gearRows[#gearRows+1] = row
             end
@@ -446,30 +466,38 @@ local function SuggestionRows()
                 crafters[#crafters+1] = row
             end
         end
-        tooltipRows = { gear=gearRows, crafters=crafters }
+        tooltipRows = { gear=gearRows, crafters=crafters, roster=roster }
     end
     return tooltipRows
 end
 
--- Count all verified learners in small batches, independently of the
--- shorter ranked list used by bag tooltips and mail suggestions.
-function View.WaypointLearners(id, refresh)
+-- One batched scan serves both the waypoint count and the merchant tooltip.
+-- Bag and mail suggestions also consider alts, so keep their ranking separate.
+local function VendorLearners(id, refresh, data)
     if not id then return end
     local cache = waypointMatches
-    waypointRefresh = refresh
-    if cache[id] ~= nil then return cache[id] or nil end
-    cache[id] = false
-    local cursor, seen, result = 1, {}, {guild=0}
+    if refresh then waypointRefresh = refresh end
+    local result = cache[id]
+    if result and not result.pending then return result end
+    if result then
+        result.refresh = refresh or result.refresh
+        result.hover = data or result.hover
+        return
+    end
+    result = {guild=0, matches={}, pending=true, refresh=refresh, hover=data}
+    cache[id] = result
+    local cursor, seen = 1, {}
     local function Continue()
         if cache ~= waypointMatches then return end
         if not result.recipe then
             local _, _, state, item = gear.Read("item:" .. id, false, true)
             if state == "Recipe" then
-                result.recipe = addon.GuildCrafting.RecipeItem(item)
+                result.recipe = addon.GuildCrafting.RecipeItem(item, result.hover)
                 result.shareable = result.recipe and gear.Transfer(item) == "transferable" and addon.GuildFinder.GuildScope()
             end
         end
         local people = result.shareable and SuggestionRows().crafters or {}
+        local matches = result.matches
         if cache ~= waypointMatches then return end
         for i = cursor, math.min(#people, cursor + 7) do
             local person = people[i]
@@ -479,15 +507,31 @@ function View.WaypointLearners(id, refresh)
                 if match and match.canLearn then
                     seen[key] = true
                     result.guild = result.guild + 1
+                    matches[#matches+1] = match
                 end
             end
         end
         cursor = cursor + 8
+        if #matches > MAX_RECIPE_NAMES or cursor > #people then
+            addon.GuildCrafting.SortLearners(matches)
+            for i = #matches, MAX_RECIPE_NAMES + 1, -1 do matches[i] = nil end
+        end
         if cursor <= #people then C_Timer.After(0, Continue) return end
-        cache[id] = result
-        refresh()
+        result.more = result.guild - #matches
+        local redraw, hover = result.refresh, result.hover
+        result.pending, result.refresh, result.hover = nil, nil, nil
+        if redraw then redraw() end
+        if hover and cache == waypointMatches and result.guild > 0 and settings.guildLootTooltips ~= false
+            and GameTooltip:IsShown() and select(4, TooltipItem(GameTooltip, hover)) == id then
+            AddSuggestion(GameTooltip, result)
+            GameTooltip:Show()
+        end
     end
     C_Timer.After(0, Continue)
+end
+
+function View.WaypointLearners(id, refresh)
+    return VendorLearners(id, refresh)
 end
 
 local function DisenchantAdvice(data, item)
@@ -640,7 +684,7 @@ local function MatchAltSupplies(matches, current, id, grade, now)
     end
 end
 
-local function AltMaterials(current)
+local function AltMaterials(current, casters)
     local result, storage = {}, addon.CharacterStorage
     local function Add(id, name, key, label)
         local match = result[id] or { learned = {}, potential = {}, review = {} }
@@ -659,6 +703,10 @@ local function AltMaterials(current)
             local potential, review = {}, {}
             local useful = addon.GuildCrafting.SkillMaterials(alt.record, potential, review)
             local name = storage.CharacterName(alt.record)
+            local class, level = addon.GuildCrafting.AltClassLevel(alt.record)
+            if class and level then
+                casters[#casters+1] = {name=name, classID=class, level=level, identity=alt.key, record=alt.record}
+            end
             for id, profession in pairs(useful) do Add(id, name, "learned", profession) end
             for id, recipe in pairs(potential) do Add(id, name, "potential", recipe) end
             for id, skill in pairs(review) do
@@ -669,29 +717,64 @@ local function AltMaterials(current)
     return result
 end
 
+local function SpellUse(spells, class, level)
+    local spell = spells and spells[class]
+    if spell and Plain(level, "number") and level >= spell[1] then return spell[2] end
+end
+
+local function MatchCasters(matches, id, spells, now)
+    local mail, craft = addon.CharacterMail, addon.GuildCrafting
+    for _, alt in ipairs(materialCache.casters) do
+        local spell = SpellUse(spells, alt.classID, alt.level)
+        if spell and not (mail and mail.HasItem and mail.HasItem(alt.identity, id, now)) then
+            -- Offline stock stays fixed until this character logs in. Only
+            -- read it for eligible casters and reuse it for other reagents.
+            alt.stock = alt.stock or craft.Stock(craft.Sources(alt.record, true))
+            local count = alt.stock[id] or 0
+            local reason = "Class spell · " .. spell
+            if alt.record.bags then reason = reason .. " · " .. count .. " in stock" end
+            matches[#matches+1] = {row=alt, reason=reason, count=count}
+        end
+    end
+    table.sort(matches, function(a,b)
+        if a.count ~= b.count then return a.count < b.count end
+        return a.row.name < b.row.name
+    end)
+    while #matches > 3 do table.remove(matches) end
+end
+
 -- A looted reagent need not appear in any of the sender's recipes.
 -- Local recipes also identify ingredients without the client reagent flag.
 local function IsReagent(ref, id)
     local gathering = addon.Gathering
     if gathering and gathering.IsHerbOrOre and gathering.IsHerbOrOre(id) then return true end
     if not (C_Item and C_Item.GetItemInfo) then return false end
-    local _, _, _, _, _, _, _, _, equip, _, _, class, _, _, _, _, reagent = C_Item.GetItemInfo(ref)
+    local _, _, _, _, _, _, _, _, equip, _, _, class, subclass, _, _, _, reagent = C_Item.GetItemInfo(ref)
     if (issecretvalue and issecretvalue(equip)) or (equip and equip ~= "") then return false end
-    return (Plain(reagent, "boolean") and reagent) or (Plain(class, "number") and (class == 5 or class == 7))
+    return (Plain(reagent, "boolean") and reagent) or (Plain(class, "number") and
+        (class == 5 or class == 7 or class == 15 and Plain(subclass, "number") and subclass == 1))
+end
+
+local function GuildRecipient(row)
+    return not row.left and not row.current and not row.ambiguous and not row.alt
+        and row.partyAccount ~= "local" and not (row.snapshot and row.snapshot.unverified)
 end
 
 local function GuildSupplies()
     local rows = SuggestionRows()
     if rows.recipients then return rows end
-    rows.recipients = {}
+    rows.recipients, rows.ingredients = {}, {}
     for _, row in ipairs(rows.gear) do
         local snapshot = row.snapshot
-        if snapshot and (snapshot.supplies or (snapshot.blocks and snapshot.blocks.E))
-            and not snapshot.unverified and not row.left and not row.current
-            and not row.ambiguous and not row.alt and row.partyAccount ~= "local" then
+        if snapshot and (snapshot.supplies or (snapshot.blocks and snapshot.blocks.E)) and GuildRecipient(row) then
             rows.recipients[#rows.recipients+1] = row
+            if snapshot.supplies then
+                for id in pairs(snapshot.supplies.materials) do rows.ingredients[id] = true end
+            end
         end
     end
+    rows.requests = addon.GuildCrafting.MaterialRequests(rows.recipients)
+    for _, request in ipairs(rows.requests) do rows.ingredients[request.item] = true end
     return rows
 end
 
@@ -707,23 +790,27 @@ local function SupplyMatches(ref, guild)
     local craft, storage = addon.GuildCrafting, addon.CharacterStorage
     if not (craft and craft.SkillMaterials and storage) then return end
     local grade = addon.GuildManifest.latest.supplyIndex[id]
+    local spells = craft.SpellReagents[id]
     local current = storage.Current()
     local materials
     if not grade then
         if not current then return end
         if not materialCache or materialCache.owner ~= current then
             local useful, gray, uncertain = craft.SkillMaterials(current)
-            materialCache = { owner=current, useful=useful, gray=gray, uncertain=uncertain }
+            materialCache = { owner=current, useful=useful, gray=gray, uncertain=uncertain, casters={} }
         end
         if materialCache.useful[id] then
             return nil, "Keep · Can level " .. (addon.ProfessionKnowledge.SkillLabel(materialCache.useful[id]) or "your profession")
         end
         if materialCache.uncertain[id] then return nil, "Keep · Check your recipe difficulty" end
         if current.faction then
-            materialCache.alts = materialCache.alts or AltMaterials(current)
+            materialCache.alts = materialCache.alts or AltMaterials(current, materialCache.casters)
             materials = materialCache.alts[id]
         end
-        if not materials and not materialCache.gray[id] and not IsReagent(ref, id) then return end
+        -- A guild report can identify a material before the client has
+        -- cached its type. Still check the report's age below before use.
+        if not spells and not materials and not materialCache.gray[id] and not IsReagent(ref, id)
+            and not (guild and GuildSupplies().ingredients[id]) then return end
     end
     local now = addon.GuildProfile.ServerTime()
     local matches = { alts={}, guild={}, materials=materials, reagent=not grade }
@@ -733,12 +820,15 @@ local function SupplyMatches(ref, guild)
     elseif materials and materials.learned[1] then
         matches.alt = { name=materials.learned[1][1] }
         if settings.guildMailPreferAlts ~= false then return matches end
+    elseif spells then
+        MatchCasters(matches.alts, id, spells, now)
+        matches.alt = matches.alts[1] and matches.alts[1].row
+        if matches.alt and settings.guildMailPreferAlts ~= false then return matches end
     end
     if not guild or not now then return matches end
     local rows = GuildSupplies()
     if not grade then
         -- A direct request is stronger evidence than a possible skill-up.
-        rows.requests = rows.requests or craft.MaterialRequests(rows.recipients)
         for _, request in ipairs(rows.requests) do
             if request.item == id and Recent(request.at, now) then
                 matches.guild[1] = { row=request.row, reason="Requested ×" .. request.quantity }
@@ -762,6 +852,17 @@ local function SupplyMatches(ref, guild)
             end
         end
     end
+    if spells and not matches.guild[1] then
+        for _, row in ipairs(rows.roster) do
+            local snapshot = row.snapshot
+            local spell = SpellUse(spells, row.classID, row.partyLevel or row.level)
+            if spell and GuildRecipient(row) and (row.fromRoster or row.identity or row.live
+                or snapshot and Recent(snapshot.observedAt, now)) then
+                matches.guild[#matches.guild+1] = {row=row, reason="Class spell · " .. spell}
+                if #matches.guild == 3 then break end
+            end
+        end
+    end
     return matches
 end
 
@@ -772,7 +873,7 @@ local function SupplyAdvice(tooltip, ref, guild)
         return true
     end
     if not matches then return end
-    if matches.reagent and not matches.materials and not matches.guild[1] then
+    if matches.reagent and not matches.materials and not matches.guild[1] and not matches.alts[1] then
         tooltip:AddLine("Mail · No confirmed recipient", .78, .82, .85, true)
         return true
     end
@@ -797,7 +898,8 @@ local function SupplyAdvice(tooltip, ref, guild)
     end
     for i, match in ipairs(matches.alts) do
         if i == 1 then tooltip:AddLine("Your alts who could use this", 1, .82, .35, true) end
-        tooltip:AddLine(match.row.name .. " · " .. match.reason .. " · " .. present.Age(match.row.at), .55, 1, .75, true)
+        local age = match.row.at and " · " .. present.Age(match.row.at) or ""
+        tooltip:AddLine(match.row.name .. " · " .. match.reason .. age, .55, 1, .75, true)
     end
     for i, match in ipairs(matches.guild) do
         if match.profession then
@@ -986,9 +1088,14 @@ function View.Init(options)
     if not (processor and processor.AddTooltipPostCall and kind) then return end
     processor.AddTooltipPostCall(kind, function(self, data)
         if settings.guildLootTooltips == false or self ~= GameTooltip then return end
-        local ref, bound, bag = TooltipItem(self, data)
-        if not ref then return end
+        local ref, bound, bag, recipe = TooltipItem(self, data)
+        if not ref and not recipe then return end
         local guild = addon.GuildFinder.GuildScope()
+        if recipe then
+            local learners = guild and VendorLearners(recipe, nil, data)
+            if learners and learners.guild > 0 then AddSuggestion(self, learners) end
+            return
+        end
         if bag and SupplyAdvice(self, ref, guild) then return end
         if not guild then return end
         local key = AdviceKey(ref, bound, bag)

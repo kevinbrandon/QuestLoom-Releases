@@ -146,10 +146,7 @@ end
 
 -- A catalog entry identifies the profession but usually lacks the required rank.
 -- Cache confirmed requirements for this session and retry incomplete tooltips.
-local function WithinRange(item, skill, now)
-    local range = settings.recipeSkillRange
-    if not range then return true end
-    if not Valid(skill.rank, "number") or skill.rank <= 0 then return false end
+local function RequiredRank(item, now)
     local id = item.id
     if not requiredRanks[id] and now >= (retryRankAt[id] or 0) then
         requiredRanks[id] = knowledge.RecipeRequirement(id, item.skill)
@@ -158,7 +155,15 @@ local function WithinRange(item, skill, now)
             RequestItem(id)
         end
     end
-    return requiredRanks[id] and requiredRanks[id] <= skill.rank + range
+    return requiredRanks[id]
+end
+
+local function WithinRange(item, skill, now)
+    local range = settings.recipeSkillRange
+    if not range then return true end
+    if not Valid(skill.rank, "number") or skill.rank <= 0 then return false end
+    local rank = RequiredRank(item, now)
+    return rank and rank <= skill.rank + range
 end
 
 local function MissingCopies(item, targets, carried, now)
@@ -167,30 +172,52 @@ local function MissingCopies(item, targets, carried, now)
     local short = knowledge.ShortRecipeName(name)
     local full = knowledge.RecipeName(name)
     local trainingCap = knowledge.TrainingCaps[item.id]
-    local offeredTo, keys, spare, reserve, personal = {}, {}, nil, 0, false
+    local pending, coveredRank = {}, 0
+    local stock = carried[item.id]
+    local spare = stock and stock.free or 0
     for _, target in ipairs(targets) do
         local skill = target.skills[item.skill]
         if skill then
             local known = skill.names[short] or skill.names[full] or (item.spell and skill.spells[item.spell])
             local canPlan = trainingCap and skill.cap and skill.cap < trainingCap or not trainingCap and skill.scanned
-            -- A mailed copy covers only its recipient. It cannot supply another alt.
-            if canPlan and not known and not (addon.CharacterMail and addon.CharacterMail.HasItem(target.key, item.id, now)) then
-                local stock = target.owned[item.id]
-                if target.current and stock and stock.bound == 0 then reserve = 1 end
-                if not stock and WithinRange(item, skill, now) then
-                    if target.current then
-                        personal = true
-                        offeredTo[#offeredTo + 1], keys[#keys + 1] = target.name, target.key
-                    elseif CanTransfer(item.id) then
-                        if spare == nil then
-                            local playerStock = carried[item.id]
-                            spare = playerStock and math.max(0, playerStock.free - reserve) or 0
-                        end
-                        if spare > 0 then spare = spare - 1
-                        else offeredTo[#offeredTo + 1], keys[#keys + 1] = target.name, target.key end
-                    end
+            if canPlan and not known then
+                local mailed = addon.CharacterMail and addon.CharacterMail.HasItem(target.key, item.id, now)
+                local owned = target.owned[item.id]
+                if mailed or owned then
+                    coveredRank = math.max(coveredRank, skill.rank or 0)
+                    if target.current and not mailed and owned.bound == 0 then spare = math.max(0, spare - 1) end
+                elseif WithinRange(item, skill, now) and (target.current or CanTransfer(item.id)) then
+                    pending[#pending + 1] = target
                 end
             end
+        end
+    end
+
+    -- Assign transferable copies to higher-skill alts first. The buyer's
+    -- own copy was reserved above, even if the buyer is still training.
+    if spare > 0 and spare < #pending then
+        table.sort(pending, function(a, b)
+            return (a.skills[item.skill].rank or 0) > (b.skills[item.skill].rank or 0)
+        end)
+    end
+    local offeredTo, keys, personal, missingRank = {}, {}, false, 0
+    for _, target in ipairs(pending) do
+        local rank = target.skills[item.skill].rank or 0
+        if not target.current and spare > 0 then
+            spare = spare - 1
+            coveredRank = math.max(coveredRank, rank)
+        else
+            missingRank = math.max(missingRank, rank > 0 and rank or math.huge)
+            personal = personal or target.current
+            offeredTo[#offeredTo + 1], keys[#keys + 1] = target.name, target.key
+        end
+    end
+    -- Only look up a requirement if a covered learner could be ready
+    -- while all remaining learners are trainees. Respect explicit ranges.
+    if not settings.recipeSkillRange and not trainingCap and missingRank > 0 and coveredRank > missingRank then
+        local required = RequiredRank(item, now)
+        if required and coveredRank >= required and missingRank < required then
+            return {recipients=EMPTY, keys=EMPTY, personal=false}
         end
     end
     return {recipients=offeredTo, keys=keys, personal=personal}
@@ -450,7 +477,11 @@ function Recipes.Insert(route, player, protectFirst)
     local first = protectFirst and route[1] and 2 or 1
     local cleanup
     for i = 1, #route do
-        if route[i].kind == "vendor" then cleanup = i break end
+        if route[i].kind == "vendor" then
+            route[i].recipeItems, route[i].recipeSeenAt = nil, nil
+            cleanup = i
+            break
+        end
     end
     alertSites, mapSites = CandidateSites(player, route, targets, Owned(current))
     local sites = alertSites

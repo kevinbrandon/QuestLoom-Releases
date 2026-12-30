@@ -99,6 +99,12 @@ local function WorldSpots(groups, maps, result, areas, bounds)
     end
 end
 
+-- ForeverDB 2026-12-29 includes a lone Dig Rat pin at Orgrimmar bank.
+-- Its server spawns and the Dig Rat Stew quest marker are all at Bael Modan.
+local function ValidMapSpots(key, map, coords)
+    return not (key=="c3444" and map==1454 and #coords==2 and coords[1]==490 and coords[2]==690)
+end
+
 local function WithSpawns(db, maps, entity, old, prefix, instances)
     local spots, indoor = db.spm or empty, db.ind or empty
     local world = db.spw or empty
@@ -113,6 +119,37 @@ local function WithSpawns(db, maps, entity, old, prefix, instances)
     end
     local lastAreas, bounds
     local cache = setmetatable({}, {__mode="v"})
+    -- A chest can have a few rounded map pins and many more server spawns.
+    -- Only project the current treasure zone, once when its cache is built.
+    local chestMap, chestBounds
+    function entity.treasureSpawns(id, treasureMap)
+        local key = prefix..id
+        local source = spots[key]
+        if chestMap ~= treasureMap then
+            chestMap, chestBounds = treasureMap, Prepare({[-treasureMap]=true})
+        end
+        local result = {}
+        WorldSpots(world[key],maps,result,nil,chestBounds)
+        local positions = result[-treasureMap] or {}
+        local projected = #positions
+        local coords = source and source[treasureMap] or empty
+        for i=1,#coords-1,2 do
+            local u,v = coords[i]/10,coords[i+1]/10
+            -- Map pins are rounded to 0.1 percent, world positions to a yard.
+            local duplicate = false
+            for j=1,projected do
+                local point = positions[j]
+                if math.abs(point[1]-u)<=.06 and math.abs(point[2]-v)<=.06 then
+                    duplicate = true
+                    break
+                end
+            end
+            if not duplicate then positions[#positions+1] = {u,v} end
+        end
+        if #positions==0 then return Read(old,"spawns",id) end
+        maps[-treasureMap] = treasureMap
+        return {[-treasureMap]=positions}
+    end
     function entity.spawns(id)
         local key = prefix..id
         local source = spots[key]
@@ -127,10 +164,12 @@ local function WithSpawns(db, maps, entity, old, prefix, instances)
         end
         local result = {}
         for map, coords in pairs(source) do
-            local positions = {}
-            -- Negative keys are private to this adapter, never game map IDs.
-            maps[-map], result[-map] = map, positions
-            for i=1,#coords-1,2 do positions[#positions+1] = {coords[i]/10,coords[i+1]/10} end
+            if ValidMapSpots(key,map,coords) then
+                local positions = {}
+                -- Negative keys are private to this adapter, never game map IDs.
+                maps[-map], result[-map] = map, positions
+                for i=1,#coords-1,2 do positions[#positions+1] = {coords[i]/10,coords[i+1]/10} end
+            end
         end
         return result
     end
@@ -138,7 +177,9 @@ local function WithSpawns(db, maps, entity, old, prefix, instances)
         local key = prefix..id
         for _, area in ipairs(indoor[key] or empty) do if areas[area] then return true end end
         for _, area in ipairs(instances[id] or empty) do if areas[area] then return true end end
-        for map in pairs(spots[key] or empty) do if areas[-map] then return true end end
+        for map, coords in pairs(spots[key] or empty) do
+            if areas[-map] and ValidMapSpots(key,map,coords) then return true end
+        end
         if old.zoneID and areas[old.zoneID(id)] then return true end
         if not spots[key] and world[key] then
             if areas~=lastAreas then lastAreas,bounds=areas,Prepare(areas) end
@@ -295,6 +336,9 @@ function Provider.Build(old, maps, dungeons)
     WithSpawns(db,maps,result.Object,obj,"o",empty)
     function result.Npc.friendlyToFaction(id)
         return (db.nfac and db.nfac[id]) or Read(npc,"friendlyToFaction",id)
+    end
+    function result.Npc.eventIDs(id)
+        return db.nevent and db.nevent[id]
     end
     function result.Npc.npcFlags(id)
         local letters = db.nsvc and db.nsvc[id]

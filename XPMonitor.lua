@@ -166,7 +166,7 @@ function Monitor.SetTarget(stop, sort)
     local kind = stop and stop.kind or "objective"
     if kind == "possiblePickup" then kind = "pickup" end
     local key = stop and (stop.nodeKey and ("gather:" .. stop.nodeKey)
-        or stop.questID and (kind .. ":" .. stop.questID))
+        or stop.questID and (kind .. ":" .. stop.questID .. (stop.objectiveIndex and ":" .. stop.objectiveIndex or "")))
     local now = GetTime()
     local changed = key ~= (waypoint and waypoint.key)
     if changed then

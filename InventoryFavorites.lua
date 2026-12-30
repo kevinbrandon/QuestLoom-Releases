@@ -262,7 +262,8 @@ end
 local function MakeMarker(button)
     local marker = CreateFrame("Button", nil, button)
     marker:SetPoint("TOPLEFT", button, "TOPLEFT", 1, -1)
-    marker:SetFrameLevel(button:GetFrameLevel() + 2)
+    -- Keep the star above both the sale guard and Alt-click price graph.
+    marker:SetFrameLevel(button:GetFrameLevel() + 3)
     marker:SetSize(15, 15)
     local background = marker:CreateTexture(nil, "BACKGROUND")
     background:SetAllPoints()

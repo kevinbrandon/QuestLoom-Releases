@@ -162,6 +162,19 @@ function Download.Open()
     Refresh()
 end
 
+-- Apply a change mid-transfer without taking over a manually opened panel.
+function Download.PreferenceChanged()
+    if not Market.ShowDownloads() then
+        if automatic then panel:Hide() end
+        return
+    end
+    if not UIParent or not Market.Sharing() or (panel and panel:IsShown()) then return end
+    local job = Peers.Download()
+    if not job or job.finished then return end
+    Download.Open()
+    automatic = true
+end
+
 -- Saved pages survive a reload, but per-session speed counters do not.
 -- Show the saved fraction even if the source has not answered yet.
 function Download.Restore()

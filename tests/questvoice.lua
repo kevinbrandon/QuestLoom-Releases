@@ -523,4 +523,84 @@ database.apiVersion = 2
 UserAction(voice.SaySample)
 assert(not panel.visible and #notices == 1 and notices[1]:find("Lore & Disorder", 1, true))
 
+-- The optional companion finishes loading after the main addon.
+voice.SetMode("off")
+local jokes, priorAttempts = {}, attempts
+addon.SocialReactions = { VoicePack = function()
+    return { PlayCompletionJoke = function(id) jokes[#jokes+1] = id end }
+end }
+active[855], ready[855] = {title="Centaur Bracers"}, false
+voice.RefreshJokes()
+assert(voice.JokesEnabled() and #jokes == 0 and events.QUEST_LOG_UPDATE)
+ready[855] = true
+Fire("QUEST_LOG_UPDATE")
+Fire("QUEST_WATCH_UPDATE", 855)
+Flush()
+Fire("QUEST_TURNED_IN", 855)
+Flush()
+assert(#jokes == 1 and jokes[1] == 855 and attempts == priorAttempts and voice.PendingCount() == 0)
+voice.ToggleJokes()
+assert(not voice.JokesEnabled() and not next(events))
+voice.ToggleJokes()
+assert(#jokes == 1, "Already ready quests must stay silent on reload")
+local assigned, completed
+addon.PartyJokes = {
+    Accept=function(id) assigned=id end,
+    Update=function(log) assert(log[855]) end,
+    Complete=function(id) assert(assigned == id and not completed) completed=id return true end,
+}
+active[848], ready[848] = {title="Fungal Spores"}, false
+Fire("QUEST_ACCEPTED", 848)
+Flush()
+assert(assigned == 848 and not completed)
+ready[848] = true
+Fire("QUEST_LOG_UPDATE")
+Flush()
+Fire("QUEST_TURNED_IN", 848)
+Flush()
+assert(completed == 848 and #jokes == 1, "Shared playback suppresses the private duplicate")
+voice.ToggleSound()
+local beforeCues, deferred = #sounds, nil
+local function Complete(id)
+    active[id], ready[id] = {title="Cue test"}, false
+    Fire("QUEST_ACCEPTED", id)
+    Flush()
+    ready[id] = true
+    Fire("QUEST_LOG_UPDATE")
+    Flush()
+    Fire("QUEST_TURNED_IN", id)
+    Flush()
+end
+addon.PartyJokes.Complete = function(id, after)
+    if id == 701 then return true end
+    deferred = after
+    return true, true
+end
+Complete(701)
+assert(#sounds == beforeCues+1 and #jokes == 1, "A listener hears their own cue immediately, once")
+Complete(702)
+assert(#sounds == beforeCues+1 and deferred, "The assigned speaker waits for their take")
+deferred()
+assert(#sounds == beforeCues+2)
+addon.PartyJokes = nil
+addon.SocialReactions.VoicePack = function()
+    return {PlayCompletionJoke = function(id, after)
+        if id == 703 then return end
+        if id == 704 then return true end -- Older pack without callbacks.
+        deferred = after
+        return true, true
+    end}
+end
+Complete(703)
+Complete(704)
+assert(#sounds == beforeCues+4, "Missing recordings and older packs keep the cue")
+deferred = nil
+Complete(705)
+assert(#sounds == beforeCues+4 and deferred)
+deferred()
+assert(#sounds == beforeCues+5, "Solo jokes defer the sound past turn-in")
+Complete(706)
+voice.ToggleSound()
+deferred()
+assert(#sounds == beforeCues+5, "Turning off the sound also silences pending cues")
 print("Verified Lore & Disorder loads on demand, displays five lines, and falls back to manual Say")

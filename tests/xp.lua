@@ -48,6 +48,12 @@ do
     assert(w==first and w.seconds==20 and w.xp==40)
     tick(153)
     assert(w.seconds==23 and state=="tracking")
+    rebuilt.objectiveIndex = 1
+    m.SetTarget(rebuilt,"xp")
+    local priorObjective = w
+    rebuilt.objectiveIndex = 2
+    m.SetTarget(rebuilt,"xp")
+    assert(w~=priorObjective and w.seconds==0 and measuring=="Quest 432")
     m.SetTarget(quest(432,"turnIn"),"xp")
     assert(w~=first and w.xp==0 and w.seconds==0)
     tick(154) tick(155)

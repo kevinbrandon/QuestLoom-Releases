@@ -78,6 +78,24 @@ assert(updates==1)
 route = plan()
 assert(route[1].kind=="vendor" and route[1].label=="Nearby merchant" and route[2]==first and route[3]==second)
 assert(addon.Router.StopReason(route[1])=="Bags full · sell items")
+do
+    local shop, other = route[1], stop
+    assert(not vendor.UpdateVisits(shop, nil, {[shop]=80^2}), "Keep a distant destination on approach")
+    assert(not vendor.UpdateVisits(shop, nil, {[shop]=40^2}))
+    assert(not vendor.UpdateVisits(other, nil, {[other]=60^2}), "A replacement vendor inherits no visit")
+    shop.vendorGiver = "1:2000"
+    assert(not vendor.UpdateVisits(shop, nil, {[shop]=10^2}))
+    local rebuilt = plan()[1]
+    rebuilt.vendorGiver, rebuilt.recipeItems = shop.vendorGiver, {{id=6325}}
+    local skipped
+    addon.ProfessionRoutes = {Skip=function(site) skipped = site.vendorGiver end}
+    assert(not vendor.UpdateVisits(rebuilt, nil, {}), "A missing distance is not a departure")
+    assert(vendor.UpdateVisits(rebuilt, nil, {[rebuilt]=41^2}))
+    assert(skipped=="1:2000" and #plan()==2, "Skip both parts of the combined visit")
+    assert(not vendor.UpdateVisits(rebuilt, nil, {[rebuilt]=45^2}), "Only skip once")
+    addon.ProfessionRoutes = nil
+    vendor.ResetSkip()
+end
 route = plan(true)
 assert(route[1]==first and route[2].kind=="vendor", "Preserve a chosen next quest while still routing the vendor")
 vendor.Skip()
@@ -151,6 +169,42 @@ end
 sightings = {}
 free = 0
 assert(#plan()==2, "Leave the itinerary alone when no vendor is known")
+do
+    local timers, originalTimer = {}, _G.C_Timer
+    _G.C_Timer = {After=function(delay, callback)
+        assert(delay==1200)
+        timers[#timers+1] = callback
+    end}
+    local oldVisit = {mapID=10,x=.101,y=.20,name="Javnir Nashak",giver="1:15012"}
+    saved.vendorLocations["1:15012@10"] = oldVisit
+    sightings = {
+        {mapID=10,x=.102,y=.20,name="Javnir Nashak",npcID=15012,possible=true},
+        {mapID=10,x=.103,y=.20,name="Wagner Hammerstrike",giver="1:15011",possible=true},
+        {mapID=10,x=.19,y=.20,name="Permanent merchant",npcID=2719,possible=true},
+    }
+    assert(plan()[1].label=="Permanent merchant", "Ignore both festival pins and old visits before ranking")
+    sightings[3] = nil
+    assert(#plan()==2, "Do not detour to an unconfirmed event merchant")
+    UnitGUID = function() return "Creature-0-0-0-0-15012-0001" end
+    UnitName = function() return "Javnir Nashak" end
+    vendor.ObserveMerchant(point(10,.15,.2))
+    local live = plan()[1]
+    assert(live.vendorGiver=="1:15012" and live.x==.15 and not live.possibleVendor)
+    assert(saved.vendorLocations["1:15012@10"]==oldVisit, "Keep temporary sightings out of saved vendors")
+    vendor.ObserveMerchant(point(10,.16,.2))
+    timers[1]()
+    assert(plan()[1].x==.16, "A newer visit supersedes the first timer")
+    local before = updates
+    timers[2]()
+    assert(updates==before+1, "Refresh the full-bag route when a visit expires")
+    assert(#plan()==2, "Expired visits must not reactivate historical festival locations")
+    vendor.ObserveMerchant(point(10,.15,.2))
+    vendor.Init(saved, options, point, function() end)
+    assert(#plan()==2, "Temporary sightings end at reload")
+    _G.C_Timer = originalTimer
+    sightings = {}
+    saved.vendorLocations["1:15012@10"] = nil
+end
 UnitGUID = function(unit) assert(unit=="npc"); return "Creature-0-0-0-0-2719-0001" end
 UnitName = function(unit) assert(unit=="npc"); return "Visited merchant" end
 vendor.ObserveMerchant(point(10,.2,.2))

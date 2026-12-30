@@ -138,16 +138,51 @@ function Crafting.SupplyNeeds(record, now, level, class)
     return table.concat(needs)
 end
 
+-- Class spells use reagents outside the profession recipe lists. The level
+-- indicates eligibility, not whether a particular character trained the spell.
+-- Forever spell requirements: https://db.icy-veins.com/wow-forever/spells/
+Crafting.SpellReagents = {
+    [17056] = { [8]={12,"Slow Fall"}, [5]={34,"Levitate"} },
+    [17057] = { [7]={22,"Water Breathing"} },
+    [17058] = { [7]={28,"Water Walking"} },
+    [17030] = { [7]={30,"Reincarnation"} },
+    [5140]  = { [4]={22,"Vanish"} },
+    [5530]  = { [4]={34,"Blind"} },
+    [17020] = { [8]={56,"Arcane Brilliance"} },
+    [17031] = { [8]={20,"Teleport"} },
+    [17032] = { [8]={40,"Portal"} },
+    [17028] = { [5]={48,"Prayer of Fortitude"} },
+    [17029] = { [5]={56,"Prayer of Shadow Protection"} },
+    [17033] = { [2]={30,"Divine Intervention"} },
+    [21177] = { [2]={52,"Greater Blessings"} },
+    [5565]  = { [9]={50,"Inferno"} },
+    [16583] = { [9]={60,"Ritual of Doom"} },
+    [17021] = { [11]={50,"Gift of the Wild"} },
+    [17026] = { [11]={60,"Gift of the Wild"} },
+}
+for rank=1,5 do
+    Crafting.SpellReagents[17033+rank] = { [11]={10+10*rank,"Rebirth"} }
+end
+
+function Crafting.AltClassLevel(record)
+    local xp = record.progressHistory and record.progressHistory.xp
+    local level = xp and xp[#xp] and xp[#xp].level
+    local scan = record.guildScan
+    local combo = scan and addon.GuildManifest.latest.combos[scan.combo]
+    local basic = scan and scan.sections and scan.sections.basic
+    local raw = basic and basic[1] and basic[1].raw
+    local scanned = type(raw) == "string" and tonumber(raw:match("^%d+,(%d+)$"))
+    if scanned and (not level or scanned > level) then level = scanned end
+    return record.classID or (combo and combo.classID), level
+end
+
 -- An offline alt's last inventory stays useful locally. Evaluate it as of
 -- the scan and show its age. Guild publication still requires recent bags.
 function Crafting.AltSupplyNeeds(record, now)
     local at = record.bags and record.bags.at
     if not Number(at) or at == 0 or at > now then return end
-    local xp = record.progressHistory and record.progressHistory.xp
-    local level = xp and xp[#xp] and xp[#xp].level
-    local scan = record.guildScan
-    local combo = scan and addon.GuildManifest.latest.combos[scan.combo]
-    return Crafting.SupplyNeeds(record, at, level, combo and combo.classID), at
+    local class, level = Crafting.AltClassLevel(record)
+    return Crafting.SupplyNeeds(record, at, level, class), at
 end
 
 -- Some older scans have neither reagents nor difficulty. Fish Bowl is

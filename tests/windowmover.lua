@@ -15,7 +15,7 @@ end
 local frame = {}
 frame.__index = frame
 function frame:IsObjectType(kind) return kind == "Frame" or kind == self.kind end
-function frame:IsVisible() return self.visible end
+function frame:IsVisible() return self.visible and (not self.parent or self.parent:IsVisible()) end
 function frame:IsForbidden() return self.forbidden end
 function frame:GetEffectiveScale() return self.scale end
 function frame:SetScale(value) self.scale = value end
@@ -23,6 +23,10 @@ function frame:GetWidth() return self.w end
 function frame:GetHeight() return self.h end
 function frame:SetHeight(height) self.h = height end
 function frame:SetSize(w, h) self.w, self.h = w, h end
+function frame:SetAllPoints(target)
+    self:SetPoint("TOPLEFT", target, "TOPLEFT", 0, 0)
+    self:SetPoint("BOTTOMRIGHT", target, "BOTTOMRIGHT", 0, 0)
+end
 function frame:SetHighlightTexture(texture) self.highlight = texture end
 function frame:EnableMouse(value) self.mouse = value end
 function frame:RegisterForDrag(button) self.dragButton = button end
@@ -88,7 +92,7 @@ function CreateFrame(kind, name, parent)
 end
 local inventoryHookAttempts = 0
 hooksecurefunc = function(f, method, action)
-    if f == _G.BuffFrame and method == "SetIsEditing" then
+    if (f == _G.BuffFrame or f == _G.DebuffFrame) and method == "SetIsEditing" then
         f.editHook = action
         return
     end
@@ -131,6 +135,14 @@ function buffs:SetIsEditing(value)
 end
 local arrow = CreateFrame("CheckButton", nil, buffs)
 buffs.CollapseAndExpandButton = arrow
+local debuffs = Make("DebuffFrame")
+debuffs.IsEditing, debuffs.SetIsEditing, debuffs.protected = buffs.IsEditing, buffs.SetIsEditing, true
+local disease = CreateFrame("Button", nil, debuffs)
+local poison = CreateFrame("Button", nil, debuffs)
+local private = CreateFrame("Frame", nil, debuffs)
+private.isAuraAnchor = true
+debuffs.auraFrames = { disease, poison, private }
+poison:SetShown(false)
 local map = Make("WorldMapFrame")
 map.w, map.h, map.IsMaximized = 550, 380, function(self) return self.maximized end
 local popup = Make("StaticPopup1")
@@ -254,12 +266,14 @@ do
 end
 local function TitleGrip(target)
     for _, f in ipairs(frames) do
-        if f.highlight and f.visible and f:GetNumPoints() == 2 then
+        if f.highlight and f:IsVisible() and f:GetNumPoints() == 2 then
             local _, relative, _, left, y = f:GetPoint(1)
             local _, otherRelative, _, right = f:GetPoint(2)
             if relative == target then
                 assert(otherRelative == target and f.dragButton == "LeftButton")
-                if target == arrow then
+                if target == disease or target == poison then
+                    assert(f.parent == target and left == 0 and right == 0)
+                elseif target == arrow then
                     assert(f:GetPoint(1) == "TOPLEFT" and f:GetPoint(2) == "BOTTOMRIGHT")
                     assert(left == 0 and right == 0 and f.normal)
                 else
@@ -282,7 +296,8 @@ local function Control(down)
 end
 local function AssertIdle()
     for _, f in ipairs(frames) do
-        assert(f.kind ~= "Button" or not f.visible or f.parent.resizable, "Native title grips require Ctrl")
+        assert(f.kind ~= "Button" or not f.visible or f.parent.resizable or f.parent == debuffs,
+            "Native title grips require Ctrl")
     end
 end
 local function Move(target, dx, dy, release)
@@ -341,6 +356,26 @@ Flush()
 assert(TitleGrip(arrow), "Keep a visible grip when Blizzard hides the arrow")
 Pos(buffs, 570, -100)
 arrow:SetShown(true)
+assert(TitleGrip(disease) and not TitleGrip(poison) and not TitleGrip(private) and not TitleGrip(debuffs))
+Move(disease, -80, -40)
+Pos(debuffs, 750, -100)
+assert(options.windowPositions.DebuffFrame and not next(disease.scripts) and not next(disease.hooks))
+poison:SetShown(true)
+local poisonGrip = Move(poison, -40, -40, false)
+poison:SetShown(false)
+poisonGrip.scripts.OnHide(poisonGrip) -- WoW hides children when the aura expires.
+assert(not poisonGrip.scripts.OnUpdate and not TitleGrip(poison))
+Native(debuffs, -15)
+Flush()
+Pos(debuffs, 700, -150)
+Pos(buffs, 570, -100)
+debuffs:SetIsEditing(true)
+Flush()
+assert(not TitleGrip(disease) and debuffs:GetPoint(1) == "TOPRIGHT")
+debuffs:SetIsEditing(false)
+Flush()
+assert(TitleGrip(disease))
+Pos(debuffs, 700, -150)
 Move(standalone, -15, -10)
 local titleDrag = Move(combined, -120, -40, false)
 Fire("MODIFIER_STATE_CHANGED", "RCTRL", 0)
@@ -457,23 +492,27 @@ assert(status:find("Ctrl-drag enabled", 1, true) and status:find("ContainerFrame
 local grip = Move(bag, -20, -30, false)
 combat = true
 Fire("PLAYER_REGEN_DISABLED")
-assert(not TitleGrip(bag) and not TitleGrip(arrow) and not grip.scripts.OnUpdate)
+assert(not TitleGrip(bag) and not TitleGrip(arrow) and not TitleGrip(disease) and not grip.scripts.OnUpdate)
 addon.WindowMover.SetEnabled(false)
 Flush()
 assert(bag:GetPoint(1) == "TOPLEFT", "Reset must not move a protected frame during combat")
 combat = false
 Fire("PLAYER_REGEN_ENABLED")
 assert(buffs:GetPoint(1) == "TOPRIGHT")
+assert(debuffs:GetPoint(1) == "TOPRIGHT")
 assert(bag:GetPoint(1) == "TOPRIGHT" and combined:GetPoint(1) == "TOPRIGHT" and map:GetPoint(1) == "TOPRIGHT")
 
 addon.WindowMover.SetEnabled(true)
 Flush()
 assert(bag:GetPoint(1) == "TOPLEFT", "Re-enabling uses the saved placement")
 Pos(buffs, 570, -100)
+Pos(debuffs, 700, -150)
 addon.WindowMover.ResetPositions()
 Flush()
 assert(next(options.windowPositions) == nil and bag:GetPoint(1) == "TOPRIGHT")
 assert(buffs:GetPoint(1) == "TOPRIGHT")
+assert(debuffs:GetPoint(1) == "TOPRIGHT")
+Move(disease, -80, -40)
 Move(arrow, -80, -40)
 Move(bag, -100, -50)
 Control(false)
@@ -485,6 +524,7 @@ fresh.BankWindow.Init()
 bankEvents = frames[#frames]
 assert(loadfile("WindowMover.lua"))("QuestLoom", fresh)
 local reloadedBuffs = Make("BuffFrame")
+local reloadedDebuffs = Make("DebuffFrame")
 reloadedBuffs.w, reloadedBuffs.h = 300, 160
 local reopened = Make("ContainerFrame1", .4)
 reopened.GetBagID = bag.GetBagID
@@ -495,6 +535,7 @@ fresh.WindowMover.Init(character)
 event = frames[#frames]
 Flush()
 Pos(reloadedBuffs, 580, -100)
+Pos(reloadedDebuffs, 765, -100)
 Pos(reopened, character.windowPositions["bag:0"].x, character.windowPositions["bag:0"].y)
 assert(character.windowMoveLocked == nil and character.movableWindows)
 AssertIdle()

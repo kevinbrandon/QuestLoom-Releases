@@ -178,6 +178,8 @@ local function ViewportBounds(map)
         (map.panY - map.layer.y * map.zoom) * height, width, height
 end
 
+addon.TrackerViewportBounds = ViewportBounds
+
 -- Outdoor minimap textures use the same 64 by 64 world grid as GroundPaths.
 -- Keep them on the moving canvas, above discoveries and below the pin frames.
 local TILE_YARDS = 1600 / 3
@@ -1037,6 +1039,8 @@ local function BindWorldToken(map, token)
     token:SetScript("OnClick", function(_, button)
         if button == "LeftButton" and not dragged and source and addon.Router.SameWaypoint(source, token.stop) then
             source = nil
+            if IsControlKeyDown and IsControlKeyDown() and addon.SocialReactions
+                and addon.SocialReactions.ToggleNarration(token.stop.manualQuestID or token.stop.questID) then return end
             addon.Tracker.ToggleTokenGlow(map, token)
         end
     end)
@@ -1230,14 +1234,20 @@ local function RegionIndex(map, continent)
 end
 
 local function Regions(map)
-    if not C_Map or not C_Map.GetMapChildrenInfo or not map.CreateMaskTexture then return end
-    if not map.levels.minimum then LoadParents(map) end
+    if not C_Map then return end
+    local mosaic = C_Map.GetMapChildrenInfo and map.CreateMaskTexture
+    if not map.levels.minimum then
+        if not mosaic then return end
+        LoadParents(map)
+    end
     if map.regionLevels ~= map.levels then
         map.regionLevels, map.continent, map.regions, map.world = map.levels, nil, nil, nil
+        map.region = nil
         for i, layer in ipairs(map.levels) do
             local ok, info = pcall(C_Map.GetMapInfo, layer.art.id)
             if ok and info and info.mapType == (Enum and Enum.UIMapType and Enum.UIMapType.Continent or 2) then
-                if layer.regions == nil then layer.regions = RegionIndex(map, layer) or false end
+                map.region = map.levels[i - 1]
+                if mosaic and layer.regions == nil then layer.regions = RegionIndex(map, layer) or false end
                 map.continent, map.regions, map.world = layer, layer.regions, map.levels[i + 1]
                 break
             end
@@ -1245,6 +1255,20 @@ local function Regions(map)
     end
     if map.continent and (map.layer.w <= map.continent.w
         or map.layer == map.world and map.zoom > map.levels.minimum) then return map.regions end
+end
+
+-- Measure the outer zone, not a nested city or the canvas selected while
+-- panning. Finish within three wheel steps, or sooner at continent scale.
+local function WaypointAlpha(map)
+    local region = map.region
+    if map.regionLevels ~= map.levels or not region then return 1 end
+    local size = math.min(region.w, region.h)
+    local extent = size * map.zoom
+    if extent >= .99999 then return 1 end
+    local cutoff = math.max(.55, size / math.min(map.continent.w, map.continent.h))
+    if extent <= cutoff then return 0 end
+    local t = (extent - cutoff) / (1 - cutoff)
+    return t * t * (3 - 2 * t)
 end
 
 -- One continuous mask across the whole sheet, including exploration
@@ -1517,6 +1541,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         map.layer, map.art, map.layerIndex = map.levels[i], map.levels[i].art, i
         local child = map.levels[i - 1]
         local index = Outdoor() and Regions(map)
+        if not drawInspection then map.waypointAlpha = WaypointAlpha(map) end
         if index then
             if not map.mosaic then
                 for _, tile in ipairs(map.tiles) do tile:Hide() end
@@ -1877,6 +1902,8 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         pressed, source = nil, nil
         lastX, lastY = nil, nil
         if not dragged and IsControlKeyDown() then
+            if button == "LeftButton" and token and token.stop and addon.SocialReactions
+                and addon.SocialReactions.ToggleNarration(token.stop.manualQuestID or token.stop.questID) then return end
             Zoom(view, button == "RightButton" and -1 or 1)
         elseif dungeonOwner and button == "RightButton" then
             dungeonOwner:ShowDungeon(nil)

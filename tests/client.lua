@@ -324,6 +324,28 @@ do
     assert(firstWorld.texture.path == marker.texture.path and firstWorld.width == marker.width
         and firstWorld.number.text == marker.number.text and firstWorld.number.color[1] == 0)
     do
+        local header, world = marker.giverLabel, firstWorld.giverLabel
+        assert(header.text=="?" and world.text=="?" and header.flags=="THICKOUTLINE")
+        assert(header.point[2]==preview and world.point[2]==worldLayer)
+        local kind, turnIns, pickups = bridgeStop.kind, bridgeStop.turnInCount, bridgeStop.pickupCount
+        bridgeStop.kind, bridgeStop.turnInCount, bridgeStop.pickupCount = "possiblePickup", 0, 1
+        TerrainFrames[1]:OnUpdate(.2)
+        assert(header.text=="!" and world.text=="!", "Possible offers use the same map sign as confirmed offers")
+        preview.playerX, preview.playerY = marker.routeX, marker.routeY
+        QL.Tracker.RedrawRouteMap(preview)
+        assert(math.abs(header.point[5]+preview.playerY*200)>=27, "Clear the portrait when standing at a giver")
+        assert((marker.x-header.point[4])^2+(marker.y-header.point[5])^2>=22^2, "Also clear the offset sign")
+        preview.playerX, preview.playerY = nil, nil
+        bridgeStop.turnInCount = 1
+        TerrainFrames[1]:OnUpdate(.2)
+        assert(header.text=="?!" and world.text=="?!")
+        bridgeStop.kind, bridgeStop.turnInCount, bridgeStop.pickupCount = "objective", 0, 0
+        TerrainFrames[1]:OnUpdate(.2)
+        assert(header.text=="" and world.text=="", "Reusing a number for an objective clears its sign")
+        bridgeStop.kind, bridgeStop.turnInCount, bridgeStop.pickupCount = kind, turnIns, pickups
+        TerrainFrames[1]:OnUpdate(.2)
+    end
+    do
         local locations, library = QL.QuestieLocations, LibQuestieDB
         local oldLookup, oldCreatures = locations.GatheringSpawns, locations.TrackedCreatureSpawns
         local oldUnit, oldGUID, oldName, oldDead = UnitExists, UnitGUID, UnitName, UnitIsDeadOrGhost
@@ -565,6 +587,7 @@ do
     end
     local function CheckGiver(x, width, height)
         assert(math.abs(marker.routeX - x) < .0001)
+        assert(marker.giverLabel.text=="?" and math.abs(marker.giverLabel.point[4]-x*width)<.001)
         local gap = math.sqrt((marker.x * marker.scale - x * width)^2 + (marker.y * marker.scale + marker.routeY * height)^2)
         assert(gap >= 21 and gap < 50, "Header token clears the hand-in and stays nearby")
     end
@@ -575,10 +598,19 @@ do
     QL.Tracker.RedrawRouteMap(preview)
     CheckGiver(.25 + bridgeStop.x / 4, 300, 200)
     assert(preview.player.x == (.25 + position.x / 4) * 300 and dot.visible)
+    preview.waypointAlpha = .5
+    QL.Tracker.RedrawRouteMap(preview)
+    assert(marker.alpha == .5 and dot.alpha > 0 and dot.alpha <= .5)
+    preview.waypointAlpha = 0
+    QL.Tracker.RedrawRouteMap(preview)
+    assert(not marker.visible and not dot.visible and preview.tokenCount == 0, "Hidden stops cannot intercept clicks")
+    assert(preview.player.visible and firstWorld.visible and preview.stopLimit == 2)
+    preview.waypointAlpha = 1
     preview.art.id, preview.Project = map, nil
     local oldWidth, oldHeight, oldScale = preview.GetWidth, preview.GetHeight, marker.scale
     preview.GetWidth, preview.GetHeight = function() return 900 end, function() return 600 end
     QL.Tracker.RedrawRouteMap(preview)
+    assert(marker.visible and marker.alpha == 1 and preview.tokenCount == 1)
     assert(marker.scale == oldScale)
     CheckGiver(bridgeStop.x, 900, 600)
     assert(preview.player.x == position.x * 900 and preview.player.y == -position.y * 600)
@@ -591,6 +623,7 @@ do
         if f.parent == preview and f.visible and f.index == 2 then second = f end
     end
     assert(second and ((second.x - marker.x)^2 + (second.y - marker.y)^2) * marker.scale^2 >= 14^2)
+    assert(not second.giverSign, "Only one hand-in sign at a shared location")
     for _, f in ipairs(TerrainFrames) do
         if f.parent == canvas and f.visible and f.index == 2 then secondWorld = f end
     end
@@ -637,6 +670,34 @@ do
         options.trailColor, options.trailOpacity, options.trailPulse = nil, 100, true
         options.trailSpacing, options.trailSize = 100, 100
         assert(previewDots("all") == allDots and dot.width == 4.5)
+    end
+    do
+        -- Compare a panned header against the same full-size trail. Hidden
+        -- dots still contribute to the pulse and spacing across bends.
+        preview.GetWidth, preview.GetHeight = function() return 2400 end, function() return 1600 end
+        local total = previewDots("all")
+        local expected = {}
+        for _, frame in ipairs(TerrainFrames) do
+            if frame.parent == preview and frame.visible and frame.level == 16 then
+                expected[frame.x] = frame.alpha
+            end
+        end
+        preview.layer, preview.viewport = {x=0,y=0,w=1,h=1}, {GetWidth=oldWidth,GetHeight=oldHeight}
+        preview.zoom, preview.panX, preview.panY = 8, 3.5, 1.3
+        local visible = previewDots("all")
+        assert(visible > 0 and visible < total, "Only draw the visible stretch of a crossing leg")
+        for _, frame in ipairs(TerrainFrames) do
+            if frame.parent == preview and frame.visible and frame.level == 16 then
+                assert(math.abs(frame.x) <= 182 and frame.alpha == expected[frame.x])
+            end
+        end
+        preview.panY = 6
+        assert(previewDots("all") == 0, "Hide all dots when panned away")
+        preview.panY = 1.3
+        assert(previewDots("all") == visible, "Panning back restores the trail")
+        preview.layer, preview.viewport, preview.zoom, preview.panX, preview.panY = nil, nil, nil, nil, nil
+        preview.GetWidth, preview.GetHeight = oldWidth, oldHeight
+        assert(previewDots("all") == allDots)
     end
     local plan, inside = bridgeStop.spawnPlan, bridgeStop.inSearchArea
     bridgeStop.spawnPlan, bridgeStop.inSearchArea = {searchArea = {}, path = {}}, true
@@ -2646,6 +2707,28 @@ do
     QuestLoomDB.options.trackerDetailRangeMeters, position.x, before = 0, .30, checks
     TerrainTick()
     assert(checks == before and not objectiveProximity[92004], "Manual only skips area checks")
+    local options, social = QuestLoomDB.options, QL.SocialReactions
+    local oldTransport = QL.Transit.OnTransport
+    QL.Transit.OnTransport = function() return false end
+    local oldPack, oldAuto, oldCollapsed = social.VoicePack, options.autoNarrateQuests, options.trackerCollapsed
+    local played = {}
+    social.VoicePack = function()
+        return {HasNarration=function(id) return id == 92004 end,
+            PlayNarration=function(id) played[#played+1] = id return true end}
+    end
+    options.autoNarrateQuests, options.trackerCollapsed = true, true
+    social.Init(options, {})
+    position.x = .31
+    TerrainTick()
+    assert(#played == 0)
+    position.x = .30
+    TerrainTick()
+    TerrainTick()
+    assert(#played == 1 and played[1] == 92004 and routedDistanceSq[92004] > 290^2,
+        "Entering a later objective area narrates it once with a collapsed, manual-only tracker")
+    social.VoicePack, options.autoNarrateQuests, options.trackerCollapsed = oldPack, oldAuto, oldCollapsed
+    social.Init(options, QuestLoomDB)
+    QL.Transit.OnTransport = oldTransport
     QuestLoomDB.options.trackerDetailRangeMeters = range
     locations.InQuestArea, waypoints = probe, oldPoints
 end
@@ -2737,6 +2820,7 @@ for _, zoom in ipairs({ 3, .75, 1 }) do
     assert(math.abs(dots[1].width * zoom - 4.5) < .001 and math.abs(dots[1].texture.width * zoom - 2.75) < .001,
         "Preserve the dot and its contrasting outline at each zoom level")
     assert(math.abs(cityPin.scale * zoom - 1) < .001, "The map zoom must not enlarge or shrink the marker")
+    assert(cityPin.giverLabel.text=="?" and math.abs(cityPin.giverLabel.point[4]-(cityX-22)*zoom)<.001)
     assert(math.abs(cityPin.x - (cityX-22)*zoom - 22) < .001 and math.abs(cityPin.y * cityPin.scale - cityY) < .001,
         "Keep a constant gap next to the native hand-in at every zoom")
 end
@@ -2952,6 +3036,18 @@ do
     WorldTrailOn(1458)
     assert(math.abs(cityPin.x - cityX) >= 21 and stock.motion and stock.clicks,
         "An objective number clears another visible hand-in without hiding its tooltip")
+    objective.turnInCount = 1
+    WorldTrailOn(1458)
+    assert(not cityPin.giverSign and stock.motion and stock.clicks, "Leave native hand-ins visible and interactive")
+    objective.pickupCount = 1
+    WorldTrailOn(1458)
+    assert(cityPin.giverSign=="!" and math.abs(cityPin.giverLabel.point[4]-cityX)>=20,
+        "A new offer beside a native hand-in leaves both visible")
+    objective.pickupCount = 0
+    stock.visible = false
+    WorldTrailOn(1458)
+    assert(cityPin.giverLabel.text=="?", "Restore the sign when the native pin disappears")
+    stock.visible, objective.turnInCount = true, 0
     stock.style, canvasScale = 1, 2
     WorldTrailOn(1458)
     assert(cityPin.x == cityX * 2 and stock.alpha == 0, "Zoom keeps the token on its own coordinates")
@@ -3027,6 +3123,7 @@ flush(Timers)
 assert(TerrainRoute[1].kind == "pickup")
 local _, pickupPins = WorldTrailOn(1420)
 local offeredPin = pickupPins[1]
+assert(offeredPin.giverLabel.text=="!")
 assert(offeredPin.texture.tint[2] == .84 and offeredPin.number.text == "1+")
 assert(offeredPin.motion == true, "The reused world marker handles hover again for a pickup")
 C_Texture = nil
@@ -3041,6 +3138,38 @@ rebuild()
 WorldTrailOn(1420)
 assert(offeredPin.number.text == "1+" and offeredPin.number.height == 12)
 print("Verified shared waypoint tokens at different zoom levels, including pickup markers")
+
+do
+    local oldDead, oldGhost, oldAPI = UnitIsDeadOrGhost, UnitIsGhost, C_DeathInfo
+    local prior, x, ghost, dead, corpsePin = TerrainRoute, position.x, false, true
+    UnitIsDeadOrGhost = function() return dead end
+    UnitIsGhost = function() return ghost end
+    C_DeathInfo = {GetCorpseMapPosition = function(id) if id == 1420 then return corpsePin end end}
+    events:OnEvent("PLAYER_DEAD")
+    assert(TerrainRoute[1].kind == "corpse" and TerrainRoute[1].x == x and TerrainRoute[2] == prior[1])
+    position.x, ghost = .61, true
+    events:OnEvent("PLAYER_ALIVE")
+    TerrainActions.skip()
+    flush(Timers)
+    assert(TerrainRoute[1].x == x and #TerrainRoute == #prior + 1)
+    corpsePin = {GetXY = function() return .39, .49 end}
+    TerrainTick()
+    local _, pins = WorldTrailOn(1420)
+    assert(pins[1].number.text == "1" and pins[1].stop.x == .39 and pins[2].stop == prior[1])
+    ghost, dead, position.x = false, false, x
+    events:OnEvent("PLAYER_UNGHOST")
+    assert(TerrainRoute == prior and not next(QuestLoomDB.skipped))
+    flush(Timers)
+    assert(TerrainRoute[1].kind == "pickup")
+    ghost, dead = true, true
+    events:OnEvent("PLAYER_ENTERING_WORLD")
+    assert(TerrainRoute[1].kind == "corpse" and TerrainRoute[1].x == .39)
+    ghost, dead = false, false
+    TerrainTick()
+    flush(Timers)
+    assert(TerrainRoute[1].kind == "pickup")
+    UnitIsDeadOrGhost, UnitIsGhost, C_DeathInfo = oldDead, oldGhost, oldAPI
+end
 
 -- Completionist orders accepted quests without replacing Sort. Isolate the
 -- ordering check from the nearby offer used to test the stock pin above.
@@ -4197,6 +4326,65 @@ do
         assert(all > ContinentDots(), "All legs draws walking dots past the first numbered stop")
         opts.trackerMapStops = "all"
     end
+    do
+        LibQuestieDB.Quest.GetAllIds = function() return {} end
+        local rows, getRows = {{type="object", text="0/1 Old Cache", finished=false},
+            {type="object", text="0/1 Remote Cache", finished=false}}, C_QuestLog.GetQuestObjectives
+        C_QuestLog.GetQuestObjectives = function(id) if id == supplies then return rows end return getRows(id) end
+        local function objectives()
+            local result = {}
+            for _, entryPoint in ipairs(TerrainRoute) do
+                if entryPoint.questID == supplies then
+                    assert(entryPoint.objectiveIndex and not result[entryPoint.objectiveIndex])
+                    result[entryPoint.objectiveIndex] = entryPoint
+                end
+            end
+            return result
+        end
+        for _, primary in ipairs({"route","xp","log","distance"}) do
+            opts.partyQuestSort, opts.sortThen = primary, nil
+            TerrainActions.sortChanged()
+            local objectivePins = objectives()
+            assert(#TerrainRoute == 4 and objectivePins[1].mapID == 1421 and objectivePins[2].mapID == supplyZone)
+            assert(objectivePins[1].targetLabel == "Old Cache" and objectivePins[2].targetLabel == "Remote Cache")
+            assert(not QL.Router.SameWaypoint(objectivePins[1], objectivePins[2]))
+        end
+        local objectivePins = objectives()
+        TerrainActions.skip(objectivePins[1], supplies)
+        flush(Timers)
+        assert(not objectives()[1] and objectives()[2] and not QuestLoomDB.skipped[supplies])
+        TerrainActions.rebuild()
+        flush(Timers)
+        objectivePins = objectives()
+        QL.Tracker.MoveDestination(objectivePins[2], 1421, .351, .5)
+        objectivePins = objectives()
+        assert(objectivePins[1].x == .35 and objectivePins[2].x == .351, "A manual move affects just one objective, even inside merge range")
+        WorldTrailOn(1421)
+        for _, surface in ipairs({canvas, Minimap}) do
+            local shown = {}
+            for _, token in ipairs(TerrainFrames) do
+                if token.visible and token.parent == surface and type(token.stop) == "table" and token.stop.questID == supplies then
+                    shown[#shown+1] = token
+                end
+            end
+            assert(#shown == 2 and (shown[1].x-shown[2].x)^2 + (shown[1].y-shown[2].y)^2 >= 15^2,
+                "Adjacent objectives keep separate readable tokens on both maps")
+        end
+        viewedMap = continent
+        TerrainActions.moveWaypoint(objectivePins[2], objectivePins[1], false)
+        assert(opts.customRoute["quest:" .. supplies .. ":objective:2"] < opts.customRoute["quest:" .. supplies .. ":objective:1"])
+        TerrainActions.toggleRouteLock()
+        rebuild()
+        assert(#objectives() == 2, "A locked route retains both objectives")
+        rows[1].finished = true
+        rebuild()
+        objectivePins = objectives()
+        assert(not objectivePins[1] and objectivePins[2].x == .351, "Only completed rows drop off a locked route")
+        TerrainActions.toggleRouteLock()
+        opts.customRoute = nil
+        QL.Tracker.MoveDestination(objectivePins[2], supplyZone, .75, .5)
+        C_QuestLog.GetQuestObjectives = getRows
+    end
     opts.trackerAllAreas = false
     TerrainActions.sortChanged()
     assert(#TerrainRoute == 1 and TerrainRoute[1].questID == delivery, "Leave remote objectives for their regions")
@@ -4700,6 +4888,18 @@ do
     events:OnEvent("BAG_UPDATE_DELAYED")
     flush(Timers)
     assert(TerrainRoute[1].kind=="vendor")
+    position.x = .49 + 40/4000
+    TerrainTick()
+    flush(Timers)
+    assert(TerrainRoute[1].kind=="vendor", "Keep the vendor at the 40-yard boundary")
+    position.x = .49 + 41/4000
+    TerrainTick()
+    flush(Timers)
+    assert(#TerrainRoute==1 and TerrainRoute[1].questID==id, "Walking away skips the sale even with full bags")
+    position.x = .49
+    SlashCmdList.QUESTLOOM("rebuild")
+    flush(Timers)
+    assert(TerrainRoute[1].kind=="vendor", "Rebuild restores the skipped vendor")
     options.vendorRouting = false
     TerrainActions.vendorRoutingChanged()
     assert(#TerrainRoute==1 and TerrainRoute[1].questID==id)
@@ -4777,6 +4977,14 @@ do
     TerrainFrames[1]:OnUpdate(.2)
     assert(miniPin.elevationHint == "About 25 yd below you")
     UnitPosition = oldPosition
+    position.x = .51
+    TerrainTick()
+    flush(Timers)
+    assert(TerrainRoute[1].questID == 93300 and not QuestLoomDB.skipped[93300], "Walking away skips only the recipe stop")
+    position.x = .49
+    SlashCmdList.QUESTLOOM("rebuild")
+    flush(Timers)
+    assert(TerrainRoute[1].kind == "recipe")
     TerrainActions.skip()
     flush(Timers)
     assert(TerrainRoute[1].questID == 93300 and not QuestLoomDB.skipped[93300])

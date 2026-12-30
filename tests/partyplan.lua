@@ -91,10 +91,11 @@ local function Client(index, prerequisites)
         return { RegisterEvent = function() end, SetScript = function(_, _, callback) client.event = callback end }
     end
     for _, file in ipairs({ "Router.lua", "QuestieLocations.lua", "Gathering.lua", "ProfessionKnowledge.lua",
-        "PartyQuestChat.lua", "PartyPlan.lua" }) do
+        "PartyQuestChat.lua", "PartyPlan.lua", "PartyJokes.lua" }) do
         setfenv(assert(loadfile(file)), env)("QuestLoom", addon)
     end
     addon.Tracker = client
+    client.addon, client.env = addon, env
     client.plan = addon.PartyPlan
     client.router = addon.Router
     client.locations = addon.QuestieLocations
@@ -334,6 +335,24 @@ assert(alpha.reportTitle == "QuestLoom party pairing" and alpha.report:find("Lea
 alpha.clear()
 assert(#alpha.history == 0 and alpha.report:find("No party pairing activity", 1, true))
 print("Verified opt-in party sync, roster and leader changes, member colors, stage progress, native send errors, and retry")
+
+do
+    leader, instance = 1, false
+    local host, helper = Client(1), Client(2)
+    clients = {host, helper}
+    for _, client in ipairs(clients) do
+        client.route = {Stop(837, "objective", .2), Stop(837, "objective", .2)}
+        for index, goal in ipairs(client.route) do goal.objectiveIndex = index end
+        SetEnabled(client, true)
+    end
+    for _ = 1, 4 do Step(2) end
+    CheckOrder(host, helper)
+    for _, client in ipairs(clients) do
+        local route = client.plan.Current()
+        assert(#route == 2 and route[1].objectiveIndex and route[2].objectiveIndex and route[1].objectiveIndex ~= route[2].objectiveIndex)
+        assert(route[1].owners == 3 and route[2].owners == 3, "Match party goals by objective, even in the same camp")
+    end
+end
 
 do
     leader, instance = 1, false
@@ -967,4 +986,123 @@ do
     Step(2)
     CheckOrder(host, helper)
     assert(#host.plan.Current() == 1 and Find(host, 1101), "Replan unchanged proposals when the leader crosses the border")
+end
+
+-- Offer the character's ticket while the quest is incomplete. The clients
+-- have different unit tokens and agree using the validated roster instead.
+do
+    leader, instance, packets, now = 1, false, {}, 10000
+    clients = {Client(1), Client(2), Client(3)}
+    local host, chosen, late = unpack(clients)
+    local function Listen(c, roll)
+        c.jokes, c.heard, c.nearby, c.ticket, c.log = c.addon.PartyJokes, {}, true, roll, {}
+        c.env.math = setmetatable({random = function() return c.ticket end}, {__index=math})
+        c.env.C_Timer = {After = function(_, fn) c.retry = fn end}
+        c.addon.QuestCompletionVoice = {
+            Tracked = function() return c.log end,
+            JokesEnabled = function() return true end,
+        }
+        local pack = {
+            PartyJokesEnabled = function() return c.nearby end,
+            HasCompletionJoke = function(id, unit) return id ~= 999 and (unit ~= "player" or not c.missing) end,
+            ChooseCompletionTake = function()
+                c.draws = (c.draws or 0) + 1
+                return c == chosen and 2 or 1
+            end,
+            PlayPartyCompletionJoke = function(id, unit, take, after)
+                assert(take == ((id == 848 or id == 855) and 2 or 1), "Everyone plays the speaker's take")
+                c.heard[#c.heard+1] = id .. "/" .. c.env.UnitGUID(unit)
+                c.after = after
+                return true, after ~= nil
+            end,
+        }
+        c.addon.SocialReactions = {VoicePack = function() return pack end}
+        SetEnabled(c, true)
+    end
+    local function Finish(c, id)
+        local handled, deferred = c.jokes.Complete(id, function() c.cue = id end)
+        assert(handled)
+        c.log[id].ready, c.log[id].announced = true, true
+        c.jokes.Update(c.log)
+        return deferred
+    end
+    Listen(host, 2)
+    Listen(chosen, 50)
+    Listen(late, 10)
+    for _, c in ipairs(clients) do c.log = {[855]={ready=false}, [848]={ready=false}, [999]={ready=false}} end
+    local offersSent = Step(1)
+    local signature
+    for _, packet in ipairs(offersSent) do
+        if packet[2]:sub(1, 1) == "J" then
+            signature = packet[2]:match("^(J%x+:)")
+            assert(packet[2]:find("A357,") and packet[2]:find("A350,") and not packet[2]:find("A3e7,"))
+        end
+    end
+    assert(signature, "Candidates are drawn before any completion")
+    Step(3)
+    assert(not Finish(host, 855), "A listener who finishes first should play the cue immediately")
+    Deliver()
+    -- A non-selected sender, wrong ticket, stale event or fabricated ID must never play audio.
+    for _, c in ipairs(clients) do
+        local function Inject(sender, data)
+            c.event(nil, "CHAT_MSG_ADDON", c.prefix, signature .. data, "PARTY", sender .. "-TestRealm")
+        end
+        Inject("Adel River", "D357,2,1," .. now)
+        Inject("Bela Vale", "D357,1,1," .. now)
+        Inject("Bela Vale", "D357,32,1,1")
+        Inject("Bela Vale", "D7,32,1," .. now)
+        Inject("Bela Hill", "A357,ffff;")
+        Inject("Bela Hill", "W357,a;")
+        Inject("Bela Hill", "D357,a,1," .. now)
+        assert(#c.heard == 0)
+    end
+    for _ = 1, 8 do Step(8) end
+    assert(Finish(chosen, 855) and chosen.after and not chosen.cue)
+    chosen.after()
+    assert(chosen.cue == 855)
+    local sent = Deliver()
+    packets = sent
+    Deliver()
+    assert(not Finish(late, 855) and not late.after and not host.after, "Receiving a party joke never queues a cue")
+    Deliver()
+    for _, c in ipairs(clients) do
+        assert(c.draws == (c == chosen and 1 or nil), "Only the assigned speaker rolls a take")
+        assert(#c.heard == 1 and c.heard[1] == "855/Test-GUID-2", "Only the preselected speaker plays, once")
+    end
+    -- Simultaneous completion, including a retry when the local sender is throttled.
+    chosen.sendResult = 3
+    Finish(late, 848)
+    Finish(chosen, 848)
+    Finish(host, 848)
+    assert(#chosen.heard == 2 and #host.heard == 1 and chosen.retry)
+    chosen.sendResult = nil
+    chosen.retry()
+    Deliver()
+    for _, c in ipairs(clients) do assert(#c.heard == 2 and c.heard[2] == "848/Test-GUID-2") end
+    -- Missing recordings cannot win. A listener opting out gets private behavior.
+    chosen.missing, late.nearby = true, false
+    for _, c in ipairs(clients) do c.log[819] = {ready=false} end
+    Step(1)
+    Step(3)
+    assert(not late.jokes.Complete(819))
+    Finish(host, 819)
+    Deliver()
+    assert(host.heard[3] == "819/Test-GUID-1" and chosen.heard[3] == host.heard[3] and #late.heard == 2)
+    -- Enable the last participant well after selection. A late high ticket
+    -- cannot take the assignment away from the original speaker.
+    host.log[737], chosen.log[737] = {ready=false}, {ready=false}
+    Step(2)
+    Step(3)
+    late.nearby, late.ticket, late.log[737] = true, 65535, {ready=false}
+    Step(2)
+    Step(1)
+    Finish(late, 737)
+    Deliver()
+    assert(#late.heard == 2 and #host.heard == 3)
+    Finish(host, 737)
+    Deliver()
+    assert(late.heard[3] == "737/Test-GUID-1" and host.heard[4] == late.heard[3])
+    assert(host.jokes.Complete(999) and #host.heard == 4, "No last-minute selection without a recording")
+    SetEnabled(host, false)
+    assert(not host.jokes.Complete(819))
 end

@@ -230,12 +230,14 @@ local function IndexWalks(graph)
     graph.roots = nil
     -- Preserve traversal order for equidistant connectors.
     local order = 0
-    for key, point in pairs(graph.nodes) do
+    for key, node in pairs(graph.nodes) do
+        local point = node.point
         local x = math.floor(point.worldX / SNAP)
         local column = graph.columns[x] or {}
         graph.columns[x] = column
         order = order + 1
-        column[#column + 1] = {key = key, order = order, component = components[key], offset = distances[key]}
+        node.order, node.component, node.offset = order, components[key], distances[key]
+        column[#column + 1] = node
     end
 end
 
@@ -248,7 +250,7 @@ local function Graph(mapID)
         local p = { mapID = mapID, continentID = zone.continent, x = x, y = y, worldX = wx, worldY = wy }
         local key = Cell(p)
         if not graph.nodes[key] then
-            graph.nodes[key] = p
+            graph.nodes[key] = {key=key, point=p}
             graph.roots[#graph.roots + 1] = key
         end
         return key
@@ -261,7 +263,7 @@ local function Graph(mapID)
             local from = Node(row[1], row[2], row[3], row[4])
             local to = Node(row[5], row[6], row[7], row[8])
             local edges = graph.edges[from] or {}
-            edges[to] = math.max(Yards(graph.nodes[from], graph.nodes[to]), row[9])
+            edges[to] = math.max(Yards(graph.nodes[from].point, graph.nodes[to].point), row[9])
             graph.edges[from] = edges
         end
     end
@@ -278,7 +280,7 @@ local function Attach(graph, pos)
         local column = graph.columns[i]
         for j = 1, column and #column or 0 do
             local node = column[j]
-            local point = graph.nodes[node.key]
+            local point = node.point
             local distance = Yards(pos, point)
             if distance <= SNAP and not CrossesRiver(pos, point) then
                 local index = #nearest + 1
@@ -364,52 +366,62 @@ local function Learned(a, b, direct, crossing, preferRoads)
     local ceiling = direct * (preferRoads and 3 or 2.1) + 45
     local limit = crossing and ceiling or direct * (preferRoads and 2.5 or 1.55) + 24
     if #starts == 0 or #goals == 0 or not WithinReach(starts, goals, limit) then return end
-    local finish, heap, best, via, head = {}, {}, {}, {}, {}
+    -- Each synchronous leg search owns a generation on this zone's nodes.
+    -- Keep scratch fields off the positions shared with route displays.
+    local generation = (graph.generation or 0) + 1
+    graph.generation = generation
+    local finish, heap = {}, {}
     local connectorCost = preferRoads and 2.5 or 1.25
     for _, point in ipairs(goals) do finish[point.key] = point.distance end
     for _, point in ipairs(starts) do
         local cost = point.distance * connectorCost
-        best[point.key], head[point.key] = cost, point.distance
-        Push(heap, { key = point.key, cost = cost, score = cost + Yards(graph.nodes[point.key], b) })
+        local node = point.node
+        node.generation, node.best, node.head, node.via = generation, cost, point.distance, nil
+        Push(heap, { node = node, cost = cost, score = cost + Yards(node.point, b) })
     end
-    local key, cost, connectors, observed
+    local endNode, cost, connectors, observed
     for _ = 1, 440 do
         if #heap == 0 then break end
         local current = Pop(heap)
         if current.score > (cost or ceiling) then break end
-        local at, elapsed = current.key, current.cost
-        if elapsed == best[at] then
-            local tail = finish[at]
+        local at, elapsed = current.node, current.cost
+        if elapsed == at.best then
+            local tail = finish[at.key]
             if tail then
-                local ends = head[at] + tail
-                local middle = elapsed - head[at] * connectorCost
+                local ends = at.head + tail
+                local middle = elapsed - at.head * connectorCost
                 local total = elapsed + tail * connectorCost
                 if middle >= math.max(24, direct * .40) and ends <= middle * .55 and (not cost or total < cost) then
-                    key, cost, connectors, observed = at, total, ends, middle
+                    endNode, cost, connectors, observed = at, total, ends, middle
                 end
             end
-            for to, distance in pairs(graph.edges[at] or {}) do
+            for to, distance in pairs(graph.edges[at.key] or {}) do
+                local node = graph.nodes[to]
                 local step = elapsed + distance
-                if step < (best[to] or math.huge) then
-                    local score = step + Yards(graph.nodes[to], b)
+                if node.generation ~= generation or step < node.best then
+                    local score = step + Yards(node.point, b)
                     if score <= (cost or ceiling) then
-                        best[to], via[to], head[to] = step, at, head[at]
+                        node.generation, node.best, node.via, node.head = generation, step, at, at.head
                         -- A recorded walk often has just one outgoing edge.
                         -- Reuse the popped record for its first successor.
                         local entry = current or {}
                         current = nil
-                        entry.key, entry.cost, entry.score = to, step, score
+                        entry.node, entry.cost, entry.score = node, step, score
                         Push(heap, entry)
                     end
                 end
             end
         end
     end
-    if not key or (not crossing and cost > limit) then return end
+    if not endNode or (not crossing and cost > limit) then return end
     local path = {}
-    while key do
-        table.insert(path, 1, graph.nodes[key])
-        key = via[key]
+    while endNode do
+        path[#path+1] = endNode.point
+        endNode = endNode.via
+    end
+    for i = 1, math.floor(#path / 2) do
+        local j = #path + 1 - i
+        path[i], path[j] = path[j], path[i]
     end
     return { path = Simplify(path), yards = connectors + observed, seconds = (connectors * 1.25 + observed) / 7,
         source = "Recorded ground path" }

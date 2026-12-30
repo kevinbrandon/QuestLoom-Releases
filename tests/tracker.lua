@@ -1080,6 +1080,18 @@ do
             token.scripts.OnMouseDown(token, "LeftButton")
             token.scripts.OnClick(token, "LeftButton")
             assert(toggled == token and not opened and not tracker.mapMaximized)
+            do
+                local original, played = addon.SocialReactions.VoicePack
+                addon.SocialReactions.VoicePack = function()
+                    return {HasNarration = function(id) return id == 855 end,
+                        ToggleNarration = function(id) played = id end}
+                end
+                ctrlDown, token.stop.questID, toggled = true, 855, nil
+                token.scripts.OnMouseDown(token, "LeftButton")
+                token.scripts.OnClick(token, "LeftButton")
+                assert(played == 855 and not toggled and map.zoom == 1.25)
+                ctrlDown, token.stop.questID, addon.SocialReactions.VoicePack = false, nil, original
+            end
             toggled = nil
             token.scripts.OnMouseDown(token, "LeftButton")
             token.scripts.OnDragStart(token)
@@ -1812,8 +1824,10 @@ do
             assert(map.art.id == city and view:GetWidth() == w)
             Wheel(-60)
             assert(map.art.id == 947)
+            assert(map.waypointAlpha == 0, "World overview hides waypoints even without a region mosaic")
             view.scripts.OnClick(view, "RightButton")
             assert(map.art.id == barrens and map.zoom == 1 and map.panX == 0 and map.panY == 0)
+            assert(map.waypointAlpha == 1)
             -- A missing zone hit can still be resolved by the continent.
             local locate = C_Map.GetMapInfoAtPosition
             C_Map.GetMapInfoAtPosition = function(id, u, v)
@@ -1911,6 +1925,7 @@ do
             map:TrackUnits(.375,.37)
             assert(map.zoom == .25 and map.art.id == durotar and centered(.5,.98),
                 "A wide view stays on the parent when the city is smaller than the viewport")
+            assert(map.waypointAlpha == 1, "Leaving a city for its surrounding region keeps waypoints visible")
             -- Southern Durotar exposes both the Barrens and open water.
             -- All parchment sheets must move together through the 1x switch.
             local enumerated, distant = 0, 1999
@@ -1974,18 +1989,23 @@ do
             x, y = .5, .5
             Wheel(-1)
             assert(map.art.id == kalimdor and centered(.58,.83))
+            local fading = map.waypointAlpha
+            assert(fading > 0 and fading < 1)
             aligned()
             Wheel(-2)
+            assert(map.waypointAlpha == 0)
             assert(first.alpha > 0 and first.alpha < 1, "Region fades in at continent scale")
             aligned()
             Wheel(3)
             aligned()
+            assert(map.waypointAlpha == 1)
             assert(sheet(durotar) == first and enumerated == 1 and distantReads == 0)
             discoveries[durotar][2] = {textureWidth=80,textureHeight=64,offsetX=4,offsetY=5,fileDataIDs={79}}
             view.scripts.OnEvent(view, "MAP_EXPLORATION_UPDATED")
             assert(first.overlays[2].texture == 79 and first.overlays[2].maskApplied == first.mask)
             Wheel(-60)
             assert(map.art.id == 947 and not sheet(durotar) and map.tiles[1]:IsShown())
+            assert(map.waypointAlpha == 0)
             view.scripts.OnClick(view, "RightButton")
             assert(sheet(durotar) and enumerated == 1, "Return from the world reuses regional art")
             -- Follow the player north to Orgrimmar. The regional parchment
@@ -2897,10 +2917,19 @@ do
         popup.level = 9500 + depth
         function popup:GetFrameLevel() return self.level end
         function popup:SetFrameLevel(level) self.level = level end
+        local lookup = getmetatable(popup).__index
+        getmetatable(popup).__index = function(frame, key)
+            assert(key ~= "CreateTexture", "Menu compositor disallows even looking up CreateTexture")
+            return lookup(frame, key)
+        end
+        function popup:AttachTexture()
+            self.attached = widget.CreateTexture(self, nil, "ARTWORK")
+            return self.attached
+        end
         -- Professions and Share filter use Blizzard's child ScrollBox at depths 2 and 4.
         if depth % 2 == 0 then popup.ScrollBox = CreateFrame("Frame", nil, popup) end
         context.acquire(popup)
-        local texture = created[#created]
+        local texture = assert(popup.attached)
         assert(texture.parent == popup and texture.layer == "BACKGROUND" and texture.sublevel < 0,
             "Use the popup's own background so the scroll list cannot be covered by a sibling frame")
         assert(texture:IsShown() and texture.color[4] == 1)
@@ -2920,14 +2949,22 @@ do
         end
         popups[depth], fills[depth] = popup, texture
     end
-    context.release(popups[5])
-    context.release(popups[4])
+    local function Release(popup)
+        context.release(popup)
+        -- The compositor reclaims its attachments before another menu opens.
+        popup.attached:Hide()
+        popup.attached = nil
+    end
+    Release(popups[5])
+    Release(popups[4])
     assert(not fills[4]:IsShown() and fills[3]:IsShown())
     local count = #created
     context.acquire(popups[4])
-    assert(#created == count and fills[4]:IsShown(), "Reuse the backing when switching dungeons")
+    assert(#created == count + 1 and not fills[4]:IsShown(), "Reuse only the watcher when switching dungeons")
+    fills[4] = assert(popups[4].attached)
+    assert(fills[4]:IsShown() and fills[4].layer == "BACKGROUND" and fills[4].color[4] == 1)
     for depth = 4, 1, -1 do
-        context.release(popups[depth])
+        Release(popups[depth])
         assert(not fills[depth]:IsShown(), "Leave Blizzard's pooled menus clean")
     end
     local category = context.children["Dungeon filter"].children["Forever dungeons"]
@@ -3495,12 +3532,21 @@ do
     assert(not toggle.selected())
     local auctions = assert(ConfigMenu().Auction).children
     assert(not windows["Sparkle when auction beats vendor"] and not windows["Minimum above vendor · 50%"])
-    local vendor = auctions["Sparkling $ on vendor items"]
-    assert(not vendor.selected())
-    vendor.click()
-    assert(saved.bagVendorHighlights and vendor.selected())
-    vendor.click()
-    assert(not vendor.selected())
+    local dollars = auctions["Show $ on profitable auction items"]
+    assert(not dollars.selected())
+    dollars.click()
+    assert(saved.bagAuctionDollars and dollars.selected())
+    local editor = auctions["$ profit threshold"].create(CreateFrame("Frame"))
+    editor:Show()
+    assert(editor.slider:GetValue() == 1)
+    editor.slider:SetValue(25)
+    assert(saved.bagAuctionDollarStep==25 and addon.BagAuctionHighlights.DollarThreshold()==2500)
+    editor.slider:SetValue(100)
+    assert(addon.BagAuctionHighlights.DollarThreshold()==10000)
+    editor.slider:SetValue(addon.BagAuctionHighlights.MaxDollarStep)
+    assert(addon.BagAuctionHighlights.DollarThreshold()==1000000)
+    dollars.click()
+    assert(not dollars.selected())
     local sparkles = auctions["Sparkle when auction beats vendor"]
     assert(sparkles.selected(), "Bag highlights default to on independently of the window mover")
     sparkles.click()
@@ -3565,6 +3611,22 @@ do
     assert(commands[2]=="" and commands[3]=="check" and #commands==3)
     _G.DBCollector, _G.SlashCmdList = nil, previous
     local social = assert(ConfigMenu().Social).children
+    do
+        addon.SocialReactions.Init(saved)
+        local questing = social.Questing.children
+        local offers = questing["Narrate when opening a quest offer"]
+        local nearby = questing["Narrate near quest objectives"]
+        assert(not offers.selected() and not nearby.selected())
+        offers.click()
+        assert(saved.narrateQuestOffers and not nearby.selected())
+        nearby.click()
+        assert(saved.autoNarrateQuests and questing["Play within · 100 yd"].children["100 yd"].selected())
+        questing["Play within · 100 yd"].children["50 yd"].click()
+        assert(saved.narrationYards == 50 and ConfigMenu().Social.children.Questing.children["Play within · 50 yd"])
+        offers.click()
+        assert(not saved.narrateQuestOffers and nearby.selected())
+        nearby.click()
+    end
     do
         local previousAddons = _G.C_AddOns
         _G.C_AddOns = {
@@ -5117,6 +5179,22 @@ do
     assert(not find(601).collapsed and find(602).collapsed and find(603).collapsed and find(605).collapsed,
         "Use the exact 100 m boundary, not the whole region, and don't open unknown distances")
     assert(find(603).header.label.text:find("Ready", 1, true))
+    do
+        local savedObjectives = C_QuestLog.GetQuestObjectives
+        C_QuestLog.GetQuestObjectives = function() return {{text="0/2 Wolves"}, {text="0/1 Cache"}} end
+        local body = stop("Your body", {})
+        body.kind, body.mapID = "corpse", 21
+        local one, two = stop("Wolves", {601}), stop("Cache", {601})
+        one.questID, one.objectiveIndex, one.mapID = 601, 1, 21
+        two.questID, two.objectiveIndex, two.mapID = 601, 2, 21
+        addon.Tracker.SetRouteState(true, {body, two, one}, 22, {}, distances, {[body]=484})
+        flush()
+        assert(tracker.taskRows[1].label.text:find("Your body") and tracker.taskRows[1].waypoint == body)
+        local quest = find(601)
+        assert(quest.objectives[1].text:find("#3") and quest.objectives[2].text:find("#2"))
+        C_QuestLog.GetQuestObjectives = savedObjectives
+        updateDistances()
+    end
     distances[602], proximity[602] = 297^2, 0
     updateDistances()
     assert(not find(602).collapsed and addon.Tracker.ExpandedQuests()[602] and find(604).collapsed,
@@ -5170,7 +5248,32 @@ do
             return 3272
         end
     end
+    local previousAddons, playedID, playback = _G.C_AddOns
+    _G.C_AddOns = {
+        IsAddOnLoaded = function(name) return name == "QuestLoomVoices" end,
+        GetAddOnLocalTable = function()
+            return {
+                HasNarration = function(id) return id == 602 end,
+                ToggleNarration = function(id, notify) playedID, playback = id, notify end,
+            }
+        end,
+    }
     hover(remote.header)
+    assert(remote.narration:IsShown() and remote.narration:GetText() == "")
+    assert(remote.narration.tooltip:find("Ctrl-click", 1, true))
+    assert(not find(601).narration or not find(601).narration:IsShown())
+    remote.narration:Click()
+    assert(playedID == 602)
+    local speaker = remote.narration.speaker
+    function speaker:SetScale(scale) self.scale = scale end
+    assert(not speaker.scripts.OnUpdate)
+    playback(true)
+    assert(speaker.scripts.OnUpdate and speaker.alpha == 1 and speaker.scale > 1)
+    speaker.scripts.OnUpdate(speaker, .5)
+    assert(speaker.alpha == .55 and speaker.scale == 1)
+    playback(false)
+    assert(not speaker.scripts.OnUpdate and speaker.alpha == 1 and speaker.scale == 1)
+    playback(true)
     assert(remote.portraitReady and remote.stopPortrait.creature == 3272, "Hover previews show the waypoint creature")
     assert(addon.Tracker.HoveredQuest() == 602 and not addon.Tracker.ExpandedQuests()[602])
     assert(not remote.collapsed and remote.objectives[1].visible and remote.disclosure.texture:find("Plus", 1, true),
@@ -5183,7 +5286,16 @@ do
     assert(not addon.Tracker.HoveredQuest() and remote.collapsed and not remote.objectives[1].visible and not tracker.scripts.OnUpdate,
         "Leaving the row folds the preview even while the pointer remains on the tracker")
     assert(not remote.stopPortrait:IsShown(), "Leaving the preview releases the creature model")
+    assert(not remote.narration:IsShown() and not remote.narration.questID)
+    assert(not speaker.scripts.OnUpdate and speaker.alpha == 1)
+    playback(false)
+    ctrlDown, playedID = true, nil
+    remote.header.scripts.OnClick(remote.header, "LeftButton")
+    assert(playedID == 602 and remote.collapsed, "A folded waypoint still plays its own narration")
+    ctrlDown = false
+    _G.C_AddOns = previousAddons
     hover(remote.disclosure)
+    assert(not remote.narration:IsShown(), "An unavailable pack cannot leave a stale button")
     assert(remote.portraitReady and calls == 1, "Reuse the resolved target when previewing the same stop")
     addon.QuestieLocations.QuestNPC = originalNPC
     assert(remote.objectives[1].visible, "Hovering the expand toggle also previews the details")

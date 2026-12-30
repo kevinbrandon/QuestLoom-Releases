@@ -19,7 +19,6 @@ local COPPER_PER_SILVER, COPPER_PER_GOLD = 100, 10000
 local options, auction, events, queued, Queue, lootSuggestion
 local effects, active, waiting, requested = {}, {}, {}, {}
 local questBorders = {}
-local merchantOpen
 
 local function Readable(value)
     return not issecretvalue or not issecretvalue(value)
@@ -40,13 +39,26 @@ local function Call(fn, ...)
 end
 
 local function Enabled()
-    return auction and options and options.bagAuctionHighlights ~= false
+    return auction and options and (options.bagAuctionHighlights ~= false or options.bagAuctionDollars)
         and (not addon.AuctionMarket or addon.AuctionMarket.Enabled())
 end
 
-local function VendorEnabled()
-    return options and options.bagVendorHighlights == true and C_Container and C_Container.GetContainerItemInfo
-        and C_Item and C_Item.GetItemInfo ~= nil
+-- The slider has fine control at low prices and coarser steps for expensive stacks.
+local thresholds = {0}
+for _, step in ipairs({100, 1000, 10000}) do
+    for amount = thresholds[#thresholds] + step, step * 100, step do
+        thresholds[#thresholds+1] = amount
+    end
+end
+Highlights.MaxDollarStep = #thresholds - 1
+
+function Highlights.GetDollarStep()
+    local step = options.bagAuctionDollarStep
+    return Number(step, 0) and thresholds[step+1] and step or 1
+end
+
+function Highlights.DollarThreshold()
+    return thresholds[Highlights.GetDollarStep()+1]
 end
 
 local function MinimumPercent(value)
@@ -149,8 +161,8 @@ local function ShowAnimation(animation, shown)
     end
 end
 
-local function UpdateEffect(button, effect, strength, count, intensity, hasQuestBorder, vendor)
-    if vendor and not effect.dollar then
+local function UpdateEffect(button, effect, strength, count, intensity, hasQuestBorder, dollar)
+    if dollar and not effect.dollar then
         local label = button:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
         label:SetPoint("TOPRIGHT", button.icon or button, "TOPRIGHT", -2, -1)
         label:SetTextColor(1, .86, .2)
@@ -159,16 +171,16 @@ local function UpdateEffect(button, effect, strength, count, intensity, hasQuest
         label:SetText("$")
         effect.dollar = label
     end
-    if effect.dollar then effect.dollar:SetShown(vendor == true) end
-    local borderShown = strength ~= nil and not hasQuestBorder and not vendor
+    if effect.dollar then effect.dollar:SetShown(dollar == true) end
+    local borderShown = strength ~= nil and not hasQuestBorder
     if effect.borderShown ~= borderShown then
         effect.borderShown = borderShown
         ShowAnimation(effect.pulse, borderShown)
     end
     count = count or 0
     local previous = effect.glintCount
-    if effect.strength == strength and previous == count and effect.intensity == intensity and effect.vendor == vendor then return end
-    effect.vendor = vendor
+    effect.showDollar = dollar
+    if effect.strength == strength and previous == count and effect.intensity == intensity then return end
 
     if strength ~= nil then
         local scale = intensity / 100
@@ -184,13 +196,7 @@ local function UpdateEffect(button, effect, strength, count, intensity, hasQuest
                 effect[index] = twinkle
             end
             local star = twinkle:GetParent()
-            -- Cluster vendor sparkles around the sign, leaving stack counts clear.
-            star:ClearAllPoints()
-            if vendor then
-                star:SetPoint("CENTER", button.icon or button, "TOPRIGHT", index == 1 and -13 or -2, index == 1 and -3 or -14)
-            else
-                star:SetPoint("CENTER", button.icon or button, spec.anchor, spec.x, spec.y)
-            end
+            star:SetPoint("CENTER", button.icon or button, spec.anchor, spec.x, spec.y)
             local size = spec.size * starScale
             star:SetSize(size, size)
             star:SetVertexColor(1, .77, .32, starAlpha)
@@ -207,7 +213,7 @@ function Highlights.SetBankQuestBorder(button, shown)
     if questBorders[button] == shown then return end
     questBorders[button] = shown
     local effect = active[button]
-    if effect then UpdateEffect(button, effect, effect.strength, effect.glintCount, effect.intensity, shown, effect.vendor) end
+    if effect then UpdateEffect(button, effect, effect.strength, effect.glintCount, effect.intensity, shown, effect.showDollar) end
 end
 
 local function ClearUnseen(seen)
@@ -279,10 +285,7 @@ end
 local function VendorPrice(cache, id)
     local vendor = cache.vendor[id]
     if vendor == nil then
-        local _, _, quality, _, _, _, _, _, equip, _, value, class, _, _, _, _, reagent = C_Item.GetItemInfo(id)
-        if cache.merchant and Number(quality, 0) and Number(class, 0) and Readable(equip) and Readable(reagent) then
-            cache.merchant[id] = {quality=quality, class=class, equip=equip, reagent=reagent}
-        end
+        local _, _, _, _, _, _, _, _, _, _, value = C_Item.GetItemInfo(id)
         vendor = Number(value, 0) and value or false
         cache.vendor[id] = vendor
     end
@@ -317,7 +320,7 @@ local function HighlightStyle(info, cache, house)
     local key = variant and suffix or id
     local row = variant or CachedPrice(cache.auction, key, house)
     local median, minimum = row and row[3], row and row[2]
-    if not Number(median, 1) then return nil, nil, "unknown" end
+    if not Number(median, 1) then return end
     local market
     if variant and not Number(variant[4], 2) then
         -- A single asking price can overstate what this suffix will sell for.
@@ -334,15 +337,6 @@ local function HighlightStyle(info, cache, house)
     -- an auction is worth highlighting even if the first listing expires.
     -- A successful sale pays the cut and returns that listing's deposit.
     local vendorTotal = vendor * count
-    -- Missing the auction sparkle threshold alone is not a reason to sell.
-    -- Require the vendor to match even a successful first listing.
-    if cache.merchant and vendorTotal > 0 and Number(minimum, 1) and minimum <= median
-        and NetProfit(median * count, vendorTotal, cache.cutPercent) <= 0 then
-        if Number(row[1], 1) and Number(cache.now, row[1]) and cache.now - row[1] <= 7 * SECONDS_PER_DAY then
-            return nil, nil, "vendor"
-        end
-        return nil, nil, "unknown"
-    end
     local deposit = math.max(1, math.floor(vendorTotal * cache.depositPercent / 100))
     local fixedCosts = deposit + vendorTotal
     local gain = NetProfit(median * count, fixedCosts, cache.cutPercent)
@@ -351,51 +345,27 @@ local function HighlightStyle(info, cache, house)
         and (not market or QuotePassesHistory(cache, id, house, market))) then return end
 
     -- Style the eligible stack using the profit at the lowest observed buyout.
-    if not Number(minimum, 1) then return 0, 1 end
+    if not Number(minimum, 1) or minimum <= vendor then
+        if cache.sparkles then return 0, 1 end
+        return
+    end
     minimum = math.min(minimum, median)
-    if minimum <= vendor then return 0, 1 end
+    local profit = NetProfit(minimum * count, fixedCosts, cache.cutPercent)
+    local dollar = cache.dollarThreshold and profit > cache.dollarThreshold
+    if not cache.sparkles then return nil, nil, dollar end
     local premium = (minimum - vendor) / (vendor > 0 and vendor or COPPER_PER_SILVER)
     local strength = premium / (premium + 3)
-    local profit = NetProfit(minimum * count, fixedCosts, cache.cutPercent)
-    if profit >= COPPER_PER_GOLD then return strength, cache.goldSparkles end
-    if profit >= COPPER_PER_SILVER then return strength, cache.silverSparkles end
-    return .35 * strength, 1
+    if profit >= COPPER_PER_GOLD then return strength, cache.goldSparkles, dollar end
+    if profit >= COPPER_PER_SILVER then return strength, cache.silverSparkles, dollar end
+    return .35 * strength, 1, dollar
 end
 
-local function VendorCandidate(info, cache, bag, slot, advice)
-    if not PublicTable(info) or not Number(info.itemID, 1) or not Number(info.stackCount, 1)
-        or not Readable(info.hasNoValue) or info.hasNoValue ~= false or not Readable(info.isLocked) or info.isLocked
-        or not Readable(info.hasLoot) or info.hasLoot or not Readable(info.isReadable) or info.isReadable
-        or not Readable(info.isBound) or info.isBound ~= false then return end
-    local id = info.itemID
-    if cache.quest[id] or not C_Container.GetContainerItemQuestInfo then return end
-    local quest = C_Container.GetContainerItemQuestInfo(bag, slot)
-    if not Readable(quest) or (quest and (not PublicTable(quest) or not Readable(quest.isQuestItem) or quest.isQuestItem
-        or not Readable(quest.questID) or (quest.questID and quest.questID ~= 0))) then return end
-    local minimum = options.gatheringMinimums and options.gatheringMinimums[id]
-    if minimum then
-        local carried, stored = addon.Gathering.Counts(id)
-        if carried + stored - info.stackCount < minimum then return end
-    end
-    local price = VendorPrice(cache, id)
-    local item = cache.merchant[id]
-    if not price or price == 0 or not item or item.class == 1 or item.class == 9 or item.class == 12
-        or item.class == 13 or item.reagent then return end
-    if item.quality == 0 then return advice == "unknown" or advice == "vendor" end
-    return advice == "vendor" and item.quality == 1 and item.equip == "" and item.class ~= 2 and item.class ~= 4
-end
-
-local function MarkSlot(button, info, seen, cache, house, bag, slot, carried)
-    local strength, count, advice
-    if house then strength, count, advice = HighlightStyle(info, cache, house)
-    else advice = "unknown" end
-    local vendor = carried and cache.merchant and advice and VendorCandidate(info, cache, bag, slot, advice)
-    if vendor then strength, count = .65, 2
-    elseif not cache.auctionEnabled then return end
-    if strength == nil then return end
+local function MarkSlot(button, info, seen, cache, house, bag, slot)
+    local strength, count, dollar = HighlightStyle(info, cache, house)
+    if strength == nil and not dollar then return end
     local effect = effects[button] or MakeEffect(button, bag, slot)
     effects[button] = effect
-    UpdateEffect(button, effect, strength, count, cache.sparkleIntensity, questBorders[button], vendor)
+    UpdateEffect(button, effect, strength, count, cache.sparkleIntensity, questBorders[button], dollar)
     active[button] = effect
     seen[button] = true
 end
@@ -410,7 +380,7 @@ local function CollectBags(container, seen, cache, house, lastBag)
             local bag, slot = button:GetBagID(), button:GetID()
             if Number(bag, 0) and bag <= lastBag and Number(slot, 1)
                 and not (addon.InventoryFavorites and addon.InventoryFavorites.IsFavorite(bag, slot)) then
-                MarkSlot(button, C_Container.GetContainerItemInfo(bag, slot), seen, cache, house, bag, slot, true)
+                MarkSlot(button, C_Container.GetContainerItemInfo(bag, slot), seen, cache, house, bag, slot)
             end
         end
     end
@@ -431,17 +401,14 @@ local function CollectBank(seen, cache, house)
     end
 end
 
-local function PriceContext(house, merchant)
-    if (not Enabled() and not merchant) or (InCombatLockdown and InCombatLockdown()) then return end
-    house = house or (auction and Call(auction.PlayerHouse, auction))
-    if type(house) ~= "string" or house == "" then
-        if not merchant then return end
-        house = nil
-    end
+function Highlights.PriceContext(house)
+    if not Enabled() or (InCombatLockdown and InCombatLockdown()) then return end
+    house = house or Call(auction.PlayerHouse, auction)
+    if type(house) ~= "string" or house == "" then return end
     local neutral = house == "Neutral"
     return {
-        auctionEnabled = Enabled(), merchant = merchant and {} or nil,
-        quest = merchant and addon.QuestItems and addon.QuestItems.Get().questTitlesByItem or {},
+        sparkles = options.bagAuctionHighlights ~= false,
+        dollarThreshold = options.bagAuctionDollars and Highlights.DollarThreshold(),
         house = house, auction = {}, suffixes = {}, vendor = {}, historyChecks = {}, now = Call(GetServerTime),
         minPercent = Highlights.GetMinimumPercent(),
         sparkleIntensity = Highlights.GetSparkleIntensity(),
@@ -452,22 +419,18 @@ local function PriceContext(house, merchant)
     }
 end
 
-function Highlights.PriceContext(house)
-    return PriceContext(house)
-end
-
 function Highlights.ShowSnapshot(button, item, cache)
-    local strength, count
+    local strength, count, dollar
     if cache and item and not item.favorite then
-        strength, count = HighlightStyle({ itemID = item.id, stackCount = item.count, hyperlink = item.link, isBound = item.bound },
+        strength, count, dollar = HighlightStyle({ itemID = item.id, stackCount = item.count, hyperlink = item.link, isBound = item.bound },
             cache, cache.house)
     end
     local effect = button.auctionEffect
-    if strength ~= nil and not effect then
+    if (strength ~= nil or dollar) and not effect then
         effect = MakeEffect(button, 0, button.slot or 0)
         button.auctionEffect = effect
     end
-    if effect then UpdateEffect(button, effect, strength, count, strength and cache.sparkleIntensity) end
+    if effect then UpdateEffect(button, effect, strength, count, strength and cache.sparkleIntensity, nil, dollar) end
 end
 
 local function Money(value)
@@ -505,7 +468,7 @@ end
 local function Refresh()
     if BankWindow.IsOpening() then return end
     waiting = {}
-    local cache = PriceContext(nil, merchantOpen and VendorEnabled())
+    local cache = Highlights.PriceContext()
     if not cache then
         ClearUnseen()
         if addon.CharacterInventoryView then addon.CharacterInventoryView.RefreshAuction() end
@@ -514,7 +477,7 @@ local function Refresh()
     local lastBag = _G.NUM_TOTAL_BAG_FRAMES or (Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag) or NUM_BAG_SLOTS or 4
     local seen, house = {}, cache.house
     BankWindow.ForEachBag(CollectBags, seen, cache, house, lastBag)
-    if cache.auctionEnabled and house then CollectBank(seen, cache, house) end
+    CollectBank(seen, cache, house)
     if addon.CharacterInventoryView then addon.CharacterInventoryView.RefreshAuction() end
     ClearUnseen(seen)
 end
@@ -527,7 +490,7 @@ local function RunRefresh()
 end
 
 Queue = function()
-    if queued or not (Enabled() or (merchantOpen and VendorEnabled()) or next(active)) then return end
+    if queued or not (Enabled() or next(active)) then return end
     queued = true
     C_Timer.After(0, RunRefresh)
 end
@@ -570,16 +533,13 @@ end
 local function Listen()
     if events then return end
     events = CreateFrame("Frame")
-    for _, event in ipairs({ "MERCHANT_SHOW", "MERCHANT_CLOSED", "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED", "USE_COMBINED_BAGS_CHANGED",
+    for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED", "USE_COMBINED_BAGS_CHANGED",
         "BANK_TABS_CHANGED", "PLAYERBANKSLOTS_CHANGED",
         "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "ITEM_DATA_LOAD_RESULT", "GET_ITEM_INFO_RECEIVED" }) do
         pcall(events.RegisterEvent, events, event)
     end
     events:SetScript("OnEvent", function(_, event, id, success)
-        if event == "MERCHANT_SHOW" or event == "MERCHANT_CLOSED" then
-            merchantOpen = event == "MERCHANT_SHOW"
-            if VendorEnabled() then Queue() end
-        elseif event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED" then
+        if event == "ITEM_DATA_LOAD_RESULT" or event == "GET_ITEM_INFO_RECEIVED" then
             if Number(id, 1) and waiting[id] and Readable(success) and success == true then Queue() end
         else
             Queue()
@@ -590,7 +550,7 @@ local function Listen()
 end
 
 local function MarketChanged()
-    if Enabled() or VendorEnabled() then Listen() end
+    if Enabled() then Listen() end
     Queue()
 end
 
@@ -604,21 +564,17 @@ function Highlights.ProviderLoaded()
             Call(db.Listen, db, event, MarketChanged)
         end
     end
-    if Enabled() or VendorEnabled() then Listen() Queue() end
+    if Enabled() then Listen() Queue() end
 end
 
-function Highlights.VendorChanged()
-    if VendorEnabled() then
-        Listen()
-        if _G.MerchantFrame then merchantOpen = _G.MerchantFrame:IsVisible() end
-    end
-    Queue()
+function Highlights.SetDollarStep(step)
+    if not Number(step, 0) or not thresholds[step+1] or Highlights.GetDollarStep() == step then return end
+    options.bagAuctionDollarStep = step
+    if options.bagAuctionDollars then Queue() end
 end
 
-function Highlights.SetEnabled(value)
-    options.bagAuctionHighlights = not not value
-    if value then Highlights.ProviderLoaded()
-    elseif merchantOpen and VendorEnabled() then Queue()
+function Highlights.SettingsChanged()
+    if options.bagAuctionHighlights ~= false or options.bagAuctionDollars then Highlights.ProviderLoaded()
     else
         waiting = {}
         ClearUnseen()
@@ -626,8 +582,14 @@ function Highlights.SetEnabled(value)
     end
 end
 
+function Highlights.SetEnabled(value)
+    options.bagAuctionHighlights = not not value
+    Highlights.SettingsChanged()
+end
+
 function Highlights.Init(saved)
     options = saved
+    if options.bagAuctionDollars == nil then options.bagAuctionDollars = options.bagVendorHighlights == true end
+    options.bagVendorHighlights = nil
     Highlights.ProviderLoaded()
-    if VendorEnabled() then Highlights.VendorChanged() end
 end

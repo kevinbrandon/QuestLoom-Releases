@@ -697,67 +697,64 @@ end
 print("Verified auction costs, silver and gold profit sparkles in all inventory views, saved appearance, and thin-scan outliers")
 
 do
-    panel.visible, bankPhase = false, "closed"
-    local merchantBags = Container(true, {0,1}, {0,2}, {0,3}, {0,4}, {0,5}, {0,6}, {0,7}, {0,8}, {0,9}, {0,10})
-    _G.ContainerFrameCombinedBags = merchantBags
+    local targets = Container(true, {0,1}, {0,2}, {0,3}, {0,4}, {0,5}, {0,6}, {0,7})
+    _G.ContainerFrameCombinedBags = targets
     _G.ContainerFrameContainer.ContainerFrames = {}
     local now = GetServerTime()
-    for i=1,10 do
-        Put(0, i, 200+i, 2)
-        bag[0][i].hasNoValue, bag[0][i].isLocked = false, false
-        if i < 9 then prices[200+i] = {now, 101, 105, 5} end
+    for i=1,7 do
+        Put(0, i, 200+i, 1, i==4)
+        vendor[200+i] = 100
+        prices[200+i] = {now, 273, 1000, 42}
     end
-    C_Item.GetItemInfo = function(id)
-        return "Item", nil, id == 210 and 0 or 1, 1, 1, nil, nil, 20, "", 1, 100, id == 207 and 9 or 15
-    end
-    C_Container.GetContainerItemQuestInfo = function(_, slot) return {isQuestItem=slot==3} end
-    addon.QuestItems = {Get=function() return {questTitlesByItem={[204]=true}} end}
+    prices[202][2] = 274 -- 101 copper after cut, vendor and 24h deposit.
+    prices[203][2] = 120 -- High median, unprofitable minimum.
+    prices[204][2], prices[205][2] = 900, 900
+    prices[206] = nil
+    bag[0][7].stackCount = 2
+    prices[207][2] = 274 -- One stack earns 201 copper.
     addon.InventoryFavorites = {IsFavorite=function(_, slot) return slot == 5 end}
-    addon.Gathering = {Counts=function() return 2,0 end}
-    prices[202][3] = 110 -- Some gain, below the auction sparkle threshold.
-    prices[206][1] = now - 8*86400
-    local settings = {bagAuctionHighlights=false, gatheringMinimums={[208]=1}}
+    local settings = {bagAuctionHighlights=false,bagVendorHighlights=true}
+    local snapshot = Button({visible=true}, 0, 2)
+    addon.CharacterInventoryView = { RefreshAuction = function()
+        highlights.ShowSnapshot(snapshot, {id=202,count=1,bound=false}, highlights.PriceContext())
+    end }
+    panel.visible, bankPhase = true, "ready"
+    slots[1].itemInfo = bag[0][2]
     highlights.Init(settings)
-    highlights.SetEnabled(false)
-    Fire("MERCHANT_SHOW")
     Flush()
-    ExpectLit(merchantBags)
-    settings.bagVendorHighlights = true
-    highlights.VendorChanged()
+    assert(settings.bagAuctionDollars and not settings.bagVendorHighlights and highlights.DollarThreshold()==100)
+    local function Marked(button) return button.sign and button.sign.shown and button.sign.text=="$" end
+    local function Check(...)
+        local expected = {}
+        for _,n in ipairs({...}) do expected[n]=true end
+        for i,button in ipairs(targets.items) do assert(not not Marked(button)==not not expected[i],"Wrong $ on slot "..i) end
+        assert(not not Marked(slots[1])==not not expected[2] and not not Marked(snapshot)==not not expected[2])
+    end
+    ExpectLit(targets)
+    Check(2,7)
+    highlights.SetDollarStep(0)
     Flush()
-    ExpectLit(merchantBags, 1, 10)
-    local button = merchantBags.items[1]
-    assert(button.sign.text == "$" and button.sign.shown and GlintCount(button)==2 and not button.textures[1].visible)
-    bag[0][1].isLocked = true
+    Check(1,2,7)
+    highlights.SetEnabled(true)
+    highlights.SetDollarStep(2)
+    Flush()
+    Check(7)
+    assert(Lit(targets.items[2]) and Lit(targets.items[7]), "Changing $ leaves auction sparkles alone")
+    highlights.SetDollarStep(1)
+    Flush()
+    Check(2,7)
+    highlights.SetBankQuestBorder(slots[1], false)
+    assert(Marked(slots[1]))
+    prices[202] = {now, 5, 10, 3}
     Fire("BAG_UPDATE_DELAYED")
     Flush()
-    assert(not button.sign.shown and not Lit(button))
-    bag[0][1].isLocked = false
-    highlights.SetEnabled(true)
-    prices[201] = {now, 900, 1000, 5}
+    Check(7)
+    highlights.SetDollarStep(9999)
+    assert(settings.bagAuctionDollarStep==1)
+    settings.bagAuctionDollars = false
+    highlights.SettingsChanged()
     Flush()
-    assert(not button.sign.shown and Lit(button) and button.textures[1].visible, "Reused slots switch back to auction glow")
-    Fire("MERCHANT_CLOSED")
-    Flush()
-    ExpectLit(merchantBags, 1)
-    assert(not merchantBags.items[10].sign.shown)
-    Fire("MERCHANT_SHOW")
-    Flush()
-    assert(merchantBags.items[10].sign.shown)
-    settings.bagVendorHighlights = false
-    highlights.VendorChanged()
-    Flush()
-    ExpectLit(merchantBags, 1)
-    _G.AuctionDB, events = nil, nil
-    settings.bagVendorHighlights = true
-    assert(loadfile("BagAuctionHighlights.lua"))("QuestLoom", addon)
-    merchantBags.items[10] = Button(merchantBags, 0, 10)
-    addon.BagAuctionHighlights.Init(settings)
-    Fire("MERCHANT_SHOW")
-    Flush()
-    assert(merchantBags.items[10].sign.shown, "Gray junk works without AuctionDB")
-    Fire("MERCHANT_CLOSED")
-    Flush()
-    assert(not merchantBags.items[10].sign.shown and not Lit(merchantBags.items[10]))
+    Check()
+    assert(Lit(targets.items[7]))
 end
-print("Verified merchant-only vendor signs, sale safeguards and independent auction effects")
+print("Verified auction dollar signs, exact profit boundary, stack quantity, independent settings and slot reuse")

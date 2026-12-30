@@ -179,7 +179,17 @@ function Market.DailyHistory(_, key, house, graph)
         for _, day in ipairs(data.history) do result[#result + 1] = Decode(day, key) end
         result[#result + 1] = Decode(data, key)
     end
-    if house and house == player then return addon.AuctionJournal.Merge(key, result, graph) end
+    if house and house == player then result = addon.AuctionJournal.Merge(key, result, graph) end
+    -- Add these after the journal merge, which collapses rows by UTC day.
+    if graph and data and not external and data.localHistory then
+        for _, day in ipairs(data.localHistory) do
+            local row = Decode(day, key)
+            if row then
+                row.localOnly = true
+                result[#result + 1] = row
+            end
+        end
+    end
     return result
 end
 
@@ -211,8 +221,17 @@ function Market.Money(_, amount)
     return addon.QuestGold.CoinIcons(amount)
 end
 
--- Keep the latest scan on each UTC day. A new scan replaces the whole
--- index atomically, so the gear drawer never reads half a scan.
+-- Express the local calendar date as a day number. Compare dates at the
+-- scan time so DST and year boundaries don't require a fixed UTC offset.
+function Market.LocalDay(at)
+    local utc = math.floor(at/DAY)
+    if not date then return utc end
+    local here, there = date("%Y%m%d", at), date("!%Y%m%d", at)
+    return utc + (here == there and 0 or here < there and -1 or 1)
+end
+
+-- Preserve the last scan per UTC day for sharing. If another scan replaces
+-- one across local midnight, retain that earlier snapshot for graphs only.
 function Market.Commit(house, at, items)
     local key = Market.Scope(house)
     if not key or not Market.Native() or not next(items) then return end
@@ -223,13 +242,26 @@ function Market.Commit(house, at, items)
             history[#history + 1] = { at=day.at, items=day.items }
         end
     end
+    local localHistory
     if old then
         if old.at >= at then return end
+        local today = Market.LocalDay(at)
+        local function KeepLocal(day)
+            local age = today - Market.LocalDay(day.at)
+            if age >= 1 and age < 30 then
+                localHistory = localHistory or {}
+                localHistory[#localHistory + 1] = {at=day.at, items=day.items}
+            end
+        end
+        if math.floor(old.at/DAY) == math.floor(at/DAY) then KeepLocal(old) end
+        if old.localHistory then
+            for _, day in ipairs(old.localHistory) do KeepLocal(day) end
+        end
         Keep(old)
         for _, day in ipairs(old.history) do Keep(day) end
     end
     previews[house] = nil
-    store[key] = {at=at, items=items, scans={{at}}, history=history}
+    store[key] = {at=at, items=items, scans={{at}}, history=history, localHistory=localHistory}
     if house == player then addon.AuctionJournal.Audit() end
     Market.Changed()
     if house == player then addon.AuctionPeers.Offer() end
@@ -351,6 +383,7 @@ local function Tooltip(tip, data)
     local house = addon.AuctionScan.House() or Market:PlayerHouse()
     if type(id) ~= "number" or not house then return end
     AddPrices(tip, id, link, house)
+    if addon.AuctionGraph.RefreshClick then addon.AuctionGraph.RefreshClick() end
 end
 
 local function PublicTable(value)
@@ -386,6 +419,7 @@ function Market.Init(account, settings)
     addon.AuctionJournal.Init(account)
     addon.AuctionPeers.Init()
     Market.Configure(Market.Mode())
+    addon.AuctionGraph.Init()
     if _G.EventRegistry and _G.EventRegistry.RegisterCallback then
         _G.EventRegistry:RegisterCallback("Professions.RecipeListOnEnter", RecipeTooltip, Market)
     end
@@ -396,7 +430,7 @@ function Market.Init(account, settings)
 end
 
 function Market.ShowDownloads()
-    return options.showAuctionDownloads ~= false
+    return options.showAuctionDownloads == true
 end
 
 function Market.Menu(menu)
@@ -425,12 +459,6 @@ function Market.Menu(menu)
             addon.AuctionPeers.Reset()
             Market.Changed()
         end)
-    if Market.Sharing() then
-        menu:CreateButton("View peer download", addon.AuctionDownload.Open)
-        menu:CreateCheckbox("Show peer downloads automatically", Market.ShowDownloads, function()
-            options.showAuctionDownloads = not Market.ShowDownloads()
-        end)
-    end
     menu:CreateCheckbox("QuestLoom Auction Network", function() return options.auctionNetwork == true end,
         function()
             if options.auctionNetwork then
@@ -441,4 +469,11 @@ function Market.Menu(menu)
             addon.AuctionPeers.Reset()
             Market.Changed()
         end)
+    menu:CreateCheckbox("Show peer download progress automatically", Market.ShowDownloads, function()
+        options.showAuctionDownloads = not Market.ShowDownloads()
+        addon.AuctionDownload.PreferenceChanged()
+    end)
+    if Market.Sharing() then
+        menu:CreateButton("View peer download", addon.AuctionDownload.Open)
+    end
 end

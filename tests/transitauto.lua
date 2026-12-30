@@ -129,3 +129,20 @@ for _=1,4 do x=x+9 tick() end
 for _=1,3 do tick() end
 assert(rows[1].source=="Ride" and rows[1].status=="Leaves in ~58s")
 print("Verified passive peer reports, provider events, resets, layer changes and cross-map rides")
+
+settings.transitTimers = false
+transit.SettingsChanged()
+x,y,space,speed = -1008,-3840,1,0
+assert(transit.OnTransport())
+tick()
+assert(transit.OnTransport(), "A stationary boat at Ratchet must stay quiet")
+x,y,space = 1310,-4649,1
+tick()
+assert(transit.OnTransport(), "A stationary zeppelin at Orgrimmar must stay quiet")
+for _=1,6 do
+    x=x+18
+    tick()
+    assert(transit.OnTransport(), "World movement without walking suggests a moving deck")
+end
+for _=1,4 do tick() transit.OnTransport() end
+assert(not transit.OnTransport(), "Resume on stable ground away from the dock")

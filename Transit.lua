@@ -129,6 +129,39 @@ local function Position(unit)
     if ok and Number(x) and Number(y) and Number(space) and (x ~= 0 or y ~= 0) then return x, y, space end
 end
 
+-- While docked, the deck is stationary and indistinguishable from the
+-- adjoining pier. Defer automatic speech until clear of the boarding area.
+local lastX, lastY, lastSpace, lastTick, carriedUntil, samplingUntil
+function Transit.OnTransport(selectedOffer)
+    if Ride.InTransit() or Blocked(_G.UnitOnTransport, "player") then return true end
+    local x, y, space = Position()
+    -- Proximity can wait for a position sample. A selected NPC offer
+    -- gets one playback attempt, even if the map has no coordinates.
+    if not x then return not selectedOffer and UnitPosition ~= nil end
+    -- Even with transit timers disabled (or login mid-crossing), being
+    -- carried changes world coordinates faster than our own movement.
+    local now = GetTime()
+    local elapsed = lastTick and now - lastTick
+    if not elapsed or elapsed > 3 or space ~= lastSpace then
+        samplingUntil, carriedUntil = now + 1, now
+    elseif elapsed >= .5 and GetUnitSpeed then
+        local ok, speed = pcall(GetUnitSpeed, "player")
+        if not ok or not Number(speed) or (x-lastX)^2 + (y-lastY)^2 > ((speed+2.25)*elapsed)^2 then
+            carriedUntil = now + 3
+        end
+    end
+    if not elapsed or elapsed >= .5 or space ~= lastSpace then
+        lastX, lastY, lastSpace, lastTick = x, y, space, now
+    end
+    if now < carriedUntil or (not selectedOffer and now < samplingUntil) then return true end
+    for _, route in ipairs(routes) do
+        for _, dock in ipairs(route.stops) do
+            if dock.space == space and (x-dock.x)^2 + (y-dock.y)^2 <= 32^2 then return true end
+        end
+    end
+    return false
+end
+
 -- Never use another realm's calibration. Keep readings in memory if the
 -- client has not made the realm available yet.
 local function Clocks()

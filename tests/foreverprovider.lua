@@ -34,6 +34,10 @@ local p = assert(db.Provider())
 assert(addon.ForeverProvider.Respawn(31)==75 and not addon.ForeverProvider.Respawn(32))
 assert(db.Source=="ForeverDB" and p.Item.class(71)==4 and p.Item.teachesSpell(73)==42)
 assert(p.Item.questRewards(71)[1]==1 and p.Item.vendors(73)[1]==31 and p.Npc.npcFlags(31)==16388)
+assert(not db.IsEventVendor(31) and db.IsEventVendor(15012) and db.IsEventVendor(15011))
+raw.nevent={[31]={4,5},[32]={}}
+assert(db.IsEventVendor(31) and not db.IsEventVendor(32) and not db.IsEventVendor(33))
+raw.nevent=nil
 assert(p.Quest.startedBy(4)[3][1]==72 and #p.Quest.GetAllIds()==3 and not p.Quest.GetAll(3,{"name"}))
 assert(db.FindQuestStart(2,start,point).x==.225 and db.FindTurnIn(1,start,point).x==.415)
 assert(db.KnownPrerequisites(2)[1]=="First" and db.MatchesDungeon("ragefirechasm",2))
@@ -47,6 +51,20 @@ assert(spawn and spawn.credit==.3 and not spawn.assumed)
 -- A native farming marker can sit between several recorded creature types.
 -- The first drop entry is in a different part of the zone.
 raw.drop[71]={31,7500,33,4000}
+do
+    local original = C_QuestLog.GetQuestObjectives
+    raw.quest[837]={"Mixed objectives",10,5}
+    raw.qx[837]={[8]={31,33},[9]={41},[10]={71}}
+    local rows = {{type="item",text="0/2 Crown",finished=false}, {type="monster",text="1/1 Guard slain",finished=true},
+        {type="object",text="Open Chest",finished=false}, {type="monster",text="0/3 Grunt slain",finished=false}}
+    C_QuestLog.GetQuestObjectives = function() return rows end
+    local targets = assert(db.ObjectiveTargets(837,start,point,db.NewObjectivePass(101,point)))
+    assert(#targets == 3 and targets[1].index == 1 and targets[1].label == "Crown", "One item pin across several sources")
+    assert(targets[2].index == 3 and targets[2].locationKind == "interact" and targets[3].index == 4)
+    assert(targets[3].npcID == 33 and targets[3].label == "Grunt", "Match live rows independently of database order")
+    assert(not db.ObjectiveTargets(838,start,point,db.NewObjectivePass(101,point)))
+    raw.quest[837], raw.qx[837], C_QuestLog.GetQuestObjectives = nil, nil, original
+end
 local marker = point(101,.51,.49)
 assert(not db.QuestNPC(1,"objective"), "No arbitrary species without a waypoint")
 assert(db.QuestNPC(1,"objective",marker)==33, "Choose the local drop source for an item waypoint")
@@ -89,10 +107,59 @@ local rate=loot["npc:31"][71]
 assert(rate.sample==20 and math.abs(rate.chance-.3)<1e-8 and loot["object:41"][72])
 assert(db.ScanDungeonLootUnits("ragefirechasm",nil,current,save) and #units==1 and units[1].id==32)
 assert(db.ScanUnitDrops(units,current,drops) and loot["npc:32"][74]==true)
+-- Treasure pin coverage is partial even when a chest already has map pins.
+do
+    assert(loadfile("Gathering.lua"))("QuestLoom",addon)
+    raw.obj[106319], raw.obj[2844] = {"Battered Chest"}, {"Battered Chest"}
+    raw.spm.o106319 = {[101]={340,560,700,210}}
+    raw.spm.o2844 = {[102]={520,330}}
+    raw.spw.o106319 = {{0,-100,23,-110,24,-300,23},{1,-100,23}}
+    raw.spw.o2844 = {{0,-115,25}}
+    local calls, sounds = 0, 0
+    C_Map.GetMapPosFromWorldPos = function(world,pos)
+        calls = calls+1
+        assert(world==0 and pos.x>=-120)
+        local x = ({[-100]=.3404,[-110]=.52,[-115]=.61})[pos.x]
+        return 101,{GetXY=function() return x,.56 end}
+    end
+    assert(#db.GatheringSpawns(101,106319)==2 and calls==0, "Regular gathering stays unchanged")
+    _G.PlaySoundFile = function() sounds=sounds+1 return true end
+    addon.Gathering.Configure({})
+    local near = addon.Gathering.GetTreasures(start,point,0)
+    assert(#near==4 and calls==3 and sounds==1, "Combine map and server pins and merge rounded duplicates")
+    local xs = {}
+    for _,pin in ipairs(near) do xs[math.floor(pin.x*10000+.5)] = true end
+    assert(xs[3404] and xs[5200] and xs[6100] and xs[7000])
+    addon.Gathering.GetTreasures(point(101,.51,.5),point,10)
+    assert(calls==3 and sounds==1, "Movement reuses the treasure cache")
+    C_Map.GetMapPosFromWorldPos = nil
+    assert(#db.GatheringSpawns(101,106319,true)==2, "Map pins work without projection")
+end
 local old = {Item={GetAllIds=function() return {71,75} end,npcDrops=function() return {31,34} end},
     Npc={name=function() return "Fallback" end},Quest={GetAll=function() return {"Old"} end}}
 local both = addon.ForeverProvider.Build(old,{})
 assert(#both.Item.GetAllIds()==5 and #both.Item.npcDrops(71)==2 and raw.drop[71][2]==7500)
 assert(both.Npc.name(31)=="Guard" and both.Npc.name(35)=="Fallback" and both.Quest.GetAll(8,{"name"})[1]=="Old")
 assert(not both.Quest.GetAll(3,{"name"}))
+-- From the Orgrimmar bank the nearest recorded Dig Rat pin used to win
+-- over the actual quest area in the southern Barrens.
+do
+    raw.npc[3444]={"Dig Rat",nil,1,1,0}
+    raw.item[5051]={"Dig Rat"}
+    raw.quest[862]={"Dig Rat Stew",23,15}
+    raw.qx[862]={[10]={5051},[11]=-304}
+    raw.drop[5051]={3444,10000}
+    raw.spm.c3444={[1454]={490,690},[1413]={470,850,490,830}}
+    raw.spm.c33={[1454]={490,690}}
+    C_QuestLog.GetQuestObjectives=function()
+        return {{type="item",text="0/8 Dig Rat",numFulfilled=0,numRequired=8,finished=false}}
+    end
+    local pass=db.NewObjectivePass(1454,point)
+    assert(#db.GetObjectives(862,1454,true,pass)==0 and #db.GetObjectives(862,1413,true,pass)==2)
+    local target=assert(db.FindObjectiveWaypoint(862,point(1454,.494,.689),point,pass))
+    assert(target.mapID==1413 and target.y>.8)
+    local npc=db.Provider().Npc
+    assert(not npc.inAreas(3444,{[-1454]=true}) and npc.inAreas(3444,{[-1413]=true}))
+    assert(npc.inAreas(33,{[-1454]=true}) and raw.spm.c3444[1454][1]==490)
+end
 print("ForeverDB standalone quests, services, drops, instances and mixed fallback verified")

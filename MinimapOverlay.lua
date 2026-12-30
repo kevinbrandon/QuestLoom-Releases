@@ -757,6 +757,7 @@ function Overlay.Occupy(occupied, x, y, spacing, questIDs)
     end
     point.x, point.y, point.spacing, point.questIDs = x, y, spacing, questIDs
     occupied.count = index
+    return point
 end
 
 function Overlay.HasSpace(x, y, occupied, padding)
@@ -775,17 +776,76 @@ function Overlay.BeginTokens(markers)
     markers.givers.count = 0
 end
 
-function Overlay.ReserveGiver(markers, stop, x, y)
-    if (stop.turnInCount or 0) > 0 or (stop.pickupCount or 0) > 0
-        or stop.kind == "turnIn" or stop.kind == "pickup" or stop.kind == "possiblePickup" then
-        Overlay.Occupy(markers.givers, x, y, 14)
+local function GiverLabel(marker, sign)
+    if sign ~= marker.giverSign then
+        marker.giverSign = sign
+        if sign and not marker.giverLabel then
+            local label = marker:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+            local font = label:GetFont()
+            if font then label:SetFont(font, 23, "THICKOUTLINE") end
+            label:SetTextColor(1, .85, .04, 1)
+            label:SetShadowOffset(1, -2)
+            marker.giverLabel = label
+        end
+        if marker.giverLabel then marker.giverLabel:SetText(sign or "") end
     end
+    if sign then return marker.giverLabel end
+end
+
+-- The number can slide away from a giver. Anchor the sign to the map
+-- instead, leaving the number and Blizzard's own pins in charge of input.
+function Overlay.ReserveGiver(markers, stop, x, y, marker, map)
+    local turnIn = (stop.turnInCount or 0) > 0 or stop.kind == "turnIn"
+    local pickup = (stop.pickupCount or 0) > 0 or stop.kind == "pickup" or stop.kind == "possiblePickup"
+    local sites = markers.givers
+    if not marker or not map then
+        if turnIn or pickup then Overlay.Occupy(sites, x, y, 14) end
+        return
+    end
+    local adjacent
+    if turnIn or pickup then
+        -- Earlier stops and native pins may already mark this same giver.
+        for i=1,sites.count do
+            local site = sites[i]
+            if (site.x-x)^2 + (site.y-y)^2 < 12^2 then
+                if site.turnIn or site.pickup then adjacent = true end
+                if site.turnIn then turnIn = false end
+                if site.pickup then pickup = false end
+            end
+        end
+        local site = Overlay.Occupy(sites, x, y, 14)
+        site.turnIn, site.pickup = turnIn, pickup
+    end
+    local sign = turnIn and (pickup and "?!" or "?") or pickup and "!" or false
+    local label = GiverLabel(marker, sign)
+    if not label then return end
+    local originalX, originalY = x, y
+    if adjacent then
+        local left, _, width = addon.TrackerViewportBounds(map)
+        x = x + (x+32 <= left+width and 22 or -22)
+    end
+    if map.playerX and map.playerY then
+        local px, py = map.playerX * map:GetWidth(), map.playerY * map:GetHeight()
+        if (x-px)^2 + (y-py)^2 < 27^2 then
+            local _, top, _, height = addon.TrackerViewportBounds(map)
+            local above = py-28 >= top+12 and (y <= py or py+28 > top+height-12)
+            y = above and py-28 or py+28
+        end
+    end
+    if x ~= originalX or y ~= originalY then
+        local offset = Overlay.Occupy(sites, x, y, 14)
+        offset.turnIn, offset.pickup = false, false
+    end
+    label:SetPoint("CENTER", map, "TOPLEFT", x, -y)
 end
 
 local directions = {{1,0}, {-1,0}, {0,1}, {0,-1}, {1,1}, {-1,1}, {1,-1}, {-1,-1}}
 function Overlay.BesideGiver(markers, x, y, radius, left, top, right, bottom, occupied, round)
     local sites = markers.givers
-    if not sites or Overlay.HasSpace(x, y, sites, radius) then return end
+    -- The minimap has no second layout pass. Two objectives can use
+    -- exactly the same camp, so reserve earlier numbers here as well.
+    if not sites or (Overlay.HasSpace(x, y, sites, radius)
+        and (not round or Overlay.HasSpace(x, y, occupied, radius))) then return end
     local fallbackX, fallbackY
     for ring = 1, 3 do
         local gap = (14 + radius) * ring

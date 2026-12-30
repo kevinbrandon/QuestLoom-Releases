@@ -210,9 +210,37 @@ local function StandardLine(title, turnedIn)
     return title .. (turnedIn and " complete." or " is ready to turn in.")
 end
 
+local function JokePack()
+    local pack = addon.SocialReactions and addon.SocialReactions.VoicePack()
+    if pack and type(pack.PlayCompletionJoke) == "function" then return pack end
+end
+
+function Voice.JokesEnabled()
+    return options and options.questCompletionJokes ~= false
+end
+
+local function CompletionCue()
+    if not Voice.SoundEnabled() then return end
+    PlayCue(Voice.GetSound())
+    return true
+end
+
+local function QueueJoke(id, after)
+    local pack = Voice.JokesEnabled() and JokePack()
+    if not pack then return end
+    if addon.PartyJokes then
+        local handled, ownsCue = addon.PartyJokes.Complete(id, after)
+        if handled then return ownsCue end
+    end
+    -- Older packs return only a playback flag and cannot run the cue.
+    local ok, queued, ownsCue = pcall(pack.PlayCompletionJoke, id, after)
+    return ok and queued and ownsCue
+end
+
 local function Announce(id, quest, turnedIn)
     quest.announced = true
-    if Voice.SoundEnabled() then PlayCue(Voice.GetSound()) end
+    local after = Voice.SoundEnabled() and CompletionCue or nil
+    if not QueueJoke(id, after) and after then after() end
     local mode = Voice.GetMode()
     if mode == "off" then return end
     local title = PlainText(quest.title) or "Quest"
@@ -266,6 +294,10 @@ function Voice.SaySample()
     end
 end
 
+function Voice.Tracked()
+    return tracked
+end
+
 local function Scan(acceptedID)
     local active = addon.QuestItems.GetActiveQuests()
     if not active then return end
@@ -290,6 +322,7 @@ local function Scan(acceptedID)
     end
     if acceptedID and not active[acceptedID] then nextLog[acceptedID] = { ready = false } end
     tracked = nextLog
+    if addon.PartyJokes then addon.PartyJokes.Update(tracked) end
 end
 
 local function QueueScan()
@@ -308,6 +341,7 @@ local function OnEvent(_, event, id)
     if event == "PLAYER_ENTERING_WORLD" and Voice.GetMode() == "funny" then
         SayingsDatabase()
     elseif event == "QUEST_ACCEPTED" and id then
+        if addon.PartyJokes then addon.PartyJokes.Accept(id) end
         Scan(id)
     elseif event == "QUEST_TURNED_IN" and id then
         local quest = tracked[id]
@@ -321,7 +355,7 @@ local function Configure()
     tracked, scanQueued, draftQueued, sample = {}, nil, nil, nil
     pending = {}
     ShowPrompt()
-    if Voice.GetMode() == "off" and not Voice.SoundEnabled() then
+    if Voice.GetMode() == "off" and not Voice.SoundEnabled() and not (Voice.JokesEnabled() and JokePack()) then
         if frame then frame:UnregisterAllEvents() end
         return
     end
@@ -332,6 +366,17 @@ local function Configure()
     for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "QUEST_ACCEPTED", "QUEST_LOG_UPDATE", "QUEST_WATCH_UPDATE",
         "QUEST_TURNED_IN", "QUEST_REMOVED" }) do frame:RegisterEvent(event) end
     Scan()
+end
+
+-- QuestLoom loads before its optional voice pack. Start watching only once
+-- the companion is available, preserving any existing chat prompts.
+function Voice.RefreshJokes()
+    if Voice.GetMode() == "off" and not Voice.SoundEnabled() then Configure() end
+end
+
+function Voice.ToggleJokes()
+    options.questCompletionJokes = not Voice.JokesEnabled()
+    Voice.RefreshJokes()
 end
 
 function Voice.ToggleSound()

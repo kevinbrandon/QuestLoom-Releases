@@ -17,3 +17,7 @@ AGENTS.override.md
 # Editor and OS files
 .DS_Store
 *.swp
+
+# Locally generated quest narration
+QuestLoomVoices/Quest_*.ogg
+QuestLoomVoices/Joke_*.ogg

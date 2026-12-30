@@ -38,6 +38,126 @@ function Reactions.VoicePack()
     if ok and type(Read(pack)) == "table" and not (_G.issecrettable and _G.issecrettable(pack)) then return pack end
 end
 
+function Reactions.NarrationPack(id)
+    local pack = id and Reactions.VoicePack()
+    if pack and type(pack.HasNarration) == "function" and type(pack.ToggleNarration) == "function"
+        and pack.HasNarration(id) then return pack end
+end
+
+local heard
+local NARRATION_COOLDOWN = 60 * 60
+-- The same entry radius used for the map's farming search. An exact
+-- objective-area hit has distance zero, even far from the route marker.
+local function InArea(proximity, id)
+    local nearest = proximity and proximity[id]
+    return nearest and nearest <= 40^2
+end
+
+-- The pack reports actual playback, including natural completion and
+-- interruptions. A successful toggle can also mean the sound stopped.
+local function PlaybackChanged(id)
+    return function(active)
+        if not active and Reactions.narratingQuest ~= id then return end
+        Reactions.narratingQuest = active and id or nil
+        if addon.QuestOfferSounds then addon.QuestOfferSounds.Narrating(active) end
+        if addon.Tracker and addon.Tracker.RefreshNarration then addon.Tracker.RefreshNarration() end
+    end
+end
+
+function Reactions.ToggleNarration(id)
+    local pack = Reactions.NarrationPack(id)
+    if not pack then return false end
+    -- Manual play and stop are independent of automatic playback history.
+    pack.ToggleNarration(id, PlaybackChanged(id))
+    return true
+end
+
+local function Blocked(check, ...)
+    if not check then return false end
+    local ok, flag = pcall(check, ...)
+    return not ok or (issecretvalue and issecretvalue(flag)) or flag == true or flag == 1
+end
+
+function Reactions.NarrationRange()
+    local yards = options and options.narrationYards
+    return type(yards) == "number" and yards > 0 and yards < 600 and yards or 100
+end
+
+local function AutomaticPack(selectedOffer)
+    if Blocked(UnitOnTaxi, "player") or Blocked(IsFlying) then return nil, "In flight" end
+    if Blocked(UnitInVehicle, "player") then return nil, "In vehicle" end
+    if Blocked(UnitIsDeadOrGhost, "player") then return nil, "Dead or ghost" end
+    if addon.Transit and addon.Transit.OnTransport(selectedOffer) then return nil, "Transport or boarding area" end
+    local pack = Reactions.VoicePack()
+    if not pack or type(pack.PlayNarration) ~= "function" or type(pack.HasNarration) ~= "function" then
+        return nil, "QuestLoom Voices unavailable"
+    end
+    return pack
+end
+
+local function NarrationTime()
+    return GetServerTime and GetServerTime() or time and time() or GetTime()
+end
+
+-- Opening an offer is independent of proximity history.
+function Reactions.NarrateOffer(id)
+    local pack, reason = AutomaticPack(true)
+    if not pack then return reason end
+    if not pack.HasNarration(id) then return "Recording missing" end
+    if pack.PlayNarration(id, true, PlaybackChanged(id)) then return "Playback started or already active" end
+    return "Voice pack busy or sound failed"
+end
+
+-- A single stop can contain both an accepted quest and proposed pickups.
+local function IsPickup(stop, id)
+    if not stop.pickups then return stop.kind == "pickup" or stop.kind == "possiblePickup" end
+    for _, pickup in ipairs(stop.pickups) do
+        if pickup.questID == id then return true end
+    end
+    return false
+end
+
+local retryAt = 0
+function Reactions.CheckNarration(player, route, distances, distanceSq, proximity)
+    if not options or not options.autoNarrateQuests or not player.worldX or not player.worldY then return end
+    local now = GetTime()
+    local stamp = NarrationTime()
+    local radiusSq = Reactions.NarrationRange()^2
+    for id, origin in pairs(heard) do
+        local d = origin.worldX and distanceSq(player, origin)
+        local inside = InArea(proximity, id) or (distances[id] and distances[id] <= radiusSq)
+        -- The distance and time conditions can be satisfied in either order.
+        -- Remaining inside a broad drop area is never a fresh arrival.
+        if not inside and d and d >= 600^2 then origin.departed = true end
+        if (not origin.worldX or origin.departed) and stamp >= (origin.nextAt or 0)
+            and (not inside or not origin.inside) then
+            heard[id] = nil
+        else
+            origin.inside = inside or nil
+        end
+    end
+    if now < retryAt or (addon.QuestDialogs and addon.QuestDialogs.WaitingForGreeting()) then return end
+    local pack = AutomaticPack()
+    if not pack then return end
+    for _, stop in ipairs(route) do
+        local d = distances[stop]
+        if not (stop.partyMembers and not stop.partyForYou) and not addon.MinimapOverlay.DifferentFloors(player, stop) then
+            for _, id in ipairs(stop.questIDs) do
+                if not heard[id] and ((d and d <= radiusSq) or InArea(proximity, id))
+                    and not IsPickup(stop, id) and pack.HasNarration(id) then
+                    -- A busy narrator declines. Recheck location and travel on the next tick.
+                    retryAt = now + 1
+                    if pack.PlayNarration(id, false, PlaybackChanged(id)) then
+                        heard[id] = {continentID=stop.continentID, worldX=stop.worldX, worldY=stop.worldY,
+                            nextAt=stamp + NARRATION_COOLDOWN, inside=true}
+                    end
+                    return
+                end
+            end
+        end
+    end
+end
+
 local function React(key, lines)
     if not options or options[key] ~= true then return end
     if UnitIsDeadOrGhost and Read(UnitIsDeadOrGhost("player")) ~= false then return end
@@ -146,7 +266,14 @@ function Reactions.SettingsChanged()
     if not seen and not triggered and Read(UnitAffectingCombat("player")) then OnEvent(watcher, "PLAYER_REGEN_DISABLED") end
 end
 
-function Reactions.Init(saved)
-    options = saved
+function Reactions.Init(saved, character)
+    options, retryAt = saved, 0
+    heard = character and character.narratedWaypoints
+    if type(heard) ~= "table" then heard = {} end
+    -- Older builds stored cooldowns for offers without a waypoint.
+    for id, origin in pairs(heard) do
+        if not origin.worldX then heard[id] = nil end
+    end
+    if character then character.narratedWaypoints = heard end
     Reactions.SettingsChanged()
 end

@@ -9,6 +9,10 @@ function Ride.Clear()
     previous, underway, run, still, loading = nil,nil,nil,nil,nil
 end
 
+function Ride.InTransit()
+    return loading or underway ~= nil or run ~= nil
+end
+
 function Ride.Transfer(entering)
     previous, run, still = nil,nil,nil
     loading = not entering

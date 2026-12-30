@@ -1303,7 +1303,87 @@ local function CreateQuestUseIcon(row)
     return slot
 end
 
-local function LayoutQuestUseIcon(row, quest, complete, expanded)
+-- Animate the artwork only, keeping the click target and row layout fixed.
+function ItemRows.PulseSpeaker(icon, elapsed)
+    icon.phase = (icon.phase + elapsed) % 1
+    local wave = .5 + .5 * math.cos(icon.phase * 2 * math.pi)
+    icon:SetAlpha(.55 + .45 * wave)
+    icon:SetScale(1 + .18 * wave)
+end
+
+function ItemRows.SyncSpeaker(button)
+    local icon = button.speaker
+    if button.questID and button.questID == addon.SocialReactions.narratingQuest and button:IsShown() then
+        if not icon:GetScript("OnUpdate") then
+            icon.phase = 0
+            ItemRows.PulseSpeaker(icon, 0)
+            icon:SetScript("OnUpdate", ItemRows.PulseSpeaker)
+        end
+    elseif icon:GetScript("OnUpdate") then
+        icon:SetScript("OnUpdate", nil)
+        icon:SetScale(1)
+        icon:SetAlpha(1)
+    end
+end
+
+function Tracker.RefreshNarration()
+    if not panel or not panel.rows then return end
+    for _, row in ipairs(panel.rows) do
+        if row.narration then ItemRows.SyncSpeaker(row.narration) end
+    end
+end
+
+function ItemRows.LayoutNarration(row, questID)
+    local pack = addon.SocialReactions and addon.SocialReactions.NarrationPack(questID)
+    local button = row.narration
+    if not pack then
+        if button then
+            button.questID = nil
+            button:Hide()
+            ItemRows.SyncSpeaker(button)
+        end
+        return 0
+    end
+    if not button then
+        button = HeaderButton(row, "", 24, function(self)
+            if self.questID and self.questID == row.header.questID then
+                ResetIdleFade(panel)
+                addon.SocialReactions.ToggleNarration(self.questID)
+            end
+        end)
+        row.narration = button
+        local icon = CreateFrame("Frame", nil, button)
+        icon:SetSize(20, 18)
+        icon:SetPoint("CENTER")
+        button.speaker = icon
+        -- The game font can return a nonzero width for a missing emoji.
+        -- Draw the horn and two sound waves once per reusable button.
+        local function Bar(x, y, width, height)
+            local bar = icon:CreateTexture(nil, "ARTWORK")
+            bar:SetPoint("CENTER", icon, "CENTER", x, y)
+            bar:SetSize(width, height)
+            bar:SetColorTexture(1, .82, .18, 1)
+        end
+        Bar(-6, 0, 6, 6)
+        Bar(-4, 0, 2, 10)
+        Bar(-2, 0, 2, 14)
+        Bar(3, 0, 2, 6)
+        Bar(8, 0, 2, 8)
+        for _, sign in ipairs({-1, 1}) do
+            Bar(2, sign * 3, 2, 2)
+            Bar(7, sign * 5, 2, 2)
+            Bar(5, sign * 7, 2, 2)
+        end
+        SetControlHint(button, "Play or stop quest narration (Ctrl-click waypoint)")
+        button:HookScript("OnEnter", function() EnterQuestRow(row) end)
+    end
+    button.questID = questID
+    button:Show()
+    ItemRows.SyncSpeaker(button)
+    return button:GetWidth() + 4
+end
+
+local function LayoutQuestUseIcon(row, quest, complete, expanded, narrationWidth)
     local id, link, texture, charges
     if expanded then id, link, texture, charges = ReadQuestUseItem(quest, complete) end
     if id and not row.useSlot and not InCombatLockdown() then
@@ -1316,7 +1396,7 @@ local function LayoutQuestUseIcon(row, quest, complete, expanded)
         slot:SetShown(id ~= nil)
         ItemRows.SyncUseButton(slot)
     end
-    local inset = QUEST_RIGHT_INSET + (id and (QUEST_USE_ICON_SIZE + 5) or 0)
+    local inset = QUEST_RIGHT_INSET + (id and (QUEST_USE_ICON_SIZE + 5) or 0) + narrationWidth
     if row.detailRightInset ~= inset then
         row.header:SetPoint("TOPRIGHT", -inset, 0)
         row.detailRightInset = inset
@@ -1398,6 +1478,7 @@ end
 function RouteRows.Draggable(row)
     if row.zoneEntry then return not bankOnly and panel.hasPartyRoute end
     return row.waypoint and not bankOnly and panel.moveWaypoint and Tracker.CanChangeRoute()
+        and not (routeStops[1] and routeStops[1].kind == "corpse")
         and (not panel.hasPartyRoute or row.waypoint.partyMembers)
 end
 
@@ -1636,6 +1717,8 @@ local function CreateQuestRow()
     row.header:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     row.header:SetScript("OnClick", function(self, button)
         if self.dragged or self.partyOnly then return end
+        if button == "LeftButton" and self.stopNumber and IsControlKeyDown and IsControlKeyDown()
+            and addon.SocialReactions and addon.SocialReactions.ToggleNarration(self.questID) then return end
         if button == "RightButton" then
             if inspectActions and self.questID then Tracker.ShowQuestInspector(self.questID, self.questTitle) end
         elseif not self.pickup and self.questID then
@@ -1783,11 +1866,12 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     if row.header.questID ~= quest.id or row.header.pickup ~= pickup or row.header.partyOnly ~= partyOnly then
         HideTooltip(row.header)
     end
-    row.header.questID = quest.id
+    row.header.questID, row.header.stopNumber = quest.id, stopNumber
     row.header.pickup = pickup
     row.header.partyStop, row.header.partyOnly = partyStop, partyOnly
     row.header.questTitle, row.header.partyLines = quest.title, quest.partyLines
     local waypointDistance = routedDistances and (partyStop and routedDistances[partyStop]
+        or row.waypoint and row.waypoint.objectiveIndex and routedDistances[row.waypoint]
         or not partyOnly and stopNumber and routedDistances[quest.id])
     local displayDistance = (not stopNumber and quest.distanceSq) or waypointDistance
     row.header.routedDistanceSq = waypointDistance
@@ -1822,7 +1906,8 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     row.disclosure:SetShown(not partyOnly)
     row.detailsExpanded, row.autoExpanded = expanded, automatic
     row.previewExpanded, row.collapsed = preview, collapsed
-    local iconHeight = LayoutQuestUseIcon(row, quest, complete, expanded)
+    local narrationWidth = ItemRows.LayoutNarration(row, not collapsed and stopNumber and quest.id)
+    local iconHeight = LayoutQuestUseIcon(row, quest, complete, expanded, narrationWidth)
     row.readyPrefix, row.readySuffix, row.readyObjective, row.readyPulsing = nil, nil, nil, nil
     local pulse = panel.readyPulses[quest.id]
     local risk = complete and (quest.nearGrey or QuestLoomRouter.UrgentTurnIn(quest)) and " · Near grey" or ""
@@ -1864,6 +1949,10 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
         progress:SetPoint("TOPRIGHT", row.header, "BOTTOMRIGHT", 0, -3)
         panel.hasPartySummary = true
         height = height + 3 + math.ceil(progress:GetStringHeight())
+    end
+    if narrationWidth > 0 then
+        row.narration:SetPoint("TOPLEFT", row, "TOPRIGHT", -row.detailRightInset + 4, -height - 2)
+        iconHeight = math.max(iconHeight, height + 2 + row.narration:GetHeight())
     end
     local portraitWidth, portraitBottom = RouteRows.LayoutPortrait(row, not collapsed, quest.id, height + 3)
     if collapsed then
@@ -1930,7 +2019,8 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
         local objectives = C_QuestLog.GetQuestObjectives(quest.id)
         if Readable(objectives) and type(objectives) == "table" then
             local classify = addon.QuestieLocations and addon.QuestieLocations.ObjectiveAction
-            for _, objective in ipairs(objectives) do
+            local numbers = not bankOnly and panel.objectiveNumbers and panel.objectiveNumbers[quest.id]
+            for index, objective in ipairs(objectives) do
                 local text, finished = objective.text, objective.finished
                 if Readable(text) and type(text) == "string" and text ~= "" then
                     local entry = group and entryForObjective and entryForObjective(group, objective)
@@ -1939,6 +2029,9 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
                     if action then
                         local icon = addon.MinimapOverlay.ObjectiveIcons[action]
                         text = "|T" .. icon.fallback .. ":0|t " .. text
+                    end
+                    if numbers and numbers[index] and not role then
+                        text = ColorCode("accent") .. "#" .. numbers[index] .. "|r " .. text
                     end
                     AddObjective((used == 0 and owner or "") .. text, role, entry)
                 end
@@ -2174,6 +2267,7 @@ function RouteRows.LayoutTask(row, entry)
     if style then row.label:SetTextColor(style[1], style[2], style[3])
     else TextColor(row.label, current and "accent" or "quest") end
     local action = stop.kind == "book" and "Library book" or stop.kind == "vendor" and "Sell items"
+        or stop.kind == "corpse" and "Recover"
         or stop.kind == "bank" and "Bank pickup"
         or stop.kind == "trainer" and "Train" or stop.kind == "gear" and "Farm gear" or style and "Gather" or ""
     if stop.recipeItems and #stop.recipeItems > 0 then
@@ -2636,6 +2730,10 @@ local function Refresh(snapshot)
     -- The route can start across a map boundary, or the game's distance may
     -- refer to a different farming site. Keep that stop in Current Region
     -- without changing Blizzard watches or an explicit region preview.
+    local body = routeStops[1]
+    if body and body.kind == "corpse" and not bankOnly then
+        DrawRow({task = body, stopIndex = 1, distanceSq = routedDistances and routedDistances[body]}, 1)
+    end
     local currentRegion = regional and not partyFiltered and not hasPartyRoute and not routing.areas
         and not options.trackerAllAreas and not next(selectedLocations)
     local first = currentRegion and routeStops[1]
@@ -4028,6 +4126,7 @@ end
 -- Grouped stops may contain several quests. A manually chosen member owns
 -- the focus title, row highlight, and party comparison together.
 local function FocusAtStop(stop)
+    if stop.kind == "corpse" then return nil, "Current stop · Recover", stop.label end
     if stop.partyMembers then
         local id = stop.partyForYou and stop.questID or nil
         local action = stop.kind == "turnIn" and "Turn in" or stop.kind == "pickup" and "Pick up" or "Objective"
@@ -4165,6 +4264,14 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
     local focus = GetDungeonFocus()
     local inSearchArea = enabled and stops[1] and stops[1].inSearchArea or nil
     if routeStops ~= stops or routeDungeonFocus ~= focus or panel.inSearchArea ~= inSearchArea then
+        panel.objectiveNumbers = {}
+        for index, waypoint in ipairs(stops) do
+            if waypoint.objectiveIndex and (not waypoint.partyMembers or waypoint.partyForYou) then
+                local numbers = panel.objectiveNumbers[waypoint.questID] or {}
+                numbers[waypoint.objectiveIndex] = index
+                panel.objectiveNumbers[waypoint.questID] = numbers
+            end
+        end
         panel.watchDirty = true
         panel.inSearchArea = inSearchArea
         routeStops, routeDungeonFocus = stops, focus
@@ -5030,7 +5137,7 @@ function Tracker.CreateQuestLocationEditor(parent)
     return frame
 end
 
-function Tracker.CreateRangeEditor(parent, title, key, setRange, help)
+function Tracker.CreateSliderEditor(parent, title, maximum, step, getValue, setValue, formatValue, help)
     local frame = CreateFrame("Frame", nil, parent)
     frame:Hide()
     frame:SetSize(440, 68)
@@ -5041,21 +5148,26 @@ function Tracker.CreateRangeEditor(parent, title, key, setRange, help)
     value:SetPoint("TOPRIGHT", -14, -7)
     local slider = addon.WindowLayout.CreateSlider(frame, 26)
     frame.slider = slider
-    slider:SetMinMaxValues(0, 500)
-    slider:SetValueStep(5)
-    local function Update(_, yards)
-        setRange(yards)
-        value:SetText(options[key] == 0 and "Off" or YardLabel(options[key]))
+    slider:SetMinMaxValues(0, maximum)
+    slider:SetValueStep(step)
+    local function Update(_, amount)
+        setValue(amount)
+        value:SetText(formatValue(getValue()))
     end
     slider:SetScript("OnValueChanged", Update)
     local hint = NewText(frame, "GameFontHighlightSmall")
     hint:SetPoint("TOPLEFT", 14, -48)
     hint:SetText(help)
     frame:SetScript("OnShow", function()
-        slider:SetValue(options[key])
-        Update(nil, options[key])
+        slider:SetValue(getValue())
+        value:SetText(formatValue(getValue()))
     end)
     return frame
+end
+
+function Tracker.CreateRangeEditor(parent, title, key, setRange, help)
+    return Tracker.CreateSliderEditor(parent, title, 500, 5, function() return options[key] end,
+        setRange, function(yards) return yards == 0 and "Off" or YardLabel(yards) end, help)
 end
 
 function Tracker.CreateGatheringEditor(parent)
@@ -5726,7 +5838,7 @@ local function DescribeConfig(menu, actions)
         windows:CreateCheckbox("Enable movable windows",
             function() return options.movableWindows == true end,
             function() mover.SetEnabled(options.movableWindows ~= true) end)
-        windows:CreateTitle("Ctrl-drag a window title or the arrow beside your buffs.")
+        windows:CreateTitle("Ctrl-drag a window title, the buff arrow or a debuff icon.")
         windows:CreateTitle("Positions are saved account-wide. Use the map in windowed mode.")
         windows:CreateButton("Reset window positions", mover.ResetPositions)
         if addon.CharacterMail then
@@ -5751,8 +5863,14 @@ local function DescribeConfig(menu, actions)
         auctions:CreateCheckbox("Sparkle when auction beats vendor",
             function() return options.bagAuctionHighlights ~= false end,
             function() bagHighlights.SetEnabled(options.bagAuctionHighlights == false) end)
-        ToggleOption(auctions, "Sparkling $ on vendor items", "bagVendorHighlights", bagHighlights.VendorChanged, nil,
-            "While a merchant is open, mark gray junk and spare common items that sell as well to the vendor. Selling is manual.")
+        ToggleOption(auctions, "Show $ on profitable auction items", "bagAuctionDollars", bagHighlights.SettingsChanged, nil,
+            "Mark stacks that beat your profit threshold at the lowest buyout after the auction cut, one deposit and vendor value.")
+        auctions:CreatePanel("$ profit threshold", function(parent)
+            return Tracker.CreateSliderEditor(parent, "Show $ above this stack profit", bagHighlights.MaxDollarStep, 1,
+                bagHighlights.GetDollarStep, bagHighlights.SetDollarStep,
+                function() return addon.QuestGold.CoinIcons(bagHighlights.DollarThreshold()) end,
+                "Uses the lowest buyout after costs. Zero marks any profit.")
+        end)
         for _, tier in ipairs({ "silver", "gold" }) do
             local count = bagHighlights.GetProfitSparkles(tier)
             local amount = count == 0 and "Glow only" or tostring(count)
@@ -5832,6 +5950,24 @@ local function DescribeConfig(menu, actions)
     social:CreateTitle("Thanks go to the caster by name when available")
     social:CreateTitle("Click the return buff when available")
     ToggleOption(social, "Dance on level up", "danceOnLevelUp")
+    if addon.SocialReactions then
+        local questing = social:CreateButton("Questing")
+        questing:CreateTitle("Auto-play · Quest narration")
+        ToggleOption(questing, "Narrate when opening a quest offer", "narrateQuestOffers", nil, nil,
+            "Read only the quest you open after the NPC greeting. Choosing another quest switches the reading. The proximity timer does not apply.")
+        ToggleOption(questing, "Narrate near quest objectives", "autoNarrateQuests", nil, nil,
+            "Requires QuestLoom Voices. Approach an accepted quest's waypoint or objective area to listen. Pickups stay silent. Replay requires an hour and a 600-yard departure. Manual playback does not affect the timer.")
+        local function Range() return addon.SocialReactions.NarrationRange() end
+        local distance = questing:CreateButton("Play within · " .. Range() .. " yd")
+        for _, yards in ipairs({10, 25, 50, 75, 100, 150, 200, 300, 400, 500}) do
+            distance:CreateRadio(yards .. " yd", function(value) return Range() == value end,
+                function(value) options.narrationYards = value end, yards)
+        end
+        local voice = addon.QuestCompletionVoice
+        if voice and voice.ToggleJokes then
+            questing:CreateCheckbox("Play quest completion jokes", voice.JokesEnabled, voice.ToggleJokes)
+        end
+    end
     local reactionsChanged = addon.SocialReactions and addon.SocialReactions.SettingsChanged
     ToggleOption(social, "Play a private joke after fishing", "fishingPoleJokes", reactionsChanged, nil,
         "Requires QuestLoom Voices and Restore weapons after fishing in Gathering. Only you hear the joke after the swap.")

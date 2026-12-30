@@ -1,26 +1,36 @@
--- The selected provider has priority. Peer observations fill missing UTC days.
+-- Plot local calendar days. Peer requests still use UTC on the wire.
 local _, addon = ...
 local Market, Graph = addon.AuctionMarket, {}
 addon.AuctionGraph = Graph
 local Read, DAY = Market.Read, 86400
 local W, H = 384, 126
 local frame, item, link, pinned, days = nil, nil, nil, false, 30
+local allVariants = false
 
 local function Number(value)
     return type(Read(value)) == "number" and value > 0 and value < 1e14
 end
 
+local function Prefer(row, previous)
+    if not previous then return true end
+    -- Two UTC dates can land on one local day. The selected provider wins.
+    local peer, wasPeer = row[5] == true, previous[5] == true
+    if peer ~= wasPeer then return not peer end
+    return row[1] > previous[1]
+end
+
 local function History(key, house, first, now)
-    local rows = {}
+    local rows, utc = {}, {}
     for _, row in ipairs(Market:DailyHistory(key, house, true) or {}) do
         if type(Read(row)) == "table" and not (_G.issecrettable and _G.issecrettable(row))
-            and Number(row[1]) and row[1] >= first*DAY and row[1] <= now
+            and Number(row[1]) and row[1] >= (first-1)*DAY and row[1] <= now
             and Number(row[2]) and Number(row[3]) and row[3] >= row[2] and Number(row[4]) then
-            local day = math.floor(row[1]/DAY)
-            if not rows[day] or row[1] > rows[day][1] then rows[day] = row end
+            local day = Market.LocalDay(row[1])
+            if day >= first and Prefer(row, rows[day]) then rows[day] = row end
+            if row[5] ~= true and not row.localOnly then utc[math.floor(row[1]/DAY)] = row end
         end
     end
-    return rows
+    return rows, utc
 end
 
 local function Day(day)
@@ -79,20 +89,25 @@ local function Draw()
     local house = addon.AuctionScan.House() or Market:PlayerHouse()
     if not Market.Enabled() or not house then frame:Hide() return end
     local chart, now = frame.chart, GetServerTime()
-    local first = math.floor(now/DAY) - days + 1
+    local first = Market.LocalDay(now) - days + 1
     local suffix = item and link and Market:SuffixKey(link)
-    local rows = suffix and History(suffix, house, first, now)
-    local exact = rows and next(rows)
-    if not exact then rows = item and History(item, house, first, now) or {} end
+    local key = not allVariants and suffix or item
+    local rows, utc = {}, {}
+    if key then rows, utc = History(key, house, first, now) end
+    local exact = suffix and key == suffix and next(rows)
+    if suffix and key == suffix and not exact then rows = History(item, house, first, now) end
     local source = Market.Native() and "Native" or "AuctionDB"
-    if pinned and item then addon.AuctionJournal.Focus(suffix or item,house,suffix and not exact and {} or rows) end
+    if pinned and key then addon.AuctionJournal.Focus(key,house,utc) end
     for _, row in pairs(rows) do
         if row[5] == true then source = source .. " + Peer" break end
     end
     local variant = exact and " · Exact variant" or suffix and " · All variants" or ""
     local name = item and C_Item and C_Item.GetItemNameByID and Read(C_Item.GetItemNameByID(item))
     frame.title:SetText(name or (item and "Item " .. item or "Auction price history"))
-    frame.source:SetText(house .. " · " .. source .. variant .. " · Unit prices · UTC")
+    frame.source:SetText(house .. " · " .. source .. variant .. " · Unit prices · Local")
+    frame.variants:SetShown(not not (exact or (suffix and allVariants)))
+    frame.variants:SetText(allVariants and "Exact variant" or "All variants")
+    frame.title:SetWidth(frame.variants:IsShown() and 342 or 475)
     frame.pin:SetText(pinned and "Follow hover" or "Pin item")
     frame.pin:SetEnabled(item ~= nil)
     frame.week:SetEnabled(days ~= 7)
@@ -120,7 +135,8 @@ local function Draw()
     chart.finish:SetText(Day(first+days-1))
     Plot(chart.median, 3, low, high-low, 1,.76,.24, 7)
     Plot(chart.minimum, 2, low, high-low, .24,.87,.94, 4)
-    chart.hint = count == 1 and "One day recorded. Scan on another day to see a trend."
+    chart.hint = count == 1 and exact and "One day for this variant. Choose All variants to compare other rolls."
+        or count == 1 and "One day recorded. Scan on another day to see a trend."
         or "Hover the chart for daily prices. Gaps mark days without observations."
     Inspect(last)
 end
@@ -131,10 +147,10 @@ local function Text(parent, anchor, x, y, font)
     return text
 end
 
-local function Button(label, x, width, action)
+local function Button(label, x, width, action, y)
     local b = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
     b:SetSize(width, 23)
-    b:SetPoint("TOPRIGHT", x, -33)
+    b:SetPoint("TOPRIGHT", x, y or -33)
     b:SetText(label)
     b:SetScript("OnClick", action)
     return b
@@ -159,6 +175,7 @@ local function Build()
     frame.title:SetJustifyH("LEFT")
     frame.title:SetWordWrap(false)
     frame.source = Text(frame,"TOPLEFT",15,-39)
+    frame.variants = Button("All variants",-35,118,function() allVariants = not allVariants Draw() end,-5)
     frame.pin = Button("Pin item",-112,104,function() pinned = not pinned Draw() end)
     frame.week = Button("7d",-63,46,function() days = 7 Draw() end)
     frame.month = Button("30d",-14,46,function() days = 30 Draw() end)
@@ -213,7 +230,7 @@ function Graph.Observe(id, hyperlink)
     if not Number(id) or (frame and frame:IsShown() and pinned) then return end
     if type(Read(hyperlink)) ~= "string" then hyperlink = nil end
     if item == id and link == hyperlink then return end
-    item, link = id, hyperlink
+    item, link, allVariants = id, hyperlink, false
     Draw()
 end
 
@@ -222,11 +239,70 @@ function Graph.Open(arg)
     if arg and arg ~= "" then
         local id = tonumber(arg:match("item:(%d+)") or arg:match("^%d+$"))
         if not id or id < 1 or id > 10000000 then return print("Use /ql graph with an item link or item ID.") end
-        item, link = id, arg
+        item, link, allVariants = id, arg, false
         pinned = true
     else pinned = false end
     if not frame then Build() end
     frame:Show()
     frame:Raise()
     Draw()
+end
+
+-- Capture only plain Alt-left-click over the current item. Hooking a bag
+-- button after its click would also pick up the stack or start a sale.
+local function ClickTarget(tip)
+    if not Read(_G.IsAltKeyDown()) or (IsControlKeyDown and Read(IsControlKeyDown()) ~= false)
+        or (_G.IsShiftKeyDown and Read(_G.IsShiftKeyDown()) ~= false) or (InCombatLockdown and InCombatLockdown())
+        or (_G.GetCursorInfo and _G.GetCursorInfo()) or not Market:PlayerHouse()
+        or (tip.IsForbidden and tip:IsForbidden()) or not tip:IsShown() then return end
+    local owner = Read(tip:GetOwner())
+    if not owner or owner == UIParent or owner == _G.WorldFrame or (owner.IsForbidden and owner:IsForbidden())
+        or not owner:IsVisible() or not owner:IsMouseOver() or (Read(owner:GetHeight()) or 999) > 128 then return end
+    local _, ref, id = tip:GetItem()
+    if type(Read(ref)) == "string" and ref:find("item:%d+") then return owner, ref end
+    if Number(id) then return owner, tostring(id) end
+end
+
+function Graph.Init()
+    local tip = GameTooltip
+    if not (_G.IsAltKeyDown and tip and tip.GetItem and tip.GetOwner and tip.HookScript) then return end
+    local button = CreateFrame("Button", nil, UIParent)
+    button:Hide()
+    button:RegisterForClicks("LeftButtonUp")
+    button:SetMouseMotionEnabled(false)
+    if button.SetPassThroughButtons then
+        button:SetPassThroughButtons("RightButton", "MiddleButton", "Button4", "Button5")
+    end
+    local function Clear()
+        if not button.owner then return end
+        button:Hide()
+        button:ClearAllPoints()
+        button.owner = nil
+    end
+    local function Refresh()
+        local owner = ClickTarget(tip)
+        if not owner then return Clear() end
+        if owner ~= button.owner then
+            button:ClearAllPoints()
+            button:SetAllPoints(owner)
+            button:SetFrameStrata(owner:GetFrameStrata())
+            button:SetFrameLevel(owner:GetFrameLevel()+2)
+            button.owner = owner
+        end
+        button:Show()
+    end
+    button:SetScript("OnClick",function()
+        local owner, ref = ClickTarget(tip)
+        if owner and owner == button.owner then Graph.Open(ref) end
+    end)
+    for _, event in ipairs({"MODIFIER_STATE_CHANGED","PLAYER_REGEN_DISABLED","PLAYER_REGEN_ENABLED"}) do
+        button:RegisterEvent(event)
+    end
+    -- Forever can reject CURSOR_UPDATE. ClickTarget also checks the cursor on every click.
+    pcall(button.RegisterEvent, button, "CURSOR_UPDATE")
+    button:SetScript("OnEvent",Refresh)
+    tip:HookScript("OnShow",Refresh)
+    tip:HookScript("OnHide",Clear)
+    Market:Listen("SCAN_DATA",Refresh)
+    Graph.RefreshClick = Refresh
 end

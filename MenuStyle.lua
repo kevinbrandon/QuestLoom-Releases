@@ -37,11 +37,6 @@ local function CreateStyle(popup)
     watcher:EnableMouse(false)
     watcher:SetSize(1, 1)
     watcher:SetPoint("CENTER")
-    local fill = popup:CreateTexture(nil, "BACKGROUND", nil, -8)
-    fill:SetPoint("TOPLEFT", 2, -2)
-    fill:SetPoint("BOTTOMRIGHT", -2, 2)
-    fill:SetColorTexture(0, 0, 0, 1)
-    watcher.fill = fill
     watcher:SetScript("OnShow", function(self)
         -- Check again after Blizzard finishes positioning the pooled popup.
         StackPopup(self)
@@ -58,7 +53,16 @@ function addon.StyleMenu(menu)
     menu:AddMenuAcquiredCallback(function(popup)
         local style = styles[popup] or CreateStyle(popup)
         style.previous, previous = previous, popup
-        style.fill:Show()
+        -- The menu compositor owns and releases textures on every close.
+        -- Reuse only the watcher, never a texture from a previous opening.
+        if popup.AttachTexture then
+            local fill = popup:AttachTexture()
+            fill:SetDrawLayer("BACKGROUND", -8)
+            fill:SetPoint("TOPLEFT", 2, -2)
+            fill:SetPoint("BOTTOMRIGHT", -2, 2)
+            fill:SetColorTexture(0, 0, 0, 1)
+            fill:Show()
+        end
         style:Show()
     end)
     menu:AddMenuReleasedCallback(function(popup)
@@ -66,7 +70,6 @@ function addon.StyleMenu(menu)
         previous, style.previous = style.previous, nil
         style:SetScript("OnUpdate", nil)
         style:Hide()
-        style.fill:Hide()
     end)
 end
 

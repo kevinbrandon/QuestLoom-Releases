@@ -161,6 +161,7 @@ end
 
 function PartyPlan.ObjectiveMask(stop)
     if stop.kind ~= "objective" or stop.fieldStep then return 0 end
+    if stop.objectiveIndex and stop.objectiveIndex <= 16 then return 2 ^ (stop.objectiveIndex - 1) end
     local api = _G.C_QuestLog
     if not (api and api.GetQuestObjectives) then return 0 end
     local ok, objectives = pcall(api.GetQuestObjectives, stop.questID)
@@ -341,7 +342,7 @@ local function ReadRoster()
             last = Readable(last, "string") and last ~= "" and last or nil
             local name = first
             if last and first:sub(-#last - 1) ~= " " .. last then name = first .. " " .. last end
-            local member = { guid = guid, name = name }
+            local member = { guid = guid, name = name, unit = unit }
             if index > 0 and UnitIsConnected then
                 local connected = UnitIsConnected(unit)
                 if Readable(connected, "boolean") then member.offline = not connected end
@@ -406,6 +407,7 @@ local function UpdateRoster()
     if roster and nextRoster and roster.key == nextRoster.key then
         local changed
         for index, member in ipairs(roster.members) do
+            member.unit = nextRoster.members[index].unit
             local offline = nextRoster.members[index].offline
             -- A restricted or missing connection flag is not a reconnect.
             if offline ~= nil and offline ~= (member.offline == true) then
@@ -429,6 +431,7 @@ local function UpdateRoster()
     end
     roster = nextRoster or nil
     Reset()
+    if roster and addon.PartyJokes then addon.PartyJokes.Update() end
     refresh()
 end
 
@@ -465,6 +468,7 @@ local function LocalGoals(route, priorities, start, ranks)
     local function Add(stop)
         if not ValidGoal(stop, start) then return end
         local key = StepKey(stop)
+        if stop.objectiveIndex then key = key .. ":" .. stop.objectiveIndex end
         if not seen[key] and #needs < MAX_STOPS then
             needs[#needs + 1], seen[key] = stop, true
         end
@@ -473,15 +477,23 @@ local function LocalGoals(route, priorities, start, ranks)
     -- when the log is full and pickup stops are interleaved.
     if ranks then
         local preferred = {}
-        for _, stop in pairs(priorities) do
-            local rank = CODES[stop.kind] and ranks["party:" .. StepKey(stop) .. ":" .. roster.player.bit]
+        local function Prefer(stop)
+            if not CODES[stop.kind] then return end
+            local key = "party:" .. StepKey(stop) .. ":" .. roster.player.bit
+            local rank = ranks[key] or ranks[key .. ":" .. PartyPlan.ObjectiveMask(stop)]
             if rank then preferred[#preferred + 1] = {rank = rank, stop = stop} end
         end
+        for _, stop in pairs(priorities) do if not stop.objectiveIndex then Prefer(stop) end end
+        for _, stop in ipairs(route) do if stop.objectiveIndex then Prefer(stop) end end
         table.sort(preferred, function(a, b) return a.rank < b.rank end)
         for _, entry in ipairs(preferred) do Add(entry.stop) end
     end
     for _, stop in ipairs(route) do
-        for _, id in ipairs(stop.questIDs) do Add(priorities[id]) end
+        if stop.objectiveIndex then
+            Add(stop)
+        else
+            for _, id in ipairs(stop.questIDs) do Add(priorities[id]) end
+        end
         for _, pickup in ipairs(stop.pickups or EMPTY) do Add(pickup) end
         if #needs == MAX_STOPS then break end
     end
@@ -779,8 +791,14 @@ local function BuildOrder(start, own, manual, revision, context, lock, recalcula
     return route
 end
 
-local function DisplayPlan(rows, localStops)
-    local stops, pending = {}, {}
+local function SameSite(localStop, row)
+    return localStop.mapID == row.mapID
+        and math.floor(localStop.x * MAP_SCALE + .5) / MAP_SCALE == row.x
+        and math.floor(localStop.y * MAP_SCALE + .5) / MAP_SCALE == row.y
+end
+
+local function DisplayPlan(rows, localStops, own)
+    local stops, pending, used = {}, {}, {}
     for index, row in ipairs(rows) do
         local ok, map = pcall(C_Map.GetMapInfo, row.mapID)
         if not ok or not Readable(map, "table") then return end
@@ -800,11 +818,22 @@ local function DisplayPlan(rows, localStops)
         stop.partyColor = #members == 1 and members[1].color or nil
         local localStop = localStops[StepKey(row)]
         stop.partyForYou = localStop ~= nil and Includes(row.owners, roster.player.bit)
+        -- The leader retains objective masks. Received itineraries contain
+        -- coordinates and owner bits only, so match exact transmitted sites.
+        if stop.partyForYou and localStop.objectiveIndex then
+            for _, candidate in ipairs(own) do
+                if candidate.questID == row.questID and candidate.objectiveIndex and not used[candidate]
+                    and (row.objectives and PartyPlan.ObjectiveMask(candidate) == row.objectives
+                        or not row.objectives and SameSite(candidate, row)) then
+                    localStop, used[candidate] = candidate, true
+                    stop.objectiveIndex, stop.targetLabel = candidate.objectiveIndex, candidate.targetLabel
+                    break
+                end
+            end
+        end
         -- Party packets carry coordinates, not creature IDs. Reuse our
         -- target only when this is the same site at the transmitted precision.
-        if stop.partyForYou and localStop.mapID == row.mapID
-            and math.floor(localStop.x * MAP_SCALE + .5) / MAP_SCALE == row.x
-            and math.floor(localStop.y * MAP_SCALE + .5) / MAP_SCALE == row.y then
+        if stop.partyForYou and SameSite(localStop, row) then
             stop.npcID, stop.turnInGiver = localStop.npcID, localStop.turnInGiver
         end
         stop.title = QuestTitle(stop.questID, localStop, pending)
@@ -882,7 +911,7 @@ function PartyPlan.Apply(route, priorities, start, lock, recalculate)
     end
     for _, stop in pairs(priorities) do Remember(stop) end
     for _, stop in ipairs(own) do Remember(stop) end
-    current = DisplayPlan(rows, localStops)
+    current = DisplayPlan(rows, localStops, own)
     local nextStop = current and current[1]
     if manual and nextStop and nextStop.partyForYou and NearbySameStep(nextStop, manual) then
         nextStop.manualNext, nextStop.manualQuestID = true, manual.questID
@@ -1171,6 +1200,7 @@ function PartyPlan.Tick()
         UpdateRoster()
     end
     if not (roster and not roster.leader.offline and RegisteredSender()) then return end
+    if addon.PartyJokes then addon.PartyJokes.Update() end
     local expired
     for guid, offer in pairs(offers) do
         if now - offer.at >= EXPIRE_AFTER then offers[guid], incomingParts[guid], expired = nil, nil, true end
@@ -1232,6 +1262,16 @@ function PartyPlan.Tick()
     RecordDiagnostics()
 end
 
+-- Completion jokes use the existing opt-in route transport and validated
+-- roster. They never enter route snapshots, quest chat or diagnostics.
+function PartyPlan.JokeRoster()
+    if Enabled() and RegisteredSender() and roster and not roster.leader.offline then return roster end
+end
+
+function PartyPlan.SendJoke(group, body)
+    return group and group == PartyPlan.JokeRoster() and Send("J", body) == SendResult.Success
+end
+
 local function Receive(prefix, message, channel, sender)
     if not (Enabled() and roster and Readable(prefix, "string") and prefix == PREFIX
         and Readable(channel, "string") and channel == roster.channel and Readable(sender, "string")
@@ -1242,8 +1282,12 @@ local function Receive(prefix, message, channel, sender)
         if Readable(short, "string") then author = roster.aliases[short:lower()] end
     end
     if not author or author == roster.player or author.offline then return end
-    local kind, signature, body = message:match("^([QNXYPRLSFT])(%x+):(.*)$")
+    local kind, signature, body = message:match("^([QNXYPRLSFTJ])(%x+):(.*)$")
     if signature ~= roster.signature then return end
+    if kind == "J" then
+        if addon.PartyJokes and PartyPlan.JokeRoster() then addon.PartyJokes.Receive(roster, author, body) end
+        return
+    end
     if kind == "P" and body:sub(1, 1) == "0" then return end -- Mixed party compatibility copy.
 
     local leading = roster.player == roster.leader

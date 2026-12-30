@@ -255,7 +255,8 @@ do
     for _, key in ipairs({"SetSize","SetClampedToScreen","SetBackdrop","SetBackdropColor","SetBackdropBorderColor",
         "SetStatusBarTexture","SetStatusBarColor","SetMinMaxValues","SetAllPoints","SetColorTexture","SetHeight",
         "SetFrameStrata","EnableMouse","RegisterEvent","SetTextColor","SetWidth","SetThickness","SetJustifyH",
-        "SetWordWrap","SetStartPoint","SetEndPoint","Raise"}) do
+        "SetWordWrap","SetStartPoint","SetEndPoint","Raise","SetMouseMotionEnabled","SetPassThroughButtons",
+        "RegisterForClicks","ClearAllPoints","SetFrameLevel"}) do
         widget[key] = noop
     end
     local function New() return setmetatable({}, {__index=widget}) end
@@ -387,6 +388,94 @@ do
     assert(barPanel.visible)
     Event("AUCTION_HOUSE_CLOSED")
     assert(not barPanel.visible)
+
+    -- Arizona: yesterday evening and this morning are both Dec 30 UTC.
+    local saved, current, evening = {}, 1798655400, 1798609133
+    local clock, oldTip = GetServerTime, GameTooltip
+    _G.GetServerTime = function() return current end
+    _G.date = function(format, at)
+        if format:sub(1,1)=="!" then return os.date(format, at) end
+        return os.date("!"..format, at-7*3600)
+    end
+    local prior=Load(saved,{auctionMode="Native"})
+    prior.AuctionMarket.Commit("Horde", evening, {[15289]="191800,208500,10",["15289:12751"]="195500,195500,1"})
+    local second = evening + 600
+    prior.AuctionMarket.Commit("Horde", second, {[15289]="191800,208500,10",["15289:12751"]="195500,195500,1"})
+    prior.AuctionMarket.Commit("Horde", current, {[15289]="152462,152462,2",["15289:12724"]="152462,152462,2"})
+    local data=saved.auctions["us-2-Horde"]
+    assert(#data.history==0 and #data.localHistory==1 and data.localHistory[1].at==second)
+    local alt, held, combat, catcher, owner = false, false, false, nil, New()
+    local bow = "item:15289"..string.rep(":",12).."1:12724"
+    local ref = bow
+    owner.GetFrameStrata = function() return "MEDIUM" end
+    owner.GetFrameLevel = function() return 4 end
+    owner.GetHeight = function() return 36 end
+    owner.IsMouseOver, owner.IsVisible = function() return true end, function() return true end
+    _G.GameTooltip = New()
+    GameTooltip.HookScript = widget.SetScript
+    GameTooltip.GetItem = function() return "Bow", ref end
+    GameTooltip.GetOwner = function() return owner end
+    _G.IsAltKeyDown = function() return alt end
+    _G.InCombatLockdown = function() return combat end
+    _G.GetCursorInfo = function() if held then return "item" end end
+    local make = _G.CreateFrame
+    local registered = {}
+    _G.CreateFrame = function(kind, name, parent, ...)
+        if kind == "Button" and parent == _G.UIParent then
+            catcher = New()
+            function catcher.RegisterEvent(_, event)
+                if event == "CURSOR_UPDATE" then error("Attempt to register unknown event CURSOR_UPDATE") end
+                registered[event] = true
+            end
+            return catcher
+        end
+        return make(kind,name,parent,...)
+    end
+    graph = nil
+    local loaded = Load(saved,{auctionMode="Native"})
+    assert(registered.MODIFIER_STATE_CHANGED and registered.PLAYER_REGEN_DISABLED and registered.PLAYER_REGEN_ENABLED)
+    loaded.DragWindow = noop
+    local focus, utc
+    loaded.AuctionJournal.Focus = function(key, _, rows) focus, utc = key, rows end
+    GameTooltip:Show()
+    GameTooltip:OnShow()
+    assert(not catcher.visible)
+    alt, held = true, true
+    catcher:OnEvent()
+    assert(not catcher.visible)
+    held, combat = false, true
+    catcher:OnEvent()
+    assert(not catcher.visible)
+    combat = false
+    catcher:OnEvent()
+    assert(catcher.visible)
+    held = true
+    catcher:OnClick()
+    assert(not graph, "A drag begun without CURSOR_UPDATE must still block Alt-click")
+    held = false
+    catcher:OnClick()
+    assert(graph.visible and graph.variants.visible and focus=="15289:12724" and graph.units.text=="2 listed")
+    assert(graph.chart.minimum[30].visible and not graph.chart.minimum[29])
+    loaded.AuctionGraph.Observe(3820)
+    assert(graph.title.text=="Item 15289" and graph.pin.text=="Follow hover")
+    graph.variants:OnClick()
+    assert(focus==15289 and graph.source.text:find("All variants") and graph.source.text:find("Local"))
+    assert(graph.chart.minimum[29].visible and graph.chart.minimum[30].line.visible)
+    local today=math.floor(current/86400)
+    assert(utc[today][1]==current and not utc[today-1] and loaded.AuctionMarket.NativeDays()[today].at==current)
+    assert(#loaded.AuctionMarket:DailyHistory(15289,"Horde")==1,"Graph-only history never alters trading prices")
+    graph.variants:OnClick()
+    assert(not graph.chart.minimum[29].visible and graph.chart.minimum[30].visible)
+    ref = "item:3820"
+    catcher:OnClick()
+    assert(graph.title.text=="Item 3820" and not graph.variants.visible)
+    GameTooltip:OnHide()
+    assert(not catcher.visible)
+    current=current+30*86400
+    loaded.AuctionMarket.Commit("Horde",current,{[15289]="120000,130000,4"})
+    assert(not saved.auctions["us-2-Horde"].localHistory)
+    _G.IsAltKeyDown, _G.InCombatLockdown, _G.GetCursorInfo = nil,nil,nil
+    _G.GetServerTime, _G.GameTooltip, _G.date = clock,oldTip,os.date
     _G.CreateFrame, AuctionHouseFrame, _G.UIParent = original, nil, nil
 end
 print("Verified scan panel, Shift and manual starts, progress, failure feedback, countdown and cleanup")
@@ -660,7 +749,7 @@ assert(second.market:Display(1,"Horde")[2]==12)
 blocked=true
 local toggle, modes
 local menu={CreateButton=function(self) return self end,CreateTitle=function() end,
-    CreateCheckbox=function(_,_,_,set) toggle=set end,
+    CreateCheckbox=function(_,label,_,set) if label=="QuestLoom Auction Network" then toggle=set end end,
     CreateRadio=function(_,_,_,set) modes=set end}
 second.market.Menu(menu)
 toggle()
@@ -855,7 +944,8 @@ do
     assert(#client.market:DailyHistory(1,"Horde")==1)
     local disable
     client.market.Menu({CreateButton=function(self) return self end,CreateTitle=function() end,
-        CreateCheckbox=function(_,_,_,set) disable=set end, CreateRadio=function() end})
+        CreateCheckbox=function(_,label,_,set) if label=="QuestLoom Auction Network" then disable=set end end,
+        CreateRadio=function() end})
     disable()
     assert(not next(client.saved.auctionJournal) and not client.market.Sharing())
 end
@@ -1227,6 +1317,18 @@ print("Verified byte pacing, shared budget refill and client send backoff")
 do
     messages, peers, timers = {}, {}, {}
     local writer, client = Peer("Writer"), Peer("Client")
+    local checked, change, view
+    client.market.Menu({
+        CreateCheckbox=function(_,label,get,set)
+            if label=="Show peer download progress automatically" then checked,change=get,set end
+        end,
+        CreateButton=function(self,label,action)
+            if label=="View peer download" then view=action end
+            return self
+        end,
+        CreateTitle=function() end, CreateRadio=function() end,
+    })
+    assert(not checked() and client.options.showAuctionDownloads==nil)
     local savedCreateFrame, panel, close = _G.CreateFrame
     _G.UIParent = {}
     _G.CreateFrame = function(_,name,parent,template)
@@ -1241,6 +1343,12 @@ do
     for i=1,1500 do data[i]="3,10,1" end
     writer.market.Commit("Horde",GetServerTime(),data)
     Tick(18)
+    assert(not panel and client.sync.Download().count>0, "Peer prices download silently by default")
+    change()
+    assert(checked() and client.options.showAuctionDownloads and panel.visible)
+    change()
+    assert(not checked() and not panel.visible and client.market.Sharing())
+    change()
     assert(panel.visible and panel.label.text=="Guild · Current prices")
     panel:OnUpdate(.5)
     assert(panel.bar.visible and panel.bar.value>0 and panel.bar.value<1)
@@ -1250,20 +1358,23 @@ do
     close:OnClick()
     Tick(3)
     assert(not panel.visible)
-    client.download.Open()
+    view()
+    change()
+    assert(not checked() and client.options.showAuctionDownloads==false)
     assert(panel.visible and panel.bar.value > fraction, "Hiding the panel must not interrupt a download")
     Tick(30)
     panel:OnUpdate(1)
     assert(panel.label.text=="Download complete" and panel.bar.value==1)
     assert(client.market:SavedHouse("Horde").items[1500]=="3,10,1")
     close:OnClick()
-    client.options.showAuctionDownloads=false
+    change()
+    assert(checked() and not panel.visible, "Enabling progress should not open an idle panel")
     local updates = {}
     for i=1,1500 do updates[i]="4,10,1" end
     writer.market.Commit("Horde",GetServerTime(),updates)
     Tick(17)
-    assert(not panel.visible)
-    client.download.Open()
+    assert(panel.visible, "Opting in should show the next long transfer automatically")
+    panel:OnUpdate(.5)
     assert(panel.label.text=="Guild · Price changes" and not panel.bar.visible)
     assert(panel.count.text:find("changes") and not panel.time.text:find("left"))
     client.market.Configure("Disabled")
@@ -1326,6 +1437,9 @@ do
     local report = client.scan.Report()
     assert(report:find("Peer download paused") and report:find("Next page "..saved.next))
     assert(not report:find("Checking peers every minute") and not report:find("Writer"))
+    assert(not panel, "Reloading saved pages must respect the default hidden preference")
+    client.options.showAuctionDownloads=true
+    client.download.Restore()
     assert(panel.visible and panel.label.text=="Guild · Paused" and panel.bar.visible)
     assert(panel.bar.value==saved.count/9003 and panel.time.text=="Next page "..saved.next and panel.speed.text=="Waiting for source")
     assert(not client.sync.Busy() and not client.market:SavedHouse("Horde"))

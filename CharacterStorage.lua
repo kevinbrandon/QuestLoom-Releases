@@ -114,6 +114,12 @@ function Storage.Current()
     UpdateRealm(record, key)
     local faction = UnitFactionGroup and UnitFactionGroup("player")
     if Text(faction) then record.faction = faction end
+    if UnitClass then
+        local _, _, classID = UnitClass("player")
+        if (not issecretvalue or not issecretvalue(classID)) and type(classID) == "number" and classID > 0 then
+            record.classID = classID
+        end
+    end
     current, currentKey = record, key
     return current, currentKey
 end

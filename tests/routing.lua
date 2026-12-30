@@ -345,6 +345,14 @@ do
     local path=assert(T.Plan(here,there), "did not reuse a ground path")
     assert(path.source=="Recorded ground path" and #path.path>=3 and path.yards>R.Distance(here,there))
     assert(not T.Plan(there,here), "unobserved reverse path")
+    local shorter=assert(T.Plan(p(200,150),there))
+    assert(shorter.yards < path.yards and shorter.path[1].worldX >= 200, "New roots discard earlier predecessors")
+    T.BeginPass()
+    local repeated=assert(T.Plan(here,there))
+    assert(repeated.yards==path.yards and #repeated.path==#path.path)
+    for i, point in ipairs(path.path) do
+        assert(point==repeated.path[i] and not point.via and not point.generation, "Keep search state off route points")
+    end
     assert(not T.Plan(p(100,260),there))
     assert(not T.Plan(here,p(290,150,201)))
     local zone=data.zones[200]

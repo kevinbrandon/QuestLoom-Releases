@@ -114,6 +114,13 @@ def release_files(root: Path, addon: str = "QuestLoom") -> tuple[str, dict[str, 
                 raise ValueError(f"{name} must be a solid 8x8 TGA")
         else:
             scan_text(name, files[name])
+    if addon == "QuestLoomVoices":
+        # Public QuestLoom snapshots omit the companion and its build tools.
+        if __package__:
+            from .narration import bundle
+        else:
+            from narration import bundle
+        bundle(source, files)
     return version[1], files
 
 

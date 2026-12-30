@@ -16,7 +16,7 @@ local TITLE_HEIGHT = 19
 
 -- Bags and several popup families are not managed by ShowUIPanel.
 local extras = {
-    "BankFrame", "LootFrame", "StackSplitFrame", "BuffFrame",
+    "BankFrame", "LootFrame", "StackSplitFrame", "BuffFrame", "DebuffFrame",
     "GossipFrame", "QuestFrame", "TaxiFrame", "MerchantFrame", "MailFrame", "OpenMailFrame",
     "TradeFrame", "TradeSkillFrame", "ClassTrainerFrame", "AuctionFrame", "GuildBankFrame",
     "QuestLogFrame", "WorldMapFrame", "CharacterFrame", "SpellBookFrame", "TalentFrame",
@@ -43,7 +43,7 @@ end
 
 local function IsWindowed(state)
     local frame = state.frame
-    if state.name == "BuffFrame" and frame.IsEditing and frame:IsEditing() then return false end
+    if state.aura and frame.IsEditing and frame:IsEditing() then return false end
     if frame == _G.WorldMapFrame and frame.IsMaximized and frame:IsMaximized() then return false end
     local panel = _G.UIPanelWindows and _G.UIPanelWindows[state.name]
     return not panel or panel.area ~= "full"
@@ -435,7 +435,7 @@ local function StartDrag(state, control)
         if newX then
             drag.saved = drag.saved or {}
             drag.saved.x, drag.saved.y = newX, newY
-            PositionTitleGrip(state)
+            if state.titleGrip then PositionTitleGrip(state) end
         elseif blocked then
             print("QuestLoom · WoW would not let " .. state.name .. " move.")
             StopDrag(control)
@@ -443,30 +443,50 @@ local function StartDrag(state, control)
     end)
 end
 
-local function ShowTitleGrip(state, show)
-    local grip = state.titleGrip
-    if show and not grip then
-        -- The native bag title opens its menu on mouse-down. Keep this
-        -- separate hit area hidden whenever Ctrl is not held.
-        grip = CreateFrame("Button", nil, UIParent)
-        state.titleGrip = grip
-        grip:SetShown(false)
-        grip:SetFrameStrata("TOOLTIP")
-        grip:SetFrameLevel(51)
-        if state.name == "BuffFrame" then
-            -- Make the Ctrl handle visible even when the arrow is hidden.
-            grip:SetNormalTexture("Interface\\Buttons\\UI-Listbox-Highlight2")
-        else
-            grip:SetHeight(TITLE_HEIGHT)
-        end
-        grip:SetHighlightTexture("Interface\\Buttons\\UI-Listbox-Highlight2")
-        grip:EnableMouse(true)
-        grip:RegisterForDrag("LeftButton")
-        grip:SetScript("OnDragStart", function(self) StartDrag(state, self) end)
-        grip:SetScript("OnDragStop", StopDrag)
-        grip:SetScript("OnMouseUp", function(self, button) if button == "LeftButton" then StopDrag(self) end end)
-        grip:SetScript("OnHide", StopDrag)
+local function CreateGrip(state, icon)
+    local grip = CreateFrame("Button", nil, icon or UIParent)
+    grip:SetShown(false)
+    grip:SetFrameStrata("TOOLTIP")
+    grip:SetFrameLevel(51)
+    if icon then
+        grip:SetAllPoints(icon)
+    elseif state.name == "BuffFrame" then
+        -- Make the Ctrl handle visible even when the arrow is hidden.
+        grip:SetNormalTexture("Interface\\Buttons\\UI-Listbox-Highlight2")
+    else
+        grip:SetHeight(TITLE_HEIGHT)
     end
+    grip:SetHighlightTexture("Interface\\Buttons\\UI-Listbox-Highlight2")
+    grip:EnableMouse(true)
+    grip:RegisterForDrag("LeftButton")
+    grip:SetScript("OnDragStart", function(self) StartDrag(state, self) end)
+    grip:SetScript("OnDragStop", StopDrag)
+    grip:SetScript("OnMouseUp", function(self, button) if button == "LeftButton" then StopDrag(self) end end)
+    grip:SetScript("OnHide", StopDrag)
+    return grip
+end
+
+local function ShowTitleGrip(state, show)
+    if state.debuffGrips then
+        -- Debuffs have no collapse arrow. Child grips follow the native
+        -- buttons as they appear and expire without covering empty slots.
+        if show then
+            for _, icon in ipairs(state.frame.auraFrames or {}) do
+                if CanTouch(icon) and not icon.isAuraAnchor and not state.debuffGrips[icon] then
+                    state.debuffGrips[icon] = CreateGrip(state, icon)
+                end
+            end
+        end
+        for _, grip in pairs(state.debuffGrips) do
+            if not show then StopDrag(grip) end
+            grip:SetShown(not not show)
+        end
+        return
+    end
+    -- The native bag title opens its menu on mouse-down. Keep this
+    -- separate hit area hidden whenever Ctrl is not held.
+    if show and not state.titleGrip then state.titleGrip = CreateGrip(state) end
+    local grip = state.titleGrip
     if not grip then return end
     show = show and PositionTitleGrip(state)
     if show then WatchLayout(state) else StopDrag(grip) end
@@ -540,13 +560,15 @@ local function RegisterFrame(frame, name, isBag)
         or not frame:IsObjectType("Frame") or frame:IsObjectType("GameTooltip") then return end
     local bag = isBag or name:match("^ContainerFrame%d+$")
     local state = { frame = frame, name = name, bag = bag and name ~= "ContainerFrameCombinedBags",
+        aura = name == "BuffFrame" or name == "DebuffFrame",
+        debuffGrips = name == "DebuffFrame" and {} or nil,
         inventory = bag or name == "ContainerFrameCombinedBags" or name == "BankFrame",
         popup = name:match("^StaticPopup%d+$") }
     windows[frame] = state
     -- Stock inventory frames refresh from their own events. Don't attach
     -- script or per-frame method hooks to their protected interaction path.
     if state.inventory then return end
-    if name == "BuffFrame" and frame.SetIsEditing and hooksecurefunc then
+    if state.aura and frame.SetIsEditing and hooksecurefunc then
         pcall(hooksecurefunc, frame, "SetIsEditing", Queue)
     end
     local function Hook(script, callback)
@@ -681,7 +703,7 @@ function Mover.Enable()
     if Locked() then
         print("QuestLoom · Ctrl-drag will be available after combat.")
     else
-        print("QuestLoom · Hold Ctrl and drag a window title or the arrow beside your buffs.")
+        print("QuestLoom · Ctrl-drag a window title, the buff arrow or a debuff icon.")
     end
 end
 
@@ -695,7 +717,9 @@ function Mover.Report()
     for _, state in pairs(windows) do
         if CanTouch(state.frame) and state.frame:IsVisible() then
             shown = shown + 1
-            local result = (state.titleGrip and state.titleGrip:IsShown()) and "Ctrl title grip shown"
+            local result = state.debuffGrips and options.movableWindows and IsWindowed(state)
+                and (next(state.debuffGrips) and "Ctrl-drag a debuff icon" or "hold Ctrl with a debuff active")
+                or (state.titleGrip and state.titleGrip:IsShown()) and "Ctrl title grip shown"
                 or not IsWindowed(state) and "full-screen window" or not Key(state) and "no bag or dialog ID"
                 or (not options.movableWindows and "disabled" or IsControlKeyDown() and "no title grip" or "hold Ctrl to move")
             print(state.name .. " · " .. result)

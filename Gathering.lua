@@ -184,7 +184,7 @@ local treasureTypes = {
         123330,123331,123333,175802,178244,178246,179486,179487,179488,179489,179490,179491,
         179492,179493,179494,179496,179497,179498 },
     { icon = "Interface\\Icons\\INV_Box_01",
-        2843,2849,2850,2852,2855,2857,4149,74447,74448,75293,75295,75296,75297,75298,75299,75300,
+        2843,2844,2849,2850,2852,2855,2857,4149,74447,74448,75293,75295,75296,75297,75298,75299,75300,
         106318,106319,131978,153451,153453,153454,153463,153464,153468,153469,179697 },
 }
 local treasureZone, nextAlert
@@ -231,7 +231,7 @@ local function TreasureZone(id, lookup, makePosition)
     local sites, seen = {}, {}
     for _, kind in ipairs(treasureTypes) do
         for _, object in ipairs(kind) do
-            local locations, name = lookup(id, object)
+            local locations, name = lookup(id, object, true)
             for _, site in ipairs(locations) do
                 local key = ("%0.5f,%0.5f"):format(site.x, site.y)
                 if not seen[key] then

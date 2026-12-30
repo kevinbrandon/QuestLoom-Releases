@@ -6,11 +6,14 @@ Vendor.WorldMarker = { fallback = "Interface\\Icons\\INV_Misc_Coin_01" }
 local LOOKAHEAD_STOPS = 5
 local KILLS_PER_SLOT = 5
 local VENDORS_PER_LEG = 6
+local VISIT_YARDS = 40
+local EVENT_VISIT_LIFETIME = 20 * 60
 local LOOKAHEAD_HAND_INS, MIN_HUB_SAVINGS = 7, 20
 local EMPTY = {}
 local router = addon.Router
-local sites, options, project, changed
+local sites, eventSites, options, project, changed
 local forecast, skippedAt
+local nearbySale, nearbyRecipe
 
 local function Readable(value)
     return not issecretvalue or not issecretvalue(value)
@@ -33,7 +36,9 @@ function Vendor.Init(saved, settings, mapPosition, onChanged)
     if type(saved.vendorLocations) ~= "table" then saved.vendorLocations = {} end
     if settings.vendorRouting == nil then settings.vendorRouting = true end
     sites, options, project, changed = saved.vendorLocations, settings, mapPosition, onChanged
+    eventSites = {}
     forecast, skippedAt = nil, nil
+    nearbySale, nearbyRecipe = nil, nil
 end
 
 local function GeneralBags()
@@ -105,7 +110,17 @@ function Vendor.ObserveMerchant(player)
     local key = addon.QuestieLocations.GiverKey(guid)
     if not key or key:sub(1, 2) ~= "1:" then return end
     local siteKey = key .. "@" .. player.mapID
-    if not sites[siteKey] then
+    if addon.QuestieLocations.IsEventVendor(tonumber(key:sub(3))) then
+        -- A holiday or traveling vendor is only confirmed at the spot we visited.
+        local visit = { mapID = player.mapID, x = player.x, y = player.y, name = name, giver = key }
+        eventSites[siteKey] = visit
+        C_Timer.After(EVENT_VISIT_LIFETIME, function()
+            if eventSites[siteKey] ~= visit then return end
+            eventSites[siteKey] = nil
+            Vendor.InventoryChanged()
+        end)
+        Vendor.InventoryChanged()
+    elseif not sites[siteKey] then
         sites[siteKey] = { mapID = player.mapID, x = player.x, y = player.y, name = name, giver = key }
         Vendor.InventoryChanged()
     end
@@ -185,9 +200,12 @@ local function FindSites(player, route, last, home)
         if SameSpace(player, route[index]) then AddMap(route[index].mapID) end
     end
     local result, observed = {}, {}
-    local function Add(site)
+    local function Add(site, confirmedEvent)
         if type(site) ~= "table" or type(site.name) ~= "string" or site.name == ""
             or not Coordinates(site.mapID, site.x, site.y) or player.inRegion and not player.inRegion(site) then return end
+        -- Apply the same rule to database pins and old saved merchant visits.
+        local id = site.npcID or (type(site.giver) == "string" and tonumber(site.giver:match("^1:(%d+)$")))
+        if not confirmedEvent and locations.IsEventVendor(id) then return end
         local point = project(site.mapID, site.x, site.y)
         if not point or not SameSpace(player, point) then return end
         if site.possible and site.giver and observed[site.giver] and router.Distance(observed[site.giver], point) < 45 then return end
@@ -195,6 +213,7 @@ local function FindSites(player, route, last, home)
         result[#result + 1] = point
         if not site.possible and site.giver then observed[site.giver] = point end
     end
+    for _, site in pairs(eventSites) do Add(site, true) end
     for _, site in pairs(sites) do Add(site) end
     for _, site in ipairs(locations.GetTownService("VENDOR", maps, changed) or EMPTY) do Add(site) end
     return result
@@ -332,4 +351,32 @@ end
 
 function Vendor.ResetSkip()
     skippedAt = nil
+    nearbySale, nearbyRecipe = nil, nil
+end
+
+-- Ranking rebuilds the stop tables. Carry a visit across those rebuilds only
+-- for the same merchant at the same site, including a combined sell/buy stop.
+local function SameShop(previous, stop)
+    return previous and (previous.vendorGiver or previous.label) == (stop.vendorGiver or stop.label)
+        and SameSpace(previous, stop) and router.Distance(previous, stop) <= VISIT_YARDS
+end
+
+local function Visit(stop, distances)
+    if not stop then return end
+    local distanceSq = distances[stop]
+    if distanceSq and distanceSq <= VISIT_YARDS ^ 2 then return stop end
+    if SameShop(nearbySale, stop) or SameShop(nearbyRecipe, stop) then
+        if not distanceSq then return stop end
+        return nil, true
+    end
+end
+
+function Vendor.UpdateVisits(sale, recipe, distances)
+    local selling, leftSale = Visit(sale, distances)
+    local buying, leftRecipe = Visit(recipe, distances)
+    nearbySale, nearbyRecipe = selling, buying
+    if leftSale then Vendor.Skip() end
+    if leftRecipe and recipe.vendorGiver then addon.ProfessionRoutes.Skip(recipe) end
+    if leftSale and sale.recipeItems and sale.vendorGiver then addon.ProfessionRoutes.Skip(sale) end
+    return leftSale or leftRecipe
 end

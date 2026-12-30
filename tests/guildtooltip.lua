@@ -453,6 +453,15 @@ do
     assert(not learners)
     Tick()
     assert(view.WaypointLearners(2409, refresh).guild == 7, "Include all verified guildmates once, excluding local characters")
+    local stock = {id=2409}
+    primary = {getterName="GetMerchantItem", getterArgs={2}, tooltipData=stock}
+    lines = {}
+    post(GameTooltip, stock)
+    assert(#lines == 0, "Disabled guild loot tooltips also hide cached merchant suggestions")
+    options.guildLootTooltips = true
+    post(GameTooltip, stock)
+    assert(#timers == 0 and #lines == 7 and lines[7]:find("+2 more",1,true))
+    assert(not table.concat(lines):find("My alt") and not table.concat(lines):find("Tailor 10"))
 end
 print("Verified vendor waypoint guild suggestions, uncapped learner counts and roster invalidation")
 
@@ -486,6 +495,39 @@ do
     options.guildLootTooltips = true
     HoverCookbook()
     assert(#lines == 2 and lines[2] == "Baker · 40 · Can learn now", "Known to the sender is independent of guild eligibility")
+    do
+        C_Item.GetItemInfoInstant = function(id)
+            assert(id == 99002)
+            return id, nil, nil, nil, nil, 9
+        end
+        _G.GetMerchantItemID = function(index) assert(index == 2) return 99002 end
+        local function VendorHover(id)
+            lines = {}
+            local stock = Tooltip()
+            stock.id, stock.hyperlink = id, nil
+            primary = {getterName="GetMerchantItem", getterArgs={2}, tooltipData=stock}
+            post(GameTooltip, stock)
+        end
+        local other, alt = Cook("Chef",60,812), Cook("Local",100,812)
+        alt.alt, cook.availableNow = true, true
+        roster[5], roster[6], roster[7] = other, alt, other
+        view.RosterChanged()
+        VendorHover(99002)
+        local redraws = 0
+        assert(not view.WaypointLearners(99002, function() redraws = redraws + 1 end) and #timers == 1)
+        Tick()
+        assert(redraws == 1 and #lines == 3 and lines[1] == "Guild recipe matches · Cooking 40+")
+        assert(lines[2] == "Baker · 40 · Can learn now" and lines[3] == "Chef · 60 · Can learn now")
+        VendorHover(nil)
+        assert(#lines == 3 and #timers == 0, "Stock index alone reuses the same verified guildmates")
+        view.RosterChanged()
+        VendorHover(99002)
+        primary = {getterName="GetMerchantItem", tooltipData={id=123}}
+        Tick()
+        assert(#lines == 0, "A delayed roster scan cannot write names to the next merchant item")
+        roster[5], roster[6], roster[7], cook.availableNow = nil, nil, nil, nil
+        C_Item.GetItemInfoInstant, _G.GetMerchantItemID = nil, nil
+    end
     minimum = 11
     HoverCookbook()
     assert(#lines == 0, "The character must meet the recipe item's actual level requirement")
@@ -765,6 +807,50 @@ do
         sharedNeeds.materials[3820], sharedNeeds.materials[900001] = nil,nil
         table.remove(roster)
         addon.CharacterStorage.Characters, C_Item.GetItemInfo = characters, info
+        view.RosterChanged()
+        storageChanged("professions")
+    end
+    do
+        local characters, info, oldRoster = addon.CharacterStorage.Characters, C_Item.GetItemInfo, roster
+        local mage = {name="Orc Mage", faction="Horde", realm="Realm", guildScan={combo=12, sections={basic={{raw="12,33"}}}},
+            bags={containers={{items={{id=17056,count=2}}}}}}
+        local priest = {name="Priest", faction="Horde", realm="Realm", classID=5, progressHistory={xp={{level=17}}}}
+        addon.CharacterStorage.Characters = function()
+            return {{key="novice",record=priest},{key="alt",record=mage}}
+        end
+        roster = {{name="Left",classID=8,level=60,fromRoster=true,left=true},
+            {name="Too young",classID=8,level=11,fromRoster=true},
+            {name="Guild Priest",classID=5,level=34,fromRoster=true}}
+        view.RosterChanged()
+        storageChanged("professions")
+        C_Item.GetItemInfo = function() return nil end
+        Attach("item:17056")
+        assert(recipient=="Orc Mage", "A class reagent uses the saved alt profile without cached item data or a prior hover")
+        Attach(nil)
+        assert(Supply(17056):find("Orc Mage · Class spell · Slow Fall · 2 in stock") and #lines==2)
+        assert(Supply(17031):find("Teleport") and Supply(17032)=="Mail · No confirmed recipient")
+        mailed.alt=17056
+        assert(Supply(17056):find("Guild Priest · Class spell · Levitate") and #lines==2)
+        mailed.alt=nil
+        options.guildMailPreferAlts=false
+        Attach("item:17056")
+        assert(recipient=="Guild Priest")
+        Attach(nil)
+        options.guildMailPreferAlts=true
+        priest.progressHistory.xp[1].level=34
+        priest.bags={containers={{items={}}}}
+        storageChanged("professions")
+        assert(Supply(17056):find("Priest") and lines[2]:find("Levitate") and lines[3]:find("Slow Fall"))
+        copy.isBound=true
+        assert(Supply(17056)=="")
+        copy.isBound=false
+        roster[#roster+1] = {name="Crafter",snapshot={times={materials=now},
+            blocks={E={priority=1,requests={{item=900004,quantity=3}}}}}}
+        view.RosterChanged()
+        assert(Supply(900004):find("Crafter · Requested ×3"), "A request identifies an uncached material")
+        C_Item.GetItemInfo = function() return "Misc",nil,1,nil,nil,nil,nil,20,"",nil,7,15,1 end
+        assert(Supply(900003)=="Mail · No confirmed recipient", "Miscellaneous reagents count without the crafting flag")
+        roster, addon.CharacterStorage.Characters, C_Item.GetItemInfo = oldRoster, characters, info
         view.RosterChanged()
         storageChanged("professions")
     end

@@ -11,6 +11,14 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.57.0 Forever beta
+
+The main addon supports a separate Voices preview. Narration stays local. With Party Route and nearby joke playback enabled, the party addon channel carries quest IDs, draw tickets, speaker selection, take numbers and completion timestamps. Recipients check roster membership and the selected speaker. Playback uses local files. The public QuestLoom snapshot excludes the voice pack, recordings, local voice tools and tests that load them.
+
+Debuff positions use the existing account-wide window settings. Reagent suggestions use available character and guild data locally. The player still chooses what to send. The auction download dialog starts hidden and remains independent of sharing permissions.
+
+Automated checks cover objective routing, corpse recovery, party messages, voice timing, item suggestions, auction history and window movement. Live Forever audio, protected frames, party coordination and WowUp installation still need verification.
+
 ## 0.56.0 Forever beta
 
 Fishing and Cheetah reactions now pass a known joke directly to the optional QuestLoom Voices companion. The main addon sends no emote, message or chat draft for these reactions. A missing, disabled or incompatible pack leaves them silent. The quest completion picker continues to handle quest announcements independently. The main release excludes recordings, the companion and its development tools.

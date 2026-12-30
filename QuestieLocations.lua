@@ -398,10 +398,15 @@ local legacySupplyOfficers = {
     [213077] = true, [214099] = true, [214101] = true, -- Alliance
 }
 
-local function ReadEntityLocations(entity, kind, id, key, filterMap, mapsOnly)
+local function ReadEntityLocations(entity, kind, id, key, filterMap, mapsOnly, treasure)
     local points = {}
     if kind == 1 and legacySupplyOfficers[id] then return points end
-    local spawns = entity.spawns(id)
+    local spawns
+    if treasure and entity.treasureSpawns then
+        spawns = entity.treasureSpawns(id, filterMap)
+    else
+        spawns = entity.spawns(id)
+    end
     local faction = kind == 1 and entity.friendlyToFaction and entity.friendlyToFaction(id)
     if mapsOnly then points.faction = faction end
     for areaID, spawnsInArea in pairs(spawns or EMPTY) do
@@ -426,13 +431,13 @@ end
 
 -- Resource objects can occur in many zones. Use the same area conversion
 -- and phase checks as quest objectives, without scanning all world objects.
-function Locations.GatheringSpawns(mapID, objectID)
+function Locations.GatheringSpawns(mapID, objectID, treasure)
     if not LoadProvider() then return EMPTY end
     local objects = provider.Object
     if not (objects and objects.spawns and objects.name) then return EMPTY end
     local name = objects.name(objectID)
     if type(name) ~= "string" or name == "" then return EMPTY end
-    return ReadEntityLocations(objects, 2, objectID, nil, mapID), name
+    return ReadEntityLocations(objects, 2, objectID, nil, mapID, false, treasure), name
 end
 
 function Locations.TrackedCreatureSpawns(mapID, npcID)
@@ -808,6 +813,15 @@ function Locations.GetTownService(kind, maps, onReady)
         return GetServiceLocations(townServices, kind, maps, onReady)
     end
     return EMPTY
+end
+
+function Locations.IsEventVendor(id)
+    if not id then return false end
+    -- QuestieDB and older databases may lack ForeverDB's event links.
+    if id == 15011 or id == 15012 then return true end -- Harvest Festival
+    local npc = LoadProvider() and provider.Npc
+    local events = npc and npc.eventIDs and npc.eventIDs(id)
+    return type(events) == "table" and next(events) ~= nil
 end
 
 local function MatchesPlayer(required, flag)
@@ -1857,12 +1871,17 @@ local function ObjectiveStatus(native, kind, group, onlyGroup)
             if kindValue == kind then
                 matchingRows = matchingRows + 1
                 matchingIndex = index
-                typePending = typePending or finished == false
+                local pending = finished == false
+                if finished == nil then
+                    local have, need = QuestLoomRouter.ObjectiveProgress(row)
+                    pending = have and need and have < need or false
+                end
+                typePending = typePending or pending
                 text = type(text) == "string" and text:lower()
                 if text and ((name and text:find(name, 1, true)) or (description and text:find(description, 1, true))) then
                     matchingNames = matchingNames + 1
                     namedIndex = index
-                    namePending = namePending or finished == false
+                    namePending = namePending or pending
                 end
             end
         end
@@ -2400,20 +2419,19 @@ function Locations.ScanUnitDrops(units, current, done)
     return true
 end
 
--- Only run for an accepted quest without a usable waypoint. Search its
--- recorded targets across all maps, not the player's current zone. Keep the
--- nearest reachable sighting without sorting or building a remote mob sweep.
-function Locations.FindObjectiveWaypoint(id, start, makePosition, cache, projected)
+-- Search once across recorded maps. Keep the best reachable site for
+-- the whole quest, or one per matched log row when resolving several.
+function Locations.FindObjectiveWaypoint(id, start, makePosition, cache, projected, rows)
     if not LoadProvider() or not provider.Quest.objectives then return end
     local objectives = provider.Quest.objectives(id)
     if not objectives then return end
-    local native = not projected and C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
+    local native = rows or not projected and C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
     if not Readable(native) or type(native) ~= "table" then native = EMPTY end
     local groups = ObjectiveGroups(objectives)
     local single = #groups[1] + #groups[2] + #groups[3] == 1
     local area = QuestArea(id)
     local assignedMap = areaMaps[area]
-    local best, bestLabel, bestRank, bestDistance, bestAction
+    local targets = {}
 
     for kind, entries in ipairs(groups) do
         for _, group in ipairs(entries) do
@@ -2421,6 +2439,8 @@ function Locations.FindObjectiveWaypoint(id, start, makePosition, cache, project
             -- Without a live objective list, only a single recorded objective
             -- is unambiguous. Don't route to an unconfirmed stage.
             if matched or (#native == 0 and single) then
+                local key = rows and row or 1
+                local best = targets[key]
                 local sites = EntityLocations(group.sources, cache.sources, nil, cache.sharedPositions and cache)
                 if not projected then sites = AreaSites(id, sites, cache) end
                 for _, point in ipairs(sites) do
@@ -2438,11 +2458,13 @@ function Locations.FindObjectiveWaypoint(id, start, makePosition, cache, project
                                     and position.worldX and position.worldY and start.worldX and start.worldY)
                             local rank = connected and 0 or mapID == assignedMap and 1 or 2
                             local distance = connected and QuestLoomRouter.Distance(start, position) or 0
-                            if not best or rank < bestRank or (rank == bestRank and
-                                (distance < bestDistance or (distance == bestDistance and mapID < best.mapID))) then
-                                best, bestLabel = point, group.name or group.text
-                                bestAction = GroupAction(kind, group, native[row])
-                                bestRank, bestDistance = rank, distance
+                            if not best or rank < best.rank or (rank == best.rank and
+                                (distance < best.distance or (distance == best.distance and mapID < best.mapID))) then
+                                best = best or {}
+                                best.mapID, best.x, best.y, best.npcID = mapID, point.x, point.y, point.npcID
+                                best.label, best.locationKind = group.name or group.text, GroupAction(kind, group, native[row])
+                                best.rank, best.distance = rank, distance
+                                targets[key] = best
                             end
                         end
                     end
@@ -2450,8 +2472,33 @@ function Locations.FindObjectiveWaypoint(id, start, makePosition, cache, project
             end
         end
     end
-    return best and { mapID = best.mapID, x = best.x, y = best.y, label = bestLabel, npcID = best.npcID,
-        locationKind = bestAction }
+    if rows then return targets end
+    return targets[1]
+end
+
+-- Several droppers or spawn sites can credit the same log objective.
+-- Only split rows the live log can distinguish, never one pin per spawn.
+function Locations.ObjectiveTargets(id, start, project, pass)
+    local rows = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
+    if not Readable(rows) or type(rows) ~= "table" or (_G.issecrettable and _G.issecrettable(rows)) or #rows < 2 then return end
+    local pending = {}
+    for index, row in ipairs(rows) do
+        if not Readable(row) or type(row) ~= "table" or (_G.issecrettable and _G.issecrettable(row)) then return end
+        local have, need, _, done = QuestLoomRouter.ObjectiveProgress(row)
+        if done ~= true and not (have and need and need > 0 and have >= need) then pending[#pending + 1] = index end
+    end
+    if #pending == 1 then return nil, pending[1] end
+    if #pending == 0 then return end
+    local targets = Locations.FindObjectiveWaypoint(id, start, project, pass, false, rows)
+    if not targets then return end
+    local matched = {}
+    for _, index in ipairs(pending) do
+        if targets[index] then
+            targets[index].index = index
+            matched[#matched + 1] = targets[index]
+        end
+    end
+    if #matched > 0 then return matched end
 end
 
 -- Compare travel for up to two known successors in a chain. Only trace an
@@ -2697,7 +2744,7 @@ end
 -- Compare only sources that advance the same live objective. Different stages
 -- in different zones are not interchangeable. Project sites only after finding
 -- at least two zones, and keep just the best source per zone.
-function Locations.ObjectiveZones(id, start, project, pass, player, band, ceiling, preferred)
+function Locations.ObjectiveZones(id, start, project, pass, player, band, ceiling, preferred, onlyRow)
     if not player.level or not LoadProvider() or not provider.Quest.objectives then return end
     local objectives = provider.Quest.objectives(id)
     if not objectives then return end
@@ -2771,7 +2818,9 @@ function Locations.ObjectiveZones(id, start, project, pass, player, band, ceilin
     for kind, groups in ipairs(ObjectiveGroups(objectives)) do
         for _, group in ipairs(groups) do
             local _, matched, row = ObjectiveStatus(native, objectiveTypes[kind], group, #groups == 1)
-            if matched and (kind ~= 1 or not GroupAction(kind, group, native[row])) then Compare(group, kind, row) end
+            if matched and (not onlyRow or row == onlyRow) and (kind ~= 1 or not GroupAction(kind, group, native[row])) then
+                Compare(group, kind, row)
+            end
         end
     end
     if not next(zones) then return end

@@ -304,12 +304,29 @@ do
         assert(#item.recipients == 1 and item.recipients[1] == "Player")
     end
     options.recipeCharacters.current = false
+    local trainee = {rank=3,cap=75,scannedAt=now,recipes={[501]={name="Seaweed Stew",learned=true}}}
+    account.characters.trainee = {name="Aardvark",realm="Realm",professions={[185]=trainee}}
+    options.recipeCharacters.trainee = true
+    local alt = account.characters.alt.professions[185]
+    alt.rank = 30
+    assert(plan()[1] == objective and recipes.Nearby(player) == 0,
+        "Mail for the last ready cook clears the stop even with a selected trainee")
+    options.recipeSkillRange = 25
+    assert(plan()[1].recipeItems[1].recipients[1] == "Aardvark", "Honor explicit buy-ahead settings")
+    options.recipeSkillRange = nil
+    trainee.rank = 27
+    assert(plan()[1].recipeItems[1].recipients[1] == "Aardvark", "Restore the stop on reaching the required rank")
+    trainee.rank = 3
     local old = now
     now = now + 30*86400
     before = updates
     tickMail()
     assert(updates > before and plan()[1].kind == "recipe", "An expired package no longer covers the recipe")
     now, account.characters.alt.mail, _G.GetSendMailItem = old, nil, nil
+    current.bags = inventory(102, false)
+    assert(plan()[1] == objective, "An unbound copy covers the ready alt before an alphabetically earlier trainee")
+    current.bags = nil
+    account.characters.trainee, options.recipeCharacters.trainee, alt.rank = nil, nil, 15
 end
 recipes.Skip(route[1])
 assert(plan()[1] == objective)
@@ -350,6 +367,10 @@ vendor.kind, vendor.label, vendor.vendorGiver = "vendor", "Bay Cook", "1:40"
 route = {vendor,objective}
 recipes.Insert(route, player)
 assert(#route == 2 and #vendor.recipeItems == 1, "Combine buying and cleanup at the same merchant")
+account.characters.alt.bank = inventory(102, false)
+recipes.Insert(route, player)
+assert(route[1] == vendor and not vendor.recipeItems, "Keep cleanup without stale shopping details")
+account.characters.alt.bank = nil
 fire("MERCHANT_CLOSED")
 
 free, options.recipeCharacters.current, options.recipeCharacters.alt = 4, nil, false
