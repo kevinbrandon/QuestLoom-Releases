@@ -6,7 +6,7 @@ QuestLoom is an independent quest-routing addon for WoW Forever. It reduces back
 
 **Before you log in** — Starting with 0.33.0, QuestLoom automatically shares [character data](docs/GUILD_MATCH_MAKER.md) with online guildmates using QuestLoom if you have no saved sharing choices for that character in the guild. This can happen before you open Guild Info. Guildmates can keep scans such as exact gear and quest history for up to 90 days. To stop sharing, open **Guild Info → Sharing → Character data** and Shift-click **All categories**. Earlier copies may remain.
 
-**Profiler requests** are enabled by default with guild sync. An online guildmate can request 10 seconds of QuestLoom timing and memory statistics. You see a local notice and QuestLoom replies privately. To opt out, uncheck **QuestLoom Config → Profiler → Auto-reply to guild requests**.
+**Profiler requests** are enabled by default with guild sync. An online guildmate can request 10 seconds of QuestLoom timing and memory statistics or a snapshot of your auction scan diagnostics. You see a local notice and QuestLoom replies privately. To opt out, uncheck **QuestLoom Config → Profiler → Auto-reply to guild requests**.
 
 **WowUp (recommended)**. Select **WoW Forever → Get Addons → Install from URL**, then paste this repository URL:
 
@@ -166,7 +166,7 @@ When QuestLoom is the active scanner, opening the auction house requests prices 
 
 Hold **Shift** when opening to skip the automatic scan. Click **Scan Now** or type `/ql scan` with the auction house open to start manually. QuestLoom waits at least 15 minutes between full scan requests. The button reads **Requested** while WoW prepares the listings, **Scanning** while QuestLoom processes them, and **Cooldown** until the countdown ends. **Scan Now** appears when a manual request is available. During a scan or cooldown, `/ql scan` reports the current state without starting a second request.
 
-For a slow scan, run `/ql scan debug` during or after the scan, before reloading or logging out. Press **Ctrl+C** in the report window to copy the timings. It shows when the first browse page and full listing event arrived, then separates the wait for listings, reading batches, price calculations and commodity checks. The report stays local until you choose to share it. It contains counts and timings without item lists or player names.
+For a slow scan, run `/ql scan debug` during or after the scan, before reloading or logging out. Press **Ctrl+C** in the report window to copy the timings. It shows when the first browse page and full listing event arrived, then separates the wait for listings, reading batches, price calculations and commodity checks. Guildmates can request a private copy when guild sync and **Auto-reply to guild requests** are enabled. It contains counts and timings without item lists or player names.
 
 Hover a recipe name in the profession window to see the crafted item’s saved auction prices without selecting it. The tooltip shows the minimum and median per item, scan age and quantity listed when available. **No buyout recorded** means QuestLoom has no saved price for that output. An open, unpinned price graph follows the hovered recipe.
 
@@ -630,7 +630,9 @@ To diagnose performance on a guildmate’s client, open **QuestLoom Config → P
 
 Their client records a fresh 10-second sample and sends it only to you. No click is needed on their end. Allow a few more seconds for transfer. When the report arrives, open **Guild reports**, choose the entry marked **Private** and use **Ctrl+A**, then **Ctrl+C**. Your local reports stay separate.
 
-**Auto-reply to guild requests** defaults on for each character in each guild. A local message identifies the requester. Uncheck the option to cancel an incoming capture or stop future requests. A client starts at most one requested capture per minute. A local recording takes priority, and a request never sends a previous capture.
+For auction issues, choose **QuestLoom Config → Profiler → Request scan debug** and select a connected guildmate. Their client sends a snapshot of `/ql scan debug`, including scan state, available timings and peer download progress. This works away from the auction house and leaves scans and recordings untouched. Open **Guild reports** and select **Name · Scan debug · Private** within ten minutes. You can keep a separate performance report from the same guildmate.
+
+**Auto-reply to guild requests** covers both reports and defaults on for each character in each guild. A local message identifies the requester. Uncheck the option to cancel a pending reply and decline future requests. Each client answers at most one request of each kind per minute. A local recording takes priority, and a request never sends a previous capture.
 
 To share your own report with the entire guild, click **Stop** and then **Share with guild**. Online guildmates with this version of QuestLoom and guild sync enabled can open **QuestLoom Config → Profiler → Guild reports**, choose your name and press **Ctrl+A**, then **Ctrl+C**. This sends the same text as **Copy report**, including memory results if recorded. Their own captures stay separate.
 

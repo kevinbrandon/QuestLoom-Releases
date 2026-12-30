@@ -83,11 +83,17 @@ function Share.Send()
     end
 end
 
-function Share.Receive(member, body, direct)
+function Share.ValidReport(text, scan)
+    local header = scan and "^QuestLoom · Auction scan · " or "^QuestLoom profiler · stopped · "
+    return type(text) == "string" and text:match(header) and not text:gsub("\n", ""):find("[%c|]")
+end
+
+function Share.Receive(member, body, direct, scan)
+    if scan and not direct then return end
     local engine, now = Context()
     local sender = member.identity
     if not engine or not sender or not engine.members[sender] or engine.settings.ignore[sender] then return end
-    local id = direct and ("private:" .. sender) or sender
+    local id = scan and ("scan:" .. sender) or direct and ("private:" .. sender) or sender
     local chunk = direct and DIRECT_CHUNK or CHUNK
     local expires, digest, total, index, encoded = body:match("^P|(%d+)|(%x+)|(%d+)|(%d+)|([%w_-]+)$")
     expires, total, index = tonumber(expires), tonumber(total), tonumber(index)
@@ -104,16 +110,15 @@ function Share.Receive(member, body, direct)
         for _ in pairs(inbox) do count = count + 1 end
         if not inbox[id] and count >= MAX_SENDERS then return end
         Forget(id)
-        entry = { name = member.name, sender = sender, direct = direct, scope = engine.scope, expires = expires, timeout = now + 120,
-            digest = digest, total = total, have = 0, parts = {} }
+        entry = { name = member.name, sender = sender, direct = direct, scan = scan, scope = engine.scope,
+            expires = expires, timeout = now + 120, digest = digest, total = total, have = 0, parts = {} }
         inbox[id] = entry
     end
     entry.parts[index], entry.have = part, entry.have + 1
     if entry.have == total then
         local text = table.concat(entry.parts)
         -- Never put links, textures or other UI escapes from another client in the edit box.
-        if wire.Hash(text) ~= digest or not text:match("^QuestLoom profiler · stopped · ")
-            or text:gsub("\n", ""):find("[%c|]") then return Forget(id) end
+        if wire.Hash(text) ~= digest or not Share.ValidReport(text, scan) then return Forget(id) end
         entry.parts, entry.text = nil, text
         return true
     end
@@ -147,12 +152,14 @@ function Share.Menu(_, menu)
         if entry.text then
             local expires = entry.expires
             local left = expires - now
-            local label = ("%s%s · %d:%02d left"):format(entry.name, entry.direct and " · Private" or "", math.floor(left / 60), left % 60)
+            local kind = entry.scan and " · Scan debug · Private" or entry.direct and " · Private" or ""
+            local label = ("%s%s · %d:%02d left"):format(entry.name, kind, math.floor(left / 60), left % 60)
             menu:CreateButton(label, function()
                 Share.Prune()
                 local report = inbox[id]
                 if report and report.expires == expires and report.text then
-                    addon.ShowCopyableReport("QuestLoom profiler · " .. report.name, report.text, nil, true, report)
+                    local title = report.scan and "QuestLoom scan debug · " or "QuestLoom profiler · "
+                    addon.ShowCopyableReport(title .. report.name, report.text, nil, true, report)
                 end
             end)
         end

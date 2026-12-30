@@ -290,6 +290,7 @@ local dashboard = start.parent
 local send = Find("Button", "Share with guild")
 local auto = Find("CheckButton", "Auto-reply to guild requests")
 assert(Find("Button", "Request profile").enabled and auto.checked)
+assert(Find("Button", "Request scan debug").enabled)
 auto:SetChecked(false)
 auto:Click()
 assert(guildSettings.autoProfilerReplies == false)

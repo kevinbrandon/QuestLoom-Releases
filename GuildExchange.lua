@@ -156,7 +156,12 @@ function X.New(api)
     local function Capabilities()
         -- Keep the six-byte hello limit. Relay peers read F/U/V individually.
         local caps = (self.relay and self.relay.Capabilities() or "0"):sub(2).."OT"
-        if addon.ProfilerRequests then caps = caps.."P" end
+        -- A leading P also supports auction diagnostics. Older profiler
+        -- clients append P after OT/TO and check only for its presence.
+        if addon.ProfilerRequests then
+            if addon.AuctionScan and addon.AuctionScan.Report then caps = "P"..caps
+            else caps = caps.."P" end
+        end
         if #caps < 6 then caps = caps.."G" end
         if #caps < 6 then caps = caps.."B" else caps = caps:gsub("OT","TO") end
         return table.concat({ "2",nonce,W.dictionary,caps,settings.publisher,settings.generation },"|")
