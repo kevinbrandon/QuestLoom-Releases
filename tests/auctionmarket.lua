@@ -1345,3 +1345,66 @@ do
     _G.CreateFrame, _G.UIParent = savedCreateFrame, nil
 end
 print("Verified paused download UI after reload, preserved fraction, dismissal and resume on discovery")
+
+-- A lost request can put a listener outside the old 16-page
+-- replay window. Simulate a client missing a longer stretch as well as
+-- a lost request. The sender must keep the other listener moving.
+do
+    messages, peers, timers = {}, {}, {}
+    local writer, client, other = Peer("Writer"), Peer("Reader"), Peer("Other")
+    local deliver, missedRequest = writer.fire
+    writer.fire = function(prefix, body, channel, sourceName)
+        if sourceName == "Reader" and body:match("^L|.*|147$") and not missedRequest then
+            missedRequest = true
+            return
+        end
+        deliver(prefix, body, channel, sourceName)
+    end
+    local receive, missed, blockedUntil, otherCount = client.fire
+    client.fire = function(prefix, body, ...)
+        if body:match("^D|[^|]+|%d+|%d+|147|") and not missed then
+            assert(client.journal.Pending().next == 147)
+            missed, blockedUntil, otherCount = true, now + 10, other.journal.Pending().count
+        end
+        if missed and now < blockedUntil and body:match("^[DE]|") then return end
+        receive(prefix, body, ...)
+    end
+    writer.market.Commit("Horde", GetServerTime(), items)
+    Tick(115)
+    assert(missed and missedRequest)
+    assert(client.journal.Pending().next > 147, "Resume a large gap before the next poll")
+    assert(other.journal.Pending().count > otherCount and not other.journal.Current())
+    assert(CountPackets("Other","L") == 0 and CountPackets("Reader","L") <= 4)
+    assert(not client.journal.Current())
+    Tick(220)
+    for _, peer in ipairs({client, other}) do
+        assert(peer.journal.Current().items[9000] == items[9000] and not peer.journal.Pending())
+        assert(peer.network.Peer("Writer").score == 50)
+    end
+end
+print("Verified live recovery past page 147 with lost requests and a second listener")
+
+
+do
+    messages, peers, timers = {}, {}, {}
+    local writer, client = Peer("Writer"), Peer("Reader")
+    local receive, droppedAt = client.fire
+    client.fire = function(prefix, body, ...)
+        if body:match("^D|[^|]+|%d+|%d+|147|") and not droppedAt then droppedAt = now end
+        if droppedAt and body:match("^[DE]|") then return end
+        receive(prefix, body, ...)
+    end
+    writer.market.Commit("Horde", GetServerTime(), items)
+    Tick(100)
+    local saved = assert(client.journal.Pending())
+    assert(droppedAt and saved.next == 147 and not client.journal.Current())
+    local report = client.scan.Report()
+    assert(report:find("Peer download paused") and report:match("Next poll in %d+s") and report:find("Next page 147"), report)
+    client.fire = receive
+    Tick(36)
+    assert(client.journal.Pending().next > saved.next and writer.sync.Report():find("Replayed"))
+    assert(client.sync.Download().header == saved.header, "Keep the original upload and saved entries")
+    Tick(260)
+    assert(client.journal.Current().items[9000] == items[9000] and not client.journal.Pending())
+end
+print("Verified paused progress at page 147 and resumption on the next scheduled poll")

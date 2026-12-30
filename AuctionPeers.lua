@@ -7,7 +7,7 @@ addon.AuctionPeers = Peers
 local PREFIX = "QLMarket2"
 local MAX_PAGES, MAX_ITEMS, TTL = 4096, 60000, 86400
 local POLL, FRESH = 60, 900
-local REPAIR_PAGES, REPAIR_INTERVAL = 16, 15
+local REPAIR_BURST, REPAIR_INTERVAL = 8, 8
 local lastTransfer, bid, running, waitingSince
 local chat, registered, channels, incoming, budget
 local Read = Market.Read
@@ -175,15 +175,28 @@ function Peers.Channels()
     return channels
 end
 
--- Replay a short gap through the existing send pump. Other listeners have
--- already accepted these pages. Bound the detour so they do not time out.
+-- Replay from the saved wire bytes even when a listener is far behind.
+-- Yield to the live stream after eight pages (under four seconds at the
+-- normal rate). Cap total replay traffic at one extra copy plus a burst.
 local function Repair(state, stream, pump)
     local first = stream.repair
     if not first then return end
+    if stream.burst >= REPAIR_BURST then
+        stream.burst = 0
+        return
+    end
+    if stream.repaired >= stream.nextPage + REPAIR_BURST then
+        stream.repair = nil
+        return
+    end
     local delay = Peers.SendPage(state, state.replay.pages[first], stream, pump)
     if delay == false then return true end
     stream.repair = delay and first+1 < stream.nextPage and first+1 or nil
-    if delay then C_Timer.After(delay, pump) return true end
+    if delay then
+        stream.burst, stream.repaired = stream.burst+1, stream.repaired+1
+        C_Timer.After(delay, pump)
+        return true
+    end
 end
 
 -- Never forward a peer snapshot. Look up only first-hand, current listings
@@ -332,8 +345,8 @@ local function Replay(state, header, first, now)
         or Market.Stamp(Market.LocalHouse(Market:PlayerHouse())) ~= saved.at then return end
     local stream = state.stream
     if stream then
-        if stream.nextPage and first < stream.nextPage and stream.nextPage-first <= REPAIR_PAGES
-            and not stream.repair and now >= (stream.nextRepair or 0) then
+        if stream.nextPage and first < stream.nextPage and not stream.repair and now >= (stream.nextRepair or 0) then
+            stream.burst, stream.repaired = 0, stream.repaired or 0
             stream.repair, stream.nextRepair = first, now+REPAIR_INTERVAL
         end
         return
@@ -385,18 +398,20 @@ function Peers.Download()
     if saved then
         local state = channels[saved.channel]
         return {paused=true, header=saved.header, channel=saved.channel, next=saved.next,
-            online=state and addon.AuctionNetwork.Active(state,saved.sender),
+            online=state and addon.AuctionNetwork.Active(state,saved.sender), pollAt=state and state.pollAt,
             total=Unpack(saved.root,1), count=saved.count, patch=saved.patch}
     end
 end
 
 local function RetryPage(job)
     local now = GetServerTime()
-    if job.waitingPage or now < (job.retryAt or 0) then return end
+    if now < (job.retryAt or 0) then return end
     if not addon.AuctionNetwork.Active(job.state,job.sender) then return end
-    job.retryAt = now+REPAIR_INTERVAL
     if Send(job.state, "L"..job.header..job.next) then
-        job.waitingPage = job.next
+        job.waitingPage, job.retryAt = job.next, now+REPAIR_INTERVAL
+        job.requests = (job.requests or 0)+1
+    else
+        job.retryAt = now+2
     end
 end
 
@@ -413,10 +428,12 @@ local function Watch(job)
             return
         end
         -- No later sequence will reveal a missing final page.
-        if idle >= 8 and job.next > 1 and not job.finished then RetryPage(job) end
+        -- A lost request must not force a minute-long pause. Only a
+        -- valid next page resets the idle timeout, never a request.
+        if idle >= REPAIR_INTERVAL and (job.next > 1 or job.waitingPage) and not job.finished then RetryPage(job) end
         C_Timer.After(4, Expire)
     end
-    C_Timer.After(8, Expire)
+    C_Timer.After(REPAIR_INTERVAL, Expire)
 end
 
 local function Resume(state)
@@ -426,7 +443,7 @@ local function Resume(state)
         Watch({state=state, sender=saved.sender, header=saved.header, revision=saved.revision, at=saved.at,
             root=saved.root, items=saved.items, count=saved.count, removed=saved.removed, next=saved.next, patch=saved.patch,
             base=saved.patch and current, seen=GetServerTime(), requested=true,
-            retryAt=GetServerTime()+REPAIR_INTERVAL, waitingPage=saved.next})
+            retryAt=GetServerTime()+REPAIR_INTERVAL, waitingPage=saved.next, requests=1})
     end
 end
 
@@ -648,7 +665,7 @@ local function Page(job, last, tail, patch)
     end
     for key,value in pairs(page) do job.items[key] = value end
     job.next, job.seen, job.count, job.removed = job.next+1, GetServerTime(), count, removed
-    job.waitingPage = nil
+    job.waitingPage, job.requests = nil, nil
     if last then
         addon.AuctionJournal.Checkpoint(nil)
         job.finished = true
@@ -745,7 +762,9 @@ local function Poll(state)
             addon.AuctionJournal.Poll(state)
         end
     end
-    C_Timer.After(POLL + math.random()*2 - 1, function() Poll(state) end)
+    local delay = POLL + math.random()*2 - 1
+    state.pollAt = GetServerTime() + math.ceil(delay)
+    C_Timer.After(delay, function() Poll(state) end)
 end
 
 local function Join()
@@ -815,6 +834,9 @@ function Peers.Report()
             status = "Last beacon " .. beacon .. " · New requests paused during transfer"
         end
         lines[#lines+1] = name .. " · " .. status .. " · Last sent · " .. (state.lastSent or "No completed uploads")
+        if state.stream and state.stream.repaired then
+            lines[#lines+1] = name .. " · Replayed " .. state.stream.repaired .. " missing pages"
+        end
         if state.budgetWaits or state.sendFailures then
             lines[#lines+1] = ("%s · Upload budget waits %d · Failed sends %d"):format(name,
                 state.budgetWaits or 0, state.sendFailures or 0)

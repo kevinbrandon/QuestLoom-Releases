@@ -3564,6 +3564,20 @@ do
     assert(commands[2]=="" and commands[3]=="check" and #commands==3)
     _G.DBCollector, _G.SlashCmdList = nil, previous
     local social = assert(ConfigMenu().Social).children
+    do
+        local previousAddons = _G.C_AddOns
+        _G.C_AddOns = {
+            IsAddOnLoaded = function(name) return name == "QuestLoomVoices" end,
+            GetAddOnLocalTable = function(name)
+                assert(name == "QuestLoomVoices")
+                return {Menu=function(parent) parent:CreateTitle("Fixture voices") end}
+            end,
+        }
+        assert(ConfigMenu().Social.children["#Fixture voices"])
+        _G.C_AddOns.GetAddOnLocalTable = function() error("Unavailable") end
+        assert(not ConfigMenu().Social.children["#Fixture voices"])
+        _G.C_AddOns = previousAddons
+    end
     local fade = social["Sayings picker fade · 15 sec"].children
     assert(fade["15 sec"].selected() and not fade.Never.selected())
     fade.Never.click()

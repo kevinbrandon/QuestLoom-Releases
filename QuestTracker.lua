@@ -5837,6 +5837,11 @@ local function DescribeConfig(menu, actions)
         "Requires Restore weapons after fishing in Gathering. Laugh and share a random /say line after a successful swap. Click the line outdoors.")
     ToggleOption(social, "Laugh and joke about Aspect of the Cheetah", "cheetahJokes", reactionsChanged, nil,
         "After fighting three or more enemies with Cheetah active, laugh and share a random /say line. Click the line outdoors.")
+    local addons = _G.C_AddOns
+    if addons and addons.IsAddOnLoaded and addons.GetAddOnLocalTable and addons.IsAddOnLoaded("QuestLoomVoices") then
+        local ok, pack = pcall(addons.GetAddOnLocalTable, "QuestLoomVoices")
+        if ok and type(pack) == "table" and type(pack.Menu) == "function" then pack.Menu(social) end
+    end
     local emotes = {CLAP = "Clap", CHEER = "Cheer", RANDOM = "Random"}
     local reactions = social:CreateButton("Nearby level-ups · " .. (emotes[options.nearbyLevelEmote] or "Off"))
     local function Selected(value) return (options.nearbyLevelEmote or false) == value end

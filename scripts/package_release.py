@@ -17,11 +17,13 @@ SECRET_PATTERNS = {
     "local user path": r"(?i)(?:/(?:home|Users)/[^/\s\"']+/|\b[A-Z]:\\Users\\[^\\\s\"']+\\)",
     "character GUID": r"\bPlayer-\d+-[A-Fa-f0-9]{8}\b",
 }
-ADDONS = ("QuestLoom", "LoreAndDisorder")
+ADDONS = ("QuestLoom", "LoreAndDisorder", "QuestLoomVoices")
 LUA_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*\.lua\Z")
 
 
 def addon_source(root: Path, addon: str) -> Path:
+    if addon == "QuestLoomVoices":
+        return root / addon
     return root if addon == "QuestLoom" else root.parent / "LoreAndDisorder"
 
 
@@ -73,6 +75,11 @@ def release_files(root: Path, addon: str = "QuestLoom") -> tuple[str, dict[str, 
     if any(not re.fullmatch(r"Area[A-Za-z]+\.tga", name) for name in swatches):
         raise ValueError("Quest area textures must be top-level Area*.tga files")
     names.extend(swatches)
+    if addon == "QuestLoomVoices":
+        # Sound files are opened by path. Only bundle the named cast and scripts.
+        races = "Dwarf Gnome Human NightElf Orc Skyborne Tauren Troll Undead".split()
+        names.extend(f"{race}{sex}_{kind}{index}.ogg" for race in races for sex in "MF"
+                     for kind in "fc" for index in range(1, 9))
     textures_by_key = {"StrategyIcon": ("Strategy.tga", 64), "RegionMask": ("RegionMask.tga", 128)}
     sizes = {}
     for key, (expected, size) in textures_by_key.items():
@@ -90,6 +97,10 @@ def release_files(root: Path, addon: str = "QuestLoom") -> tuple[str, dict[str, 
         if name == icon_name:
             if not files[name].startswith(b"\x89PNG\r\n\x1a\n"):
                 raise ValueError(f"{name} must be a PNG")
+        elif name.endswith(".ogg"):
+            data = files[name]
+            if not (4096 < len(data) < 256 * 1024 and data.startswith(b"OggS") and data[28:35] == b"\x01vorbis"):
+                raise ValueError(f"{name} must be a short Ogg Vorbis clip")
         elif name in sizes:
             size = sizes[name]
             header = bytes.fromhex("000002000000000000000000") + bytes((size, 0, size, 0, 32, 8))

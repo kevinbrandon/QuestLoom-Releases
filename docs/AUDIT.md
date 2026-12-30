@@ -11,6 +11,14 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.55.3 Forever beta
+
+A listener can retry an unanswered page request after eight seconds. An updated sender can replay gaps larger than 16 pages, yielding to the live stream every eight replayed pages. Both use the existing auction channel and byte budget. Local diagnostics add request timing and replay counts. Only contiguous pages advance the saved position, and the full snapshot still needs verification. Sharing permissions and storage are unchanged.
+
+The optional Voices settings appear in Social only when the companion is loaded and exposes its menu. The main package and source snapshot exclude the voice pack, audio, and renderer.
+
+Simulated peers cover a lost request, a long gap at page 147, an uninterrupted second listener and recovery on the following poll. The tracker tests cover optional menu discovery. Live multiplayer transfers, in-game layout and WowUp updating still need verification.
+
 ## 0.55.2 Forever beta
 
 Auction downloads reuse the existing request for missing pages. A sender can repeat up to 16 recent pages per repair under the shared bandwidth limit. The receiver accepts pages in order and checks the entire snapshot before publishing prices. Paused progress uses the existing saved page and entry counts. This update adds no new sharing permissions or saved fields.

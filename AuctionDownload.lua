@@ -21,9 +21,17 @@ end
 
 local function Metrics(job)
     if job.paused then
-        return job.online and "Retry on next poll" or "Waiting for source", "Next page " .. job.next
+        local status = "Waiting for source"
+        if job.online then
+            local seconds = job.pollAt and math.ceil(job.pollAt - GetServerTime())
+            status = seconds and seconds > 0 and ("Next poll in %ds"):format(seconds) or "Retry on next poll"
+        end
+        return status, "Next page " .. job.next
     end
-    if job.waitingPage then return "Waiting for missing page " .. job.waitingPage, "" end
+    if job.waitingPage then
+        return "Waiting for missing page " .. job.waitingPage, ("Request %d · %ds waiting"):format(
+            job.requests or 1, math.max(0, GetServerTime() - job.seen))
+    end
     local progress = job.progress
     if not progress then return "Waiting for the first page", "" end
     local elapsed = GetTime() - progress.start
