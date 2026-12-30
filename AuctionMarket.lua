@@ -63,7 +63,20 @@ function Market.Scope(house)
 end
 
 function Market.Sharing()
-    return Market.Enabled() and options.auctionSharing ~= false and Market.Scope(Market:PlayerHouse())
+    return Market.Enabled() and options.auctionNetwork == true and Market.Scope(Market:PlayerHouse())
+end
+
+function Market.NetworkIssue()
+    if not options or options.auctionNetwork ~= true then
+        return "Auction Network off · Enable in QuestLoom Config → Auction"
+    end
+    if Market.Mode() == "Disabled" then return "Auction Network paused · Auction prices disabled" end
+    if not Market.Enabled() then return "Auction Network unavailable · Character restrictions" end
+    if not Market.Sharing() then return "Auction Network unavailable · Cannot identify faction market" end
+end
+
+function Market.Relay()
+    return Market.Sharing() and options.auctionRelay == true
 end
 
 function Market.Listen(_, event, callback)
@@ -101,7 +114,7 @@ end
 
 function Market.Receive(at, items, source, revision)
     local now = GetServerTime()
-    if not Market.Sharing() or at > now or now - at >= DAY or at <= Market.Stamp(Market:SavedHouse(player)) then return end
+    if not Market.Sharing() or not addon.AuctionNetwork.Allowed(source) or at > now or now - at >= DAY or at <= Market.Stamp(Market:SavedHouse(player)) then return end
     addon.AuctionJournal.Save({ at=at, scans={{at}}, items=items, shared=true, source=source, revision=revision })
     Market.Changed()
     return true
@@ -128,11 +141,21 @@ function Market.LocalPrice(key, house)
     end
 end
 
-function Market.LastPrice(_, key, house)
+-- Tooltips can show provisional quotes. All trading consumers use LastPrice,
+-- which falls back to first-hand data when the network lacks confidence.
+function Market.Quote(_, key, house, display)
     local row = Market.LocalPrice(key, house)
     local shared = Shared(house)
-    if shared and shared.items[key] and (not row or shared.at > row[1]) then return Decode(shared, key) end
-    return row
+    if house and house == player and Market.Sharing() and (shared or display) then
+        local peer,confidence = addon.AuctionJournal.Price(key,Market.Native() and row)
+        if peer and (display and not row or confidence ~= "Unverified") and (not row or peer[1] > row[1]) then return peer,confidence end
+        if not row then return nil,confidence end
+    end
+    if row then return row, Market.Native() and GetServerTime()-row[1] < 900 and "Verified" or nil end
+end
+
+function Market.LastPrice(_, key, house)
+    return (Market:Quote(key,house,false))
 end
 
 -- Only the selected provider's own records may be advertised. In particular,
@@ -147,7 +170,7 @@ function Market.NativeDays()
     return days
 end
 
-function Market.DailyHistory(_, key, house)
+function Market.DailyHistory(_, key, house, graph)
     local data = Market.LocalHouse(house)
     local result = {}
     if external then
@@ -156,7 +179,7 @@ function Market.DailyHistory(_, key, house)
         for _, day in ipairs(data.history) do result[#result + 1] = Decode(day, key) end
         result[#result + 1] = Decode(data, key)
     end
-    if house and house == player then return addon.AuctionJournal.Merge(key, result) end
+    if house and house == player then return addon.AuctionJournal.Merge(key, result, graph) end
     return result
 end
 
@@ -207,6 +230,7 @@ function Market.Commit(house, at, items)
     end
     previews[house] = nil
     store[key] = {at=at, items=items, scans={{at}}, history=history}
+    if house == player then addon.AuctionJournal.Audit() end
     Market.Changed()
     if house == player then addon.AuctionPeers.Offer() end
 end
@@ -264,8 +288,17 @@ local function Tooltip(tip, data)
     addon.AuctionGraph.Observe(id, link)
     if external and not Shared(house) then return end
     local suffix = Market:SuffixKey(link)
-    local key = suffix and Market:LastPrice(suffix, house) and suffix or id
-    local row = Market:LastPrice(key, house)
+    local key = suffix or id
+    local row, confidence = Market:Quote(key,house,true)
+    if suffix and not row and not confidence then
+        key = id
+        row,confidence = Market:Quote(key,house,true)
+    end
+    if confidence then
+        local colors = {Verified="55ff77",High="55ff77",Moderate="ffdd44",Unverified="ff9933",Suspicious="ff5555"}
+        tip:AddDoubleLine("AH confidence","|cff"..colors[confidence]..confidence.."|r",.6,.9,1)
+        if confidence == "Suspicious" then return end
+    end
     if not row then
         local snapshot = Preview(house)
         local low = snapshot and snapshot.prices[id]
@@ -300,6 +333,7 @@ function Market.Init(account, settings)
         if GetServerTime and GetServerTime() - data.at >= DAY * 30 then store[key] = nil end
     end
     addon.AuctionScan.Init(account)
+    addon.AuctionNetwork.Init(account)
     addon.AuctionJournal.Init(account)
     addon.AuctionPeers.Init()
     Market.Configure(Market.Mode())
@@ -327,10 +361,21 @@ function Market.Menu(menu)
         local status = addon.AuctionPeers.Status()
         if status then provider:CreateTitle(status) end
     end
-    menu:CreateCheckbox("Share auction scans with guild and group", function() return options.auctionSharing ~= false end,
+    provider:CreateTitle("Auction Network shares native prices with your guild and home group.")
+    if Market.Sharing() then provider:CreateTitle(addon.AuctionNetwork.Report()) end
+    provider:CreateCheckbox("Allow one-hop graph sharing", function() return options.auctionRelay == true end,
         function()
-            options.auctionSharing = options.auctionSharing == false
-            if not options.auctionSharing then addon.AuctionJournal.Clear() end
+            options.auctionRelay = not options.auctionRelay
+            addon.AuctionPeers.Reset()
+            Market.Changed()
+        end)
+    menu:CreateCheckbox("QuestLoom Auction Network", function() return options.auctionNetwork == true end,
+        function()
+            if options.auctionNetwork then
+                addon.AuctionNetwork.Leave()
+                options.auctionRelay = nil
+            end
+            options.auctionNetwork = not options.auctionNetwork
             addon.AuctionPeers.Reset()
             Market.Changed()
         end)

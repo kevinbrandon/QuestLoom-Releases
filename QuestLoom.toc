@@ -6,7 +6,7 @@
 ## X-RegionMask: RegionMask.tga
 ## Notes: Shortens backtracking through your active quests and points to the next stop.
 ## Author: OpenAI
-## Version: 0.53.0
+## Version: 0.54.0
 ## X-Keybindings: Bindings.xml
 ## OptionalDeps: QuestieDB, AuctionDB, DropTables_Data, ForeverDB, ForeverDB_Collector
 ## SavedVariables: QuestLoomAccount
@@ -20,6 +20,9 @@ AuctionScan.lua
 AuctionGraph.lua
 AuctionPeers.lua
 AuctionJournal.lua
+AuctionNetwork.lua
+AuctionConsensus.lua
+AuctionBuckets.lua
 Router.lua
 GroundTiles.lua
 RoadTiles.lua

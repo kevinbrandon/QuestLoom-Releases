@@ -12,7 +12,7 @@ end
 
 local function History(key, house, first, now)
     local rows = {}
-    for _, row in ipairs(Market:DailyHistory(key, house) or {}) do
+    for _, row in ipairs(Market:DailyHistory(key, house, true) or {}) do
         if type(Read(row)) == "table" and not (_G.issecrettable and _G.issecrettable(row))
             and Number(row[1]) and row[1] >= first*DAY and row[1] <= now
             and Number(row[2]) and Number(row[3]) and row[3] >= row[2] and Number(row[4]) then
@@ -34,7 +34,8 @@ local function Inspect(index)
     local row = chart.rows[chart.first + index]
     chart.cursor:SetPoint("BOTTOM", chart, "BOTTOMLEFT", index*W/(days-1), 0)
     chart.cursor:Show()
-    frame.day:SetText(Day(chart.first + index) .. (row and row[5] == true and " · Peer" or ""))
+    frame.day:SetText(Day(chart.first + index))
+    frame.hint:SetText(row and row[5] == true and ("Peer · "..(row[6] or "Unverified").." · Check current listings before trading.") or chart.hint)
     frame.low:SetText("Min  " .. (row and Market:Money(row[2]) or "—"))
     frame.mid:SetText("Median  " .. (row and Market:Money(row[3]) or "—"))
     frame.units:SetText(row and row[4] .. " listed" or "No listing data")
@@ -119,9 +120,9 @@ local function Draw()
     chart.finish:SetText(Day(first+days-1))
     Plot(chart.median, 3, low, high-low, 1,.76,.24, 7)
     Plot(chart.minimum, 2, low, high-low, .24,.87,.94, 4)
+    chart.hint = count == 1 and "One day recorded. Scan on another day to see a trend."
+        or "Hover the chart for daily prices. Gaps mark days without observations."
     Inspect(last)
-    frame.hint:SetText(count == 1 and "One day recorded. Scan on another day to see a trend."
-        or "Hover the chart for daily prices. Gaps mark days without observations.")
 end
 
 local function Text(parent, anchor, x, y, font)

@@ -245,7 +245,7 @@ local function PriceSpiked(key, house, row, now)
     local quoteDay = timestamp - timestamp % SECONDS_PER_DAY
     local minimums, medians, seenDays = {}, {}, {}
     for _, point in ipairs(history) do
-        if PublicTable(point) and Number(point[1], earliest) and point[1] < quoteDay
+        if PublicTable(point) and point[6] ~= "Unverified" and Number(point[1], earliest) and point[1] < quoteDay
             and Number(point[2], 1) and Number(point[3], point[2]) then
             local day = math.floor(point[1] / SECONDS_PER_DAY)
             if not seenDays[day] then

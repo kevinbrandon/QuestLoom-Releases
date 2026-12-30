@@ -3883,6 +3883,7 @@ SlashCmdList.QUESTLOOM = function(message)
     elseif command == "reset-skips" then RebuildResettingSkips()
     elseif command == "profile" or command:match("^profile%s") then
         Profiler.Command(command:match("^profile%s+(%S+)$"))
+    elseif command == "peers" or command:match("^peers%s") then addon.AuctionNetwork.Command(command)
     elseif command == "scan debug" then addon.ShowCopyableReport("QuestLoom auction scan", addon.AuctionScan.Report())
     elseif command == "scan" then print("QuestLoom · " .. addon.AuctionScan.Request())
     elseif command == "graph" or command:match("^graph%s") then

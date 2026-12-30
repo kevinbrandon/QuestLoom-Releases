@@ -4,10 +4,10 @@
 local _, addon = ...
 local Peers, Market = {}, addon.AuctionMarket
 addon.AuctionPeers = Peers
-local PREFIX = "QLMarket1"
+local PREFIX = "QLMarket2"
 local MAX_PAGES, MAX_ITEMS, TTL = 4096, 60000, 86400
-local POLL = 60
-local lastTransfer
+local POLL, FRESH = 60, 900
+local lastTransfer, bid, running, waitingSince
 local chat, registered, channels, incoming, budget
 local Read = Market.Read
 
@@ -151,11 +151,11 @@ end
 local function Stream(state, offer)
     local house = Market:PlayerHouse()
     local data = Market.LocalHouse(house)
-    if not data or not data.items or Market.Stamp(data) ~= offer.at then return end
+    if not Market.Native() or not data or not data.items or Market.Stamp(data) ~= offer.at then return end
     -- Compare the wire values actually sent, including the exact variant and
     -- quantity. Do not use daily history as a baseline: it can skip scans.
-    local base = state.base
-    if not base or base.revision ~= offer.request then base = nil end
+    local base = offer.compared or state.base
+    if not offer.compared and (not base or base.revision ~= offer.request) then base = nil end
     local snapshot = {items={}, revision=offer.revision, at=offer.at}
     -- Keep the exact bytes for one stream. The provider can change iteration
     -- order, so regenerating the tail by page number could produce gaps.
@@ -190,7 +190,8 @@ local function Stream(state, offer)
                         local row = Market.LocalPrice(id, house)
                         if row and row[1] == offer.at and ValidPrice(row[2],row[3],row[4]) then
                             encoded = Encode(id, row)
-                            if not base or base.items[id] ~= encoded then entry = encoded end
+                            if not base or base.changed and addon.AuctionBuckets.Changed(base,id,data.items[id])
+                                or not base.changed and base.items[id] ~= encoded then entry = encoded end
                         end
                     end
                     if entry and #body + #entry > limit then full = true break end
@@ -253,7 +254,8 @@ local function Request(state, header, revision, now)
 end
 
 local function Offer(state, since)
-    if state.stream or not Active(state) then return end
+    if state.stream or not Market.Native() or not Active(state) then return end
+    if state.offer and state.offer.compare and state.offer.expires > GetServerTime() and not state.offer.queued then return end
     local now = GetServerTime()
     local at = Market.Stamp(Market.LocalHouse(Market:PlayerHouse()))
     if now < state.nextStream and state.offer and at <= state.offer.at then return end
@@ -267,8 +269,16 @@ local function Offer(state, since)
         local header = "|" .. state.scope .. "|" .. at .. "|" .. token .. "|"
         if state.offer and at > state.offer.at then state.nextStream = 0 end
         state.nextOffer = GetServerTime() + 30
-        state.offer = {header=header, at=at, revision=at..":"..token, expires=GetServerTime()+15}
-        Send(state, "O" .. header)
+        local data = Market.LocalHouse(Market:PlayerHouse())
+        local function Valid()
+            return Active(state) and data and data.at == at and Market.LocalHouse(Market:PlayerHouse()) == data
+        end
+        if not Valid() then return end
+        addon.AuctionBuckets.Index(data.items,Valid,function(index)
+            state.offer = {header=header, at=at, revision=at..":"..token, expires=GetServerTime()+20,index=index}
+            addon.AuctionNetwork.Beacon(state)
+            Send(state, "O" .. header .. (state.base and state.base.revision or "") .. "|" .. index.root)
+        end)
     end)
 end
 
@@ -301,7 +311,9 @@ local function Watch(job)
     incoming = job
     local function Expire()
         if incoming ~= job then return end
-        if GetServerTime() - job.seen >= 20 or not Active(job.state) then incoming = nil
+        if GetServerTime() - job.seen >= 20 or not Active(job.state) then
+            addon.AuctionNetwork.Timeout(job.sender)
+            incoming = nil
         else C_Timer.After(20, Expire) end
     end
     C_Timer.After(20, Expire)
@@ -309,51 +321,181 @@ end
 
 local function Resume(state)
     local saved = addon.AuctionJournal.Pending()
-    if not saved or saved.channel ~= state.channel then return end
+    if not saved or saved.channel ~= state.channel or not addon.AuctionNetwork.Active(state,saved.sender) then return end
     local current = Market:SavedHouse(Market:PlayerHouse())
-    if saved.at <= Latest() or (saved.patch and (not current or current.revision ~= saved.base or current.source ~= saved.sender)) then
+    if saved.at <= Latest() or (saved.patch and (not current or addon.AuctionBuckets.Revision(current) ~= saved.base or current.source ~= saved.baseSource)) then
         addon.AuctionJournal.Checkpoint(nil)
         return
     end
     if Send(state,"L"..saved.header..saved.next) then
         Watch({state=state, sender=saved.sender, header=saved.header, revision=saved.revision, at=saved.at,
-            items=saved.items, count=saved.count, removed=saved.removed, next=saved.next, patch=saved.patch,
+            root=saved.root, items=saved.items, count=saved.count, removed=saved.removed, next=saved.next, patch=saved.patch,
             base=saved.patch and current, seen=GetServerTime(), requested=true, resuming=true})
     end
 end
 
-local function Accept(state, sender, header, at, revision)
-    if state.pending and state.pending <= at then state.pending = nil end
-    if at <= Latest() or (incoming and (incoming.at > at or incoming.at == at and not incoming.resuming)) then return end
-    local job = {state=state, sender=sender, header=header, at=at, next=1, items={}, count=0, seen=GetServerTime()}
-    local old = Market:SavedHouse(Market:PlayerHouse())
-    if old and old.shared and old.source == sender and old.revision then job.base = old end
-    job.revision = revision
-    Watch(job)
-    -- A client with the exact previous snapshot can ask for a patch. Older
-    -- senders ignore P and will answer the standard request a few seconds later.
-    C_Timer.After(1 + math.random()*2, function()
-        if incoming ~= job or job.requested or at <= Latest() then return end
-        local request = job.base and ("P" .. header .. job.base.revision) or ("R" .. header)
-        job.requested = Send(state, request)
-    end)
-    if job.base then
-        C_Timer.After(8, function()
-            if incoming == job and job.next == 1 and at > Latest() then
-                job.requested = Send(state, "R" .. header) or job.requested
-            end
-        end)
+-- Automatic scanner election. Sharing a channel does not imply that anyone
+-- else is at an auctioneer. Only an eligible client bids, then the lowest
+-- ticket starts. A short lease covers late arrivals and disappears on logout.
+local function Signal(state, op, ticket)
+    addon.AuctionNetwork.Beacon(state)
+    return Send(state, op.."|"..state.scope.."|"..GetServerTime().."|"..ticket.."|")
+end
+
+local function Announce(op, ticket)
+    local sent = false
+    for _, state in pairs(channels) do
+        if Signal(state, op, ticket) then sent = true end
+    end
+    return sent
+end
+
+function Peers.CancelBid()
+    bid, waitingSince = nil, nil
+end
+
+function Peers.ScanStarted(house)
+    local ticket = bid or math.random(100000,999999)
+    Peers.CancelBid()
+    if not registered or not Market.Sharing() or house ~= Market:PlayerHouse() then return end
+    local scan = {ticket=ticket}
+    running = scan
+    local function Heartbeat()
+        if running ~= scan then return end
+        Announce("S", ticket)
+        C_Timer.After(6, Heartbeat)
+    end
+    Heartbeat()
+end
+
+function Peers.ScanEnded(success)
+    if running then
+        Announce(success and "T" or "X", running.ticket)
+        running = nil
     end
 end
 
+local function Coordinate(state, op, sender, ticket, now)
+    if not Market.Native() then return end
+    if op == "C" then
+        if running then
+            if now >= (state.nextReply or 0) then
+                state.nextReply = now+2
+                Signal(state,"S",running.ticket)
+            end
+            return
+        end
+        if addon.AuctionNetwork.Trusted(sender) and (not state.bidUntil or state.bidUntil <= now or ticket < state.bid) then
+            state.bid, state.bidUntil, state.bidder = ticket, now+4, sender
+        end
+        -- A new visitor may have missed the offer after the last scan.
+        local at = Market.Stamp(Market.LocalHouse(Market:PlayerHouse()))
+        if at <= now and now-at < FRESH and now >= (state.nextReply or 0) then
+            state.nextReply = now+4
+            Signal(state,"T",ticket)
+            Offer(state,now-FRESH)
+        end
+    elseif (op == "S" or op == "T") and addon.AuctionNetwork.Trusted(sender) then
+        state.scanner = {sender=sender,ticket=ticket,expires=now+16,ready=op=="T"}
+        state.bidUntil = nil
+    elseif op == "X" and state.scanner and state.scanner.sender == sender and state.scanner.ticket == ticket then
+        state.scanner = nil
+    end
+end
+
+-- No local cooldown is spent while waiting. A manual scan bypasses this
+-- decision. Never rely indefinitely on a peer's unverified announcement.
+function Peers.ScanDelay(house)
+    if not registered or not Market.Sharing() or house ~= Market:PlayerHouse() then return end
+    local now = GetServerTime()
+    local data = Market:SavedHouse(house)
+    -- Always bootstrap and periodically verify locally at an eligible
+    -- auctioneer, even if other players continuously announce fresh scans.
+    if now-Market.Stamp(Market.LocalHouse(house)) >= 21600 then return end
+    if data and data.shared and addon.AuctionNetwork.Trusted(data.source) and not next(data.quarantine or {}) and now-data.at < FRESH then
+        Peers.CancelBid()
+        return math.min(5,FRESH-(now-data.at)), "Using peer scan from "..Market:Age(data.at).." ago"
+    end
+    if not next(channels) then return end
+    waitingSince = waitingSince or now
+    local expired = now-waitingSince >= 150
+    if incoming and Active(incoming.state) and addon.AuctionNetwork.Trusted(incoming.sender) and now-incoming.at < FRESH and (not expired or incoming.next > 1) then
+        bid = nil
+        return 1, incoming.next > 1 and "Receiving peer prices" or "Waiting for peer prices"
+    end
+    if expired then return end
+    for _, state in pairs(channels) do
+        local other = state.scanner
+        if Active(state) and other and addon.AuctionNetwork.Trusted(other.sender) and now < other.expires then
+            bid = nil
+            return 1, other.ready and "Waiting for peer prices" or "Another player is scanning"
+        end
+    end
+    if not bid then
+        bid = math.random(100000,999999)
+        if Announce("C",bid) then return 1.25, "Checking for another scanner" end
+        return
+    end
+    for _, state in pairs(channels) do
+        if Active(state) and state.bidUntil and addon.AuctionNetwork.Trusted(state.bidder) and now < state.bidUntil and state.bid < bid then
+            bid = nil
+            return 2, "Waiting for elected scanner"
+        end
+    end
+end
+
+local function Compared(state,offer,base)
+    offer.queued,offer.compared = true,base
+    Stream(state,offer)
+end
+
+local function Accept(state, sender, header, at, revision, summary)
+    local buckets = addon.AuctionBuckets
+    local root,vector,advertised = buckets.Parse(summary)
+    if not root then return end
+    if at <= Latest() then return end
+    if incoming and not incoming.resuming and (incoming.requested or not addon.AuctionNetwork.Better(sender,at,false,incoming)) then return end
+    local job = {state=state, sender=sender, header=header, at=at, next=1, items={}, count=0, seen=GetServerTime()}
+    local old = Market:SavedHouse(Market:PlayerHouse())
+    if old and old.items and (old.shared or Market.Native()) and not state.forceFull then job.base = old end
+    job.revision,job.root = revision,root
+    Watch(job)
+    C_Timer.After(3, function()
+        if incoming ~= job or job.requested or at <= Latest() then return end
+        if job.base and (old.source ~= sender or old.revision ~= advertised) then
+            if vector[0] < 128 then job.base = nil
+            else return buckets.Start(job,vector,function() return incoming == job and Active(state) and job.next == 1 end) end
+        end
+        local request = job.base and ("P" .. header .. job.base.revision) or ("R" .. header)
+        job.requested = Send(state, request)
+    end)
+    local function Fallback()
+        if incoming ~= job or job.next ~= 1 or at <= Latest() then return end
+        if job.compare and GetServerTime()-job.seen < 10 then return C_Timer.After(5,Fallback) end
+        job.compare = nil
+        job.requested = Send(state,"R"..header) or job.requested
+    end
+    if job.base then C_Timer.After(10,Fallback) end
+end
+
 local function Publish(job)
-    local function Commit(items)
+    local function Verified(items,index)
         if incoming ~= job then return end
+        if index.root ~= job.root then
+            job.state.forceFull,incoming = true,nil
+            addon.AuctionJournal.Checkpoint(nil)
+            if not job.patch then addon.AuctionNetwork.Invalid(job.sender) end
+            return
+        end
+        job.state.forceFull = nil
         if Active(job.state) and next(items) and Market.Receive(job.at, items, job.sender, job.revision) then
             lastTransfer = (job.patch and "Peer patch" or "Full peer scan") .. " · " .. job.count
                 .. (job.patch and (" changes · " .. job.removed .. " removed") or " entries")
         end
         incoming = nil
+    end
+    local function Commit(items)
+        addon.AuctionBuckets.Index(items,function() return incoming == job end,function(index) Verified(items,index) end)
     end
     if not job.patch then return Commit(job.items) end
     -- Apply updates to a new map. A stale or interrupted patch must never
@@ -382,12 +524,13 @@ local function Page(job, last, tail, patch)
     if job.finished or (job.next > 1 and patch ~= job.patch) then return end
     if patch then
         local revision, rest = tail:match("^(%d+:%d+)|(.*)$")
-        if not job.base or not revision or revision ~= job.base.revision then return end
+        if not job.base or not revision or revision ~= addon.AuctionBuckets.Revision(job.base) then return end
         tail = rest
     end
     job.patch, job.removed = patch, job.removed or 0
     local index, body = tail:match("^(%d+)|(.*)$")
-    if tonumber(index) ~= job.next or job.next > MAX_PAGES or not Active(job.state) then return end
+    if not index or job.next > MAX_PAGES or not Active(job.state) then return end
+    if tonumber(index) ~= job.next then return false,"gap" end
     local pos, page, count, removed = 1, {}, job.count, job.removed
     while pos <= #body do
         local key, value, after = Decode(body, pos, patch)
@@ -410,7 +553,7 @@ local function Page(job, last, tail, patch)
     else
         addon.AuctionJournal.Checkpoint({channel=job.state.channel, sender=job.sender, header=job.header,
             revision=job.revision, at=job.at, items=job.items, count=count, removed=removed, next=job.next,
-            patch=patch, base=job.base and job.base.revision})
+            patch=patch, root=job.root, base=job.base and addon.AuctionBuckets.Revision(job.base), baseSource=job.base and job.base.source})
     end
     return true
 end
@@ -424,26 +567,39 @@ local function Receive(prefix, message, channel, sender)
     if state.second ~= now then state.second, state.packets = now, 0 end
     state.packets = state.packets + 1
     if state.packets > 64 then return end
-    if message:match("^[HABJKIV]|") then
+    if message:match("^[NY]|") then return addon.AuctionNetwork.Discover(state,sender,message,now) end
+    if not addon.AuctionNetwork.Active(state,sender) then return end
+    if message:match("^[HABJKIVv]|") then
         return addon.AuctionJournal.Message(state, sender, message, now)
     end
-    local op, scope, stamp, token, tail = message:match("^([QORDEPUZL])|([%w%-]+)|(%d+)|(%d+)|(.*)$")
+    local op, scope, stamp, token, tail = message:match("^([QORDEPUZLCSTXFMWG])|([%w%-]+)|(%d+)|(%d+)|(.*)$")
     if scope ~= state.scope or #token > 6 or #stamp > 12 then return end
     local at = tonumber(stamp)
     if at > now then return end
+    if op == "C" or op == "S" or op == "T" or op == "X" then
+        if now-at <= 5 and #token == 6 and tail == "" then Coordinate(state,op,sender,tonumber(token),now) end
+        return
+    end
     if op == "Q" then
         if tail == "" then Offer(state, at) end
         return
     end
-    if now-at >= TTL then return end
+    if now-at >= TTL or #token ~= 6 then return end
     local header = "|" .. scope .. "|" .. stamp .. "|" .. token .. "|"
-    if op == "O" and tail == "" then Accept(state, sender, header, at, stamp..":"..token)
+    if op == "O" then Accept(state, sender, header, at, stamp..":"..token,tail)
+    elseif op == "F" or op == "M" or op == "W" or op == "G" then
+        addon.AuctionBuckets.Message(state,sender,op,header,tail,incoming,Compared)
     elseif op == "L" and tail:match("^%d%d?%d?%d?$") then Replay(state,header,tonumber(tail),now)
     elseif op == "R" and tail == "" then Request(state,header,nil,now)
     elseif op == "P" and #tail <= 20 and tail:match("^%d+:%d+$") then Request(state,header,tail,now)
     elseif (op == "D" or op == "E" or op == "U" or op == "Z") and incoming and incoming.state == state
         and incoming.header == header and incoming.requested and incoming.sender == sender then
-        if not Page(incoming, op == "E" or op == "Z", tail, op == "U" or op == "Z") then incoming = nil end
+        if addon.AuctionBuckets.Duplicate(incoming,message) then return end
+        local ok,reason = Page(incoming, op == "E" or op == "Z", tail, op == "U" or op == "Z")
+        if not ok then
+            incoming = nil
+            if reason ~= "gap" then addon.AuctionNetwork.Invalid(sender) end
+        end
     end
 end
 
@@ -451,6 +607,10 @@ local function Poll(state)
     if channels[state.channel] ~= state then return end
     if state.base and GetServerTime()-state.base.at >= TTL then state.base = nil end
     if state.replay and GetServerTime()-state.replay.at >= TTL then state.replay = nil end
+    if Active(state) then
+        addon.AuctionNetwork.Beacon(state,true)
+        addon.AuctionJournal.CheckSample(state)
+    end
     if Active(state) and not incoming and not state.stream then
         Resume(state)
         if Send(state, "Q|" .. state.scope .. "|" .. Latest() .. "|0|") then
@@ -458,7 +618,7 @@ local function Poll(state)
             addon.AuctionJournal.Poll(state)
         end
     end
-    C_Timer.After(POLL, function() Poll(state) end)
+    C_Timer.After(POLL + math.random()*2 - 1, function() Poll(state) end)
 end
 
 local function Join()
@@ -496,18 +656,40 @@ function Peers.Status()
 end
 
 function Peers.Report()
-    if not Market.Sharing() then return "Auction sharing off or unavailable" end
-    if not registered then return "Auction sharing unavailable" end
-    if not next(channels) then return "No guild or home group channel" end
-    local lines = {Peers.Status(), addon.AuctionJournal.Status()}
+    local issue = Market.NetworkIssue()
+    if issue then return issue end
+    if not registered then return "Auction Network unavailable · Addon messaging unavailable" end
+    if not next(channels) then return "Auction Network on · No guild or home group channel" end
+    if chat.InChatMessagingLockdown and Read(chat.InChatMessagingLockdown()) ~= false then
+        return "Auction Network paused · WoW chat restrictions"
+    end
+    local lines = {Peers.Status(), addon.AuctionJournal.Status(), addon.AuctionNetwork.Report()}
+    if running then lines[#lines+1] = "Coordinating · Scanning locally"
+    elseif bid then lines[#lines+1] = "Coordinating · Choosing scanner" end
     for name, state in pairs(channels) do
+        local other = state.scanner
+        if not running and other and other.expires > GetServerTime() then
+            lines[#lines+1] = name .. (other.ready and " · Peer prices announced" or " · Peer scanning")
+        end
         local poll = state.lastPoll and (GetServerTime()-state.lastPoll .. "s ago") or "pending"
         lines[#lines+1] = name .. " · Last poll " .. poll .. " · Last sent · " .. (state.lastSent or "None")
     end
     return table.concat(lines, "\n")
 end
 
+function Peers.Forget(name)
+    if incoming and incoming.sender == name then incoming = nil end
+    for _,state in pairs(channels) do
+        if state.contacts then state.contacts[name] = nil end
+        if state.scanner and state.scanner.sender == name then state.scanner = nil end
+        if state.bidder == name then state.bidUntil = nil end
+    end
+    addon.AuctionJournal.Forget(name)
+end
+
 function Peers.Reset()
+    Peers.CancelBid()
+    if not Market.Sharing() then running = nil end
     channels, incoming, lastTransfer = {}, nil, nil
     addon.AuctionJournal.Reset()
     Join()

@@ -33,7 +33,7 @@ end
 local function Load(account,options)
     frames={}
     local addon = {GuildProfile={ServerTime=GetServerTime}}
-    for _,name in ipairs({"QuestGold","GuildTransport","AuctionMarket","AuctionScan","AuctionGraph","AuctionPeers","AuctionJournal","GearPlanner","GuildCrafting"}) do
+    for _,name in ipairs({"QuestGold","GuildTransport","AuctionMarket","AuctionScan","AuctionGraph","AuctionPeers","AuctionJournal","AuctionNetwork","AuctionConsensus","AuctionBuckets","GearPlanner","GuildCrafting"}) do
         assert(loadfile(name .. ".lua"))("QuestLoom",addon)
     end
     addon.AuctionMarket.Init(account,options)
@@ -97,6 +97,10 @@ Tick(.5)
 assert(more==1)
 Event("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
 local timing = addon.AuctionScan.Report()
+assert(timing:find("Auction Network off · Enable in QuestLoom Config → Auction",1,true))
+settings.auctionNetwork=true
+assert(addon.AuctionScan.Report():find("Addon messaging unavailable",1,true))
+settings.auctionNetwork=nil
 assert(timing:find("Listings 605/605") and timing:find("Full scan complete · 5.50 s total",1,true))
 assert(timing:find("Browse 1.50 s",1,true) and timing:find("Queries 2") and timing:find("Totals checked"))
 assert(not timing:find("item:") and not timing:find("3820"))
@@ -240,7 +244,7 @@ end
 print("Verified native scan recovery, mode changes, browser-only minimums and interruption feedback")
 
 do
-    local original, barPanel, calls = CreateFrame, nil, requests
+    local original, barPanel, calls = _G.CreateFrame, nil, requests
     local widget, graph = {}
     _G.UIParent = {}
     local function noop() end
@@ -264,7 +268,7 @@ do
     _G.CreateFrame = function(kind, name, owner)
         if not owner then return original() end
         if name == "QuestLoomAuctionGraph" then
-            assert(owner == UIParent and not graph)
+            assert(owner == _G.UIParent and not graph)
             graph = New()
             return graph
         end
@@ -305,7 +309,7 @@ do
     barPanel:OnUpdate(1)
     assert(barPanel.bar.value == 1 and barPanel.title.text:find("complete"))
     local history = barPanel.history.text
-    assert(history:find(date("%b %d %H:%M", GetServerTime()), 1, true) and barPanel.timer.text:find("15:00"))
+    assert(history:find(_G.date("%b %d %H:%M", GetServerTime()), 1, true) and barPanel.timer.text:find("15:00"))
     Tick(61)
     barPanel:OnUpdate(1)
     assert(barPanel.button.text == "Cooldown")
@@ -358,7 +362,7 @@ do
     assert(graph.low.text == "Min  15c")
     Tick(2)
     market.Receive(GetServerTime(), {[3820]="1,1,45"})
-    assert(market:LastPrice(3820,"Horde")[2] == 1 and graph.low.text == "Min  15c")
+    assert(market:LastPrice(3820,"Horde")[2] == 15 and graph.low.text == "Min  15c", "Unsolicited observation ignored")
     market.Commit("Neutral", GetServerTime(), {[3820]="23,26,2"})
     _G.UnitFactionGroup = function(unit) if unit == "player" then return "Horde" end end
     _G.IsShiftKeyDown = function() return true end
@@ -486,10 +490,10 @@ print("Verified automatic eligibility, early browsing and recovery from an empty
 _G.AuctionDB, C_AuctionHouse = nil,nil
 _G.IsInGuild=function() return true end
 local peers, messages, blocked,activeChannel={}, {}, false, "GUILD"
-local function Peer(name,priorSaved)
-    local saved,opt=priorSaved or {},{}
+local function Peer(name,priorSaved,options)
+    local saved,opt=priorSaved or {},options or {auctionNetwork=true}
     _G.C_ChatInfo={
-        RegisterAddonMessagePrefix=function(prefix) return prefix=="QLMarket1" end,
+        RegisterAddonMessagePrefix=function(prefix) return prefix=="QLMarket2" end,
         SendAddonMessage=function(prefix,body,channel)
             assert(#body<=240 and channel==activeChannel)
             messages[#messages+1]={name,body}
@@ -500,8 +504,10 @@ local function Peer(name,priorSaved)
         end,
     }
     local a=Load(saved,opt)
-    local frame=frames.CHAT_MSG_ADDON
-    peers[name]={market=a.AuctionMarket,gear=a.GearPlanner,saved=saved,options=opt,journal=a.AuctionJournal,sync=a.AuctionPeers,scan=a.AuctionScan,
+    function a.AuctionMarket:Display(key,house) return self:Quote(key,house,true) end
+    local frame, handlers=frames.CHAT_MSG_ADDON, frames
+    peers[name]={buckets=a.AuctionBuckets,network=a.AuctionNetwork,craft=a.GuildCrafting,market=a.AuctionMarket,gear=a.GearPlanner,saved=saved,options=opt,journal=a.AuctionJournal,sync=a.AuctionPeers,scan=a.AuctionScan,
+        event=function(event) handlers[event].callback(handlers[event],event) end,
         fire=function(...) frame.callback(frame,"CHAT_MSG_ADDON",...) end}
     return peers[name]
 end
@@ -516,18 +522,24 @@ assert(#messages<700,"Bound packet count for a large scan")
 local received=assert(second.market:SavedHouse("Horde"))
 assert(received.shared and second.gear.AuctionScan().shared)
 for k,v in pairs(items) do assert(received.items[k]==v) end
-assert(second.market:LastPrice(5,"Horde")[5] and not next(second.saved.auctions))
-assert(not second.market:LastPrice(5,"Neutral"))
+assert(second.market:Display(5,"Horde")[5] and not next(second.saved.auctions))
+assert(not second.market:Display(5,"Neutral"))
 for _,msg in ipairs(messages) do
     assert(msg[1]=="A" or not msg[2]:match("^[DEO]"), "No peer forwarding")
 end
 local function Deliver(body,source,channel)
-    second.fire("QLMarket1",body,channel or "GUILD",source or "A")
+    second.fire("QLMarket2",body,channel or "GUILD",source or "A")
 end
 local at=GetServerTime()
 local header="|us-2-Horde|"..at.."|123456|"
 -- Index 1, unit price 10, no optional fields.
 local sample = "8A"
+local function Signature(peer,data,base)
+    local signature
+    peer.buckets.Index(data,function() return true end,function(index) signature=(base or "").."|"..index.root end)
+    return assert(signature)
+end
+local summary = Signature(second,{[1]="10,10,1"})
 Deliver("O"..header,"A","WHISPER")
 Deliver("E"..header.."1|"..sample)
 for _,bad in ipairs({header:gsub("Horde","Alliance"),header:gsub("us","eu"),header:gsub("us%-2","us-1"),
@@ -537,26 +549,26 @@ for _,bad in ipairs({header:gsub("Horde","Alliance"),header:gsub("us","eu"),head
     Deliver("E"..bad.."1|"..sample)
 end
 assert(second.market:SavedHouse("Horde")==received)
-Deliver("O"..header)
+Deliver("O"..header..summary)
 Deliver("R"..header)
 Deliver("E"..header.."1|"..sample,"C")
 Deliver("D"..header.."1|"..sample)
 Deliver("E"..header.."3|GA")
 assert(second.market:SavedHouse("Horde")==received, "Reject gaps, mismatched senders, scopes and channels")
-Deliver("O"..header)
+Deliver("O"..header..summary)
 Deliver("R"..header)
 Deliver("E"..header.."1|8_")
 assert(second.market:SavedHouse("Horde")==received,"Reject malformed prices")
-Deliver("O"..header)
+Deliver("O"..header..summary)
 Deliver("R"..header)
 Deliver("E"..header.."1|"..sample..sample)
 assert(second.market:SavedHouse("Horde")==received,"Reject duplicate keys")
-Deliver("O"..header)
+Deliver("O"..header..summary)
 Deliver("R"..header)
 Deliver("E"..header.."1|"..sample)
-assert(second.market:LastPrice(1,"Horde")[2]==10,"A later complete peer scan can replace the prior peer scan")
+assert(second.market:Display(1,"Horde")[2]==10,"A later complete peer scan can replace the prior peer scan")
 second.market.Commit("Horde",at,{[1]="12,30,1"})
-assert(second.market:LastPrice(1,"Horde")[2]==12)
+assert(second.market:Display(1,"Horde")[2]==12)
 blocked=true
 local toggle, modes
 local menu={CreateButton=function(self) return self end,CreateTitle=function() end,
@@ -564,16 +576,16 @@ local menu={CreateButton=function(self) return self end,CreateTitle=function() e
     CreateRadio=function(_,_,_,set) modes=set end}
 second.market.Menu(menu)
 toggle()
-assert(not second.options.auctionSharing)
+assert(not second.options.auctionNetwork)
 modes("Disabled")
 assert(not second.market:PlayerHouse())
 modes("Automatic")
-assert(not second.market:LastPrice(5,"Horde"))
-Deliver("O"..header)
+assert(not second.market:Display(5,"Horde"))
+Deliver("O"..header..summary)
 Deliver("R"..header)
 assert(not second.market.Sharing())
 Tick(86401)
-assert(not second.market:LastPrice(5,"Horde"))
+assert(not second.market:Display(5,"Horde"))
 -- A scanner joining a party can supply an existing local AHDB scan to
 -- a native client even if the party's initial query went unanswered.
 blocked,peers,activeChannel=false,{},"PARTY"
@@ -590,7 +602,7 @@ _G.AuctionDB={sv={}, PlayerHouse=function() return "Horde" end,
 local provider=Peer("Supplier")
 Tick(30)
 assert(not provider.market.Native() and native.market.Native())
-assert(native.market:LastPrice(42,"Horde")[2]==70 and not native.market:LastPrice(43,"Horde"))
+assert(not native.market:Display(42,"Horde") and not native.market:Display(43,"Horde"), "Imported data cannot vouch for its own provenance")
 Tick(86401)
 assert(not native.market:SavedHouse("Horde"),"Expire peer data based on original scan time")
 print("Verified bounded auction exchange, exact variants, scope, atomicity, freshness and opt-out")
@@ -642,8 +654,8 @@ assert(not peerReport:find("Writer") and sender.scan.Report():find("Last sent ·
 -- Ignore the wrong base and a gap, without altering the published table.
 local function BadPatch(revision, seq)
     local h="|us-2-Horde|"..GetServerTime().."|123455|"
-    local function Give(body) reader.fire("QLMarket1",body,"PARTY","Writer") end
-    Give("O"..h)
+    local function Give(body) reader.fire("QLMarket2",body,"PARTY","Writer") end
+    Give("O"..h..Signature(reader,{[1]="10,10,1"},patched.revision))
     Give("P"..h..patched.revision)
     Give("U"..h..revision.."|1|80")
     Give("Z"..h..revision.."|"..seq.."|GA")
@@ -665,7 +677,7 @@ local newcomer=Peer("Third")
 sender.market.Commit("Horde",GetServerTime(),all)
 Tick(750)
 assert(CountPackets("Writer","Z")==0 and CountPackets("Writer","E")==1)
-assert(newcomer.market:LastPrice(5,"Horde")[2]==30 and reader.market:LastPrice(5,"Horde")[2]==30)
+assert(newcomer.market:Display(5,"Horde")[2]==30 and reader.market:Display(5,"Horde")[2]==30)
 assert(reader.sync.Status():find("Full peer scan"))
 messages = {}
 reader.market.Configure("Disabled")
@@ -694,10 +706,10 @@ do
     writer.market.Commit("Horde",At(2),recent)
     writer.market.Commit("Horde",GetServerTime(),{[1]="15,25,4",[3]="30,40,10"})
     Tick(10)
-    assert(client.market:LastPrice(1,"Horde")[2]==15)
+    assert(client.market:Display(1,"Horde")[2]==15)
     Restart()
-    assert(client.market:LastPrice(1,"Horde")[2]==15, "Restore the live price immediately")
-    assert(not client.market:LastPrice(1,"Alliance") and not client.market:LastPrice(1,"Neutral"))
+    assert(client.market:Display(1,"Horde")[2]==15, "Restore the live price immediately")
+    assert(not client.market:Display(1,"Alliance") and not client.market:Display(1,"Neutral"))
     Tick(510)
     local journal = client.saved.auctionJournal[scope]
     local page = assert(journal.partial).next
@@ -735,7 +747,7 @@ do
     assert(#client.market:DailyHistory(2,"Horde")==1 and #client.market:DailyHistory(4,"Horde")==1)
     assert(client.market:DailyHistory("24:12721","Horde")[1][2]==88)
     assert(client.market:DailyHistory("24:12345","Horde")[1][4]==100)
-    assert(not client.market:LastPrice(2,"Horde"), "Do not trade on a historical price")
+    assert(not client.market:Display(2,"Horde"), "Do not trade on a historical price")
     assert(not next(client.saved.auctions) and CountPackets("Client","AJK")==0)
     messages={}
     Tick(125)
@@ -747,7 +759,7 @@ do
     timers, peers = {}, {}
     now = now + 86401
     client = Peer("Client",client.saved)
-    assert(not client.market:LastPrice(1,"Horde") and #client.market:DailyHistory(1,"Horde")==3)
+    assert(not client.market:Display(1,"Horde") and #client.market:DailyHistory(1,"Horde")==3)
     now = now + day*28
     Restart()
     assert(#client.market:DailyHistory(1,"Horde")==1)
@@ -779,7 +791,7 @@ do
     client = Peer("Client",client.saved)
     Tick(45)
     assert(CountPackets("Client","L")==1 and CountPackets("Writer","DE")==total-partial.next+1)
-    assert(not client.journal.Pending() and client.market:LastPrice(1200,"Horde")[2]==24)
+    assert(not client.journal.Pending() and client.market:Display(1200,"Horde")[2]==24)
     -- Simulate pinning an exact variant without sending the entire day.
     writer.market.Commit("Horde",GetServerTime(),catalog)
     client.journal.Focus("24:12721","Horde",{})
@@ -788,6 +800,305 @@ do
     assert(#result==1 and result[1][1]==earlier and result[1][2]==2 and result[1][4]==6 and result[1][5])
     assert(CountPackets("Client","I")==1 and CountPackets("Writer","V")==1)
     assert(#client.market:DailyHistory("24:12721","Alliance")==0)
-    assert(not client.market:LastPrice("24:12721","Horde"))
+    assert(not client.market:Display("24:12721","Horde"))
 end
 print("Verified interrupted live scan recovery and priority variant history")
+
+-- Two clients use their own AH API and the actual guild / party protocol.
+do
+    local calls = {}
+    local function Scanner(name, disabled)
+        calls[name] = 0
+        C_AuctionHouse = {
+            ReplicateItems=function() calls[name]=calls[name]+1 end,
+            GetNumReplicateItems=function() return 1 end,
+            GetReplicateItemInfo=function() return nil,nil,1,nil,nil,nil,nil,5,0,42,nil,nil,nil,nil,nil,nil,42 end,
+        }
+        local saved={auctionNetwork={["us-2-Horde"]={}}}
+        for _,source in ipairs({"First","Second","Joining","Visitor"}) do
+            saved.auctionNetwork["us-2-Horde"][source]={score=60,seen=GetServerTime(),updated=GetServerTime(),confirmed=GetServerTime()-1000}
+        end
+        local client=Peer(name,saved,{auctionNetwork=not disabled})
+        if not disabled then
+            local priorTime = GetServerTime()-1800
+            saved.auctions["us-2-Horde"] = {at=priorTime,scans={{priorTime}},history={},items={[99]="1,1,1"}}
+        end
+        return client
+    end
+    local function Pair()
+        messages, peers, timers, blocked = {}, {}, {}, false
+        local a,b=Scanner("First"),Scanner("Second")
+        a.event("AUCTION_HOUSE_SHOW")
+        b.event("AUCTION_HOUSE_SHOW")
+        Tick(3)
+        assert(calls.First+calls.Second==1, "One automatic full request per market")
+        if calls.First==1 then return a,b end
+        return b,a
+    end
+    local leader, other = Pair()
+    Tick(19)
+    assert(calls.First+calls.Second==1 and other.scan.Status():find("Another player"))
+    assert(other.scan.Report():find("Peer scanning") and leader.scan.Report():find("Scanning locally"))
+    local joining=Scanner("Joining")
+    joining.event("AUCTION_HOUSE_SHOW")
+    Tick(3)
+    assert(calls.Joining==0 and joining.scan.Status():find("Another player"))
+    leader.event("REPLICATE_ITEM_LIST_UPDATE")
+    Tick(35)
+    assert(other.market:Display(42,"Horde")[2]==42 and joining.market:Display(42,"Horde")[5])
+    assert(other.scan.Status():find("Using peer scan") and not other.saved.auctionAttempt)
+    assert(calls.First+calls.Second+calls.Joining==1)
+    other.scan.Request()
+    assert(other.scan.Status():find("Manual scan") and calls.First+calls.Second==2)
+    Tick(8)
+    assert(calls.First+calls.Second==2, "No second request from a pending automatic attempt")
+
+    leader,other = Pair()
+    leader.event("AUCTION_HOUSE_CLOSED")
+    Tick(6)
+    assert(calls.First+calls.Second==2 and other.scan.Status():find("Auto scan"), "Take over on abort")
+    leader,other = Pair()
+    assert(leader.scan.Report():find("Scanning locally"))
+    blocked=true
+    Tick(23)
+    assert(calls.First+calls.Second==2 and other.scan.Status():find("Auto scan"), "Take over after missed heartbeats")
+
+    messages, peers, timers, blocked = {}, {}, {}, false
+    local solo = Scanner("Local",true)
+    solo.event("AUCTION_HOUSE_SHOW")
+    assert(calls.Local==1 and #messages==0, "Sharing opt-out keeps immediate local scans")
+    local neutral=Scanner("Neutral")
+    _G.UnitFactionGroup=function(unit) if unit=="player" then return "Horde" end end
+    neutral.event("AUCTION_HOUSE_SHOW")
+    assert(calls.Neutral==1 and #messages==0, "Neutral auctioneers never coordinate")
+    _G.UnitFactionGroup=function() return "Horde" end
+
+    activeChannel="GUILD"
+    _G.IsInGuild=function() return true end
+    _G.IsInGroup=function() return false end
+    leader,other=Pair()
+    leader.event("REPLICATE_ITEM_LIST_UPDATE")
+    Tick(18)
+    assert(other.market:Display(42,"Horde")[5])
+    other.event("AUCTION_HOUSE_CLOSED")
+    local visitor=Scanner("Visitor")
+    visitor.event("AUCTION_HOUSE_SHOW")
+    Tick(80) -- Respect the channel cooldown after the first broadcast.
+    assert(calls.Visitor==0 and visitor.market:Display(42,"Horde")[5], "Use a recent guild scan")
+    Tick(810)
+    assert(calls.Visitor==1, "An older peer snapshot cannot suppress the next scan")
+
+    messages, peers, timers = {}, {}, {}
+    solo=Scanner("Test")
+    solo.fire("QLMarket2","S|us-2-Alliance|"..GetServerTime().."|123456|","GUILD","Invalid")
+    solo.fire("QLMarket2","S|us-2-Horde|"..(GetServerTime()-30).."|123456|","GUILD","Invalid")
+    solo.event("AUCTION_HOUSE_SHOW")
+    Tick(2)
+    assert(calls.Test==1, "Ignore wrong markets and stale scanner announcements")
+end
+print("Verified automatic scanner election, heartbeat, handoff, manual override and isolation")
+
+-- Fresh consent and provenance survive reload without turning a remembered
+-- contact into a current subscriber.
+do
+    messages,peers,timers = {},{},{}
+    local scope = "us-2-Horde"
+    local client = Peer("Client",nil,{auctionSharing=true})
+    Tick(65)
+    assert(#messages == 0 and not client.market.Sharing())
+    client.options.auctionNetwork = true
+    client.market.Configure("Disabled")
+    assert(client.scan.Report():find("Auction prices disabled",1,true))
+    client.market.Configure("Native")
+    _G.C_ChatInfo.InChatMessagingLockdown = function() return true end
+    assert(client.scan.Report():find("WoW chat restrictions",1,true))
+    _G.C_ChatInfo.InChatMessagingLockdown = nil
+    client.sync.Reset()
+    local function Hello(name,i)
+        client.fire("QLMarket2","N|"..scope.."|"..GetServerTime().."|"..(10000000+i).."|0|0","GUILD",name)
+    end
+    local sources = {"A","B","C","D","E"}
+    local prices = {150,155,148,7500,152}
+    local ore = 2770
+    local start = GetServerTime()
+    for i,name in ipairs(sources) do
+        Hello(name,i)
+        assert(client.network.Peer(name).score == 50)
+        Tick(1)
+        local price = prices[i]
+        local value = price..","..price..",12"
+        assert(client.market.Receive(GetServerTime(),{[ore]=value},name))
+        if i == 1 then
+            assert(not client.market:LastPrice(ore,"Horde") and not client.craft.Price(ore))
+            assert(client.market:Display(ore,"Horde")[6]=="Unverified")
+            tool(GameTooltip,{id=ore})
+            assert(lines["AH confidence"]:find("Unverified"))
+        end
+    end
+    assert(client.market:Display(ore,"Horde")[2]==152)
+    local journal=client.saved.auctionJournal[scope]
+    assert(journal.witnesses[1].source=="D" and journal.witnesses[1].quarantine[ore])
+    client.market.Commit("Horde",start,{[ore]="150,150,1"})
+    assert(client.network.Peer("A").score==56 and client.network.Peer("D").score==50)
+    local quote=client.market:LastPrice(ore,"Horde")
+    assert(quote[6]=="High" and quote[2]==151 and client.craft.Price(ore)==151)
+    for _=1,10 do client.journal.Audit() end
+    assert(client.network.Peer("A").score==56)
+    client.network.Command("peers revoke e")
+    assert(journal.current.source=="D" and client.market:LastPrice(ore,"Horde")[2]==150)
+    client.network.Command("peers revoke d")
+    client.network.Command("peers revoke c")
+    client.network.Command("peers revoke b")
+    assert(client.market:LastPrice(ore,"Horde")[6]=="Moderate")
+    timers,peers = {},{}
+    client=Peer("Client",client.saved)
+    assert(client.network.Report():find("0 active") and client.network.Peer("A").score==56)
+    Hello("A",1)
+    client.network.Invalid("A")
+    assert(client.network.Peer("A").score==31 and not client.network.Trusted("A"))
+    client.network.Invalid("A")
+    client.network.Invalid("A")
+    assert(not client.network.Allowed("A") and not journal.current)
+    now=now+86400
+    assert(client.network.Allowed("A") and client.network.Peer("A").score==1)
+    for i=1,300 do now=now+1 Hello("Player"..i,i+10) end
+    assert(client.network.Report():find("16 active") and client.network.Report():find("256 remembered"))
+    assert(not client.network.Peer("A"))
+    client.network.Leave()
+    assert(not next(client.saved.auctionJournal) and not next(client.saved.auctionNetwork))
+    assert(client.saved.auctions[scope].items[ore])
+end
+print("Verified explicit consent, median and MAD quarantine, local confirmation, revocation, recovery and peer limits")
+
+do
+    messages,peers,timers = {},{},{}
+    local writer,client = Peer("NewWriter"),Peer("Client")
+    client.market.Commit("Horde",GetServerTime()-60,all)
+    writer.market.Commit("Horde",GetServerTime(),changed)
+    Tick(115)
+    local data = client.market:SavedHouse("Horde")
+    assert(data.source=="NewWriter" and not data.items[5] and not data.items["24:12721"],client.sync.Report())
+    for key,value in pairs(changed) do assert(data.items[key]==value) end
+    assert(CountPackets("NewWriter","M")>0 and CountPackets("Client","W")>0)
+    assert(CountPackets("NewWriter","DE")==0 and CountPackets("NewWriter","Z")==1)
+    assert(client.sync.Status():find("6 changes") and #messages<120)
+    print("Verified 29,000-item reconciliation from different baselines with six changes in "..#messages.." messages")
+end
+
+do
+    messages,peers,timers = {},{},{}
+    local client = Peer("Client")
+    local filters = {}
+    assert(not client.buckets.Duplicate(filters,"first"))
+    for i=0,31 do filters.recent.bits[i]=4294967295 end
+    assert(not client.buckets.Duplicate(filters,"second"),"Bloom false positive cannot discard a record")
+    assert(client.buckets.Duplicate(filters,"first"))
+    for i=1,130 do assert(not client.buckets.Duplicate(filters,tostring(i))) end
+    assert(not client.buckets.Duplicate(filters,"first"),"Rotate out old pages")
+    local scope = "us-2-Horde"
+    local function Give(body) client.fire("QLMarket2",body,"GUILD","Sender") end
+    local snapshotAt = GetServerTime()
+    Give("N|"..scope.."|"..snapshotAt.."|12341234|"..snapshotAt.."|0|0")
+    local initial={[1]="10,10,1",[2]="10,10,1"}
+    assert(client.market.Receive(snapshotAt-20,initial,"Sender","100000:123456"))
+    local h = "|"..scope.."|"..snapshotAt.."|100001|"
+    Give("O"..h..Signature(client,{[1]="12,12,1",[2]="10,10,1"},"100000:123456"))
+    Give("P"..h.."100000:123456")
+    Give("U"..h.."100000:123456|1|8B")
+    Give("U"..h.."100000:123456|1|8B")
+    assert(client.journal.Pending().next==2 and client.network.Peer("Sender").score==50)
+    Give("Z"..h.."100000:123456|2|")
+    assert(client.journal.Current().items==initial and not client.journal.Pending())
+    assert(client.sync.Channels().GUILD.forceFull,"Reject a structurally valid patch with the wrong root")
+    assert(not client.sync.ScanDelay("Horde"),"No local baseline forces verification")
+    client.market.Commit("Horde",snapshotAt-1000,{[3]="20,20,1"})
+    client.network.Peer("Sender").confirmed=snapshotAt
+    client.network.Peer("Sender").score=55
+    assert(client.sync.ScanDelay("Horde")==5)
+    client.saved.auctions[scope].scans[1][1]=snapshotAt-21600
+    assert(not client.sync.ScanDelay("Horde"),"Periodically scan despite a trusted price")
+end
+
+do
+    -- Only a responder with the original observer's permission can fill a
+    -- pinned graph gap. It cannot become a second source or another relay.
+    messages,peers,timers = {},{},{}
+    local function Join(name)
+        return Peer(name,nil,{auctionNetwork=true,auctionRelay=true})
+    end
+    local origin,bridge=Join("Origin"),Join("Bridge")
+    local snapshotAt = GetServerTime()
+    local past = snapshotAt-2*86400
+    origin.market.Commit("Horde",past,{[2770]="111,112,1"})
+    origin.market.Commit("Horde",snapshotAt,{[2770]="155,155,1"})
+    Tick(96)
+    assert(bridge.market:DailyHistory(2770,"Horde")[1][2]==111)
+    bridge.market.Commit("Horde",GetServerTime(),{[2770]="155,155,1"})
+    assert(bridge.network.Trusted("Origin"))
+    peers.Origin = nil
+    origin.market.Configure("Disabled")
+    local recipient = Join("Recipient")
+    Tick(10)
+    recipient.journal.Focus(2770,"Horde",{})
+    Tick(6)
+    local history = recipient.market:DailyHistory(2770,"Horde",true)
+    assert(history[1][1]==past and history[1][6]=="Relayed")
+    assert(CountPackets("Bridge","v")==1 and #recipient.market:DailyHistory(2770,"Horde")==1)
+    assert(not recipient.market:LastPrice(2770,"Horde"))
+    assert(recipient.network.Peer("Bridge").score==50)
+    bridge.network.Leave()
+    assert(not recipient.network.Peer("Bridge") and #recipient.market:DailyHistory(2770,"Horde",true)==0)
+end
+
+do
+    messages,peers,timers = {},{},{}
+    local early,rich,client = Peer("Early"),Peer("Rich"),Peer("Client")
+    local snapshotAt = GetServerTime()
+    early.market.Commit("Horde",snapshotAt-86401,{[1]="100,100,1"})
+    rich.market.Commit("Horde",snapshotAt-3*86400,{[1]="100,100,1"})
+    rich.market.Commit("Horde",snapshotAt-86402,{[1]="100,100,1"})
+    -- Issue the client's request before competing history polls can occupy
+    -- either provider with a different listener's missing day.
+    client.journal.Poll(client.sync.Channels().GUILD)
+    Tick(36)
+    local previousDay = math.floor((snapshotAt-86401)/86400)
+    local recovered=client.saved.auctionJournal["us-2-Horde"].days[previousDay]
+    assert(recovered and recovered.source=="Rich","Select coverage over first response")
+end
+print("Verified rolling duplicate checks, checksum rejection, periodic verification, one-hop isolation and history selection")
+
+do
+    messages,peers,timers = {},{},{}
+    local client = Peer("Consumer")
+    local when = GetServerTime()
+    local function Introduce(name,id)
+        client.fire("QLMarket2","N|us-2-Horde|"..when.."|"..id.."|"..when.."|0|0","GUILD",name)
+    end
+    Introduce("One",11000001)
+    Introduce("Two",11000002)
+    client.market.Receive(when-2,{[1]="150,150,1"},"One")
+    client.market.Receive(when-1,{[1]="7500,7500,1"},"Two")
+    local disputed,confidence=client.market:Display(1,"Horde")
+    assert(not disputed and confidence=="Suspicious" and not client.craft.Price(1))
+    tool(GameTooltip,{id=1})
+    assert(lines["AH confidence"]:find("Suspicious"))
+    client.network.Command("peers revoke two")
+    assert(client.market:Display(1,"Horde")[2]==150 and #client.market:DailyHistory(1,"Horde")==1)
+    client.network.Command("peers restore two")
+    Introduce("Two",11000002)
+    local function DuplicateOutliers(key)
+        local list={}
+        for _,name in ipairs({"One","Two"}) do
+            client.network.Observation(list,{at=when,source=name},"7500,7500,1")
+        end
+        client.network.Consensus(key,list,{when,150,150,1},true)
+    end
+    DuplicateOutliers(1)
+    DuplicateOutliers(2)
+    for _,name in ipairs({"One","Two"}) do
+        local p=client.network.Peer(name)
+        assert(p.linked>when and p.score==40)
+    end
+    assert(not client.scan.Report():find("Two"))
+end
+print("Verified conflict labels, retraction, correlated outliers and private reputation")

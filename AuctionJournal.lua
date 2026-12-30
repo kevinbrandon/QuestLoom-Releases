@@ -5,7 +5,7 @@ local _, addon = ...
 local Journal, Market, Wire = {}, addon.AuctionMarket, addon.AuctionPeers
 addon.AuctionJournal = Journal
 local DAY, WINDOW, LIMIT = 86400, 30, 60000
-local store, receiving, sending, focus, last
+local store, receiving, sending, focus, last, sample
 local function Day(at) return math.floor(at / DAY) end
 local function Today() return Day(GetServerTime()) end
 local function Bucket(key)
@@ -18,11 +18,16 @@ local function Prune(data, today)
         if day <= today-WINDOW or day > today then data.days[day] = nil end
     end
     for day in pairs(data.hints) do
-        if day <= today-WINDOW or day > today or data.days[day] then data.hints[day] = nil end
+        if day <= today-WINDOW or day > today then data.hints[day] = nil end
     end
     if data.partial and Day(data.partial.at) <= today-WINDOW then data.partial = nil end
     if data.live and GetServerTime()-data.live.at >= DAY then data.live = nil end
     if data.current and Day(data.current.at) <= today-WINDOW then data.current = nil end
+    if data.witnesses then
+        for i=#data.witnesses,1,-1 do
+            if GetServerTime()-data.witnesses[i].at >= DAY then table.remove(data.witnesses,i) end
+        end
+    end
     data.today = today
 end
 
@@ -83,8 +88,7 @@ local function Compact(data, record, base, valid, done)
                     local day, at = Day(record.at), record.at
                     local previous = data.days[day]
                     if day > Today()-WINDOW and (not previous or previous == record or at > previous.at) then
-                        data.days[day] = {at=at, source=record.source, blocks=blocks, count=count}
-                        data.hints[day] = nil
+                        data.days[day] = {at=at, source=record.source, blocks=blocks, count=count, quarantine=record.quarantine, session=record.session}
                     end
                 end
                 return done(count)
@@ -164,9 +168,21 @@ end
 
 function Journal.Save(record)
     local data = Cache()
+    record.session = addon.AuctionNetwork.Peer(record.source).session
     local old = data.current
     if old and Day(record.at) ~= Day(old.at) then Archive(data, old) end
-    data.current, data.live = record, nil
+    -- Retain at most four independent baselines for the current comparison
+    -- window. Patches still use the exact, untouched current record.
+    local witnesses = {}
+    local function Keep(prior)
+        if prior and record.at-prior.at <= addon.AuctionNetwork.Window and prior.source ~= record.source and #witnesses < 4 then
+            witnesses[#witnesses+1] = prior
+        end
+    end
+    Keep(old)
+    for _,prior in ipairs(data.witnesses or {}) do Keep(prior) end
+    data.current,data.live,data.witnesses = record,nil,witnesses
+    Journal.Audit()
     Expire(data, record)
 end
 
@@ -187,12 +203,124 @@ function Journal.Clear()
 end
 
 function Journal.Reset()
-    receiving, sending, focus, last = nil, nil, nil, nil
+    receiving, sending, focus, last, sample = nil, nil, nil, nil, nil
 end
 
-function Journal.Merge(key, localRows)
+local function Reconsider(record)
+    if record and record.quarantine then
+        for key,reason in pairs(record.quarantine) do
+            if reason == "peer" then record.quarantine[key] = nil end
+        end
+    end
+end
+
+function Journal.Forget(name)
+    local data = Cache()
+    if not data then return end
+    if receiving and receiving.source == name then receiving = nil end
+    if focus then
+        for day,row in pairs(focus.relay or {}) do
+            if row.via == name or row.origin == name then focus.relay[day] = nil end
+        end
+    end
+    if data.live and data.live.sender == name then data.live = nil end
+    if data.partial and data.partial.source == name then data.partial = nil end
+    for day,record in pairs(data.days) do
+        if record.source == name then data.days[day] = nil end
+    end
+    for _,hints in pairs(data.hints) do
+        for key,list in pairs(hints) do
+            if key ~= "size" then
+                if list[name] then
+                    list[name] = nil
+                    for _,hint in pairs(list) do Reconsider(hint) end
+                end
+                if not next(list) then hints[key],hints.size = nil,hints.size-1 end
+            end
+        end
+    end
+    local witnesses = data.witnesses or {}
+    for i=#witnesses,1,-1 do
+        if witnesses[i].source == name then table.remove(witnesses,i) end
+    end
+    Reconsider(data.current)
+    for _,prior in ipairs(witnesses) do Reconsider(prior) end
+    if data.current and data.current.source == name then
+        data.current = table.remove(witnesses,1)
+        if data.current then Expire(data,data.current) end
+    end
+end
+
+local function Evaluate(data,day,key,record,own,score,index,live)
+    local network,list = addon.AuctionNetwork,{}
+    if record then network.Observation(list,record,Read(record,key,index)) end
+    if live or record and record == data.current then
+        for _,prior in ipairs(data.witnesses or {}) do
+            -- A removal in a later complete scan supersedes the old price.
+            if record and record.items[key] and (live or Day(prior.at) == day) then
+                network.Observation(list,prior,prior.items[key])
+            end
+        end
+    end
+    local hints = data.hints[day] and data.hints[day][key]
+    if hints then
+        for _,hint in pairs(hints) do
+            if not live or GetServerTime()-hint.at < DAY and (not record or record.items[key] or hint.at > record.at) then
+                network.Observation(list,hint,hint.value)
+            end
+        end
+    end
+    return network.Consensus(key,list,own,score)
+end
+
+function Journal.Price(key,own,score)
+    local data = Cache()
+    local record = Journal.Current()
+    if not data then return end
+    local today = Today()
+    if data.hints[today] and data.hints[today][key] then return Evaluate(data,today,key,record,own,score,nil,true) end
+    if record then return Evaluate(data,Day(record.at),key,record,own,score,nil,true) end
+end
+
+-- Audit a bounded sample on publication, never on repeated tooltip reads.
+function Journal.Audit()
+    local record = Journal.Current()
+    if not record then return end
+    local keys = addon.AuctionBuckets.Sample(record.items)
+    local n = 0
+    for id,value in pairs(keys or record.items) do
+        local key = keys and value or id
+        local own = Market.Native() and Market.LocalPrice(key,Market:PlayerHouse())
+        Journal.Price(key,own,true)
+        n = n+1
+        if n == 32 then break end
+    end
+end
+
+-- Random audit keys come exclusively from the public scan reservoir.
+-- No inventory, tooltip or character activity enters the sample.
+function Journal.CheckSample(state)
+    if Wire.Busy() or sample and GetServerTime()-sample.at < 55 then return end
+    local record = Journal.Current()
+    local keys = record and addon.AuctionBuckets.Sample(record.items)
+    if not keys or #keys == 0 or GetServerTime()-record.at > addon.AuctionNetwork.Window then return end
+    for name in pairs(state.contacts or {}) do
+        local p = addon.AuctionNetwork.Peer(name)
+        if name ~= record.source and addon.AuctionNetwork.Active(state,name) and p.at
+            and math.abs(p.at-record.at) <= addon.AuctionNetwork.Window then
+            local key = keys[math.random(#keys)]
+            local token = math.random(100000,499999)
+            sample = {key=key,at=GetServerTime(),mask=2^29,token=token}
+            Wire.Send(state,table.concat({"I",state.scope,Today(),token,key,2^29},"|"))
+            return
+        end
+    end
+end
+
+function Journal.Merge(key, localRows, graph)
     local data, today = Cache(), Today()
-    if not data or not (data.current or next(data.days) or next(data.hints)) then return localRows end
+    local relay = graph and Market.Relay() and focus and focus.key == key and focus.relay
+    if not data or not (data.current or next(data.days) or next(data.hints) or relay) then return localRows end
     if not Wire.ValidKey(tostring(key)) then return localRows end
     local rows, result, index = {}, {}, Index(key)
     for _, row in ipairs(localRows) do
@@ -206,13 +334,9 @@ function Journal.Merge(key, localRows)
         local row = rows[day]
         if not row then
             local record = data.current and Day(data.current.at) == day and data.current or data.days[day]
-            local packed = record and Read(record,key,index)
-            local hint = data.hints[day] and data.hints[day][key]
-            if not packed and hint then record, packed = hint, hint.value end
-            if packed then
-                local low, mid, count = packed:match("^(%d+),(%d+),(%d+)$")
-                row = {record.at,tonumber(low),tonumber(mid),tonumber(count),true}
-            end
+            local status
+            if record or data.hints[day] then row,status = Evaluate(data,day,key,record,nil,false,index) end
+            if not row and not status and relay then row = relay[day] end
         end
         if row then result[#result+1] = row end
     end
@@ -234,7 +358,7 @@ local function Missing(data, today)
 end
 
 local function Has(mask, age)
-    return age >= 1 and age < WINDOW and math.floor(mask / 2^(age-1)) % 2 == 1
+    return age >= 0 and age < WINDOW and math.floor(mask / 2^(age == 0 and 29 or age-1)) % 2 == 1
 end
 
 local function Header(state, at, token)
@@ -360,13 +484,13 @@ local function Stream(state, offer, requested, offset)
 end
 
 local function Accept(state, sender, header, at, now)
-    if state.advertising and state.advertising <= at then state.advertising = nil end
     if Wire.Busy() or sending or not state.asked or now-state.asked > 12 then return end
     local data, today = Cache(), Today()
-    if not Has(Missing(data,today),today-Day(at)) then return end
+    local mask = Missing(data,today)
+    if not Has(mask,today-Day(at)) then return end
     local partial = data.partial
     local resume = partial and partial.at == at and partial.source == sender
-    if receiving and (receiving.started or receiving.resume or (not resume and receiving.at >= at)) then return end
+    if receiving and (receiving.started or not addon.AuctionNetwork.Better(sender,at,resume,receiving,mask)) then return end
     local job = {state=state,at=at,header=header,source=sender,seen=now,resume=resume}
     receiving = job
     C_Timer.After(2+math.random(), function()
@@ -385,7 +509,9 @@ local function Accept(state, sender, header, at, now)
     end)
     local function ExpireJob()
         if receiving ~= job then return end
-        if not Wire.Active(state) or GetServerTime()-job.seen >= (job.part and 30 or 90) then receiving = nil
+        if not Wire.Active(state) or GetServerTime()-job.seen >= (job.part and 30 or 90) then
+            addon.AuctionNetwork.Timeout(sender)
+            receiving = nil
         else C_Timer.After(15,ExpireJob) end
     end
     C_Timer.After(45,ExpireJob)
@@ -407,9 +533,9 @@ local function Page(job, data, tail, final, now)
         return true
     end
     if not job.part and seq == 1 then
-        part = {source=job.source, at=job.at, base=stamp, next=1, items={}, count=0, removed=0}
+        part = {source=job.source, session=addon.AuctionNetwork.Peer(job.source).session, at=job.at, base=stamp, next=1, items={}, count=0, removed=0}
     end
-    if not part or part.at ~= job.at or part.source ~= job.source or part.base ~= stamp or seq ~= part.next then return end
+    if not part or part.at ~= job.at or part.source ~= job.source or part.base ~= stamp or seq ~= part.next then return false,"gap" end
     -- Decode the entire page before advancing the durable cursor. Retrying a
     -- malformed page must never see half of its keys as already received.
     local changes, pos, count, removed = {}, 1, part.count, part.removed
@@ -443,47 +569,68 @@ function Journal.Focus(key, house, rows)
     if not key or not Market.Sharing() or house ~= Market:PlayerHouse() or not Wire.ValidKey(tostring(key)) then return end
     local today, now = Today(), GetServerTime()
     if focus and focus.key == key and now-focus.at < 60 then return end
-    local mask = 0
+    local mask = 2^29
     for age=1,WINDOW-1 do
-        if not rows[today-age] then mask = mask + 2^(age-1) end
+        if not rows[today-age] or rows[today-age][5] == true then mask = mask + 2^(age-1) end
     end
-    if mask == 0 then return end
-    local query = {key=key,at=now,mask=mask,token=math.random(100000,999999)}
+    local query = {key=key,at=now,mask=mask,token=math.random(500000,999999),relay=Market.Relay() and {}}
     focus = query
     C_Timer.After(1,function()
         if focus ~= query then return end
         for _,state in pairs(Wire.Channels()) do
             if Wire.Active(state) then
-                Wire.Send(state,"I"..Header(state,today,query.token)..key.."|"..mask)
+                Wire.Send(state,"I"..Header(state,today,query.token)..key.."|"..mask..(query.relay and "|1" or ""))
             end
         end
     end)
 end
 
+-- One hop only, requested historical gaps only. The original source,
+-- responder and requester must all opt in. No relay ever enters the journal.
+local function Relay(state,header,today,key,mask,native)
+    local data = Cache()
+    local sent = 0
+    for age=1,WINDOW-1 do
+        local record = data.days[today-age]
+        if record and Has(mask,age) and not native[today-age] then
+            local p = addon.AuctionNetwork.Peer(record.source)
+            local packed = Read(record,key)
+            if packed and p and p.relay and p.session == record.session and addon.AuctionNetwork.Trusted(record.source)
+                and not (record.quarantine and record.quarantine[key]) then
+                local body = "v"..header..p.session.."|"..Wire.Pack((today+1)*DAY-record.at)..PackPrice(packed)
+                if Wire.Send(state,body) then sent = sent+1 end
+                if sent == 3 then return end
+            end
+        end
+    end
+end
+
 local function Answer(state, header, today, tail, now)
     if now < (state.nextItem or 0) then return end
+    local relay = tail:sub(-2) == "|1"
+    if relay then tail = tail:sub(1,-3) end
     local key, mask = tail:match("^([%d:]+)|(%d+)$")
     key, mask = key and Wire.ValidKey(key), tonumber(mask)
-    if not key or mask < 1 or mask >= 2^29 then return end
+    if not key or mask < 1 or mask >= 2^30 then return end
     state.nextItem = now+3
-    -- Stagger replies. A guildmate who already answered a date saves every
-    -- other provider from sending that date again.
-    local pending = {header=header, seen={}}
+    -- The requester needs independent first-hand answers, including today.
+    local pending = {header=header}
     state.answer = pending
     C_Timer.After(.25+math.random()*1.5,function()
         if state.answer ~= pending or not Wire.Active(state) then return end
         state.answer = nil
         local days = Market.NativeDays()
         local replies, body = {}, ""
-        for age=1,WINDOW-1 do
+        for age=0,WINDOW-1 do
             local day = days[today-age]
             local packed = day and day.items[key]
-            if packed and Has(mask,age) and not pending.seen[today-age] then
-                local entry = Wire.Pack(today*DAY-day.at)..PackPrice(packed)
+            if packed and Has(mask,age) then
+                local entry = Wire.Pack((today+1)*DAY-day.at)..PackPrice(packed)
                 if #body + #entry > 175 then replies[#replies+1], body = body, "" end
                 body = body..entry
             end
         end
+        if relay and Market.Relay() then Relay(state,header,today,key,mask,days) end
         if body == "" then return end
         replies[#replies+1] = body
         for i,reply in ipairs(replies) do
@@ -494,47 +641,86 @@ local function Answer(state, header, today, tail, now)
     end)
 end
 
-local function Item(state, header, token, today, tail, now)
-    local pending = state.answer
-    local wanted = focus and focus.token == token and now-focus.at <= 15
-    if #tail > 175 or not (wanted or pending and pending.header == header) then return end
+local function Item(sender, token, today, tail, now, relayed)
+    local query = token < 500000 and sample or focus
+    if not query or query.token ~= token or now-query.at > 15 then return end
+    local origin
+    if relayed then
+        if not query.relay or not Market.Relay() then return end
+        local id,body = tail:match("^(%d+)|(.+)$")
+        if not id or #id ~= 8 then return end
+        origin,tail = addon.AuctionNetwork.Origin(id),body
+        if origin and not addon.AuctionNetwork.Allowed(origin) then return end
+    end
+    if addon.AuctionBuckets.Duplicate(query,sender.."|"..tail) then return end
+    local function Invalid() addon.AuctionNetwork.Invalid(sender) end
+    if #tail > 175 or #tail == 0 then return Invalid() end
     local updates, pos = {}, 1
     while pos <= #tail do
         local age, low, delta, units
         age, pos = Wire.Unpack(tail,pos)
-        if not age or age < 1 or age > (WINDOW-1)*DAY then return end
+        if not age or age < 1 or age > WINDOW*DAY then return Invalid() end
         low, pos = Wire.Unpack(tail,pos)
-        if not low then return end
+        if not low then return Invalid() end
         delta, pos = Wire.Unpack(tail,pos)
-        if not delta then return end
+        if not delta then return Invalid() end
         units, pos = Wire.Unpack(tail,pos)
-        if not Wire.ValidPrice(low,low+delta,units) then return end
-        local at = today*DAY-age
-        if wanted and not Has(focus.mask,today-Day(at)) then return end
-        updates[Day(at)] = {at=at,value=table.concat({low,low+delta,units},",")}
+        if not Wire.ValidPrice(low,low+delta,units) then return Invalid() end
+        local at = (today+1)*DAY-age
+        if at > now or updates[Day(at)] or not Has(query.mask,today-Day(at)) then return Invalid() end
+        if relayed then
+            if Day(at) < today and pos > #tail and not query.relay[Day(at)] then
+                query.relay[Day(at)] = {at,low,low+delta,units,true,"Relayed",via=sender,origin=origin}
+                Market.Changed()
+            end
+            return
+        end
+        updates[Day(at)] = {at=at,source=sender,value=table.concat({low,low+delta,units},",")}
     end
-    if pending and pending.header == header then
-        for day in pairs(updates) do pending.seen[day] = true end
+    local data,changed,key = Cache(),false,query.key
+    for day,row in pairs(updates) do
+        local stored = data.current and Day(data.current.at) == day and data.current or data.days[day]
+        local prior = data.hints[day] and data.hints[day][key] and data.hints[day][key][sender]
+        if (prior and prior.at == row.at and prior.value ~= row.value)
+            or (stored and stored.source == sender and stored.at == row.at and Read(stored,key) ~= row.value) then
+            return Invalid()
+        end
     end
-    if not wanted then return end
-    local data, changed = Cache(), false
-    for day, row in pairs(updates) do
-        local hints = data.hints[day] or {}
-        local old = hints[focus.key]
-        if not old or old.at < row.at then
-            if not old and (hints.size or 0) >= 128 then
+    for day,row in pairs(updates) do
+        local hints = data.hints[day] or {size=0}
+        if not hints[key] then
+            if hints.size >= 128 then
                 local first = next(hints)
                 if first == "size" then first = next(hints,first) end
                 hints[first] = nil
-            elseif not old then hints.size = (hints.size or 0)+1 end
-            hints[focus.key], data.hints[day], changed = row, hints, true
+            else hints.size = hints.size+1 end
+            hints[key] = {}
+        end
+        local list,count = hints[key],0
+        for _ in pairs(list) do count = count+1 end
+        if (not list[sender] and count < 8) or list[sender] and row.at > list[sender].at then
+            list[sender],data.hints[day],changed = row,hints,true
+        end
+    end
+    if changed and updates[today] then
+        -- Score only after the staggered replies have settled.
+        local request = query
+        if not request.scheduled then
+            request.scheduled = true
+            C_Timer.After(4,function()
+                if (focus ~= request and sample ~= request) or Cache() ~= data then return end
+                local own = Market.Native() and Market.LocalPrice(key,Market:PlayerHouse())
+                local current = Journal.Current()
+                Evaluate(data,today,key,current,own,true,nil,true)
+                Market.Changed()
+            end)
         end
     end
     if changed then Market.Changed() end
 end
 
 function Journal.Message(state, sender, message, now)
-    local op, scope, stamp, token, tail = message:match("^(%u)|([%w%-]+)|(%d+)|(%d+)|(.*)$")
+    local op, scope, stamp, token, tail = message:match("^(%a)|([%w%-]+)|(%d+)|(%d+)|(.*)$")
     if scope ~= state.scope or #stamp > 12 or #token > 9 then return end
     local header = Header(state,stamp,token)
     local at, id, today = tonumber(stamp), tonumber(token), Day(now)
@@ -544,7 +730,7 @@ function Journal.Message(state, sender, message, now)
     end
     if #token ~= 6 then return end
     if op == "I" and at == today then return Answer(state,header,today,tail,now) end
-    if op == "V" and at == today then return Item(state,header,id,today,tail,now) end
+    if (op == "V" or op == "v") and at == today then return Item(sender,id,today,tail,now,op == "v") end
     if Day(at) >= today or Day(at) <= today-WINDOW then return end
     if op == "A" and tail == "" then
         Accept(state,sender,header,at,now)
@@ -567,7 +753,12 @@ function Journal.Message(state, sender, message, now)
         end
     elseif (op == "J" or op == "K") and receiving and receiving.state == state and receiving.started
         and receiving.source == sender and receiving.header == header and not receiving.finished then
-        if not Page(receiving,Cache(),tail,op=="K",now) then receiving = nil end
+        if addon.AuctionBuckets.Duplicate(receiving,message) then return end
+        local ok,reason = Page(receiving,Cache(),tail,op=="K",now)
+        if not ok then
+            receiving = nil
+            if reason ~= "gap" then addon.AuctionNetwork.Invalid(sender) end
+        end
     end
 end
 

@@ -4,7 +4,7 @@ addon.AuctionScan = Scan
 local Read = Market.Read
 local api, account, job, open, browsing, openHouse, skip, received, searched, previewed
 local COOLDOWN, TIMEOUT = 900, 90
-local panel, pendingStart
+local panel, pendingStart, coordinating
 local Clock = GetTimePreciseSec or GetTime or GetServerTime
 local lastFull, lastPreview
 local BUDGET, BATCH = .005, GetTimePreciseSec and 1800 or 300
@@ -73,6 +73,7 @@ local function State()
         return "Visit an auction house to scan"
     end
     if InCombatLockdown and InCombatLockdown() then return "Waiting for combat to end" end
+    if coordinating then return coordinating .. " · Scan Now to run your own", true end
     if account.auctionFailure then return account.auctionFailure .. " · Ready to retry", true end
     if skip then return "Automatic scan skipped", true end
     return "Ready to scan", true
@@ -137,12 +138,20 @@ end
 
 local function Abort(reason)
     if job then Phase(job, "done", reason) end
-    if job and not job.preview then account.auctionFailure = reason end
+    if job and not job.preview then
+        account.auctionFailure = reason
+        addon.AuctionPeers.ScanEnded(false)
+    end
     job = nil
 end
 
+local function CancelStart()
+    pendingStart, coordinating = nil, nil
+    addon.AuctionPeers.CancelBid()
+end
+
 function Scan.Cancel()
-    pendingStart = nil
+    CancelStart()
     Abort("Price source changed")
     if panel then panel:Hide() end
 end
@@ -184,6 +193,7 @@ local function Finish(work, reason)
     else
         account.auctionFailure = nil
         Market.Commit(work.house, work.at, work.items)
+        addon.AuctionPeers.ScanEnded(true)
     end
 end
 
@@ -384,7 +394,7 @@ local function Start(trigger)
     local stored = Market.Stamp(Market.LocalHouse(house))
     local attached = last > 0 and last >= now - 2 and _G.AuctionDB and last ~= account.auctionAttempt
     if received and received > stored and now - received < COOLDOWN and Positive(api.GetNumReplicateItems()) then
-        pendingStart = nil
+        CancelStart()
         Begin(work, "Reused listings")
         work.at, job = received, work
         account.auctionAttempt = math.max(received, last)
@@ -399,7 +409,12 @@ local function Start(trigger)
         end
         return
     end
-    pendingStart = nil
+    if not trigger and not attached then
+        local delay, reason = addon.AuctionPeers.ScanDelay(house)
+        if delay then coordinating = reason return delay end
+    end
+    pendingStart, coordinating = nil, nil
+    addon.AuctionPeers.ScanStarted(house)
     Begin(work, attached and "Joined AuctionDB" or "Native request")
     job = work
     if not attached then
@@ -503,13 +518,15 @@ function Scan.Resume()
     local function Try()
         if pendingStart ~= Try or not open or not Market.Native() or skip then return end
         if job and not job.preview then pendingStart = nil return end
-        Start()
+        local wait = Start()
         if pendingStart ~= Try then return end
+        if wait then C_Timer.After(wait,Try) return end
         local delay = LastScan()+COOLDOWN-GetServerTime()
         if delay > 0 then C_Timer.After(delay, Try)
         elseif job or (InCombatLockdown and InCombatLockdown()) then C_Timer.After(1, Try)
         else pendingStart = nil end
     end
+    CancelStart()
     pendingStart = not skip and Market.Native() and Try or nil
     -- AuctionDB records its own automatic request during AUCTION_HOUSE_SHOW.
     -- Let that handler run first when present so we can join its request.
@@ -548,7 +565,8 @@ function Scan.Init(saved)
             openHouse = house or "Neutral"
             Scan.Resume()
         elseif event == "AUCTION_HOUSE_CLOSED" then
-            open, openHouse, pendingStart = false, nil, nil
+            open, openHouse = false, nil
+            CancelStart()
             if panel then panel:Hide() end
             if job and job.query then EndBrowse(job, "Auction house closed") end
             if job and (job.phase == "wait" or job.phase == "read" or job.phase == "links") then
