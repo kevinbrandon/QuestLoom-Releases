@@ -249,7 +249,7 @@ function Crafting.AcceptDelta(settings, delta)
 end
 
 local function PlayerHouse()
-    local auction = _G.AuctionDB
+    local auction = addon.AuctionMarket or _G.AuctionDB
     if not (auction and auction.PlayerHouse and auction.LastPrice) then return end
     local ok, house = pcall(auction.PlayerHouse, auction)
     if ok and (not issecretvalue or not issecretvalue(house)) and type(house) == "string" and house ~= "" then return house end
@@ -257,7 +257,7 @@ end
 
 local function Price(id, house)
     if not house then return end
-    local auction = _G.AuctionDB
+    local auction = addon.AuctionMarket or _G.AuctionDB
     local ready, result = pcall(auction.LastPrice, auction, id, house)
     if ready and (not issecretvalue or not issecretvalue(result)) and type(result) == "table"
         and (not _G.issecrettable or not _G.issecrettable(result))
@@ -314,7 +314,7 @@ function Crafting.SaleEstimate(details, market)
     if not Number(units) or units < 1 or not details.materials or #details.materials == 0 then
         return { reason = "Open your profession to scan ingredients and yield" }
     end
-    if not market then return { reason = "AuctionDB required" } end
+    if not market then return { reason = "Auction prices unavailable" } end
     local output = Quote(market, id)
     if not output then return { reason = "No recent buyout for the result" } end
     local cost, oldest = 0, output.at
@@ -361,7 +361,7 @@ function Crafting.DisenchantValue(item)
         or (quality == 4 and level < 35) or addon.GuildGear.Transfer(item) ~= "transferable" then return end
     local house = PlayerHouse()
     if not house then return end
-    local auction, suffix = _G.AuctionDB, nil
+    local auction, suffix = addon.AuctionMarket or _G.AuctionDB, nil
     if auction.SuffixKey then
         local ok, key = pcall(auction.SuffixKey, auction, item.link)
         if not ok or (issecretvalue and issecretvalue(key)) then return end

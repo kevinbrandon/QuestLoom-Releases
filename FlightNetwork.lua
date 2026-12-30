@@ -121,7 +121,7 @@ function Network.RefreshMaps(maps)
         end
     end
     local db = addon.QuestieLocations
-    if next(needed) and db and db.GetFlightMasters and LibQuestieDB then
+    if next(needed) and db and db.GetFlightMasters and (LibQuestieDB or _G.ForeverDBAPI) then
         local sites = db.GetFlightMasters(needed, DbReady)
         if sites then
             for mapID in pairs(needed) do dbScanned[mapID] = true end
@@ -161,7 +161,7 @@ function Network.Snapshot()
     end
     local matches = {}
     for id, site in pairs(candidates or {}) do
-        local point = NodePoint(id, site, "QuestieDB")
+        local point = NodePoint(id, site, addon.QuestieLocations.Source or "QuestieDB")
         if point then
             local best, shortest
             for _, node in ipairs(native) do

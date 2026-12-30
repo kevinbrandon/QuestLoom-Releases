@@ -4,6 +4,7 @@ codes = true
 
 -- WoW and optional-addon APIs. Deliberate host writes are listed by file below.
 read_globals = {
+    "UnitClassification", "UnitCreatureID", "UnitIsVisible", "UnitReaction", "C_NamePlate",
     "BreakUpLargeNumbers", "C_Bank", "C_Container", "C_GossipInfo", "C_Item", "C_Map",
     "C_Minimap", "C_QuestLog", "C_Spell", "C_Texture", "C_Timer", "C_TooltipInfo", "ColorPickerFrame",
     "CreateFrame", "CreateVector2D", "Enum", "GameFontHighlightSmall", "GameFontNormal", "GameFontNormalSmall",

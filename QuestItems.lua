@@ -317,8 +317,10 @@ local function NamesDelivery(texts, itemName)
 end
 
 local function MatchQuestItems(all, names, turnIns)
-    local db = LibQuestieDB
-    local provider = db and db.flavor and db.flavor.name == "Forever"
+    local db = addon.QuestieLocations and addon.QuestieLocations.Provider and addon.QuestieLocations.Provider()
+    local provider = db and db.Quest
+    db = db or LibQuestieDB
+    provider = provider or db and db.flavor and db.flavor.name == "Forever"
         and db.RequireContract and db.RequireContract(4) and db.Quest or nil
     local active = ActiveQuests()
     for id, entry in pairs(active) do
@@ -731,7 +733,7 @@ function QuestItems.Init(storage, onChanged)
             Queue(false, false)
         elseif event == "GET_ITEM_INFO_RECEIVED" then
             if IsNumber(arg, 1) and waitingNames[arg] then Queue(false, false) end
-        elseif event ~= "ADDON_LOADED" or arg == "QuestieDB" then
+        elseif event ~= "ADDON_LOADED" or arg == "QuestieDB" or arg == "ForeverDB" then
             Queue(false, false)
         end
     end)

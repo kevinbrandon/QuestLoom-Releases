@@ -891,7 +891,7 @@ function QuestLoomRouter.StopReason(stop, sort, completionist)
         return reason .. (stop.pickupDetour < 3 and " · on the way" or string.format(" · ~%.0fs extra travel", stop.pickupDetour))
     end
     if (stop.pickupCount or 0) > 0 and stop.pickupCount == #(stop.questIDs or {}) then
-        if stop.possiblePickupCount == stop.pickupCount then return "Possible pickup · QuestieDB" end
+        if stop.possiblePickupCount == stop.pickupCount then return "Possible pickup · " .. (addon.QuestieLocations and addon.QuestieLocations.Source or "QuestieDB") end
         return stop.sharedPickupTargets and "Pickup shares your quest targets" or "Confirmed quest pickup"
     end
     if completionist and stop.completionTravel then

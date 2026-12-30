@@ -660,6 +660,91 @@ do
     assert(not marker.visible, "A folded tracker should skip the preview redraw")
     QL.Tracker.routeMap, QL.Tracker.expanded, WorldMapFrame.IsShown = nil, nil, shown
 end
+do
+    local oldPosition, oldWorld, oldInfo = C_Map.GetPlayerMapPosition, C_Map.GetWorldPosFromMapPos, C_Map.GetMapInfo
+    local oldMap, oldLimit = map, QuestLoomDB.options.trackerMapStops
+    local oldRoute = {unpack(TerrainRoute)}
+    map = 1454
+    QuestLoomDB.options.trackerMapStops = "all"
+    C_Map.GetPlayerMapPosition = function() return v(.797, .308) end
+    C_Map.GetMapInfo = function() return {name="Orgrimmar"} end
+    C_Map.GetWorldPosFromMapPos = function(_, point)
+        local x,y = point:GetXY()
+        return 1,v(2273.877-y*935.417,-3680.601-x*1402.604)
+    end
+    local function stop(id,x,y)
+        local continent, world = C_Map.GetWorldPosFromMapPos(map, v(x,y))
+        local wx, wy = world:GetXY()
+        return {mapID=map,x=x,y=y,worldX=wx,worldY=wy,continentID=continent,
+            questID=id, questIDs={id},questNames={"Quest"},label="Quest",kind="turnIn",
+            turnInCount=1,pickupCount=0,possiblePickupCount=0}
+    end
+    local preview = {art={id=map},stopLimit="all", GetWidth=function() return 480 end,
+        GetHeight=function() return 320 end, GetFrameLevel=function() return 15 end, IsVisible=function() return true end}
+    preview.player = CreateFrame("Frame",nil,preview)
+    preview.player.icon = preview.player:CreateTexture()
+    QL.Tracker.routeMap = preview
+    TerrainRoute[1], TerrainRoute[2], TerrainRoute[3] = stop(8566,.804,.308), stop(5726,.318,.378), stop(123,.44,.70)
+    -- WoW can provide the city coordinates without the zone-type enum.
+    -- A direct line crosses the eastern wall at x=.66, y=.33.
+    local function easternDots()
+        local detour, shortcut = false, false
+        for _, f in ipairs(TerrainFrames) do
+            if f.visible and f.parent == preview and type(f.color) == "table" and f.x > 70 and f.x < 90 then
+                if f.y < 40 then detour = true else shortcut = true end
+            end
+        end
+        return detour, shortcut
+    end
+    TerrainTick()
+    TerrainFrames[1]:OnUpdate(.2)
+    local detour, shortcut = easternDots()
+    assert(TerrainRoute[2].cityPath == "pending" and not detour and not shortcut)
+    flush(Timers)
+    TerrainTick()
+    TerrainFrames[1]:OnUpdate(.2)
+    detour, shortcut = easternDots()
+    assert(TerrainRoute[2].cityPath == "mapped" and TerrainRoute[2].terrainHint:find("ForeverDB Nav"))
+    assert(detour and not shortcut, "The Warbringer to Thrall trail must bend south on the expanded map")
+    local report, output = {}, print
+    print = function(line) report[#report+1] = line end
+    SlashCmdList.QUESTLOOM("path")
+    print = output
+    assert(report[2]:find("cell") and report[4]:find("ForeverDB Nav"))
+
+    local buckets, oldUnitPosition = QL.Orgrimmar.buckets, UnitPosition
+    UnitPosition = function() return 1665, -4459, 0, 1 end
+    C_Map.GetPlayerMapPosition = function() return v(.555, .651) end
+    for _, live in ipairs({true, false}) do
+        QL.Orgrimmar.buckets = live and buckets or {}
+        TerrainRoute[1], TerrainRoute[2] = stop(3400,.574,.532), stop(4949,.318,.378)
+        TerrainRoute[3], TerrainRoute[4] = stop(787,.344,.392), stop(3320,.490,.690)
+        TerrainTick()
+        flush(Timers)
+        TerrainTick()
+        TerrainFrames[1]:OnUpdate(.2)
+        local source = live and "ForeverDB Nav" or "landmark"
+        for i=1,4 do assert(TerrainRoute[i].cityPath == "mapped" and TerrainRoute[i].terrainHint:find(source)) end
+        if live then
+            report = {}
+            print = function(line) report[#report+1] = line end
+            SlashCmdList.QUESTLOOM("path")
+            print = output
+            assert(report[2]:find("map only · cell") and report[3]:find("ForeverDB Nav"))
+        end
+        local west
+        for _, f in ipairs(TerrainFrames) do
+            if f.visible and f.parent == preview and type(f.color) == "table" and f.x < 10 and f.y < -32 then west = true end
+        end
+        assert(west and TerrainDistance > 200, "The header must draw the western auction-house exit")
+    end
+    QL.Orgrimmar.buckets, UnitPosition = buckets, oldUnitPosition
+    QL.Tracker.routeMap = nil
+    for i=1,#TerrainRoute do TerrainRoute[i] = oldRoute[i] end
+    C_Map.GetPlayerMapPosition, C_Map.GetWorldPosFromMapPos, C_Map.GetMapInfo = oldPosition, oldWorld, oldInfo
+    map, QuestLoomDB.options.trackerMapStops = oldMap, oldLimit
+    TerrainTick()
+end
 Walk(8) Walk(8) Walk(8) Walk(8)
 assert(QuestLoomDB.terrainPaths.zones[1424] and #QuestLoomDB.terrainPaths.zones[1424].order>0)
 QuestLoomDB.options.terrainRouting=false
@@ -837,6 +922,18 @@ end
 do
     local originalPrint, status = print
     print = function(line) status = line end
+    SlashCmdList.QUESTLOOM("scan")
+    assert(status == "QuestLoom · Native scanning unavailable on this client")
+    local show = QL.ShowCopyableReport
+    QL.ShowCopyableReport = function(_, text) status = text end
+    SlashCmdList.QUESTLOOM("scan debug")
+    assert(status:find("No full scan timed"))
+    QL.ShowCopyableReport = show
+    local open, selected = QL.AuctionGraph.Open
+    QL.AuctionGraph.Open = function(arg) selected = arg end
+    SlashCmdList.QUESTLOOM("Graph |Hitem:3820|h[Stranglekelp]|h")
+    assert(selected == "|Hitem:3820|h[Stranglekelp]|h")
+    QL.AuctionGraph.Open = open
     SlashCmdList.QUESTLOOM("fishing")
     print = originalPrint
     assert(status:find("Restoration off", 1, true) and status:find("Jokes off", 1, true))
@@ -1564,6 +1661,18 @@ do
         local clipped = Pins()
         assert(#clipped == 1 and clipped[1].point.native and clipped[1].point.single,
             "Only the live game pin remains when the quest area excludes every sighting")
+        local drops, spawns = LibQuestieDB.Item.npcDrops, LibQuestieDB.Npc.spawns
+        LibQuestieDB.Item.npcDrops = function() return {1, 3272} end
+        LibQuestieDB.Npc.spawns = function(id)
+            if id == 3272 then return {[85]={{gameX*100+1,gameY*100}}} end
+            return spawns(id)
+        end
+        events:OnEvent("QUEST_POI_UPDATE")
+        local itemPin = Pins()[1]
+        assert(itemPin.point.native and itemPin.portraitReady and itemPin.stopPortrait.creature == 3272,
+            "A single game marker shows a nearby dropper without adding excluded spawn pins")
+        LibQuestieDB.Item.npcDrops, LibQuestieDB.Npc.spawns = drops, spawns
+        events:OnEvent("QUEST_POI_UPDATE")
         local sites = TerrainActions.inspectQuest(99156).sites
         for _, point in ipairs(sites) do assert(point.native and not point.recorded) end
         assert(#sites > 0 and Pins()[1] == clipped[1], "The inspector respects the quest area without disturbing the minimap")

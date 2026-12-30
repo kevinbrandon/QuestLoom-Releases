@@ -206,7 +206,7 @@ local function Units(player, active, project, add, cache)
     -- Without coordinates, show only possible sites of a currently observed
     -- matching creature. Never infer a player's position from a nameplate.
     for id, unit in pairs(missing) do
-        if not located[id] and LibQuestieDB then
+        if not located[id] and (LibQuestieDB or _G.ForeverDBAPI) then
             if not cache[id] then
                 local sites = {}
                 for _, site in ipairs(addon.QuestieLocations.TrackedCreatureSpawns(player.mapID, id)) do

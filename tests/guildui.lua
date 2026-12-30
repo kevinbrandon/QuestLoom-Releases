@@ -793,7 +793,7 @@ do
     local previous, info = _G.AuctionDB, C_Item.GetItemInfo
     _G.AuctionDB = nil
     Action(ui.CurrentModel().controls, "What I can sell")
-    assert(Find(ui.CurrentModel().rows, "AuctionDB required"))
+    assert(Find(ui.CurrentModel().rows, "Auction prices unavailable"))
     local recipes = record.professions[197].recipes
     local house, refreshed = "Horde"
     local prices = { [2589] = 50, [2996] = 70, [3000] = 100, [3001] = 100, [3002] = 50, [3003] = 0 }

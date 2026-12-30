@@ -38,18 +38,28 @@ end
 
 local function LoadProvider()
     if provider then return true end
-    local db = LibQuestieDB
-    if not (db and db.RequireContract and db.RequireContract(4) and db.flavor and db.flavor.name == "Forever") then
-        return false
+    local db, maps, instances = LibQuestieDB
+    if db and db.RequireContract and db.RequireContract(4) and db.flavor and db.flavor.name == "Forever" then
+        local zones = db.Support.Get("ZoneDB")
+        maps = ReadSupportTable(zones and zones.private and zones.private.areaIdToUiMapId)
+        if maps then instances = zones.private.dungeons end
     end
-    local zones = db.Support.Get("ZoneDB")
-    local mapSource = zones and zones.private and zones.private.areaIdToUiMapId
-    local mapping = ReadSupportTable(mapSource)
-    if not mapping then return false end
-    -- The override table also maps old dungeon floors that Forever does not expose.
-    -- Use the native map mappings and skip locations that lack a real map.
-    provider, areaMaps, dungeons = db, mapping, zones.private.dungeons or EMPTY
+    if not maps then db, maps = nil, {} end
+    if addon.ForeverProvider then
+        addon.DropRates.LoadDatabase()
+        provider, areaMaps, dungeons = addon.ForeverProvider.Build(db, maps, instances)
+        if provider then
+            Locations.Source = db and "ForeverDB + QuestieDB" or "ForeverDB"
+            return true
+        end
+    end
+    if not db then return false end
+    provider, areaMaps, dungeons = db, maps, instances or EMPTY
     return true
+end
+
+function Locations.Provider()
+    if LoadProvider() then return provider end
 end
 
 -- Keep the picker to five-player dungeons. The provider's wider dungeon
@@ -1341,6 +1351,7 @@ end
 local function CanSuggest(id, level, race, class, items, hasHandIn, projected)
     if LIVE_OFFER_ONLY[id] then return false end
     local quest, enum = provider.Quest, provider.Enum
+    if quest.blocked and quest.blocked(id) then return false end
     local title = quest.name and quest.name(id)
     if type(title) == "string" and SKIP_SUGGESTION[title:lower()] then return false end
     local profile = quest.GetAll(id, PLAYER_REQUIREMENTS)
@@ -1672,7 +1683,7 @@ end
 -- Only inspect the chosen dungeon's indexed starts. A deliberate pickup
 -- can include grey quests, but must still pass the character and chain gates.
 function Locations.VisitDungeonPickups(key, canInclude, onReady, visit)
-    if not LoadProvider() or not provider.Quest.GetAllIds then return "Quest pickups require QuestieDB for Forever." end
+    if not LoadProvider() or not provider.Quest.GetAllIds then return "Quest pickups require QuestieDB or ForeverDB." end
     if not indexed then
         BuildPickupIndex(onReady)
         return "Looking up quest givers…"
@@ -1892,11 +1903,30 @@ local function ObjectiveGroups(objectives)
     return groups
 end
 
--- A native pin or shared party step can lack an NPC ID. Only infer an
--- actor if the current action has a single unambiguous creature source.
-function Locations.QuestNPC(id, action)
+-- A game pin may mark a camp rather than a particular dropper. Pick one
+-- representative near that pin for display only. Reuse the bounded spawn
+-- cache and avoid projecting an entire zone or running a new farming sweep.
+local portraitPass = {sources = EMPTY}
+local function NearbyDropper(sources, point)
+    if not point.mapID or not point.x or not point.y then return end
+    local faction = UnitFactionGroup and UnitFactionGroup("player")
+    if not Readable(faction) then faction = nil end
+    local best, distance
+    for _, site in ipairs(EntityLocations(sources, nil, point.mapID, portraitPass)) do
+        -- Zone maps are 3:2. Limit the search to 3% of the map width.
+        local dx, dy = site.x - point.x, (site.y - point.y) * 2 / 3
+        local d = dx * dx + dy * dy
+        if d <= .03 * .03 and (not distance or d < distance)
+            and not (site.faction and site.faction ~= "AH" and GiverMatchesFaction(site, faction)) then
+            best, distance = site.npcID, d
+        end
+    end
+    return best
+end
+
+function Locations.QuestNPC(id, action, point)
     if not id or not LoadProvider() then return end
-    local db, sources = provider.Quest
+    local db, sources, item = provider.Quest
     if action == "pickup" or action == "turnIn" then
         local lookup = action == "pickup" and db.startedBy or action == "turnIn" and db.finishedBy
         sources = lookup and lookup(id)
@@ -1916,13 +1946,15 @@ function Locations.QuestNPC(id, action)
                 local _, matched = ObjectiveStatus(native, objectiveTypes[kind], group, #groups == 1)
                 if matched then
                     if sources then return end
-                    sources = group.sources
+                    sources, item = group.sources, kind == 3
                 end
             end
         end
     end
     if not sources or (sources[2] and next(sources[2])) or (sources[3] and next(sources[3])) then return end
-    if sources[1] and #sources[1] == 1 then return sources[1][1] end
+    if not sources[1] or #sources[1] == 0 then return end
+    if #sources[1] == 1 then return sources[1][1] end
+    if point and item then return NearbyDropper(sources, point) end
 end
 
 function Locations.CreatureName(id)
@@ -1960,13 +1992,15 @@ end
 function Locations.ObservedLootUnit(id, name, rank, level)
     local unit = LoadProvider() and LootUnit(1, id)
         or {key = "npc:" .. id, kind = 1, id = id, name = "Creature " .. id, questItems = {}}
-    unit.name, unit.rank, unit.searchLoot = name or unit.name, rank, true
+    unit.name, unit.rank, unit.searchLoot = name or unit.name, rank or unit.rank, true
     if level then unit.minLevel, unit.maxLevel = level, level end
     return unit
 end
 
 function Locations.LootItemName(id)
-    return LoadProvider() and provider.Item and provider.Item.name and provider.Item.name(id) or ("Item " .. id)
+    local name = LoadProvider() and provider.Item and provider.Item.name and provider.Item.name(id)
+    if not name and C_Item and C_Item.GetItemInfo then name = C_Item.GetItemInfo(id) end
+    return Readable(name) and name or ("Item " .. id)
 end
 
 function Locations.QuestLootUnits(id, action, native)
@@ -2213,7 +2247,9 @@ local function ScanLootSpawns(entity, kind, areas, units, current, done, bosses)
     end
     ScanProviderIDs(entity.GetAllIds, current, function(id)
         local matched = (bosses and bosses[id]) or (entity.zoneID and areas[entity.zoneID(id)])
-        if not matched and entity.spawns then
+        if not matched and entity.inAreas then
+            matched = entity.inAreas(id,areas)
+        elseif not matched and entity.spawns then
             for area in pairs(entity.spawns(id) or EMPTY) do
                 if areas[area] then matched = true break end
             end
@@ -2232,6 +2268,7 @@ function Locations.ScanDungeonLootUnits(key, uiMapID, current, done)
         if dungeon == key then areas[area] = true end
     end
     if uiMapID and MapDungeon(uiMapID, key) then
+        if provider.bossItems then areas[-uiMapID] = true end
         for area, mapID in pairs(areaMaps) do
             if mapID == uiMapID then areas[area] = true end
         end
@@ -2245,6 +2282,10 @@ local lootRegions = {}
 function Locations.ScanAreaLootUnits(uiMapID, current, done)
     if not LoadProvider() or not (HasLootSpawns(provider.Npc) or HasLootSpawns(provider.Object)) then return false end
     local areas, units = {}, {}
+    local function Finish()
+        if current() then done(SortLootUnits(units)) end
+    end
+    if provider.bossItems and uiMapID then areas[-uiMapID] = true end
     for area, mapID in pairs(areaMaps) do
         local zone = lootRegions[mapID]
         if zone == nil then
@@ -2254,17 +2295,21 @@ function Locations.ScanAreaLootUnits(uiMapID, current, done)
         if mapID == uiMapID or zone == uiMapID then areas[area] = true end
     end
     ScanLootSpawns(provider.Npc, 1, areas, units, current, function()
-        ScanLootSpawns(provider.Object, 2, areas, units, current, function() done(SortLootUnits(units)) end)
+        ScanLootSpawns(provider.Object, 2, areas, units, current, Finish)
     end)
     return true
 end
 
 local dropRates, dropCorrections
-local function DropChance(item, npc)
+local function DropChance(item, npc, forQuest)
     dropCorrections = dropCorrections or provider.Support.Get("QuestieItemDropCorrections") or EMPTY
     local forever = dropCorrections.Forever and dropCorrections.Forever[item]
     local era = dropCorrections.Era and dropCorrections.Era[item]
     local rate = forever and forever[npc]
+    if forQuest and rate ~= 0 and provider.neededChance then
+        local needed = provider.neededChance(npc,item)
+        if needed then return needed, false end
+    end
     local classic = not rate
     if not rate then rate = era and era[npc] end
     local keys = provider.Enum and provider.Enum.dropCorrectionKeys
@@ -2283,19 +2328,24 @@ end
 function Locations.DropLookup()
     local fallback
     return function(kind, source, item)
-        if kind == 1 then
-            local chance, classic = DropChance(item, source)
-            if chance then return {chance=chance, classic=classic} end
+        local chance, classic
+        if kind == 1 and provider then
+            chance, classic = DropChance(item, source)
+            if chance == 0 and not classic then return {chance=0,classic=false} end
         end
-        fallback = fallback or addon.DropRates.ForScan()
-        return fallback(kind, source, item)
+        if addon.DropRates then
+            fallback = fallback or addon.DropRates.ForScan()
+            local sample = fallback(kind,source,item)
+            if sample and (sample.sample or not chance) then return sample end
+        end
+        if chance then return {chance=chance, classic=classic} end
     end
 end
 
 function Locations.ScanUnitDrops(units, current, done)
-    if not LoadProvider() then return false end
-    local item = provider.Item
-    if not (item and item.GetAllIds and item.npcDrops) then return false end
+    local item = LoadProvider() and provider.Item
+    local indexedItems = item and item.GetAllIds and item.npcDrops
+    if not indexedItems and not addon.DropRates then return false end
     local wanted, loot = {{}, {}}, {}
     for _, unit in ipairs(units) do
         if unit.searchLoot then
@@ -2306,6 +2356,35 @@ function Locations.ScanUnitDrops(units, current, done)
     end
     if not next(loot) then done(loot) return true end
     local rate = Locations.DropLookup()
+    local function AddItems(npc)
+        local drops = wanted[1][npc]
+        local function Add(id)
+            if type(id) == "number" and id > 0 and not availability.BetaItem(id) and not drops[id] then
+                drops[id] = rate(1,npc,id) or true
+            end
+        end
+        for _, id in ipairs(provider and provider.bossItems and provider.bossItems[npc] or EMPTY) do Add(id) end
+        if addon.DropRates then addon.DropRates.VisitItems(npc,Add) end
+    end
+    if not indexedItems then
+        local found = false
+        for npc, drops in pairs(wanted[1]) do
+            if not current() then return false end
+            AddItems(npc)
+            if next(drops) then found = true end
+        end
+        if found then done(loot) end
+        return found
+    end
+    local function Supplement()
+        if not addon.DropRates or not next(wanted[1]) then done(loot) return end
+        local function IDs()
+            local ids = {}
+            for npc in pairs(wanted[1]) do ids[#ids+1] = npc end
+            return ids
+        end
+        ScanProviderIDs(IDs, current, AddItems, function() done(loot) end)
+    end
     local getters = {item.npcDrops, item.objectDrops}
     ScanProviderIDs(item.GetAllIds, current, function(itemID)
         if availability.BetaItem(itemID) then return end
@@ -2317,7 +2396,7 @@ function Locations.ScanUnitDrops(units, current, done)
                 end
             end
         end
-    end, function() done(loot) end)
+    end, Supplement)
     return true
 end
 
@@ -2657,7 +2736,7 @@ function Locations.ObjectiveZones(id, start, project, pass, player, band, ceilin
                     if not difficulty and delta < -2 then difficulty = "green" end
                     local ranked = mob and mob.rank and mob.rank ~= 0
                     local blocked = ceiling and npc and not router.WithinDifficulty(difficulty, ceiling) or false
-                    local chance = kind == 3 and npc and DropChance(group.id, npc)
+                    local chance = kind == 3 and npc and DropChance(group.id, npc, true)
                     local kills = remaining / (chance and chance > 0 and chance or (kind == 3 and npc and .25 or 1))
                     local combat = npc and math.max(8, 16 + math.max(-5, delta) + 4 * math.max(0, delta)) or 0
                     -- Prefer ordinary, level-appropriate enemies over risky shortcuts.
@@ -2747,7 +2826,7 @@ function Locations.GetObjectives(questID, mapID, wantSpawns, objectivePass)
                             if kind == 3 then
                                 chance = chances[point.npcID]
                                 if chance == nil then
-                                    chance = DropChance(group.id, point.npcID) or false
+                                    chance = DropChance(group.id, point.npcID, true) or false
                                     chances[point.npcID] = chance
                                 end
                             end

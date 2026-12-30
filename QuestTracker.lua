@@ -715,17 +715,40 @@ function Tracker.LayoutMapRange(map, bottom)
     end
     local function Label()
         local limit = map.stopLimit
-        slider.label:SetText("Waypoints · " .. (limit == "all" and "All" or math.min(limit, #routeStops)))
+        local count = limit == "all" and #routeStops or math.min(limit, #routeStops)
+        local label = "Waypoints · " .. (limit == "all" and "All" or count)
+        local cityLegs, mapped, pending, reason = 0, 0, false
+        for i = 1, count do
+            local status = routeStops[i].cityPath
+            if status then
+                cityLegs = cityLegs + 1
+                if status == "mapped" then mapped = mapped + 1
+                elseif status == "pending" then pending = true
+                else reason = status end
+            end
+        end
+        if cityLegs > 0 then
+            local source = reason == "missing" and "Restart WoW for city paths"
+                or reason == "off" and "Ground paths off"
+                or pending and "Routing…"
+                or "ForeverDB " .. mapped .. "/" .. cityLegs
+            label = label .. " · " .. source
+        end
+        if slider.rangeText ~= label then
+            slider.rangeText = label
+            slider.label:SetText(label)
+        end
     end
     if not slider then
         slider = addon.WindowLayout.CreateSlider(panel.summary, 0)
+        slider.updateLabel = Label
         map.rangeSlider = slider
         slider:ClearAllPoints()
         slider:SetStepsPerPage(1)
         slider.label = TrackerText.New(slider, "GameFontHighlightSmall", "detail")
         slider.label:SetPoint("RIGHT", slider, "LEFT", -6, 0)
         ThemeText(slider.label, "detail")
-        SetControlHint(slider, "Waypoints for this character\nChanges the map display only. The full route stays planned.\nLeft · Hide all trails and keep only minimap tokens\nRight · Entire route")
+        SetControlHint(slider, "Waypoints for this character\nChanges the map display only. The full route stays planned.\nLeft · Hide all trails and keep only minimap tokens\nRight · Entire route\nForeverDB shows how many visible Orgrimmar legs use the city walking map. Hover a pin for its path source.")
         slider:SetScript("OnValueChanged", function(self, value)
             if self.syncing then return end
             value = math.floor(value + .5)
@@ -1648,7 +1671,7 @@ local function CreateQuestRow()
             if pickup.pickupGiverName then GameTooltip:AddLine(pickup.pickupGiverName, 1, 1, 1, true) end
             if pickup.pickupHint then GameTooltip:AddLine(pickup.pickupHint, 0.72, 0.80, 0.80, true) end
             if pickup.kind == "possiblePickup" then
-                GameTooltip:AddLine("QuestieDB location. The offer has not been confirmed in game.", 0.72, 0.80, 0.80, true)
+                GameTooltip:AddLine("Database location. The offer has not been confirmed in game.", 0.72, 0.80, 0.80, true)
             end
             AddPartyStop(self)
             AddQuestHints()
@@ -1842,7 +1865,7 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
         panel.hasPartySummary = true
         height = height + 3 + math.ceil(progress:GetStringHeight())
     end
-    local portraitWidth, portraitBottom = RouteRows.LayoutPortrait(row, expanded, quest.id, height + 3)
+    local portraitWidth, portraitBottom = RouteRows.LayoutPortrait(row, not collapsed, quest.id, height + 3)
     if collapsed then
         if row.distance then row.distance:Hide() end
         ItemRows.HideUnusedObjectives(row, 0)
@@ -2914,7 +2937,7 @@ local function RefreshInspector()
         for index = 1, math.min(6, #info.prerequisites) do lines[#lines + 1] = info.prerequisites[index] end
         if #info.prerequisites > 6 then lines[#lines + 1] = "+" .. (#info.prerequisites - 6) .. " more links" end
     else
-        lines[#lines + 1] = info.prerequisites and "None listed by QuestieDB." or "Information unavailable."
+        lines[#lines + 1] = info.prerequisites and "None listed in the database." or "Information unavailable."
     end
     inspector.text:SetText(table.concat(lines, "\n"))
     local scroll = inspector.scroll
@@ -3280,11 +3303,11 @@ RefreshQuestReview = function()
     local lines, candidates, keep = {}, {}, {}
     local keepLines = {}
     if state == "loading" then
-        reviewPanel.status:SetText("Checking class and dungeon quest lines in QuestieDB…")
+        reviewPanel.status:SetText("Checking class and dungeon quest lines…")
     elseif state == "unavailable" then
-        reviewPanel.status:SetText("Enable QuestieDB for Forever to check prerequisites. No quests will be recommended without it.")
+        reviewPanel.status:SetText("Enable QuestieDB or ForeverDB to check prerequisites. No quests will be recommended without it.")
     else
-        reviewPanel.status:SetText("Suggestions use known QuestieDB links. Review rewards and requirements before abandoning.")
+        reviewPanel.status:SetText("Suggestions use known quest links. Review rewards and requirements before abandoning.")
     end
     if state ~= "loading" then
         local inventory = addon.QuestItems and addon.QuestItems.Get()
@@ -3757,7 +3780,7 @@ function Tracker.AddStopEntries(tooltip, stop, view)
                 or (HubTime(stop.vendorExtraSeconds) .. " extra travel"), 0.72, 0.80, 0.80, true)
         end
         if not compact then
-            tooltip:AddLine(stop.possibleVendor and "QuestieDB vendor location" or "Merchant seen here", 0.72, 0.80, 0.80, true)
+            tooltip:AddLine(stop.possibleVendor and "Recorded vendor location" or "Merchant seen here", 0.72, 0.80, 0.80, true)
         end
     end
     if stop.recipeItems then
@@ -3781,7 +3804,7 @@ function Tracker.AddStopEntries(tooltip, stop, view)
         end
         if not compact then
             tooltip:AddLine(stop.recipeSeenAt and ("Merchant last checked " .. date("%b %d at %H:%M", stop.recipeSeenAt))
-                or "QuestieDB seller · check stock and price at the merchant", .72, .80, .80, true)
+                or "Recorded seller · check stock and price at the merchant", .72, .80, .80, true)
             if stop.recipeExtraSeconds then
                 tooltip:AddLine(stop.recipeExtraSeconds < 3 and "Along your route"
                     or (HubTime(stop.recipeExtraSeconds) .. " extra travel"), .72, .80, .80)
@@ -4089,7 +4112,7 @@ function RouteRows.StopCreature(stop, id)
     if type(key) == "string" then return tonumber(key:match("^1:(%d+)$")) end
     local locations = addon.QuestieLocations
     if not id or not locations or not locations.QuestNPC then return end
-    if point.questPortrait == nil then point.questPortrait = locations.QuestNPC(id, kind) or false end
+    if point.questPortrait == nil then point.questPortrait = locations.QuestNPC(id, kind, point) or false end
     if point.questPortrait then return point.questPortrait end
 end
 
@@ -4150,6 +4173,9 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
     elseif panel:IsShown() and not options.trackerCollapsed and not refreshQueued and DetailRangeChanged() then
         QueueRefresh()
     end
+    -- Searches can finish without replacing the route table.
+    local slider = Tracker.routeMap and Tracker.routeMap.rangeSlider
+    if enabled and slider and slider:IsShown() then slider.updateLabel() end
     local stop = enabled and stops[1] or nil
     if stop then
         local id, kind, title, accepted, difficulty, lootAction = FocusAtStop(stop)
@@ -5677,7 +5703,7 @@ local function DescribeConfig(menu, actions)
                     addon.MinimapServices.Invalidate()
                 end, kind.key)
         end
-        minimap:CreateTitle("QuestieDB adds mailboxes, trainers, inns, banks, repairs and auction houses")
+        minimap:CreateTitle("ForeverDB or QuestieDB adds mailboxes, trainers, inns, banks, repairs and auction houses")
     end
 
     menu:CreatePanel("Gathering", Tracker.CreateGatheringEditor)
@@ -5720,6 +5746,7 @@ local function DescribeConfig(menu, actions)
     end
     if bagHighlights then
         local auctions = menu:CreateButton("Auction")
+        if addon.AuctionMarket then addon.AuctionMarket.Menu(auctions) end
         auctions:CreateTitle("Bags and personal bank")
         auctions:CreateCheckbox("Sparkle when auction beats vendor",
             function() return options.bagAuctionHighlights ~= false end,
@@ -5787,7 +5814,7 @@ local function DescribeConfig(menu, actions)
     quests:CreateDivider()
     quests:CreatePanel("Lockboxes and treasure chests", function(parent)
         return Tracker.CreateRangeEditor(parent, "Lockboxes and treasure chests", "treasureRange",
-            addon.Gathering.SetTreasureRange, "0 hides pins. QuestieDB locations are possible spawns.")
+            addon.Gathering.SetTreasureRange, "0 hides pins. Database locations are possible spawns.")
     end)
     ToggleOption(quests, "Play a lockpick sound when in range", "treasureSound")
     if addon.LibraryBooks then
@@ -5800,6 +5827,7 @@ local function DescribeConfig(menu, actions)
     end
 
     local social = menu:CreateButton("Social")
+    if addon.ForeverProvider then addon.ForeverProvider.CollectorMenu(social) end
     ToggleOption(social, "Auto-thank players for buffs", "autoThankBuffs", addon.BuffThanks and addon.BuffThanks.SettingsChanged)
     social:CreateTitle("Thanks go to the caster by name when available")
     social:CreateTitle("Click the return buff when available")

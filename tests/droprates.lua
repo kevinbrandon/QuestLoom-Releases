@@ -79,6 +79,6 @@ _G.LibQuestieDB={
 local result
 assert(addon.QuestieLocations.ScanUnitDrops({{key="npc:11",kind=1,id=11,questItems={},searchLoot=true}},
     function() return true end,function(rows) result=rows["npc:11"] end))
-assert(result[234].chance==0 and result[123].chance==.05 and result[123].classic)
+assert(result[234].chance==0 and near(result[123].chance,.02) and result[123].sample==40)
 assert(result[235]==true and not result[288927])
 print("Verified drop samples, source identity, provider fallback, quest corrections and beta filtering")

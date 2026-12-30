@@ -41,6 +41,7 @@ end
 
 local function Enabled()
     return auction and options and options.bagAuctionHighlights ~= false
+        and (not addon.AuctionMarket or addon.AuctionMarket.Enabled())
 end
 
 local function VendorEnabled()
@@ -588,14 +589,19 @@ local function Listen()
     BankWindow.ListenBagLayout(Queue)
 end
 
+local function MarketChanged()
+    if Enabled() or VendorEnabled() then Listen() end
+    Queue()
+end
+
 function Highlights.ProviderLoaded()
-    local db = _G.AuctionDB
+    local db = addon.AuctionMarket or _G.AuctionDB
     if not (db and db.LastPrice and db.PlayerHouse and C_Container and C_Container.GetContainerItemInfo
         and C_Item and C_Item.GetItemInfo) then return end
     if auction ~= db then
         auction = db
         for _, event in ipairs({ "LOGIN", "SCAN_DATA", "SCAN_LINKS", "SCAN_TOTALS", "HISTORY_MERGED" }) do
-            Call(db.Listen, db, event, Queue)
+            Call(db.Listen, db, event, MarketChanged)
         end
     end
     if Enabled() or VendorEnabled() then Listen() Queue() end

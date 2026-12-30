@@ -635,7 +635,8 @@ local function UpdateMinimapRoute(pulse, treasurePlayer, getPlayer)
                 if bends.breaks and bends.breaks[vertex] then lastX, lastY, nextDot = bx, by, gap / 2
                 else DrawLeg(bx, by, color) end
             end
-            DrawLeg(x, y, color)
+            if stop.cityPath == "pending" then lastX, lastY, nextDot = x, y, gap / 2
+            else DrawLeg(x, y, color) end
             if stop.spawnPlan and not stop.spawnPlan.searchArea then
                 for _, bend in ipairs(stop.spawnPlan.path) do
                     local bx, by = overlay.Project(bend, player, radius, cosine, sine)
@@ -1187,7 +1188,8 @@ local function UpdateWorldMapRoute(pulse, preview, getPlayer)
             end
             previous = nextPoint
         end
-        DrawLeg(previous, point, color)
+        if stop.cityPath == "pending" then nextDot = gap / 2
+        else DrawLeg(previous, point, color) end
         previous = point
         if (not preview or point) and stop.spawnPlan and not stop.spawnPlan.searchArea then
             for _, bend in ipairs(stop.spawnPlan.path) do
@@ -1215,7 +1217,7 @@ local DrawRouteMaps = Profiler.Wrap("Map overlay refresh", function(pulse)
         if not sampled then position, sampled = PlayerPosition(), true end
         return position
     end
-    local player = DB and (DB.options.treasureRange > 0 and LibQuestieDB
+    local player = DB and (DB.options.treasureRange > 0 and (LibQuestieDB or _G.ForeverDBAPI)
         or DB.options.bookAlertSound and DB.options.bookAlertRange > 0) and GetPlayer()
     treasures = Gathering.GetTreasures(player, MapPosition, now)
     if addon.LibraryBooks then addon.LibraryBooks.CheckAlerts(player, now) end
@@ -1502,7 +1504,7 @@ function questLocations.Get(player, selected, mapID, cache)
                         local key = site.npcID and (site.npcID .. "/" .. site.x .. "/" .. site.y)
                         if not key or not seen[key] then
                             if key then seen[key] = true end
-                            Add(id, site.mapID, site.x, site.y, name .. "\nQuestieDB · recorded location",
+                            Add(id, site.mapID, site.x, site.y, name .. "\n" .. (addon.QuestieLocations.Source or "QuestieDB") .. " · recorded location",
                                 site.locationKind, site.npcID, true)
                         end
                     end
@@ -1513,7 +1515,8 @@ function questLocations.Get(player, selected, mapID, cache)
                     else
                         points.kinds[id] = sharedKind or (#sites == 0 and questLocations.NativeKind(id) or nil)
                         if #sites == 0 and points.kinds[id] and locations.QuestNPC then
-                            creature = locations.QuestNPC(id, "objective")
+                            local anchor = pass.anchor
+                            creature = locations.QuestNPC(id, "objective", anchor and {mapID=mapID, x=anchor.x, y=anchor.y})
                             if creature and points.kinds[id] == "loot" then points.kinds[id] = "fight" end
                         end
                         points.creatures[id] = creature
@@ -1792,7 +1795,7 @@ local function GetQuestStops(start, difficultyContext)
                 if location then
                     mapID, x, y = location.mapID, location.x, location.y
                     fromQuestieDB = true
-                    source = "QuestieDB · recorded quest giver"
+                    source = (addon.QuestieLocations.Source or "QuestieDB") .. " · recorded quest giver"
                     turnInLocation = location
                 end
             elseif fieldStep and not preferGame then
@@ -1804,7 +1807,7 @@ local function GetQuestStops(start, difficultyContext)
                     mapID, x, y = zone.mapID, zone.point.x, zone.point.y
                     targetLabel, targetNPC = zone.label, zone.npcID
                     targetKind = zone.locationKind
-                    fromQuestieDB, source = true, "QuestieDB · " .. zone.name
+                    fromQuestieDB, source = true, (addon.QuestieLocations.Source or "QuestieDB") .. " · " .. zone.name
                     if smartRoute and targetNPC and not zone.ranked then
                         local sites = {}
                         for _, point in ipairs(locations.GetObjectives(questID, mapID, true, objectiveCache)) do
@@ -1835,12 +1838,12 @@ local function GetQuestStops(start, difficultyContext)
                         local entry = spawnPlan.entry
                         mapID, x, y, targetLabel = entry.mapID, entry.x, entry.y, spawnPlan.label
                         targetNPC = spawnPlan.npcID
-                        source = "QuestieDB · modeled sweep of historical sightings"
+                        source = (addon.QuestieLocations.Source or "QuestieDB") .. " · modeled sweep of historical sightings"
                     elseif target then
                         mapID, x, y = target.mapID, target.x, target.y
                         targetLabel = target.mob.label
                         targetNPC = target.npcID
-                        source = "QuestieDB · historical mob sighting"
+                        source = (addon.QuestieLocations.Source or "QuestieDB") .. " · historical mob sighting"
                     end
                 end
             end
@@ -1854,7 +1857,7 @@ local function GetQuestStops(start, difficultyContext)
                     else
                         mapID, x, y, targetLabel = target.mapID, target.x, target.y, target.label
                         targetNPC, targetKind = target.npcID, target.locationKind
-                        source, fromQuestieDB = "QuestieDB · recorded objective location", true
+                        source, fromQuestieDB = (addon.QuestieLocations.Source or "QuestieDB") .. " · recorded objective location", true
                     end
                 end
             end
@@ -1893,7 +1896,9 @@ local function GetQuestStops(start, difficultyContext)
                     else
                         stop.locationKind = questLocations.NativeKind(questID)
                         if stop.locationKind and locations.QuestNPC then
-                            stop.questPortrait = locations.QuestNPC(questID, "objective") or false
+                            -- Leave an unresolved target open for a location-based
+                            -- portrait lookup only when the row is actually shown.
+                            stop.questPortrait = locations.QuestNPC(questID, "objective")
                             if stop.questPortrait and stop.locationKind == "loot" then stop.locationKind = "fight" end
                         end
                     end
@@ -2416,7 +2421,7 @@ UpdateBindAdvice = function(player)
             lines[#lines + 1] = string.format("About %s faster than keeping your bind at %s.",
                 BindTime(advice.improvement), advice.currentBind)
         end
-        if inn.possible then lines[#lines + 1] = "QuestieDB location. Confirm with the innkeeper." end
+        if inn.possible then lines[#lines + 1] = "Database location. Confirm with the innkeeper." end
         pin = { station = inn, title = "Bind at " .. inn.name, label = "Bind here", lines = lines, icon = HEARTHSTONE_ICON }
     end
     bindAdvice = { route = route, travel = travelContext, origin = player, pin = pin }
@@ -2432,19 +2437,37 @@ local function BuildRouteTrail(player, distance)
         mappedLegs = math.max(mappedLegs, VisibleTrailLegs(preview.stopLimit))
     end
     for index, entry in ipairs(route) do
-        entry.terrainHint = nil
+        entry.terrainHint, entry.cityPath = nil, nil
+        local city = previous and Finite(previous.mapID) and previous.mapID == 1454
+            and Finite(entry.mapID) and entry.mapID == 1454
         if travelAdvice and travelAdvice.index == index then
             terrainLegs[index] = TravelTrail(previous, entry, travelAdvice)
             entry.terrainHint = travelAdvice.from and "Via flight path" or "Via Hearthstone"
         elseif previous and Terrain.Enabled() then
-            local plan = Terrain.Plan(previous, entry, index <= mappedLegs)
-            if plan then
+            local plan, status = Terrain.Plan(previous, entry, index <= mappedLegs)
+            if city then
+                entry.cityPath = plan and plan.city and "mapped" or status
+                    or (not addon.CityPaths and "missing" or "fallback")
+            end
+            if status == "pending" then
+                entry.terrainHint = "Calculating Orgrimmar walking path…"
+            elseif plan then
                 terrainLegs[index], entry.terrainHint = plan.path, plan.source
                 if index == 1 then distance = plan.yards end
             else
                 entry.terrainHint = entry.approachHint or Terrain.Blocks(previous, entry) and "Direct estimate · crosses the mapped river"
                     or "Direct-line travel estimate"
             end
+            if entry.cityPath == "mapped" then
+                local turns = #plan.path
+                entry.terrainHint = entry.terrainHint .. " · ForeverDB Nav · "
+                    .. (turns == 0 and "Clear passage" or turns == 1 and "1 bend" or turns .. " bends")
+            elseif entry.cityPath == "missing" then
+                entry.terrainHint = entry.terrainHint .. " · Restart WoW to load city paths"
+            end
+        elseif city then
+            entry.cityPath = "off"
+            entry.terrainHint = "Direct line · Ground paths disabled in Travel"
         end
         previous = QuestLoomRouter.Exit(entry)
     end
@@ -2557,7 +2580,7 @@ local function SuggestHearthstoneBind()
     end
     local suggestion, loading = CompareBindInns(player, SuggestHearthstoneBind)
     if loading then
-        print("QuestLoom · Checking QuestieDB for inns along this route…")
+        print("QuestLoom · Checking for inns along this route…")
         return
     end
     local name, home = Hearthstone.CurrentBind()
@@ -2567,7 +2590,7 @@ local function SuggestHearthstoneBind()
         local zone = map and map.name or "Unknown zone"
         print(string.format("QuestLoom · %s in %s (%.1f, %.1f) could save about %ds on this route if you bind on the way and your Hearthstone is ready later.%s",
             inn.name, zone, inn.x * 100, inn.y * 100, suggestion.savings,
-            inn.possible and " QuestieDB location. Verify with the innkeeper." or ""))
+            inn.possible and " Database location. Verify with the innkeeper." or ""))
     elseif home then
         print("QuestLoom · No better inn found along this route. Current bind: " .. name)
     elseif name then
@@ -3606,7 +3629,7 @@ local function RestartQuest(id)
         point = point or addon.QuestieLocations.FindQuestStart(id, player, MapPosition)
         if not point then return "Quest pickup location unknown." end
         offer = MakeQuestStop(point.mapID, point.x, point.y, id, record.title, "possiblePickup")
-        offer.pickupReason = observed and "Previously accepted here" or "Quest start from QuestieDB"
+        offer.pickupReason = observed and "Previously accepted here" or "Recorded quest start"
         offer.recordedStart = observed
         addon.QuestieLocations.DescribePickup(offer, point.giver)
         offer.pickupGiverName = point.name or offer.pickupGiverName
@@ -3636,7 +3659,7 @@ local function InspectQuest(id)
         details.source = (pickup and (pickup.nativeOffer and "Game map · quest start"
             or pickup.recordedStart and "Previously accepted here"
             or pickup.kind == "pickup" and "Game-confirmed offer · observed position"
-            or "QuestieDB · unconfirmed offer")) or (candidate and candidate.locationSource)
+            or (addon.QuestieLocations.Source or "QuestieDB") .. " · unconfirmed offer")) or (candidate and candidate.locationSource)
         if chosen and (stop.x ~= chosen.x or stop.y ~= chosen.y or stop.mapID ~= chosen.mapID) then
             details.source = "Shared route stop · " .. (stop.locationSource or "nearby quest location")
         end
@@ -3708,14 +3731,14 @@ local function InspectQuest(id)
         end
         if nearest then
             details.alternatives[#details.alternatives + 1] = nearest.mob.label .. " · " .. DescribePosition(nearest)
-                .. " (historical QuestieDB sighting, not live)"
+                .. " (historical " .. (addon.QuestieLocations.Source or "QuestieDB") .. " sighting, not live)"
         end
     end
     return details
 end
 
 local function PrintHelp()
-    print("QuestLoom: /ql options, /ql config, /ql windows [on|off|status], /ql show, /ql hide, /ql start, /ql stop, /ql rebuild, /ql next, /ql guild, /ql party, /ql share [all], /ql say, /ql items, /ql gear, /ql books, /ql abandon, /ql review, /ql hearth, /ql flights, /ql transit, /ql boats, /ql zeppelins, /ql tracker [on|off], /ql xp reset, /ql reset-skips, /ql profile, /ql debug, /ql errors")
+    print("QuestLoom: /ql options, /ql config, /ql windows [on|off|status], /ql show, /ql hide, /ql start, /ql stop, /ql rebuild, /ql next, /ql guild, /ql party, /ql share [all], /ql say, /ql items, /ql gear, /ql books, /ql abandon, /ql review, /ql hearth, /ql flights, /ql transit, /ql boats, /ql zeppelins, /ql tracker [on|off], /ql xp reset, /ql reset-skips, /ql profile, /ql scan [debug], /ql graph [item], /ql path, /ql debug, /ql errors")
 end
 
 local function DescribeTable(value)
@@ -3726,6 +3749,26 @@ local function DescribeTable(value)
     end
     table.sort(fields)
     return "{" .. table.concat(fields, ", ") .. "}"
+end
+
+function questLocations.PathReport()
+    local city = addon.CityPaths
+    local function Describe(p)
+        if not p or not Finite(p.mapID) or not Finite(p.x) or not Finite(p.y) then return "Position unavailable" end
+        local where = string.format("%d %.1f,%.1f", p.mapID, p.x*100, p.y*100)
+        if p.mapID ~= 1454 or not city then return where end
+        local cell, reason = city.Locate(p)
+        local z = city.Height(p)
+        where = where .. (Finite(z) and string.format(" z %.1f", z) or " · map only")
+        return where .. " · " .. (cell and "cell " .. cell or reason or "no cell")
+    end
+    print("QuestLoom · " .. (city and "Orgrimmar navigation loaded" or "City data missing · Restart WoW")
+        .. " · " .. #route .. " stops")
+    print("Player · " .. Describe(PlayerPosition()))
+    for i=1,math.min(#route, 10) do
+        local stop = route[i]
+        print(i .. " · " .. Describe(stop) .. " · " .. (stop.terrainHint or "No path selected"))
+    end
 end
 
 local function DebugQuestAPI()
@@ -3840,6 +3883,11 @@ SlashCmdList.QUESTLOOM = function(message)
     elseif command == "reset-skips" then RebuildResettingSkips()
     elseif command == "profile" or command:match("^profile%s") then
         Profiler.Command(command:match("^profile%s+(%S+)$"))
+    elseif command == "scan debug" then addon.ShowCopyableReport("QuestLoom auction scan", addon.AuctionScan.Report())
+    elseif command == "scan" then print("QuestLoom · " .. addon.AuctionScan.Request())
+    elseif command == "graph" or command:match("^graph%s") then
+        addon.AuctionGraph.Open(message:match("^%s*%S+%s*(.-)%s*$"))
+    elseif command == "path" then questLocations.PathReport()
     elseif command == "debug" then DebugQuestAPI()
     elseif command == "errors" then addon.ActionLog.Show()
     else PrintHelp() end
@@ -3895,6 +3943,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         addon.BankWindow.Init()
         if addon.WindowMover then addon.WindowMover.Init(DB.options) end
         if addon.InventoryFavorites then addon.InventoryFavorites.Init(DB) end
+        addon.AuctionMarket.Init(QuestLoomAccount, DB.options)
         if addon.BagAuctionHighlights then addon.BagAuctionHighlights.Init(DB.options) end
         if addon.LootSpace then addon.LootSpace.Init(DB.options) end
         if DB.options.classTrainerRouting == nil then DB.options.classTrainerRouting = true end
@@ -4143,14 +4192,17 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     end
             UpdateDisplay()
         else StartRoute() end
-    elseif DB and event == "ADDON_LOADED" and arg1 == "QuestieDB" then
+    elseif DB and event == "ADDON_LOADED" and (arg1 == "QuestieDB" or arg1 == "ForeverDB") then
         questLocations.points, questLocations.inspector, questLocations.hover = nil, nil, nil
         addon.MinimapServices.Invalidate()
         if routeEnabled then QueueRebuild() end
     elseif DB and event == "ADDON_LOADED" and arg1 == "AuctionDB" then
+        addon.AuctionMarket.ProviderLoaded()
         if addon.BagAuctionHighlights then addon.BagAuctionHighlights.ProviderLoaded() end
     elseif DB and event ~= "ADDON_LOADED" then
         if event == "PLAYER_ENTERING_WORLD" then
+            addon.DropRates.LoadDatabase()
+            addon.AuctionMarket.ProviderLoaded()
             addon.FishingWeapons.EquipmentChanged()
         elseif event == "PLAYER_EQUIPMENT_CHANGED" then
             addon.FishingWeapons.EquipmentChanged(arg1)

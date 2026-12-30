@@ -284,7 +284,7 @@ local function UpgradeTip(pick)
     local price = pick.item.auction
     if price then
         local age = price.hours == 0 and "<1h" or price.hours .. "h"
-        GameTooltip:AddLine("AHDB base-item buyout · " .. addon.QuestGold.Coins(price.cost) .. " · " .. age .. " ago"
+        GameTooltip:AddLine("AH base-item buyout · " .. addon.QuestGold.Coins(price.cost) .. " · " .. age .. " ago"
             .. (price.affordable and " · affordable" or " · over budget"), .93, .8, .45, true)
     end
 end
@@ -978,8 +978,8 @@ function Drawer.Attach(owner, keepVisible, options)
             line(query ~= "" and "No matching gear." or #plan.options > 0 and "No upgrades selected. Check Loadout."
                 or "No quest upgrades found.", "muted", 0, nil, nil, true)
         end
-        if state == "loading" then line("Indexing QuestieDB drop sources…", "muted")
-        elseif state ~= "ready" then line("Enable QuestieDB for drop sources.", "muted") end
+        if state == "loading" then line("Indexing drop sources…", "muted")
+        elseif state ~= "ready" then line("Enable QuestieDB or ForeverDB for drop sources.", "muted") end
         local status = next(plan.pending) and "Some gear data unavailable" or "Click an item to toggle its waypoint"
         frame.footer:SetText(plan.previewSetSwaps and "Preview only · Waypoints unavailable"
             or count .. (count == 1 and " upgrade · " or " upgrades · ") .. status)
@@ -993,7 +993,7 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function StartAuctions()
-        local db = _G.AuctionDB
+        local db = addon.AuctionMarket or _G.AuctionDB
         if db and db.Listen and db ~= auctionProvider then
             auctionProvider = db
             for _, event in ipairs({"LOGIN", "SCAN_DATA", "SCAN_LINKS", "HISTORY_MERGED"}) do
@@ -1040,7 +1040,7 @@ function Drawer.Attach(owner, keepVisible, options)
         local scan = auctionScan
         local minutes = math.floor((GetServerTime() - scan.timestamp) / 60)
         local age = minutes < 1 and "<1 min" or minutes < 60 and minutes .. " min" or math.floor(minutes / 60) .. "h"
-        local source = scan.house .. " AH · Scanned " .. age .. " ago"
+        local source = scan.house .. (scan.shared and " AH · Peer scan " or " AH · Scanned ") .. age .. " ago"
         line(source, "heading", 0, nil, nil, true)
         if not scan.ready then frame.footer:SetText("Checking auction gear…") return end
         if not scan.picks then
@@ -1503,6 +1503,8 @@ function Drawer.Attach(owner, keepVisible, options)
                             if entry[expansion] == unit.key then openUnit = unit end
                         end
                         if expanded and unit.searchLoot then
+                            local seconds = unit.kind == 1 and addon.ForeverProvider and addon.ForeverProvider.Respawn(unit.id)
+                            if seconds then Line("ForeverDB · Estimated respawn " .. seconds .. "s", "muted", 16) end
                             if #items == 0 then
                                 if not entry.loading and (entry ~= nearby or unit.items) then
                                     local unavailable = entry.lootAvailable == false or unit.lootAvailable == false
@@ -1808,7 +1810,7 @@ function Drawer.Attach(owner, keepVisible, options)
                 local function Loaded(units)
                     if not Active() then return end
                     entry.loading, entry.available, entry.units = false, true, units
-                    entry.notice = #units == 0 and ("No loot sources are mapped to this " .. scope .. " in QuestieDB.") or nil
+                    entry.notice = #units == 0 and ("No loot sources are mapped to this " .. scope .. " in the database.") or nil
                     StartDrops(entry)
                     Render()
                 end
@@ -1817,7 +1819,7 @@ function Drawer.Attach(owner, keepVisible, options)
                 elseif key then scanning = locations.ScanAreaLootUnits(key, Active, Loaded) end
                 if key and not scanning then
                     entry.loading, entry.notice = false,
-                        (inDungeon and "Dungeon" or "Area") .. " loot requires QuestieDB for Forever."
+                        (inDungeon and "Dungeon" or "Area") .. " loot requires QuestieDB or ForeverDB."
                 end
             end
         else
@@ -1829,7 +1831,7 @@ function Drawer.Attach(owner, keepVisible, options)
                 local entry = {mode=mode, key=key, title=questName or "No current quest", lines=lines,
                     units=units, available=units ~= nil}
                 if not questID then entry.notice = "Choose or resume a route to see its next quest here."
-                elseif not units then entry.notice = "Creature and drop details require QuestieDB for Forever."
+                elseif not units then entry.notice = "Creature and drop details require QuestieDB or ForeverDB."
                 elseif #units == 0 then entry.notice = "No creatures or objects are recorded for this quest step." end
                 Use(entry)
                 StartDrops(entry)
@@ -2097,7 +2099,7 @@ function Drawer.Attach(owner, keepVisible, options)
                 return
             end
             if event == "ADDON_LOADED" and name == "AuctionDB" then AuctionChanged() return end
-            if event == "ADDON_LOADED" and name ~= "QuestieDB" then return end
+            if event == "ADDON_LOADED" and name ~= "QuestieDB" and name ~= "ForeverDB" then return end
             local zoneChanged = event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA"
             if zoneChanged then
                 ClearNearby()

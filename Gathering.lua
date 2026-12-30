@@ -238,7 +238,7 @@ local function TreasureZone(id, lookup, makePosition)
                     local point = makePosition(id, site.x, site.y)
                     if point and point.worldX and point.worldY then
                         point.icon, point.title, point.profession = kind.icon, name, "treasure"
-                        point.detail = "QuestieDB · Possible spawn"
+                        point.detail = "Database · Possible spawn"
                         sites[#sites + 1], seen[key] = point, true
                     end
                 end
@@ -256,7 +256,7 @@ local function ChestCache(player, lookup, makePosition)
 end
 
 function Gathering.GetTreasures(player, makePosition, now)
-    local lookup = LibQuestieDB and addon.QuestieLocations and addon.QuestieLocations.GatheringSpawns
+    local lookup = (LibQuestieDB or _G.ForeverDBAPI) and addon.QuestieLocations and addon.QuestieLocations.GatheringSpawns
     local range = options.treasureRange
     if not lookup or not player or not player.worldX or not player.worldY or not range or range == 0 then
         return empty
@@ -489,7 +489,7 @@ local function IndexResources(mapID, makePosition, lookup, kind)
                 point.nodeKey = "db:" .. id .. ":" .. index
                 point.profession, point.label = kind, name
                 point.objectID, point.resourceID = id, resource.itemID
-                point.detail = Gathering.Styles[kind].name .. " · QuestieDB · Possible spawn"
+                point.detail = Gathering.Styles[kind].name .. " · Database · Possible spawn"
                 bucket[#bucket + 1] = point
             end
         end
@@ -503,7 +503,7 @@ if addon.Profiler then IndexResources = addon.Profiler.Wrap("Index gathering sit
 -- can fill in the remaining learned professions without repeating work.
 local function NearbyZone(player, makePosition, kinds)
     local mapID = player.mapID
-    local lookup = LibQuestieDB and addon.QuestieLocations and addon.QuestieLocations.GatheringSpawns
+    local lookup = (LibQuestieDB or _G.ForeverDBAPI) and addon.QuestieLocations and addon.QuestieLocations.GatheringSpawns
     if not zone or zone.mapID ~= mapID or zone.lookup ~= lookup then
         zone = { mapID = mapID, lookup = lookup }
     end
@@ -678,7 +678,8 @@ function Gathering.Observe(event, unit, castGUID, spellID, playerPosition, makeP
         if id and node.id and id ~= node.id then pendingGather = nil return end
         if not id and not node.id then return end
         pendingGather = nil
-        local object = LibQuestieDB and LibQuestieDB.Object
+        local db = addon.QuestieLocations and addon.QuestieLocations.Provider and addon.QuestieLocations.Provider() or LibQuestieDB
+        local object = db and db.Object
         local objectID = id or node.id
         local resource = resources[node.kind][objectID]
         local name = node.name or (object and object.name and object.name(objectID)) or (resource and resource.name)

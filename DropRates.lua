@@ -14,7 +14,7 @@ local observations = {
 }
 
 local function Snapshot(npc, item)
-    local row = addon.ForeverDropData[npc]
+    local row = addon.ForeverDropData and addon.ForeverDropData[npc]
     if not row then return end
     local drops = tonumber(row:match(" " .. item .. ":(%d+)"))
     if not drops then return end
@@ -52,27 +52,30 @@ local function Valid(value)
 end
 
 -- ForeverDB is load-on-demand. Only ask for its base tables, outside combat,
--- on the first missing rate. A failed optional load never blocks the scan.
+-- when the provider is first needed. Failed loads leave other sources usable.
 local attempted
-local function LoadDatabase()
+function Rates.LoadDatabase()
     local addons = _G.C_AddOns
-    if attempted or _G.ForeverDBAPI or not (addons and addons.LoadAddOn) then return end
+    local load = addons and addons.LoadAddOn or _G.LoadAddOn
+    if attempted or _G.ForeverDBAPI or not load then return end
     local locked = InCombatLockdown and InCombatLockdown()
     if (issecretvalue and issecretvalue(locked)) or locked then return end
     attempted = true
-    pcall(addons.LoadAddOn, "ForeverDB")
+    pcall(load, "ForeverDB")
 end
 
 -- QuestieDB scans item first, then all sources. Retain one ForeverDB result
 -- per active scan, so common drops don't need a fresh copy for every NPC.
 function Rates.ForScan()
-    LoadDatabase()
+    Rates.LoadDatabase()
     local lastItem, sources
     return function(kind, id, item)
-        local chance, sample, label
-        local function Consider(value, count, name)
+        local chance, sample, label, priority
+        local function Consider(value, count, name, rank)
+            rank = rank or 1
             if Valid(value) and type(count) == "number" and count >= 10 and count % 1 == 0
-                and (not sample or count > sample) then
+                and (not priority or rank > priority or rank == priority and count > sample) then
+                priority = rank
                 chance, sample, label = value, count, name
             end
         end
@@ -95,12 +98,39 @@ function Rates.ForScan()
             end
             local row = sources[(kind == 1 and "c" or "o") .. id]
             if row then
-                if not chance and row.looted == nil and Valid(row.chance) then
-                    return {chance=row.chance, rateSource="ForeverDB reference"}
+                local empty = not row.whileNeeded and row.emptyCorpses
+                local factor = Valid(empty) and 1-empty or 1
+                if not row.whileNeeded and type(row.recent) == "table" and Valid(row.recent.chance) then
+                    Consider(row.recent.chance * factor, row.recent.looted, "ForeverDB · last 4 weeks", 2)
                 end
-                Consider(row.chance, row.looted, "ForeverDB")
+                if not chance and row.looted == nil and Valid(row.chance) then
+                    return {chance=row.chance * factor, rateSource="ForeverDB reference"}
+                end
+                if Valid(row.chance) then
+                    Consider(row.chance * factor, row.looted, row.whileNeeded and "ForeverDB · while needed" or "ForeverDB",
+                        row.whileNeeded and 3 or 1)
+                end
             end
         end
         if chance then return {chance=chance, rateSource=label, sample=sample} end
+    end
+end
+
+-- Supplemental sources can add missing pairs, even with too few samples
+-- for a percentage.
+function Rates.VisitItems(id, visit)
+    local snapshot = addon.ForeverDropData and addon.ForeverDropData[id]
+    if snapshot then
+        for item in snapshot:gmatch(" (%d+):") do visit(tonumber(item)) end
+    end
+    for item in pairs(observations[id] or {}) do visit(item) end
+    local db = _G.DropTablesData
+    if db and db.format == 1 and db.GetMob then
+        local ok, mob = pcall(db.GetMob,id)
+        if ok and type(mob) == "table" and not (mob.from and mob.from["blackthornes-mit"]) then
+            for _, bucket in pairs(mob.buckets or {}) do
+                for item in pairs(bucket.items or {}) do visit(item) end
+            end
+        end
     end
 end

@@ -29,15 +29,21 @@ local bridgePoints
 local previous, anchor, walked, lastTime, lastMoving
 local Push, Pop
 
-local function Position(p)
-    if issecretvalue and (issecretvalue(p) or (p and (issecretvalue(p.mapID) or issecretvalue(p.continentID)
-        or issecretvalue(p.x) or issecretvalue(p.y) or issecretvalue(p.worldX) or issecretvalue(p.worldY)))) then
-        return false
-    end
-    return p and type(p.mapID) == "number" and type(p.continentID) == "number"
-        and type(p.worldX) == "number" and type(p.worldY) == "number"
-        and type(p.x) == "number" and type(p.y) == "number"
+local function MapPoint(p)
+    if issecretvalue and (issecretvalue(p) or (p and (issecretvalue(p.mapID)
+        or issecretvalue(p.x) or issecretvalue(p.y)))) then return false end
+    return p and type(p.mapID) == "number" and type(p.x) == "number" and type(p.y) == "number"
         and p.x >= 0 and p.x <= 1 and p.y >= 0 and p.y <= 1
+end
+
+local function WorldPoint(p)
+    if issecretvalue and (issecretvalue(p.continentID) or issecretvalue(p.worldX)
+        or issecretvalue(p.worldY)) then return false end
+    return type(p.continentID) == "number" and type(p.worldX) == "number" and type(p.worldY) == "number"
+end
+
+local function Position(p)
+    return MapPoint(p) and WorldPoint(p)
 end
 
 local function Yards(a, b)
@@ -437,15 +443,25 @@ local function MappedBridge(a, b)
 end
 
 function Terrain.Plan(a, b, requestMap)
-    if not Terrain.Enabled() or not Position(a) or not Position(b)
-        or a.continentID ~= b.continentID then return end
+    if not Terrain.Enabled() or not MapPoint(a) or not MapPoint(b) then return end
+    local city = a.mapID == 1454 and b.mapID == 1454 and addon.CityPaths
+    local world = WorldPoint(a) and WorldPoint(b) and a.continentID == b.continentID
+    if not city and not world then return end
     local row = cache[a]
     if not requestMap and row and row[b] ~= nil then return row[b] or nil end
     local crossing = CrossesRiver(a, b)
     local routing = addon.PartyPlan and addon.PartyPlan.RouteOptions(options) or options
     local preferRoads = routing.stickToRoads == true and not (a.floorNumber or b.floorNumber or a.indoors or b.indoors)
-    local plan = not crossing and addon.GroundPaths and addon.GroundPaths.Plan(a, b, requestMap, preferRoads)
-    if a.mapID == b.mapID and (not plan or (preferRoads and not plan.usesRoad)) then
+    local plan, status
+    if city and addon.GroundPaths then
+        plan, status = addon.GroundPaths.CityPlan(a, b, requestMap, preferRoads, world)
+        if status == "pending" then return nil, status end
+        if not plan and requestMap then plan = city.LandmarkRoute(a, b, project) end
+    end
+    if not plan and world and not crossing and addon.GroundPaths then
+        plan = addon.GroundPaths.Plan(a, b, requestMap, preferRoads)
+    end
+    if world and a.mapID == b.mapID and (not plan or (preferRoads and not plan.city and not plan.usesRoad)) then
         plan = Learned(a, b, Yards(a, b), crossing, preferRoads) or plan
         local mapped = crossing and MappedBridge(a, b)
         if mapped and (not plan or mapped.seconds < plan.seconds) then plan = mapped end

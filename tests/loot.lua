@@ -986,7 +986,7 @@ do
     assert(not find("[Route]") and #addon.GearRoute.List() == 0)
     assert(frame.auction:IsShown())
     frame.auction.scripts.OnClick()
-    assert(find("Enable Auction House DataBase") and not frame.waypoints:IsShown())
+    assert(find("Enable auction prices") and not frame.waypoints:IsShown())
     assert(loadfile("QuestGold.lua"))("QuestLoom",addon)
     local money, listeners = 150, {}
     local house = {scans={{800}},items={[79]=true,[80]=true,[82]=true,[84]=true,[85]=true,[999]=true}}

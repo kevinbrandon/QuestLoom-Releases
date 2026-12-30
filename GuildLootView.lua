@@ -551,7 +551,7 @@ local function ScanAdvice(ref, bound, bag, data, active, finish)
     elseif not item or gear.Transfer(item) ~= "transferable" then return end
     -- Rolled weapons can have auction prices even without a guild score model.
     local market
-    if bag and craft and _G.AuctionDB and item and item.slots and Plain(item.quality, "number")
+    if bag and craft and (addon.AuctionMarket or _G.AuctionDB) and item and item.slots and Plain(item.quality, "number")
         and item.quality >= 2 and item.quality <= 4 then market = item end
     if not recipe and not item.model and not market then return end
     -- Cache both choices. The mail preference can change after hovering, and

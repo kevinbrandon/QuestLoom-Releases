@@ -1,0 +1,330 @@
+-- One price interface for the native scanner, AuctionDB and peer snapshots.
+local _, addon = ...
+local Market = { sv = true }
+addon.AuctionMarket = Market
+local options, store, external, scope, player, peer
+local listeners, observed, previews = {}, {}, {}
+local DAY = 86400
+
+local function Read(value)
+    if not issecretvalue or not issecretvalue(value) then return value end
+    return nil
+end
+Market.Read = Read
+
+local function Scope()
+    local region = _G.GetCurrentRegionName and Read(_G.GetCurrentRegionName())
+    if not region or region == "" then region = _G.GetCurrentRegion and Read(_G.GetCurrentRegion()) end
+    if not region and _G.C_CVar and _G.C_CVar.GetCVar then region = Read(_G.C_CVar.GetCVar("portal")) end
+    if not region or not tostring(region):match("^%w+$") then return end
+    local rules, api = Enum and Enum.GameRule, _G.C_GameRules
+    local mask = 0
+    if rules and api and api.IsGameRuleActive and (rules.RPRuleset or rules.PvPRuleset or rules.HardcoreRuleset) then
+        for i, name in ipairs({"RP", "PvP", "Hardcore"}) do
+            local rule = rules[name .. "Ruleset"]
+            if rule then
+                local active = Read(api.IsGameRuleActive(rule))
+                if type(active) ~= "boolean" then return end
+                if active then mask = mask + 2^(i-1) end
+            end
+        end
+        return tostring(region):lower() .. "-" .. mask
+    end
+    local realm = _G.GetRealmID and Read(_G.GetRealmID())
+    if realm and realm > 0 then return tostring(region) .. "-r" .. realm end
+end
+
+function Market.Mode()
+    return options and options.auctionMode or "Automatic"
+end
+
+function Market.Enabled()
+    if not options or Market.Mode() == "Disabled" then return false end
+    local restricted = _G.C_PlayerInfo and _G.C_PlayerInfo.IsSelfFoundActive
+    return not restricted or Read(restricted()) == false
+end
+
+function Market.Native()
+    return Market.Enabled() and not external
+end
+
+function Market.PlayerHouse(_)
+    if not Market.Enabled() then return end
+    if not player and UnitFactionGroup then
+        local faction = Read(UnitFactionGroup("player"))
+        if faction == "Horde" or faction == "Alliance" then player = faction end
+    end
+    return player
+end
+
+function Market.Scope(house)
+    scope = scope or Scope()
+    if scope and house then return scope .. "-" .. house end
+end
+
+function Market.Sharing()
+    return Market.Enabled() and options.auctionSharing ~= false and Market.Scope(Market:PlayerHouse())
+end
+
+function Market.Listen(_, event, callback)
+    listeners[event] = listeners[event] or {}
+    listeners[event][callback] = true
+end
+
+function Market.Changed()
+    if addon.GuildLootView then addon.GuildLootView.UpdateRoster() end
+    for callback in pairs(listeners.SCAN_DATA or {}) do callback() end
+end
+
+function Market.LocalHouse(house)
+    if not house or not Market.Enabled() then return end
+    if external then return external:SavedHouse(house) end
+    local data = store[Market.Scope(house)]
+    if data and GetServerTime() - data.at < DAY * 30 then return data end
+end
+
+function Market.Stamp(data)
+    local scans = data and data.scans
+    local last = scans and scans[#scans]
+    return last and last[1] or 0
+end
+
+local function Shared(house)
+    if peer and house == player and Market.Enabled() and options.auctionSharing ~= false
+        and GetServerTime() - peer.at < DAY then return peer end
+end
+
+function Market.SavedHouse(_, house)
+    local data, shared = Market.LocalHouse(house), Shared(house)
+    if shared and shared.at > Market.Stamp(data) then return shared end
+    return data
+end
+
+function Market.Receive(at, items)
+    local now = GetServerTime()
+    if not Market.Sharing() or at > now or now - at >= DAY or at <= Market.Stamp(Market:SavedHouse(player)) then return end
+    peer = { at=at, scans={{at}}, items=items, shared=true }
+    C_Timer.After(DAY - (GetServerTime() - at) + 1, function()
+        if peer and peer.at == at then
+            peer = nil
+            Market.Changed()
+        end
+    end)
+    Market.Changed()
+end
+
+local function Decode(data, key)
+    local packed = data.items[key]
+    if packed then
+        local low, median, count = packed:match("^(%d+),(%d+),(%d+)$")
+        if low then return {data.at, tonumber(low), tonumber(median), tonumber(count), data.shared} end
+    end
+end
+
+function Market.LocalPrice(key, house)
+    if external and house and Market.Enabled() then return external:LastPrice(key, house) end
+    local data = Market.LocalHouse(house)
+    if not data then return end
+    local now = GetServerTime()
+    if data.at <= now and now - data.at < 30 * DAY then
+        if data.items[key] then return Decode(data, key) end
+        for _, day in ipairs(data.history) do
+            if day.items[key] and now - day.at < 30 * DAY then return Decode(day, key) end
+        end
+    end
+end
+
+function Market.LastPrice(_, key, house)
+    local row = Market.LocalPrice(key, house)
+    local shared = Shared(house)
+    if shared and shared.items[key] and (not row or shared.at > row[1]) then return Decode(shared, key) end
+    return row
+end
+
+function Market.DailyHistory(_, key, house)
+    local data = Market.LocalHouse(house)
+    if not data then return end
+    if external then
+        if external.DailyHistory then return external:DailyHistory(key, house) end
+        return
+    end
+    local result = {}
+    for _, day in ipairs(data.history) do result[#result + 1] = Decode(day, key) end
+    result[#result + 1] = Decode(data, key)
+    return result
+end
+
+function Market.SuffixKey(_, link)
+    if type(Read(link)) ~= "string" then return end
+    if external and external.SuffixKey then return external:SuffixKey(link) end
+    -- Forever random equipment stats are encoded as bonus IDs after field 13.
+    local item = link:match("item:([%d:%-]+)")
+    if not item then return end
+    local field, remaining, key = 0, 0, item:match("^%d+")
+    for value in (item .. ":"):gmatch("([^:]*):") do
+        field = field + 1
+        if field == 13 then remaining = tonumber(value) or 0
+        elseif field > 13 then
+            if remaining <= 0 then break end
+            if value ~= "3524" and value:match("^%d+$") and key then key = key .. ":" .. value end
+            remaining = remaining - 1
+        end
+    end
+    if key and key:find(":") then return key end
+end
+
+function Market.Age(_, at)
+    local minutes = math.max(0, math.floor((GetServerTime() - at) / 60))
+    return minutes < 60 and minutes .. "m" or math.floor(minutes / 60) .. "h"
+end
+
+function Market.Money(_, amount)
+    return _G.GetCoinTextureString and _G.GetCoinTextureString(amount) or addon.QuestGold.Coins(amount)
+end
+
+-- Keep the latest scan on each UTC day. A new scan replaces the whole
+-- index atomically, so the gear drawer never reads half a scan.
+function Market.Commit(house, at, items)
+    local key = Market.Scope(house)
+    if not key or not Market.Native() or not next(items) then return end
+    local old, history = store[key], {}
+    local function Keep(day)
+        if at - day.at < 30 * DAY and math.floor(day.at / DAY) < math.floor(at / DAY) then
+            history[#history + 1] = { at=day.at, items=day.items }
+        end
+    end
+    if old then
+        if old.at >= at then return end
+        Keep(old)
+        for _, day in ipairs(old.history) do Keep(day) end
+    end
+    previews[house] = nil
+    store[key] = {at=at, items=items, scans={{at}}, history=history}
+    Market.Changed()
+    if house == player then addon.AuctionPeers.Offer() end
+end
+
+-- Browser minimums have neither a distribution nor suffix-specific prices.
+-- Never use these as medians, circulate them to peers or put them in history.
+function Market.Preview(house, at, prices)
+    if Market.Native() and next(prices) then previews[house] = {at=at, prices=prices} end
+end
+
+local function Preview(house)
+    local snapshot = previews[house]
+    if Market.Native() and snapshot and GetServerTime() - snapshot.at < 900 then return snapshot end
+end
+
+function Market.Configure(mode)
+    local wasNative = Market.Native()
+    options.auctionMode = mode
+    local db = _G.AuctionDB
+    external = nil
+    if mode == "Automatic" and db and db.sv and db.LastPrice and db.SavedHouse and db.PlayerHouse then
+        external = db
+        if db.Listen and not observed[db] then
+            observed[db] = true
+            local function Refresh()
+                if external == db then
+                    Market.Changed()
+                    addon.AuctionPeers.Offer()
+                end
+            end
+            for _, event in ipairs({"LOGIN","SCAN_DATA","SCAN_TOTALS","SCAN_LINKS","HISTORY_MERGED"}) do
+                db:Listen(event, Refresh)
+            end
+        end
+    end
+    if not Market.Native() then addon.AuctionScan.Cancel()
+    elseif not wasNative then addon.AuctionScan.Resume() end
+    if not Market.Sharing() then peer = nil end
+    addon.AuctionPeers.Reset()
+    Market.Changed()
+end
+
+function Market.ProviderLoaded()
+    if Market.Mode() == "Automatic" and _G.AuctionDB and _G.AuctionDB.sv and external ~= _G.AuctionDB then
+        Market.Configure("Automatic")
+    end
+end
+
+local function Tooltip(tip, data)
+    if tip ~= GameTooltip or not Market.Enabled() or not Read(data) or (_G.issecrettable and _G.issecrettable(data))
+        or (tip.IsForbidden and tip:IsForbidden()) then return end
+    local id, link = Read(data.id), Read(data.hyperlink)
+    if type(id) ~= "number" and type(link) == "string" then id = tonumber(link:match("item:(%d+)")) end
+    local house = addon.AuctionScan.House() or Market:PlayerHouse()
+    if type(id) ~= "number" or not house then return end
+    addon.AuctionGraph.Observe(id, link)
+    if external and not Shared(house) then return end
+    local suffix = Market:SuffixKey(link)
+    local key = suffix and Market:LastPrice(suffix, house) and suffix or id
+    local row = Market:LastPrice(key, house)
+    if not row then
+        local snapshot = Preview(house)
+        local low = snapshot and snapshot.prices[id]
+        if low then
+            tip:AddDoubleLine("AH browse min (" .. Market:Age(snapshot.at) .. " ago)", Market:Money(low), .6,.9,1)
+        end
+        return
+    end
+    if external and row[5] ~= true then return end
+    local source = row[5] and "Peer AH" or house == "Neutral" and "Neutral AH" or "AH"
+    tip:AddDoubleLine(("%s min (%s ago, %d listed)"):format(source, Market:Age(row[1]), row[4]), Market:Money(row[2]), .6,.9,1)
+    tip:AddDoubleLine(source .. " median", Market:Money(row[3]), .6,.9,1)
+    if external then return end
+    local low, median = {}, {}
+    for _, point in ipairs(Market:DailyHistory(key, house) or {}) do
+        if GetServerTime() - point[1] < DAY * 30 then
+            low[#low+1], median[#median+1] = point[2], point[3]
+        end
+    end
+    if #low > 1 then
+        table.sort(low)
+        table.sort(median)
+        local mid = math.ceil(#low / 2)
+        tip:AddDoubleLine("AH 30 days", Market:Money(low[mid]) .. " - " .. Market:Money(median[mid]), .6,.9,1)
+    end
+end
+
+function Market.Init(account, settings)
+    account.auctions = account.auctions or {}
+    store, options = account.auctions, settings
+    for key, data in pairs(store) do
+        if GetServerTime and GetServerTime() - data.at >= DAY * 30 then store[key] = nil end
+    end
+    addon.AuctionScan.Init(account)
+    addon.AuctionPeers.Init()
+    Market.Configure(Market.Mode())
+    local kind = Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item
+    if kind and TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall then
+        TooltipDataProcessor.AddTooltipPostCall(kind, Tooltip)
+    end
+end
+
+function Market.Menu(menu)
+    local provider = menu:CreateButton("Price source · " .. Market.Mode())
+    for _, mode in ipairs({"Automatic","Native","Disabled"}) do
+        provider:CreateRadio(mode, function(value) return Market.Mode() == value end, Market.Configure, mode)
+    end
+    provider:CreateTitle("Automatic uses AuctionDB when available.")
+    local house = Market.Enabled() and (addon.AuctionScan.House() or Market:PlayerHouse())
+    if house then
+        local data = Market:SavedHouse(house)
+        local source = data and data.shared and "Peer" or external and "AuctionDB" or "Native"
+        local at = Market.Stamp(data)
+        provider:CreateTitle(house .. " · " .. source .. (at > 0 and " · " .. Market:Age(at) .. " ago" or Preview(house) and " · Browse minimums only" or " · No scan"))
+    end
+    if Market.Native() then provider:CreateTitle(addon.AuctionScan.Status()) end
+    if Market.Sharing() then
+        local status = addon.AuctionPeers.Status()
+        if status then provider:CreateTitle(status) end
+    end
+    menu:CreateCheckbox("Share auction scans with guild and group", function() return options.auctionSharing ~= false end,
+        function()
+            options.auctionSharing = options.auctionSharing == false
+            if not options.auctionSharing then peer = nil end
+            addon.AuctionPeers.Reset()
+            Market.Changed()
+        end)
+end

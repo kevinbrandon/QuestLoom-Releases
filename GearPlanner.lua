@@ -51,7 +51,7 @@ Gear.ReadItem = Item
 
 local function Auction(item, house, money)
     if not house or (item.bind ~= 0 and item.bind ~= 2 and item.bind ~= 3) then return end
-    local price = _G.AuctionDB:LastPrice(item.id, house)
+    local price = (addon.AuctionMarket or _G.AuctionDB):LastPrice(item.id, house)
     if not price or type(price[2]) ~= "number" or price[2] <= 0 or type(price[1]) ~= "number" then return end
     local age = GetServerTime() - price[1]
     if age < 0 then return end
@@ -291,9 +291,10 @@ function Gear.AuctionScan()
     if _G.C_PlayerInfo and _G.C_PlayerInfo.IsSelfFoundActive and _G.C_PlayerInfo.IsSelfFoundActive() then
         return nil, "Auction House upgrades are unavailable in Self-Found mode."
     end
-    local db = _G.AuctionDB
-    if not (db and db.sv and db.PlayerHouse and db.SavedHouse and db.LastPrice) then
-        return nil, "Enable Auction House DataBase (AuctionDB) and scan your faction’s auction house."
+    local db = addon.AuctionMarket or _G.AuctionDB
+    if not (db and db.sv and db.PlayerHouse and db.SavedHouse and db.LastPrice)
+        or (addon.AuctionMarket and not addon.AuctionMarket.Enabled()) then
+        return nil, "Enable auction prices in QuestLoom Config → Auction."
     end
     local house = db:PlayerHouse()
     local data = house and db:SavedHouse(house)
@@ -301,7 +302,7 @@ function Gear.AuctionScan()
     local latest = scans and scans[#scans]
     local ts = latest and latest[1]
     if type(ts) ~= "number" or ts <= 0 or ts > GetServerTime() or not data.items then
-        return nil, "Run an AuctionDB scan at your faction’s auction house first."
+        return nil, "Visit your faction’s auction house or wait for a shared scan."
     end
     local ids, variants = {}, {}
     for key in pairs(data.items) do
@@ -315,7 +316,7 @@ function Gear.AuctionScan()
             end
         end
     end
-    return {db=db, house=house, timestamp=ts, ids=ids, variants=variants, items={}, pending={}}
+    return {db=db, house=house, timestamp=ts, shared=data.shared, ids=ids, variants=variants, items={}, pending={}}
 end
 
 -- Called in batches by the drawer. LastPrice alone can return a listing
@@ -559,7 +560,7 @@ local function BuildPlan(byItem, metric, level, settings)
     local equipped = Equipped(metric, pending)
     local sets = WornSets(equipped)
     local options, bySlot = {}, {}
-    local db = _G.AuctionDB
+    local db = addon.AuctionMarket or _G.AuctionDB
     local selfFound = _G.C_PlayerInfo and _G.C_PlayerInfo.IsSelfFoundActive and _G.C_PlayerInfo.IsSelfFoundActive()
     local house = not selfFound and db and db.sv and db.PlayerHouse and db.LastPrice and db:PlayerHouse()
     local money = GetMoney and Clear(GetMoney())

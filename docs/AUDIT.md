@@ -11,6 +11,14 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.52.0 Forever beta
+
+The native auction scanner stores aggregate prices and quantities by market. It skips owner and bidder fields. Sharing starts enabled for the guild and home group. Messages contain market scope, scan time, transfer metadata and item prices with quantities. Only complete, recent transfers are used, and received snapshots stay in memory. Players can turn off sharing in **QuestLoom Config → Auction**. Item graphs read the selected provider’s daily prices and exclude QuestLoom peer quotes and temporary browse prices.
+
+ForeverDB and QuestieDB remain optional. QuestLoom reads available quest and loot records and leaves contributions and consent to ForeverDB Collector. The bundled Orgrimmar navigation extract derives from ForeverDB Nav under GPLv3. Route calculations and `/ql path` diagnostics run locally.
+
+Synthetic tests cover daily graph rendering and missing dates, scan progress and interruption, recovery, peer transfers, database fallbacks, portraits and mapped Orgrimmar trails. The copyable scan report records session timings and counters locally. A player screenshot confirmed full scan completion and cooldown display. The item graphs, detailed timings, live transfers, walking routes and WowUp installation still need live verification.
+
 ## 0.51.3 Forever beta
 
 Reagent suggestions use local profession scans and existing guild material requests and skill-up reports. The Stranglekelp fallback can recover materials from learned recipes for the existing sharing setting. Potential recipes and rescan reminders stay local. Mail suggestions fill an empty recipient field and leave sending to the player. The new routing defaults preserve valid saved priorities.

@@ -194,7 +194,9 @@ end
 local function Work()
     local job = jobs[1]
     if not job then workerQueued = nil return end
-    local answer = Advance(job)
+    local answer
+    if job.city then answer = addon.CityPaths.Advance(job, push, pop)
+    else answer = Advance(job) end
     if answer ~= nil then
         Remember(job.key, job.goalKey, answer)
         table.remove(jobs, 1)
@@ -204,6 +206,13 @@ local function Work()
 end
 
 if addon.Profiler then Work = addon.Profiler.Wrap("Ground search slice", Work) end
+
+local function Queue(job, key, goalKey)
+    job.key, job.goalKey = key, goalKey
+    jobs[#jobs+1] = job
+    cache[key] = PENDING
+    if not workerQueued then workerQueued = true C_Timer.After(0, Work) end
+end
 
 function Ground.Init(mapPosition, onReady, heapPush, heapPop)
     project, changed, push, pop = mapPosition, onReady, heapPush, heapPop
@@ -310,9 +319,34 @@ local function RoadsNearLeg(continent, x, y, tx, ty)
     end
 end
 
+function Ground.CityPlan(a, b, request, roads, world)
+    local city = addon.CityPaths
+    local start, goal = city.Locate(a), city.Locate(b)
+    if not start or not goal then return end
+    local goalKey = (roads and "city-road/" or "city/") .. goal
+    local key = goalKey .. "/" .. start
+    local chain = cache[key]
+    if chain == nil then
+        local last = cache[latestByGoal[goalKey]]
+        if last and last[start] then chain = last
+        elseif start == goal then chain = {goal=goal}
+        elseif request then
+            if #jobs >= 12 then return nil, "pending" end
+            for _, job in ipairs(jobs) do
+                if job.goalKey == goalKey then return nil, "pending" end
+            end
+            Queue(city.Search(start, goal, roads), key, goalKey)
+            return nil, "pending"
+        end
+    end
+    if chain == PENDING then return nil, "pending" end
+    if chain then return city.Route(chain, start, a, b, project, world) end
+end
+
 function Ground.Plan(a, b, request, preferRoads)
     local tiles = addon.GroundTiles and addon.GroundTiles[a.continentID]
-    if not tiles or not project or a.continentID ~= b.continentID then return end
+    if not tiles or not project or a.continentID ~= b.continentID
+        or not (a.worldX and a.worldY and b.worldX and b.worldY) then return end
     if a.floorNumber or b.floorNumber or a.indoors or b.indoors then return end
     local zone, destination = Ground.ZoneBounds(a.mapID), Ground.ZoneBounds(b.mapID)
     if not zone or zone.continentID ~= a.continentID or not destination or destination.continentID ~= b.continentID then return end
@@ -334,11 +368,9 @@ function Ground.Plan(a, b, request, preferRoads)
         if cells and not temporary then
             Remember(key, goalKey, cells)
         elseif #jobs < 12 and not NearbyPending(goalKey, x, y) then
-            jobs[#jobs + 1] = {key=key, goalKey=goalKey, tiles=tiles, roads=roads, x=x, y=y, tx=tx, ty=ty, goal=goal, visits=0, spare={},
+            Queue({tiles=tiles, roads=roads, x=x, y=y, tx=tx, ty=ty, goal=goal, visits=0, spare={},
                 limit=roads and ROAD_SEARCH_LIMIT or SEARCH_LIMIT, heuristic=roads and ROAD_HEURISTIC or 1,
-                heap={{key=start, cost=0, score=0}}, cost={[start]=0}, via={}}
-            cache[key] = PENDING
-            if not workerQueued then workerQueued = true C_Timer.After(0, Work) end
+                heap={{key=start, cost=0, score=0}}, cost={[start]=0}, via={}}, key, goalKey)
         end
     end
     if not cells or cells == PENDING then

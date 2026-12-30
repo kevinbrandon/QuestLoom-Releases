@@ -87,7 +87,7 @@ end
 
 local function SaleDetail(sale)
     if not sale.profit then
-        return { { title = SaleReason(sale), meta = "Check your profession and scan the auction house with AuctionDB.", wrap = true } }
+        return { { title = SaleReason(sale), meta = "Check your profession and visit your auction house.", wrap = true } }
     end
     return {
         { title = "Estimated profit per craft", right = ProfitLabel(sale), heading = true },
@@ -110,7 +110,7 @@ local function RecipeSourceRows(rows, entry, market)
     end
     if not items or #items == 0 then
         rows[#rows + 1] = { title = status == "loading" and "Looking up recipe sources…" or "No recipe item recorded",
-            meta = status == "unavailable" and "Enable QuestieDB for recipe sources." or nil }
+            meta = status == "unavailable" and "Enable QuestieDB or ForeverDB for recipe sources." or nil }
         return
     end
     local pins = addon.MinimapServices
@@ -120,7 +120,7 @@ local function RecipeSourceRows(rows, entry, market)
         rows[#rows + 1] = { title = item.name, link = "item:" .. item.id,
             right = quote and Coins(quote.unit) or nil, wrap = true,
             meta = quote and ("AH buyout seen · " .. present.Age(quote.at) .. " · Check availability")
-                or (market and "No recent AH buyout for this recipe" or "Enable AuctionDB to check recipe buyouts") }
+                or (market and "No recent AH buyout for this recipe" or "Enable auction prices to check recipe buyouts") }
         for _, source in ipairs(item.sources) do
             local point = source.point
             local row = { title = source.label, meta = "Location unknown", wrap = true }
@@ -167,7 +167,7 @@ local function RecipeDetail(state, entry, record, stock, exact, market)
                         link = reagent.items[1] and ("item:" .. reagent.items[1]) or nil }
                 end
                 if plan.minimum then rows[#rows + 1] = { title = ("%d–%d items produced"):format(plan.minimum, plan.maximum or plan.minimum) } end
-                if plan.cost then rows[#rows + 1] = { title = (entry.sale and "Missing materials " or "Estimated cost ") .. Coins(plan.cost), meta = "AuctionDB observations" } end
+                if plan.cost then rows[#rows + 1] = { title = (entry.sale and "Missing materials " or "Estimated cost ") .. Coins(plan.cost), meta = "Auction observations" } end
                 for _, price in ipairs(plan.deficits) do
                     if price.unit then rows[#rows + 1] = { title = present.Item(price.id), right = Coins(price.unit), meta = present.Age(price.at) } end
                 end
@@ -397,17 +397,18 @@ end
 
 local listening
 local function SaleRows(state, results, market)
-    if market and not listening and _G.AuctionDB.Listen then
-        listening = pcall(_G.AuctionDB.Listen, _G.AuctionDB, "SCAN_DATA", function()
+    local db = addon.AuctionMarket or _G.AuctionDB
+    if db and not listening and db.Listen then
+        listening = pcall(db.Listen, db, "SCAN_DATA", function()
             if ui.Current() == "Crafting" and ui.State("Crafting").selling then ui.Refresh() end
         end)
     end
     if #results == 0 then
         return { { title = "No sellable recipes match.", meta = "Open your professions to scan learned recipes or clear the filters." } }
     end
-    local rows = { { heading = true, title = market and ("Estimated profit per craft · " .. market.house) or "AuctionDB required",
-        meta = market and "AuctionDB buyouts from the last 7 days, after materials and the auction cut."
-            or "Enable AuctionDB and scan your auction house for buyout prices.", wrap = true } }
+    local rows = { { heading = true, title = market and ("Estimated profit per craft · " .. market.house) or "Auction prices unavailable",
+        meta = market and "AH buyouts from the last 7 days, after materials and the auction cut."
+            or "Enable prices under Auction and visit your auction house.", wrap = true } }
     for _, entry in ipairs(results) do
         local sale = entry.sale
         local meta = sale.profit and ("Materials " .. Coins(sale.cost) .. " · " .. present.Age(sale.oldest)) or SaleReason(sale)

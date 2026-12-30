@@ -108,18 +108,18 @@ local function Collect(player, choices, project)
                     for _, node in pairs(nodes) do
                         if (node.known ~= nil) == learned then
                             local status = node.known == true and "Learned flight path"
-                                or node.known == false and "Undiscovered flight path" or "QuestieDB location"
+                                or node.known == false and "Undiscovered flight path" or "Database location"
                             Add(kind, node, node, status)
                         end
                     end
                 end
             elseif kind.key == "mailbox" then
-                AddSites(kind, locations.GetMailboxes(maps, Services.Invalidate), "QuestieDB location")
+                AddSites(kind, locations.GetMailboxes(maps, Services.Invalidate), "Database location")
             elseif kind.key == "inn" then
                 AddSites(kind, addon.Hearthstone.KnownInns(maps), "Recorded in game")
-                AddSites(kind, locations.GetBindInns(maps, Services.Invalidate), "QuestieDB location")
+                AddSites(kind, locations.GetBindInns(maps, Services.Invalidate), "Database location")
             else
-                AddSites(kind, locations.GetTownService(kind.flag, maps, Services.Invalidate), "QuestieDB location")
+                AddSites(kind, locations.GetTownService(kind.flag, maps, Services.Invalidate), "Database location")
             end
         end
     end

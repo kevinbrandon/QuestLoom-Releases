@@ -964,9 +964,20 @@ do
                     turnInCount=0,pickupCount=0,possiblePickupCount=0,mapName="Hillsbrad",mapID=zone}
             end
             local a, b, c = sample(1), sample(2), sample(3)
-            addon.Tracker.SetRouteState(true, {a,b,c}, 100, {})
+            local stops = {a,b,c}
+            a.cityPath, b.cityPath, c.cityPath = "mapped", "pending", "fallback"
+            addon.Tracker.SetRouteState(true, stops, 100, {})
             flush()
             local slider = map.rangeSlider
+            assert(slider.label:GetText():find("Routing"))
+            b.cityPath = "mapped"
+            addon.Tracker.SetRouteState(true, stops, 100, {})
+            assert(slider.label:GetText():find("ForeverDB 2/2"))
+            slider:SetValue(3)
+            assert(slider.label:GetText():find("ForeverDB 2/3"))
+            a.cityPath, b.cityPath, c.cityPath = nil, nil, nil
+            slider:SetValue(2)
+            assert(slider.label:GetText() == "Waypoints · 2")
             assert(slider:IsVisible() and slider:GetValue() == 2 and map.stopLimit == 2)
             slider:SetValue(2)
             assert(saved.trackerMapStops == 2 and map.stopLimit == 2)
@@ -3535,6 +3546,23 @@ do
         OpenSettings()
         return context.children["Quest tools"].children["Completion voice · " .. label].children
     end
+    assert(loadfile("DropRates.lua"))("QuestLoom", addon)
+    assert(loadfile("ForeverProvider.lua"))("QuestLoom", addon)
+    local function Contributions() return ConfigMenu().Social.children["ForeverDB contributions"].children end
+    assert(Contributions()["#ForeverDB Collector unavailable"])
+    local previous, commands, enabled = _G.SlashCmdList, {}, false
+    _G.DBCollector = {Enabled=function() return enabled end, SetEnabled=function() error("Consent belongs to ForeverDB") end}
+    _G.SlashCmdList = {DBCOLLECTOR=function(msg) commands[#commands+1]=msg end}
+    local controls = Contributions()
+    assert(controls["#Recording disabled"] and #commands==0)
+    controls["Review participation…"].action()
+    assert(commands[1]=="ask" and not enabled)
+    enabled = true
+    assert(Contributions()["#Recording enabled"])
+    controls["Show contribution status"].action()
+    controls["Check installation"].action()
+    assert(commands[2]=="" and commands[3]=="check" and #commands==3)
+    _G.DBCollector, _G.SlashCmdList = nil, previous
     local social = assert(ConfigMenu().Social).children
     local fade = social["Sayings picker fade · 15 sec"].children
     assert(fade["15 sec"].selected() and not fade.Never.selected())
@@ -5119,7 +5147,16 @@ do
         frame.scripts.OnEnter(frame)
         flush()
     end
+    local originalNPC, calls = addon.QuestieLocations.QuestNPC, 0
+    route[2].x, route[2].y, route[2].questPortrait = .48, .36, nil
+    addon.QuestieLocations.QuestNPC = function(id, kind, marker)
+        if id == 602 and kind == "objective" and marker == route[2] then
+            calls = calls + 1
+            return 3272
+        end
+    end
     hover(remote.header)
+    assert(remote.portraitReady and remote.stopPortrait.creature == 3272, "Hover previews show the waypoint creature")
     assert(addon.Tracker.HoveredQuest() == 602 and not addon.Tracker.ExpandedQuests()[602])
     assert(not remote.collapsed and remote.objectives[1].visible and remote.disclosure.texture:find("Plus", 1, true),
         "Hover shows the quest details and keeps the expand toggle available")
@@ -5130,7 +5167,10 @@ do
     idle(0)
     assert(not addon.Tracker.HoveredQuest() and remote.collapsed and not remote.objectives[1].visible and not tracker.scripts.OnUpdate,
         "Leaving the row folds the preview even while the pointer remains on the tracker")
+    assert(not remote.stopPortrait:IsShown(), "Leaving the preview releases the creature model")
     hover(remote.disclosure)
+    assert(remote.portraitReady and calls == 1, "Reuse the resolved target when previewing the same stop")
+    addon.QuestieLocations.QuestNPC = originalNPC
     assert(remote.objectives[1].visible, "Hovering the expand toggle also previews the details")
     tracker.scroll.mouseOver = false
     idle(0)
