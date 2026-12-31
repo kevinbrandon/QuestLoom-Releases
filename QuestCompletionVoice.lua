@@ -266,6 +266,7 @@ end
 function Voice.ToggleJokes()
     options.questCompletionJokes = not Voice.JokesEnabled()
     Voice.RefreshJokes()
+    if addon.PartyJokes then addon.PartyJokes.SettingsChanged() end
 end
 
 function Voice.ToggleSound()

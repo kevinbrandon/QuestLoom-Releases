@@ -423,6 +423,7 @@ local function UpdateRoster()
                 if offline then
                     offers[member.guid], incomingParts[member.guid] = nil, nil
                     if addon.PartyShare then addon.PartyShare.ForgetPeer(member.guid) end
+                    if addon.PartyJokes then addon.PartyJokes.ForgetPeer(roster, member) end
                 end
             end
         end
@@ -856,6 +857,16 @@ local function DisplayPlan(rows, localStops, own)
         -- target only when this is the same site at the transmitted precision.
         if stop.partyForYou and SameSite(localStop, row) then
             stop.npcID, stop.turnInGiver = localStop.npcID, localStop.turnInGiver
+        end
+        -- A shared pickup or hand-in can be rounded or merged with a
+        -- nearby report for the same giver. Keep our local floor data
+        -- without transmitting measurements or applying them to moved pins.
+        if stop.partyForYou and not stop.partyOrigin and (row.kind == "pickup" or row.kind == "turnIn")
+            and NearbySameStep(localStop, stop) then
+            stop.floorNumber, stop.floorSite = localStop.floorNumber, localStop.floorSite
+            stop.floorHeight, stop.floorHint = localStop.floorHeight, localStop.floorHint
+            stop.elevation, stop.elevationMap = localStop.elevation, localStop.elevationMap
+            stop.elevationEstimated = localStop.elevationEstimated
         end
         stop.title = QuestTitle(stop.questID, localStop, pending)
         local verb = row.kind == "turnIn" and "Turn in " or row.kind == "pickup" and "Pick up " or ""
@@ -1340,6 +1351,7 @@ local function Receive(prefix, message, channel, sender)
     end
     if kind == "L" and body == "" then
         if addon.PartyShare then addon.PartyShare.ForgetPeer(author.guid) end
+        if addon.PartyJokes then addon.PartyJokes.ForgetPeer(roster, author) end
         if leading and offers[author.guid] then offers[author.guid] = nil refresh()
         elseif author == roster.leader then
             received, incomingParts = nil, {}

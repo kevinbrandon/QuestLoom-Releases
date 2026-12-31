@@ -225,6 +225,48 @@ later()
 assert(#emotes==12,"Disabling thanks cancels pending lookups")
 print("Verified direct druid thanks without selection, refreshed buffs, silent baselines and name retries")
 
+-- A priest may only have a higher rank in the book. The passer-by
+-- has a name but no usable token until the player selects them.
+local hint = region()
+function hint:Show() self.shown = true end
+function hint:Hide() self.shown = false end
+_G.UIParent = {CreateFontString=function() return hint end}
+_G.C_SpellBook.FindSpellBookSlotForSpell = function(name) if name == "Fortitude" then return 8 end end
+known, options.autoThankBuffs, now = false, true, now+65
+thanks.SettingsChanged()
+pair()
+events:OnEvent("UNIT_AURA","player",{addedAuras=list})
+assert(hint.shown and hint.text:find("Test Druid") and not button.shown)
+current = "Player-Wrong"
+later()
+assert(hint.shown and not button.shown)
+current, inRange = druid, false
+later()
+assert(not hint.shown and not button.shown)
+inRange = true
+later()
+assert(button.shown and button.unit == "target" and button.spell == "Fortitude" and #emotes == 13)
+current = "Player-Wrong"
+button:PreClick()
+assert(not button.shown, "Late selection still requires the same caster on click")
+now = now+65
+pair()
+events:OnEvent("UNIT_AURA","player",{addedAuras=list})
+assert(hint.shown)
+now, current = now+13, druid
+later()
+assert(not hint.shown and not button.shown, "Don't extend the original deadline while retrying")
+now, current = now+65, "Player-Wrong"
+pair()
+events:OnEvent("UNIT_AURA","player",{addedAuras=list})
+assert(hint.shown)
+combat, current = true, druid
+later()
+assert(not hint.shown and not button.shown)
+combat, options.autoThankBuffs = false, false
+thanks.SettingsChanged()
+print("Verified delayed caster, higher spell rank, range recovery, wrong targets, expiration and combat cancellation")
+
 -- The same player can be a group member, a nameplate and a target.
 local levels = {["Player-Guest"]=17, ["Player-Friend"]=14, ["Player-Stranger"]=11}
 local range, groupRange, hidden = 1600, false, false

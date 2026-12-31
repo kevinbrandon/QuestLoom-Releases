@@ -3,11 +3,13 @@ local Thanks = {}
 addon.BuffThanks = Thanks
 
 local options, events, targetButton, buffButton, offer
+local waiting, hint, returnStatus
 local thanked, nextEmote = {}, 0
 local seen, retry, lastResult = {}, nil, nil
 
 function Thanks.Report()
     local status = options.autoThankBuffs and (lastResult or "On · waiting for a new buff") or "Off · enable under Social"
+    if options.autoThankBuffs and returnStatus then status = status .. " · " .. returnStatus end
     print("QuestLoom · Buff thanks · " .. status)
 end
 
@@ -71,10 +73,27 @@ local function Nearby(unit)
     return false
 end
 
-local function ReturnSpell(unit)
-    local book, auras = _G.C_SpellBook, _G.C_UnitAuras
-    if not book or not book.IsSpellKnown or not auras.GetAuraDataByIndex or not C_Spell
-        or not C_Spell.IsSpellInRange or not C_Spell.IsSpellUsable or Read(UnitIsDeadOrGhost(unit)) ~= false then return end
+-- A rank-one ID may be absent even though the localized spell is in
+-- the player's book at a higher rank. Let the secure action use that name.
+local function KnownBuffs()
+    local book = _G.C_SpellBook
+    local known = book and book.IsSpellKnown or _G.IsPlayerSpell or _G.IsSpellKnown
+    local spells = {}
+    if not C_Spell or not C_Spell.GetSpellName then return spells end
+    for _, buff in ipairs(buffs) do
+        local name = Read(C_Spell.GetSpellName(buff[1]))
+        if name and ((known and Read(known(buff[1]))) or (book and book.FindSpellBookSlotForSpell
+            and Read(book.FindSpellBookSlotForSpell(name)))) then
+            spells[#spells+1] = {name=name, mana=buff.mana, group=buff[2] and Read(C_Spell.GetSpellName(buff[2]))}
+        end
+    end
+    return spells
+end
+
+local function ReturnSpell(unit, spells)
+    local auras = _G.C_UnitAuras
+    if not auras.GetAuraDataByIndex or not C_Spell.IsSpellInRange or not C_Spell.IsSpellUsable
+        or Read(UnitIsDeadOrGhost(unit)) ~= false then return end
     local active = {}
     for index = 1, 40 do
         local ok, aura = pcall(auras.GetAuraDataByIndex,unit,index,"HELPFUL")
@@ -85,16 +104,17 @@ local function ReturnSpell(unit)
         active[name] = true
     end
     local mana = Read(_G.UnitPowerType(unit)) == 0
-    for _, buff in ipairs(buffs) do
-        if (not buff.mana or mana) and Read(book.IsSpellKnown(buff[1])) then
-            local name = C_Spell.GetSpellName(buff[1])
-            local group = buff[2] and C_Spell.GetSpellName(buff[2])
-            if name and not active[name] and not active[group]
-                and Read(C_Spell.IsSpellInRange(name, unit)) and Read(C_Spell.IsSpellUsable(name)) then
+    local missing = false
+    for _, buff in ipairs(spells) do
+        local name = buff.name
+        if (not buff.mana or mana) and not active[name] and not active[buff.group] then
+            missing = true
+            if Read(C_Spell.IsSpellInRange(name, unit)) and Read(C_Spell.IsSpellUsable(name)) then
                 return name, C_Spell.GetSpellTexture(name)
             end
         end
     end
+    return nil, nil, missing
 end
 
 local function Dismiss()
@@ -136,7 +156,7 @@ local function CreateButton(targeting)
         -- A unit token can refer to someone else by the time the user clicks.
         if not offer or offer.button ~= frame then return end
         if not Valid() or (offer.levelEmote and not Nearby(offer.unit))
-            or (not targeting and ReturnSpell(offer.unit) ~= offer.spell) then Dismiss() end
+            or (not targeting and ReturnSpell(offer.unit, KnownBuffs()) ~= offer.spell) then Dismiss() end
     end)
     if not targeting then
         frame:SetScript("PostClick", function(_, _, down)
@@ -149,19 +169,100 @@ local function CreateButton(targeting)
     return frame
 end
 
-local function OfferReturn(unit, guid, name)
-    if not unit or offer or not _G.RegisterStateDriver or not _G.UnregisterStateDriver then return end
-    local spell, texture = ReturnSpell(unit)
-    if not spell then return end
+local function Nameplates()
+    local api = _G.C_NamePlate
+    return api and api.GetNamePlates and Read(api.GetNamePlates()) or {}
+end
+
+local function PlateToken(plate)
+    if Read(plate) and (not plate.IsForbidden or not plate:IsForbidden()) then
+        return plate.GetUnit and Read(plate:GetUnit()) or Read(plate.namePlateUnitToken) or Read(plate.unitToken)
+    end
+end
+
+local function ResolveUnit(guid)
+    if _G.UnitTokenFromGUID then
+        local ok, token = pcall(_G.UnitTokenFromGUID,guid)
+        if ok and Read(token) and token ~= "mouseover" and Caster(token) == guid then return token end
+    end
+    local raid = _G.IsInRaid and IsInRaid()
+    local count = _G.GetNumGroupMembers and Read(GetNumGroupMembers()) or 0
+    for i = 1, raid and count or count - 1 do
+        local unit = (raid and "raid" or "party") .. i
+        if Read(UnitGUID(unit)) == guid and Caster(unit) == guid then return unit end
+    end
+    for _,unit in ipairs({"target","focus"}) do
+        if Read(UnitGUID(unit)) == guid and Caster(unit) == guid then return unit end
+    end
+    for _, plate in ipairs(Nameplates()) do
+        local unit = PlateToken(plate)
+        if unit and Read(UnitGUID(unit)) == guid and Caster(unit) == guid then return unit end
+    end
+end
+
+local function CancelReturn()
+    waiting = nil
+    if hint then hint:Hide() end
+end
+
+-- Named thanks can succeed before a castable unit exists. Keep the
+-- original deadline, and never act on a name or a recycled unit token.
+local function TryReturn(request)
+    if waiting ~= request then return end
+    if offer or not Enabled() or GetTime() >= request.expires then
+        returnStatus = "Return buff expired or cancelled"
+        return CancelReturn()
+    end
+    local guid, name = request.guid, request.name
+    local unit = request.unit ~= "mouseover" and Caster(request.unit) == guid and request.unit or ResolveUnit(guid)
+    local spell, texture, missing
+    if unit then
+        spell, texture, missing = ReturnSpell(unit, request.spells)
+        if missing == false then
+            returnStatus = "No missing buff for " .. name
+            return CancelReturn()
+        end
+    end
+    if not spell then
+        if not unit then
+            returnStatus = "Select " .. name .. " to return a buff"
+            if UIParent and UIParent.CreateFontString then
+                if not hint then
+                    hint = UIParent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+                    hint:SetPoint("CENTER", UIParent, "CENTER", 0, -125)
+                end
+                hint:SetText(returnStatus)
+                hint:Show()
+            end
+        else
+            if hint then hint:Hide() end
+            returnStatus = "Waiting for range or a usable buff for " .. name
+        end
+        if not C_Timer or not C_Timer.After then return CancelReturn() end
+        C_Timer.After(.25, function() TryReturn(request) end)
+        return
+    end
+    CancelReturn()
+    returnStatus = "Offered " .. spell .. " for " .. name
     buffButton = buffButton or CreateButton(false)
     local button = buffButton
-    offer = {button=button, unit=unit, guid=guid, spell=spell, expires=GetTime() + 12}
+    offer = {button=button, unit=unit, guid=guid, spell=spell, expires=request.expires}
     button.label:SetText("Buff " .. name .. "\n|cffffffff" .. spell .. "|r")
     button.icon:SetTexture(texture)
     button:SetAttribute("unit", unit)
     button:SetAttribute("spell", spell)
     button:SetAttribute("type", "spell")
     _G.RegisterStateDriver(button, "visibility", "[combat] hide; show")
+end
+
+local function OfferReturn(unit, guid, name)
+    CancelReturn()
+    returnStatus = nil
+    if offer or not _G.RegisterStateDriver or not _G.UnregisterStateDriver then return end
+    local spells = KnownBuffs()
+    if #spells == 0 then returnStatus = "No supported buff learned" return end
+    waiting = {unit=unit, guid=guid, name=name, spells=spells, expires=GetTime()+12}
+    TryReturn(waiting)
 end
 
 local function ChatAvailable()
@@ -190,16 +291,6 @@ local function AuraCaster(id)
     if not get or not id then return end
     local ok, value = pcall(get,"player",id)
     if ok then return Read(value) end
-end
-
-local function ResolveUnit(guid)
-    if _G.UnitTokenFromGUID then
-        local ok, token = pcall(_G.UnitTokenFromGUID,guid)
-        if ok and Caster(Read(token)) == guid then return token end
-    end
-    for _,unit in ipairs({"target","mouseover","focus"}) do
-        if Read(UnitGUID(unit)) == guid and Caster(unit) == guid then return unit end
-    end
 end
 
 local function NameForEmote(guid)
@@ -339,13 +430,7 @@ local function LevelBaseline()
     Observe("focus")
     Observe("mouseover")
     ObserveGroup()
-    local api = _G.C_NamePlate
-    local plates = api and api.GetNamePlates and Read(api.GetNamePlates())
-    for _, plate in ipairs(plates or {}) do
-        if Read(plate) and (not plate.IsForbidden or not plate:IsForbidden()) then
-            Observe(plate.GetUnit and Read(plate:GetUnit()) or Read(plate.namePlateUnitToken) or Read(plate.unitToken))
-        end
-    end
+    for _, plate in ipairs(Nameplates()) do Observe(PlateToken(plate)) end
 end
 
 local function OnEvent(_, event, unit, update)
@@ -383,6 +468,7 @@ local function OnEvent(_, event, unit, update)
     end
     if event ~= "UNIT_AURA" then
         retry = nil
+        CancelReturn()
         Dismiss()
         if event == "PLAYER_ENTERING_WORLD" then LevelBaseline() end
         if options.autoThankBuffs and _G.C_UnitAuras and event ~= "PLAYER_LEAVING_WORLD" then Snapshot(GetTime(),false) end
@@ -409,7 +495,8 @@ local function OnEvent(_, event, unit, update)
 end
 
 function Thanks.SettingsChanged()
-    retry, lastResult = nil,nil
+    retry, lastResult, returnStatus = nil,nil,nil
+    if not options.autoThankBuffs then CancelReturn() end
     local emote = options.nearbyLevelEmote
     if emote ~= "CLAP" and emote ~= "CHEER" and emote ~= "RANDOM" then options.nearbyLevelEmote = nil end
     local buffsEnabled = options.autoThankBuffs and _G.C_UnitAuras

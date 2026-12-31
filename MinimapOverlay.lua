@@ -92,7 +92,8 @@ function Overlay.ElevationHint(point, player)
     -- In Hadrec's room, a mismatched height must not send the player
     -- downstairs again. Keep the cue outside and at other multi-floor sites.
     if point.floorSite == "sepulcher" and point.floorNumber == "lower"
-        and NearGiver(point, player, 16) and Overlay.IndoorMap(player) then
+        -- The stair landing can already count as indoors well outside the room.
+        and NearGiver(point, player, 12) and Overlay.IndoorMap(player) then
         return nil, nil, true
     end
     -- An interaction position records the player's height, not necessarily

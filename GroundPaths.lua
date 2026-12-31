@@ -248,6 +248,35 @@ local function Grid(pos)
     return 4096 - pos.worldY / CELL, 4096 - pos.worldX / CELL
 end
 
+-- A player beside a road can pass the cached entrance without ever
+-- stepping on it. Project onto the first continuous stretch of road,
+-- checking both the approach and the remaining road after grid rounding.
+local function RoadEntry(tiles, roads, old, first, limit, x, y)
+    local px, py = Center(old[first])
+    for i = first + 1, limit do
+        local nx, ny = Center(old[i])
+        local dx, dy = nx - px, ny - py
+        local along = (x - px) * dx + (y - py) * dy
+        if along <= 0 then break end
+        -- Passing the end of this road needs a fresh search. Joining
+        -- across the gap could bypass a required turn or obstacle.
+        if not OnRoad(roads, old[i]) then return end
+        local t = along / (dx * dx + dy * dy)
+        if t < 1 then
+            local mx, my = math.floor(px + t * dx), math.floor(py + t * dy)
+            if ClearLine(tiles, x, y, mx + .5, my + .5)
+                and ClearLine(tiles, mx + .5, my + .5, nx, ny, roads) then
+                local cell = my * STRIDE + mx
+                if cell == old[i] then return i end
+                return i, cell
+            end
+            break
+        end
+        first, px, py = i, nx, ny
+    end
+    return first
+end
+
 -- Rejoin the latest mapped leg as the player moves without enqueueing a fresh search every four yards.
 local function Rejoin(tiles, start, goalKey, roads)
     local old = cache[latestByGoal[goalKey]]
@@ -265,7 +294,17 @@ local function Rejoin(tiles, start, goalKey, roads)
     local roadOnly = roads and old.usesRoad and Open(roads, math.floor(x), math.floor(y)) and roads
     if roads and old.usesRoad and not roadOnly then
         for i = 1, limit do
-            if OnRoad(roads, old[i]) then limit = i break end
+            if OnRoad(roads, old[i]) then
+                local entry
+                limit, entry = RoadEntry(tiles, roads, old, i, limit, x, y)
+                if not limit then return end
+                if entry then
+                    local cells = {start, entry, usesRoad = true, origin = origin}
+                    for j = limit, #old do cells[#cells + 1] = old[j] end
+                    return cells, distance > REJOIN_RADIUS
+                end
+                break
+            end
         end
     end
     for i = limit, 1, -1 do
@@ -343,6 +382,51 @@ function Ground.CityPlan(a, b, request, roads, world)
     if chain then return city.Route(chain, start, a, b, project, world) end
 end
 
+-- A road entrance is often beside the player, then behind them a few
+-- ticks later. Steer toward a short, visible stretch of the same road.
+-- Keep this separate from the cached path and its travel cost.
+local ROAD_LOOKAHEAD = 5 -- cells, about three seconds at a run
+function Ground.RoadAim(player, path, index, yards)
+    if yards > ROAD_LOOKAHEAD * CELL then return end
+    local tiles = addon.GroundTiles[player.continentID]
+    local roads = addon.RoadTiles[player.continentID]
+    if not tiles or not roads then return end
+    local ax, ay = Grid(player)
+    local x, y = math.floor(ax), math.floor(ay)
+    if not Open(tiles, x, y) then return end
+    local stay = Open(roads, x, y) and roads
+    local px, py = Grid(path[index])
+    local remaining = ROAD_LOOKAHEAD
+    local aimIndex
+    for i = index + 1, #path do
+        local point = path[i]
+        if point.onRoad == nil or path.breaks and path.breaks[i] then break end
+        local bx, by = Grid(point)
+        local dx, dy = bx - px, by - py
+        local length = math.sqrt(dx*dx + dy*dy)
+        if length > 0 then
+            -- The last road exit can also be behind us. If already on
+            -- the final approach, follow it instead of re-entering the road.
+            if i == #path and not point.onRoad and not stay and (ax-px)*dx + (ay-py)*dy > 0
+                and (ax-bx)^2 + (ay-by)^2 <= ROAD_LOOKAHEAD^2 and ClearLine(tiles, ax, ay, bx, by) then
+                return point, i
+            end
+            local t = math.min(1, remaining / length)
+            local tx, ty = px + t*dx, py + t*dy
+            if point.onRoad and (t == 1 or path[i-1].onRoad) and ClearLine(tiles, ax, ay, tx, ty, stay) then
+                if t < 1 then
+                    return {continentID=player.continentID, worldX=(4096-ty)*CELL, worldY=(4096-tx)*CELL}, i-1
+                end
+                aimIndex = i
+            end
+            remaining = remaining - length
+            if remaining <= 0 then break end
+        end
+        px, py = bx, by
+    end
+    if aimIndex then return path[aimIndex], aimIndex end
+end
+
 function Ground.Plan(a, b, request, preferRoads)
     local tiles = addon.GroundTiles and addon.GroundTiles[a.continentID]
     if not tiles or not project or a.continentID ~= b.continentID
@@ -392,6 +476,7 @@ function Ground.Plan(a, b, request, preferRoads)
         local wx, wy = (4096 - cy) * CELL, (4096 - cx) * CELL
         local point = {mapID=a.mapID, continentID=a.continentID, worldX=wx, worldY=wy,
             x=(zone.west-wy)/zone.width, y=(zone.north-wx)/zone.height}
+        if roadOnly then point.onRoad = OnRoad(roads, cells[i]) end
         path[#path + 1] = point
         yards = yards + math.sqrt((wx-previous.worldX)^2 + (wy-previous.worldY)^2)
         previous = point

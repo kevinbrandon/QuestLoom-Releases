@@ -166,6 +166,9 @@ beta.route = { Stop(101, "objective", .183), Stop(103, "objective", .24), Stop(1
 gamma.route = { Stop(104, "pickup", .28) }
 alpha.route[1].npcID, beta.route[1].npcID = 555, 556
 alpha.route[2].turnInGiver = "1:123"
+alpha.route[2].floorNumber, alpha.route[2].floorSite = "lower", "crypt"
+alpha.route[2].floorHeight, alpha.route[2].floorHint = 105, "Downstairs"
+alpha.route[2].elevation, alpha.route[2].elevationMap, alpha.route[2].elevationEstimated = 106, 0, true
 alpha.options.partyQuestSort, alpha.options.partyNearbyOnly, alpha.options.partyNearbyRange = "xp", true, 2000
 alpha.options.stickToRoads, alpha.options.terrainRouting, alpha.options.trackerMapStops = true, false, 25
 alpha.options.ignoreGreenPriority = true
@@ -188,6 +191,10 @@ CheckOrder(alpha, beta)
 CheckOrder(beta, gamma)
 assert(#alpha.plan.Current() == 4)
 assert(Find(alpha, 101).npcID == 555 and Find(alpha, 102).turnInGiver == "1:123")
+local crypt = Find(alpha, 102)
+assert(crypt.floorNumber == "lower" and crypt.floorSite == "crypt" and crypt.floorHint == "Downstairs"
+    and crypt.floorHeight == 105 and crypt.elevation == 106 and crypt.elevationMap == 0 and crypt.elevationEstimated)
+assert(not Find(beta, 102).floorNumber and not Find(beta, 102).elevation, "Party floor data stays local")
 assert(not Find(beta, 101).npcID, "Do not reuse a farming enemy from a different party waypoint")
 assert(Find(alpha, 101).partyMembers == "Adel River, Bela Vale" and not Find(alpha, 101).partyColor)
 assert(Find(alpha, 103).partyMembers == "Bela Vale" and Find(alpha, 103).partyColor)
@@ -1040,23 +1047,28 @@ do
         c.env.C_Timer = {After = function(_, fn) c.retry = fn end}
         c.addon.QuestCompletionVoice = {
             Tracked = function() return c.log end,
-            JokesEnabled = function() return true end,
+            JokesEnabled = function() return not c.noCompletion end,
         }
         local pack = {
-            PartyJokesEnabled = function() return c.nearby end,
+            PartyJokesEnabled = function() return c.nearby and not c.muted end,
+            SetPartyJokesChanged = function(fn) c.notify = fn end,
             HasCompletionJoke = function(id, unit) return id ~= 999 and (unit ~= "player" or not c.missing) end,
             ChooseCompletionTake = function()
                 c.draws = (c.draws or 0) + 1
                 return c == chosen and 2 or 1
             end,
             PlayPartyCompletionJoke = function(id, unit, take, after)
-                assert(take == ((id == 848 or id == 855) and 2 or 1), "Everyone plays the speaker's take")
+                assert(take == (c.env.UnitGUID(unit) == people[2].guid and 2 or 1), "Everyone plays the speaker's take")
                 c.heard[#c.heard+1] = id .. "/" .. c.env.UnitGUID(unit)
                 c.after = after
                 return true, after ~= nil
             end,
         }
-        c.addon.SocialReactions = {VoicePack = function() return pack end}
+        setfenv(assert(loadfile("SocialReactions.lua")), c.env)("QuestLoom", c.addon)
+        c.env.C_AddOns = {
+            IsAddOnLoaded = function(name) return name == "QuestLoomVoices" and not c.unloaded end,
+            GetAddOnLocalTable = function() assert(not c.unloaded) return pack end,
+        }
         SetEnabled(c, true)
     end
     local function Finish(c, id)
@@ -1089,6 +1101,8 @@ do
         end
         Inject("Adel River", "D357,2,1," .. now)
         Inject("Bela Vale", "D357,1,1," .. now)
+        Inject("Bela Vale", "R357,1;")
+        Inject("Bela Hill", "R357,32;")
         Inject("Bela Vale", "D357,32,1,1")
         Inject("Bela Vale", "D7,32,1," .. now)
         Inject("Bela Hill", "A357,ffff;")
@@ -1145,6 +1159,65 @@ do
     assert(host.jokes.Complete(999) and #host.heard == 4, "No last-minute selection without a recording")
     SetEnabled(host, false)
     assert(not host.jokes.Complete(819))
+
+    -- The leader has the highest roll and the same quest, but no Voices.
+    -- Other clients have a matching recording for the leader's character.
+    local function Party()
+        packets, clients = {}, {Client(1), Client(2), Client(3)}
+        host, chosen, late = unpack(clients)
+        host.unloaded = true
+        Listen(host, 65535)
+        Listen(chosen, 50)
+        Listen(late, 10)
+        for _, c in ipairs(clients) do c.log[855] = {ready=false} end
+        for _, packet in ipairs(Step(1)) do
+            assert(packet.index ~= 1 or packet[2]:sub(1,1) ~= "J", "QuestLoom alone cannot enter a draw")
+        end
+        Step(3)
+    end
+    Party()
+    Finish(chosen, 855)
+    Deliver()
+    assert(not host.heard[1] and late.heard[1] == "855/Test-GUID-2")
+    for _, reason in ipairs({"unloaded", "muted", "noCompletion", "party", "missing", "leave", "offline", "abandon"}) do
+        Party()
+        if reason == "leave" then
+            SetEnabled(chosen, false)
+        elseif reason == "offline" then
+            people[2].offline = true
+            late.event(nil, "UNIT_CONNECTION")
+            people[2].offline = nil
+        else
+            if reason == "party" then chosen.nearby = false
+            elseif reason == "abandon" then chosen.log[855] = nil
+            else chosen[reason] = true end
+            if reason == "party" or reason == "muted" then chosen.notify()
+            else chosen.jokes.Update(chosen.log) end
+        end
+        Deliver()
+        -- No timer tick between withdrawal and completion.
+        assert(Finish(late, 855), "A withdrawn winner blocked an eligible speaker: " .. reason)
+        assert(late.heard[1] == "855/Test-GUID-3" and not host.heard[1])
+    end
+    Party()
+    chosen.sendResult, chosen.muted = 3, true
+    chosen.notify()
+    assert(chosen.retry, "Retry a throttled withdrawal")
+    chosen.sendResult = nil
+    chosen.retry()
+    Deliver()
+    late.event(nil, "CHAT_MSG_ADDON", late.prefix, signature .. "W357,32;", "PARTY", "Bela Vale-TestRealm")
+    late.event(nil, "CHAT_MSG_ADDON", late.prefix, signature .. "D357,32,2," .. now, "PARTY", "Bela Vale-TestRealm")
+    assert(not late.heard[1] and Finish(late, 855), "Delayed packets cannot reinstate a muted speaker")
+    Party()
+    late.missing, chosen.muted = true, true
+    late.jokes.Update(late.log)
+    chosen.notify()
+    Deliver()
+    assert(not Finish(late, 855) and not late.heard[1] and not late.draws, "Nobody eligible means no speaker")
+    Party()
+    now = now + 25
+    assert(Finish(late, 855), "Expired offers cannot win between ticks")
 end
 
 -- Only a paired recipient can confirm that a missing quest is usable.

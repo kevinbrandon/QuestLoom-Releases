@@ -6175,7 +6175,7 @@ local function DescribeConfig(menu, actions)
     end
     ToggleOption(social, "Auto-thank players for buffs", "autoThankBuffs", addon.BuffThanks and addon.BuffThanks.SettingsChanged)
     social:CreateTitle("Thanks go to the caster by name when available")
-    social:CreateTitle("Click the return buff when available")
+    social:CreateTitle("Select the caster if prompted, then click the buff")
     ToggleOption(social, "Dance on level up", "danceOnLevelUp")
     if addon.SocialReactions then
         local questing = audio

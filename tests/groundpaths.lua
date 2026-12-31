@@ -82,6 +82,18 @@ do
         leg = terrain.Plan(here, goal, true)
     end
     assert(leg and leg.yards < 260, "Repeated joins must not send the player back to the Dead Fields")
+
+    -- Cross several short road segments on the way out of the Sepulcher.
+    terrain.Init({}, {stickToRoads=true}, silverpine)
+    local south = silverpine(1421, .43, .73)
+    for step = 0, 3 do
+        local here = silverpine(1421, .434 + step/420, .412 + step/2800)
+        terrain.Plan(here, south, true)
+        drain()
+        local trail = assert(terrain.Plan(here, south, true))
+        assert(trail.usesRoad and trail.path[2].worldY - here.worldY < 5,
+            "Do not send an eastbound player back to a previous road entrance")
+    end
 end
 
 do
@@ -205,6 +217,30 @@ for _, vertex in ipairs(road.path) do farthest = math.max(farthest, vertex.y) en
 assert(farthest >= .25, "Polyline simplification preserves the road bend")
 local approach = assert(solve(at(11, 10, 12), stop))
 assert(approach.usesRoad and approach.yards > direct.yards * 1.5, "Walk off-road to join a useful road")
+-- Continue south just beside the western arm of the U. Reusing the
+-- entrance at y=12 puts it behind us even though the road runs ahead.
+local beside = at(11, 10, 18)
+local along = assert(solve(beside, stop))
+assert(along.usesRoad and math.abs(along.path[2].y - beside.y) < .001 and math.abs(along.path[2].x - player.x) < .001,
+    "Join the nearby road without doubling back or cutting across the U")
+
+-- The arrow may look along a clear stretch, never through a wall,
+-- across a flight break or across the inside of a mapped road corner.
+local function roadPoint(x, y)
+    local p = at(11, x, y)
+    p.onRoad = true
+    return p
+end
+local aim = addon.GroundPaths.RoadAim
+local turns = {roadPoint(12,34), roadPoint(15,34)}
+assert(not aim(at(11,12,32), turns, 1, 8), "Stay on the U through a sharp turn")
+assert(aim(at(11,10,32), turns, 1, 12) == turns[2], "Visible approach to the road")
+turns.breaks = {[2]=true}
+assert(not aim(at(11,10,32), turns, 1, 12), "Never steer past boarding")
+turns.breaks = nil
+addon.GroundTiles[1] = {[2080]=tile(function(x) return x ~= 11 end)}
+assert(not aim(at(11,10,32), turns, 1, 12), "A wall blocks the approach")
+addon.GroundTiles[1] = {[2080]=tile(function() return true end)}
 
 settings.terrainRouting = true
 settings.stickToRoads = false

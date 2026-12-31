@@ -26,6 +26,19 @@ function Arrow.Direction(east, north, facing)
     return right, forward, math.min(1, errorAngle), math.min(1, 2-errorAngle)
 end
 
+-- Use the same three-yard tolerance along the outgoing segment as at
+-- the bend. A missed sample or a rebuilt trail can put the bend behind us.
+local function OnDeparture(player, east, north, nextPoint)
+    local x, y = Offset(player, nextPoint)
+    if not x then return false end
+    local dx, dy = x-east, y-north
+    local along = -(east*dx + north*dy)
+    local lengthSq = dx*dx + dy*dy
+    if along <= 0 or along > lengthSq then return false end
+    local cross = east*dy - north*dx
+    return cross*cross <= 9*lengthSq
+end
+
 -- The path is rebuilt less often than the player is sampled. Advance past
 -- reached corners, but never look beyond boarding or teleporting.
 local function NextCorner(player, target, path)
@@ -35,9 +48,19 @@ local function NextCorner(player, target, path)
         if path.breaks and path.breaks[i] then break end
         local point = path[i]
         if point == target then break end
-        local _, _, yards = Offset(player, point)
+        local east, north, yards = Offset(player, point)
         if not yards then return end
-        if yards > 3 then return point end
+        if yards > 3 and (path.breaks and path.breaks[i+1]
+            or not OnDeparture(player, east, north, path[i+1] or target)) then
+            if point.onRoad ~= nil then
+                local aim, index = addon.GroundPaths.RoadAim(player, path, i, yards)
+                if aim then
+                    frame.corner = index
+                    return aim
+                end
+            end
+            return point
+        end
         frame.corner = i+1
     end
     return target
@@ -49,6 +72,14 @@ local function Slope(player, target, path, distance)
     end
     if distance > 35 then return 0 end
     local symbol = addon.MinimapOverlay.ElevationHint(target, player)
+    -- At a known change of floor the NPC's horizontal bearing can
+    -- point away from the stairs. Show a vertical cue until arrival.
+    if distance <= 24 and target.floorNumber then
+        if symbol == "↓" or symbol == "B" then return -.5, true end
+        if symbol == "↑" or (symbol and type(target.floorNumber) == "number" and target.floorNumber > 1) then
+            return .5, true
+        end
+    end
     if symbol == "↑" then return .5 end
     if symbol == "↓" then return -.5 end
     return 0
@@ -117,9 +148,13 @@ local function DrawFaces(model, red, green)
 end
 
 local function Draw(model, facing)
-    if model.facing == facing and model.lastPitch == model.pitch and model.lastBearing == model.bearing then return end
+    if model.stairs then facing = 0 end
+    if model.facing == facing and model.lastPitch == model.pitch and model.lastBearing == model.bearing
+        and model.lastStairs == model.stairs then return end
+    model.lastStairs = model.stairs
     model.facing, model.lastPitch, model.lastBearing = facing, model.pitch, model.bearing
     local x,y,r,g = Arrow.Direction(model.east, model.north, facing)
+    if model.stairs then x, y, r, g = 0, model.pitch > 0 and 1 or -1, 1, .8 end
     Project(x, y, model.pitch)
     if model.faces then DrawFaces(model, r, g) end
     for i, line in ipairs(model.edges) do
@@ -170,6 +205,9 @@ local function Create()
         end
         model.faces[i] = fill
     end
+    model.heightLabel = model:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    model.heightLabel:SetPoint("LEFT", model, "RIGHT", 3, 0)
+    model.heightLabel:SetShadowOffset(1,-1)
     frame.stone = frame:CreateTexture(nil,"ARTWORK")
     frame.stone:SetSize(40,40)
     frame.stone:SetTexture("Interface\\Icons\\INV_Misc_Rune_01")
@@ -223,7 +261,8 @@ function Arrow.Update(player, stop, path, advice)
     if not point then return Arrow.Hide() end
     local east, north, length = Offset(player, point)
     if not length then return Arrow.Hide() end
-    local pitch = Slope(player, target, path, distance)
+    local pitch, stairs = Slope(player, target, path, distance)
+    model.stairs = stairs
     if length < 2 and pitch == 0 then return Arrow.Hide() end
     if length < .1 then east, north = -math.sin(facing), math.cos(facing) end
     model.east, model.north, model.pitch = east, north, pitch
@@ -231,7 +270,7 @@ function Arrow.Update(player, stop, path, advice)
     Draw(model, facing)
     frame.stone:Hide()
     model:Show()
-    local prefix = pitch > 0 and "Up" or pitch < 0 and "Down" or advice and "Flight" or nil
-    frame.label:SetText((prefix and prefix .. " · " or "") .. math.floor(distance+.5) .. " yd")
+    model.heightLabel:SetText(pitch > 0 and "Up" or pitch < 0 and "Down" or "")
+    frame.label:SetText((advice and "Flight · " or "") .. math.floor(distance+.5) .. " yd")
     frame:Show()
 end

@@ -293,6 +293,11 @@ Complete(702)
 assert(#sounds == beforeCues+1 and deferred, "The assigned speaker waits for their take")
 deferred()
 assert(#sounds == beforeCues+2)
+local changes = 0
+addon.PartyJokes.SettingsChanged = function() changes = changes+1 end
+voice.ToggleJokes()
+voice.ToggleJokes()
+assert(changes == 2 and voice.JokesEnabled())
 addon.PartyJokes = nil
 addon.SocialReactions.VoicePack = function()
     return {PlayCompletionJoke = function(id, after)
