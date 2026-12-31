@@ -139,11 +139,11 @@ local function CompletionCue()
     return true
 end
 
-local function QueueJoke(id, after)
+local function QueueJoke(id, after, objective)
     local pack = Voice.JokesEnabled() and JokePack()
     if not pack then return end
     if addon.PartyJokes then
-        local handled, ownsCue = addon.PartyJokes.Complete(id, after)
+        local handled, ownsCue = addon.PartyJokes.Complete(id, after, objective)
         if handled then return ownsCue end
     end
     -- Older packs return only a playback flag and cannot run the cue.
@@ -158,7 +158,7 @@ end
 local function Announce(id, quest, turnedIn)
     quest.announced = true
     local after = Voice.SoundEnabled() and CompletionCue or nil
-    if not QueueJoke(id, after) and after then after() end
+    if (quest.jokeFinished or not QueueJoke(id, after)) and after then after() end
     if Voice.GetMode() == "off" then return end
     local line = StandardLine(PlainText(quest.title) or "Quest", turnedIn)
     local inside = IsInInstance and IsInInstance()
@@ -191,10 +191,45 @@ function Voice.Tracked()
     return tracked
 end
 
+-- Each slot starts with a silent baseline. A completed slot stays latched
+-- through inventory changes, temporary missing counts and repeated log events.
+local function CheckObjectives(id, quest)
+    if quest.jokeFinished or not C_QuestLog.GetQuestObjectives then return end
+    local objectives = C_QuestLog.GetQuestObjectives(id)
+    if not PublicTable(objectives) or #objectives < 2 or #objectives > 16 then return end
+    local seen = quest.objectives or {}
+    quest.objectives = seen
+    local newlyDone, allDone = nil, true
+    for index, objective in ipairs(objectives) do
+        local complete
+        if PublicTable(objective) then
+            local have, need, _, finished = addon.Router.ObjectiveProgress(objective)
+            if finished == true or (have and need and need > 0 and have >= need) then
+                complete = true
+            elseif finished == false or (have and need and need > 0) then
+                complete = false
+            end
+        end
+        if not complete then allDone = false end
+        if complete and seen[index] == false then newlyDone = newlyDone or index end
+        if seen[index] ~= true and complete ~= nil then seen[index] = complete end
+    end
+    -- One recording covers all objectives finished together. The ready flag
+    -- can arrive a frame after the final item. Leave chat and cues to Announce.
+    if not newlyDone then return end
+    if allDone then
+        quest.jokeFinished = true
+        QueueJoke(id)
+    else
+        QueueJoke(id, nil, newlyDone)
+    end
+end
+
 local function Scan(acceptedID)
     local active = addon.QuestItems.GetActiveQuests()
     if not active then return end
     local nextLog = {}
+    local watchObjectives = Voice.JokesEnabled() and JokePack()
     for id, entry in pairs(active) do
         local info = entry.index and C_QuestLog.GetInfo(entry.index)
         if not info or (PublicTable(info) and Readable(info.isHidden) and not info.isHidden) then
@@ -207,6 +242,8 @@ local function Scan(acceptedID)
                 if ready and not quest.announced then
                     if quest.ready == false then Announce(id, quest) end
                     quest.announced = true -- An already ready quest is a silent baseline.
+                elseif not ready and not quest.announced and watchObjectives then
+                    CheckObjectives(id, quest)
                 end
                 quest.ready = ready
             end

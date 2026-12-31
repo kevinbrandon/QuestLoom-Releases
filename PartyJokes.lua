@@ -171,18 +171,25 @@ function Jokes.Accept(id)
     SendOffers(GetTime())
 end
 
-local function Play(pack, round, id, take, after)
+local function Play(pack, round, id, take, after, objective)
     local winner = round.winner
     local guid = UnitGUID(winner.unit)
     if (issecretvalue and issecretvalue(guid)) or guid ~= winner.guid then return end
-    round.done, round.tickets = true, nil
+    if objective then
+        -- Keep the elected speaker and live offers for the next objective.
+        round.played = round.played or {}
+        if round.played[objective] then return end
+        round.played[objective] = true
+    else
+        round.done, round.tickets = true, nil
+    end
     local ok, queued, ownsCue = pcall(pack.PlayPartyCompletionJoke, id, winner.unit, take, after)
     return ok and queued and ownsCue
 end
 
 -- Handling the party draw suppresses a solo joke for every participant.
 -- Only the local speaker can defer their own quest completion sound.
-function Jokes.Complete(id, after)
+function Jokes.Complete(id, after, objective)
     local roster = addon.PartyPlan.PairedRoster()
     local pack = Pack(roster)
     if not pack then return false end
@@ -190,7 +197,11 @@ function Jokes.Complete(id, after)
     -- Never invent a speaker at completion, even if sharing was just enabled.
     if not round or round.done or round.finished then return true end
     Prune(id, round, GetTime())
-    round.finished = true
+    if objective then
+        if round.played and round.played[objective] then return true end
+    else
+        round.finished = true
+    end
     if round.winner ~= roster.player then return true end
     local take = pack.HasCompletionJoke(id, "player") and pack.ChooseCompletionTake(id)
     if not take then
@@ -198,6 +209,8 @@ function Jokes.Complete(id, after)
         return true
     end
     local message = ("D%x,%x,%d,%d"):format(id, round.tickets[roster.player].value, take, GetServerTime())
+    -- An objective prefix keeps older clients from closing their quest draw.
+    if objective then message = ("O%x,"):format(objective) .. message end
     if not addon.PartyPlan.SendJoke(roster, message) then
         C_Timer.After(.5, function()
             if roster == addon.PartyPlan.PairedRoster() and Pack(roster) and rounds[id] == round then
@@ -205,12 +218,18 @@ function Jokes.Complete(id, after)
             end
         end)
     end
-    return true, Play(pack, round, id, take, after)
+    return true, Play(pack, round, id, take, after, objective)
 end
 
 function Jokes.Receive(roster, author, body)
     local pack = Pack(roster)
     if not pack or #body > 240 then return end
+    local objective, completion = body:match("^O(%x%x?),(D.+)$")
+    if objective then
+        objective = tonumber(objective, 16)
+        if objective < 1 or objective > 16 then return end
+        body = completion
+    end
     local key, value, take, stamp = body:match("^D(%x+),(%x+),([12]),(%d+)$")
     if key then
         local id = tonumber(key, 16)
@@ -218,7 +237,7 @@ function Jokes.Receive(roster, author, body)
         if round and not round.done then Prune(id, round, GetTime()) end
         if round and not round.done and author == round.winner and math.abs(GetServerTime() - tonumber(stamp)) <= 8
             and round.tickets[author].value == tonumber(value, 16) then
-            Play(pack, round, id, tonumber(take))
+            Play(pack, round, id, tonumber(take), nil, objective)
         end
         return
     end

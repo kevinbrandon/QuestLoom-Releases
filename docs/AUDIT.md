@@ -11,6 +11,12 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.58.2 Forever beta
+
+On quests with several objectives, a party joke can play when the selected speaker finishes one objective. The addon sends the objective number with the existing completion message. Listeners check the speaker, ticket, timestamp and objective range before playing a local recording. The change adds no saved settings.
+
+Automated checks cover A Recipe for Death, duplicate updates, simultaneous objectives, delayed quest readiness and retaining the eligible speaker. Live Forever party timing, audio playback and WowUp installation remain untested.
+
 ## 0.58.1 Forever beta
 
 The HUD uses the local floor data for matching party stops and checks the walking grid before looking ahead along a mapped road. Floor measurements stay local. Return buffs require a click and recheck the caster. Party joke withdrawals identify the sender’s own ticket and quest. They carry no audio, joke text or player coordinates.
@@ -27,7 +33,7 @@ Automated checks cover map clicks, city floors and departures, route priorities,
 
 ## 0.57.0 Forever beta
 
-The main addon supports a separate Voices preview. Narration stays local. With Party Route and party completion jokes enabled, the party addon channel carries quest IDs, draw tickets, withdrawals, speaker selection, take numbers and completion timestamps. Recipients check roster membership and the selected speaker. Playback uses local files. The public QuestLoom snapshot excludes the voice pack, recordings, local voice tools and tests that load them.
+The main addon supports a separate Voices preview. Narration stays local. With Party Route and party completion jokes enabled, the party addon channel carries quest IDs, draw tickets, withdrawals, speaker selection, objective indices, take numbers and completion timestamps. Recipients check roster membership and the selected speaker. Playback uses local files. The public QuestLoom snapshot excludes the voice pack, recordings, local voice tools and tests that load them.
 
 Debuff positions use the existing account-wide window settings. Reagent suggestions use available character and guild data locally. The player still chooses what to send. The auction download dialog starts hidden and remains independent of sharing permissions.
 

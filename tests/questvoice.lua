@@ -319,4 +319,64 @@ Complete(706)
 voice.ToggleSound()
 deferred()
 assert(#sounds == beforeCues+5, "Turning off the sound also silences pending cues")
+-- A Recipe For Death. Finishing one stack is enough for a character line.
+-- The tumor was already collected and the other stack is still empty.
+assert(loadfile("Router.lua"))("QuestLoom", addon)
+local objectives = {
+    {numFulfilled=5, numRequired=6, finished=false},
+    {text="Lake Creeper Moss: 0/6"},
+    {finished=true},
+}
+C_QuestLog.GetQuestObjectives = function(id) if id == 451 then return objectives end end
+local progress = {}
+addon.PartyJokes = {
+    Update=function() end,
+    Complete=function(id, after, index)
+        assert(id == 451 and not after)
+        progress[#progress+1] = index or "final"
+        return true
+    end,
+}
+active[451] = {title="A Recipe For Death"}
+voice.RefreshJokes()
+assert(not progress[1])
+local function Update()
+    Fire("QUEST_WATCH_UPDATE", 451)
+    Fire("QUEST_LOG_UPDATE")
+    Flush()
+end
+objectives[1].numFulfilled = restricted
+Update()
+objectives[1].numFulfilled = 6
+Update()
+assert(#progress == 1 and progress[1] == 1 and not voice.Tracked()[451].announced)
+objectives[1].numFulfilled = 5
+Update()
+objectives[1].numFulfilled = 6
+Update()
+assert(#progress == 1, "Reacquiring a stack cannot replay it")
+objectives[2].text = "Lake Creeper Moss: 6/6"
+Update()
+assert(progress[2] == "final")
+ready[451] = true
+Update()
+Fire("QUEST_TURNED_IN", 451)
+Flush()
+assert(#progress == 2 and voice.Tracked()[451].announced, "Delayed readiness cannot replay the last objective")
+
+addon.PartyJokes = nil
+local solo = 0
+addon.SocialReactions.VoicePack = function()
+    return {PlayCompletionJoke = function(id) assert(id == 451) solo=solo+1 end}
+end
+ready[451] = false
+objectives = {{finished=false}, {finished=false}, {finished=false}}
+Fire("QUEST_ACCEPTED", 451)
+Flush()
+objectives[1].finished, objectives[2].finished = true, true
+Update()
+assert(solo == 1, "Simultaneous completions share one private line")
+objectives[3].finished, ready[451] = true, true
+Update()
+assert(solo == 2, "Ready and final objective in the same frame play once")
 print("Verified Standard Say, retired picker migration, private jokes and completion cues")
