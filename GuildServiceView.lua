@@ -6,7 +6,7 @@ local craft, knowledge = addon.GuildCrafting, addon.ProfessionKnowledge
 local EMPTY = {}
 local priorities = { [0] = "Low", "Normal", "High", "Urgent" }
 
-function View.DescribeConfig(menu, options)
+function View.DescribeConfig(menu, options, bags)
     local guild = menu:CreateButton("Guild")
     guild:CreateTitle("Guild Info")
     guild:CreateButton("Guild overview", function() View.Show("overview", true) end)
@@ -17,21 +17,23 @@ function View.DescribeConfig(menu, options)
         return finder.GuildSettings() ~= nil and options.guildLoginSummary == true
     end, function() options.guildLoginSummary = not options.guildLoginSummary end)
     login:SetEnabled(function() return finder.GuildSettings() ~= nil end)
+    bags = bags or guild
     if addon.GuildLootView then
-        guild:CreateCheckbox("Show guild loot suggestions in item tooltips", function() return options.guildLootTooltips ~= false end, function()
+        bags:CreateCheckbox("Show guild loot suggestions in item tooltips", function() return options.guildLootTooltips ~= false end, function()
             options.guildLootTooltips = options.guildLootTooltips == false
             addon.GuildLootView.UpdateRoster()
         end)
-        local mail = guild:CreateCheckbox("Fill mail recipient from guild loot suggestions", function()
+        local mail = bags:CreateCheckbox("Fill mail recipient from guild loot suggestions", function()
             return options.guildLootTooltips ~= false and options.guildMailAutofill ~= false
         end, function() options.guildMailAutofill = options.guildMailAutofill == false end)
+        mail.hint = "When QuestLoom suggests a recipient, it adds a short note to an empty message. You can edit both before sending."
         mail:SetEnabled(function() return options.guildLootTooltips ~= false end)
-        local prefer = guild:CreateCheckbox("Prefer my characters for mail", function()
+        local prefer = bags:CreateCheckbox("Prefer my characters for mail", function()
             return options.guildMailPreferAlts ~= false
         end, function() options.guildMailPreferAlts = options.guildMailPreferAlts == false end)
         prefer:SetEnabled(function() return options.guildLootTooltips ~= false and options.guildMailAutofill ~= false end)
     end
-    guild:CreateCheckbox("Show vendor and auction values in Loot", function() return options.guildLootSaleValues == true end,
+    bags:CreateCheckbox("Show vendor and auction values in Loot", function() return options.guildLootSaleValues == true end,
         function() options.guildLootSaleValues = not options.guildLootSaleValues or nil end)
     if addon.GuildPermissions then guild.build = addon.GuildPermissions.DescribeConfig end
 end

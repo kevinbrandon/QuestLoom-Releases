@@ -32,6 +32,8 @@ assert(not db.Provider() and not addon.ForeverProvider.Respawn(31))
 _G.ForeverDBAPI.SCHEMA=1
 local p = assert(db.Provider())
 assert(addon.ForeverProvider.Respawn(31)==75 and not addon.ForeverProvider.Respawn(32))
+raw.qrw = {[1]={0,120,{71},{72}}}
+assert(p.Quest.guaranteedItems(1)[1]==72 and not p.Quest.guaranteedItems(2))
 assert(db.Source=="ForeverDB" and p.Item.class(71)==4 and p.Item.teachesSpell(73)==42)
 assert(p.Item.questRewards(71)[1]==1 and p.Item.vendors(73)[1]==31 and p.Npc.npcFlags(31)==16388)
 assert(not db.IsEventVendor(31) and db.IsEventVendor(15012) and db.IsEventVendor(15011))
@@ -48,6 +50,25 @@ raw.nfac[31]="AH"
 raw.seenq={c31={[71]={12,40}}}
 local spawn=assert(db.GetObjectives(1,101,true)[1]).spawn
 assert(spawn and spawn.credit==.3 and not spawn.assumed)
+do
+    local function Rate(id, index, target)
+        local stop = {kind="objective", difficulty="yellow", objectiveIndex=index, npcID=target}
+        addon.Router.AssessDifficulty(stop, {level=10}, addon.Router.DifficultyProfile(id))
+        return stop
+    end
+    local ordinary = Rate(1)
+    assert(ordinary.difficultyReason == "Yellow · Enemy Lv 12 · 2 items left")
+    raw.seenq.c31[71] = {32,40}
+    assert(Rate(1).difficultyKey < ordinary.difficultyKey, "A higher known drop chance takes less work")
+    raw.seenq.c31[71] = {12,40}
+    raw.npc[31][5] = 1
+    local elite = Rate(1)
+    assert(ordinary.difficultyKey < elite.difficultyKey and elite.difficultyReason:find("Elite"))
+    raw.drop[71]={31,7500,33,4000}
+    assert(not Rate(1).difficultyReason:find("Elite"), "A possible elite dropper is insufficient")
+    assert(Rate(1,nil,31).difficultyReason:find("Elite"))
+    raw.npc[31][5], raw.drop[71] = 0, {31,7500}
+end
 -- A native farming marker can sit between several recorded creature types.
 -- The first drop entry is in a different part of the zone.
 raw.drop[71]={31,7500,33,4000}
@@ -62,6 +83,17 @@ do
     assert(#targets == 3 and targets[1].index == 1 and targets[1].label == "Crown", "One item pin across several sources")
     assert(targets[2].index == 3 and targets[2].locationKind == "interact" and targets[3].index == 4)
     assert(targets[3].npcID == 33 and targets[3].label == "Grunt", "Match live rows independently of database order")
+    raw.npc[33][5] = 2
+    local profile = addon.Router.DifficultyProfile(837)
+    local function Rate(index)
+        local stop = {kind="objective", difficulty="green", objectiveIndex=index}
+        addon.Router.AssessDifficulty(stop, {level=10}, profile)
+        return stop
+    end
+    assert(Rate(4).difficultyReason == "Green · Elite · 3 kills left")
+    assert(Rate(3).difficultyKey < Rate(4).difficultyKey and not Rate(3).difficultyReason:find("Elite"))
+    assert(Rate(nil).difficultyReason == "Green · Elite · 6 steps left", "Ignore completed kills")
+    raw.npc[33][5] = nil
     assert(not db.ObjectiveTargets(838,start,point,db.NewObjectivePass(101,point)))
     raw.quest[837], raw.qx[837], C_QuestLog.GetQuestObjectives = nil, nil, original
 end

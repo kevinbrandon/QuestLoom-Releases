@@ -4,17 +4,41 @@ addon.SettingsPanel = Config
 
 local options, describe, category, panel, content, scroll, button, guildButton
 local shortcuts = {}
-local tabs, rows, views, selected = {}, {}, {}, 1
+local tabs, rows, views = {}, {}, {}
 local TITLE = "QuestLoom Config"
-local TAB_WIDTH, TAB_HEIGHT, TAB_GAP = 88, 26, 3
+local navigation, sidebar, search, heading, scope, empty
+local requestedTab, activeTab, query = nil, nil, ""
+local newSearch
+local NAV_WIDTH = 154
 
--- The tracker supplies setting names and callbacks. The canvas lays out the
--- tabs and direct controls, using native menus only for multi-choice fields.
+-- The same descriptors drive search and the live controls. Custom panels
+-- supply terms for their sliders and other controls that have no menu rows.
+local terms = {
+    ["General"] = "tracker status database foreverdb navigation minimap shortcuts",
+    ["Appearance"] = "theme color transparency opacity font text size padding header fade",
+    ["Maps & Waypoints"] = "pins minimap map icons waypoint trail highlight target 3d floating arrow hud direction",
+    ["Route Planning"] = "strategy sort order region vendor money trainer bank nearby",
+    ["Questing"] = "quest difficulty dungeon focus filters auto-open quests",
+    ["Travel"] = "flight paths taxi hearthstone boat zeppelin roads",
+    ["Gathering"] = "resource minimum mining herbs fishing restore weapons skill detours",
+    ["Professions"] = "recipes shopping skill range buy recipients",
+    ["Bags & Loot"] = "inventory mail chest treasure lockbox",
+    ["Auction House"] = "money prices gold silver profit vendor $ sparkle network sharing",
+    ["Voices & Sounds"] = "voice audio narration narrator jokes speech party sound",
+    ["Party & Social"] = "party group chat share emotes say",
+    ["Advanced"] = "profiler debug scan capture memory guild requests errors foreverdb collector",
+    ["Guild"] = "permissions privacy cache relay sync storage retention roster verification retry " ..
+        "remember shared guild profiles keep for days pause clear experimental hints indirect unverified " ..
+        "details copy report now accept guildmates options allow offer guild-wide sharing",
+}
+local order = {"General","Appearance","Maps & Waypoints","Route Planning","Questing","Travel",
+    "Gathering","Professions","Bags & Loot","Auction House","Voices & Sounds","Party & Social",
+    "Guild","Windows","Advanced"}
+local rank = {}
+for i, name in ipairs(order) do rank[name] = i end
+
 local List = {}
 List.__index = List
-
-local requestedTab, activeTab
-
 local function NewList()
     return setmetatable({}, List)
 end
@@ -24,12 +48,16 @@ function List:CreateDivider() self[#self + 1] = { kind = "divider" } end
 function List:CreatePanel(label, create) self[#self + 1] = { label = label, create = create } end
 function List:CreateButton(label, action, enabled)
     local children = NewList()
-    self[#self + 1] = { kind = "button", label = label, action = action, children = children, enabled = enabled }
+    local item = {kind = "button", label = label, action = action, children = children, enabled = enabled}
+    self[#self + 1] = item
+    function children.SetEnabled(_, fn) item.enabled = fn end
     return children
 end
 function List:CreateCheckbox(label, checked, action, data)
     local item = { kind = "checkbox", label = label, checked = checked, action = action, data = data,
-        SetEnabled = function(control, enabled) control.enabled = enabled end }
+        SetEnabled = function(control, enabled) control.enabled = enabled end,
+        SetTooltip = function(control, tooltip) control.tooltip = tooltip end,
+        SetSelectionIgnored = function(control) control.ignoreSelection = true end }
     self[#self + 1] = item
     return item
 end
@@ -56,10 +84,12 @@ local function Populate(menu, list, refresh)
             elseif item.kind == "radio" then
                 control = menu:CreateRadio(item.label, function() return item.checked(item.data) end, activate)
             else
-                local sub = menu:CreateButton(item.label, activate)
-                Populate(sub, item.children, refresh)
+                control = menu:CreateButton(item.label, activate)
+                Populate(control, item.children, refresh)
             end
             if item.enabled then control:SetEnabled(item.enabled) end
+            if item.tooltip and control.SetTooltip then control:SetTooltip(item.tooltip) end
+            if item.ignoreSelection then control:SetSelectionIgnored() end
         end
     end
 end
@@ -83,15 +113,21 @@ local function MakeRow(index)
     row:SetPoint("RIGHT", content, "RIGHT", -10, 0)
     row.label = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     row.label:SetPoint("LEFT", 1, 0)
+    row.match = row:CreateTexture(nil, "BACKGROUND")
+    row.match:SetAllPoints()
+    row.match:SetColorTexture(.95,.68,.08,.13)
     row.check = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
     row.check:SetPoint("LEFT", -3, 0)
     row.check.Text:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
     row.check:SetScript("OnClick", function() Run(row.item, Render) end)
     row.check:SetScript("OnEnter", function(self)
-        if not row.item.hint then return end
+        if not row.item.hint and not row.item.tooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText(row.item.label)
-        GameTooltip:AddLine(row.item.hint, .85, .88, .94, true)
+        if row.item.tooltip then row.item.tooltip(GameTooltip)
+        else
+            GameTooltip:SetText(row.item.label)
+            GameTooltip:AddLine(row.item.hint, .85, .88, .94, true)
+        end
         GameTooltip:Show()
     end)
     local function Clear(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end
@@ -107,7 +143,9 @@ local function MakeRow(index)
     row.action.menuArrow = arrow
     row.action:SetScript("OnClick", function(owner)
         local item = row.item
-        if #item.children > 0 then
+        if item.children.native then
+            addon.CreateContextMenu(owner, item.children.native)
+        elseif #item.children > 0 then
             addon.CreateContextMenu(owner, function(_, menu) Populate(menu, item.children, Render) end)
         else Run(item, Render) end
     end)
@@ -115,69 +153,140 @@ local function MakeRow(index)
     return row
 end
 
+local function SearchText(list, words)
+    for _, item in ipairs(list or {}) do
+        words[#words+1] = item.label
+        words[#words+1] = item.hint
+        if item.children then SearchText(item.children, words) end
+    end
+end
+
+local function Matches(text)
+    text = text:lower()
+    for word in query:gmatch("%S+") do
+        if not text:find(word, 1, true) then return false end
+    end
+    return true
+end
+
+local editorTerms = {
+    ["Auto-open quests"]="distance range expand details meters manual only",
+    ["Waypoint trail"]="dots size spacing opacity pulse color",
+    ["Quest locations"]="area opacity icon size monster portrait sword",
+    ["Resources"]="mining herbalism fishing restore weapons skill minimum",
+    ["Profiler"]="performance memory capture requests auto-reply scan debug",
+    ["$ profit threshold"]="money silver gold",
+}
+local function MatchPage(page)
+    if query == "" then return 1 end
+    local words = {page.label, terms[page.label] or ""}
+    -- Prefer category names and aliases over incidental references in status text.
+    local score = Matches(table.concat(words, " ")) and 3 or 0
+    local list = page.children
+    -- Search lazy pages by their aliases. Only opening one should read live data.
+    for _, item in ipairs(list or {}) do
+        local termsForRow = {item.label or "", editorTerms[item.label] or ""}
+        if item.children then SearchText(item.children, termsForRow) end
+        local text = table.concat(termsForRow, " ")
+        words[#words+1] = text
+        if Matches(text) then
+            item.match = true
+            score = math.max(score, item.kind == "title" and 1 or 2)
+        end
+    end
+    if score > 0 then return score end
+    return Matches(table.concat(words, " ")) and 1 or 0
+end
+
+local function SelectPage(name)
+    requestedTab = name
+    search:ClearFocus()
+    Render()
+end
+
+function Config.Sections(build)
+    local sections = NewList()
+    build(sections)
+    for index, section in ipairs(sections) do section.rank = rank[section.label] or 100 + index end
+    table.sort(sections, function(a,b) return a.rank < b.rank end)
+    return sections
+end
+
 Render = function()
     RefreshButton()
     if not panel or not panel:IsShown() then return end
-    local sections = NewList()
-    describe(sections)
-    sections:CreatePanel("Profiler", addon.Profiler.CreateDashboard)
-    if requestedTab then
-        for index, section in ipairs(sections) do
-            if section.label == requestedTab then selected = index break end
+    local sections = Config.Sections(describe)
+    local wanted = requestedTab or (not newSearch and activeTab)
+    local count, page, best = 0, nil, 0
+    for _, section in ipairs(sections) do
+        local score = MatchPage(section)
+        if score > 0 then
+            if section.label == wanted then score = 4 end
+            if score > best then page, best = section, score end
+            count = count + 1
+            local tab = tabs[count]
+            if not tab then
+                tab = CreateFrame("Button", nil, navigation, "UIPanelButtonTemplate")
+                tab:SetSize(NAV_WIDTH, 26)
+                tab:SetPoint("TOPLEFT", 0, -(count-1)*28)
+                tab:SetScript("OnClick", function(self) SelectPage(self.category) end)
+                tabs[count] = tab
+            end
+            tab.category = section.label
+            tab:SetText(section.label)
+            tab:Show()
         end
-        requestedTab = nil
-        scroll:SetVerticalScroll(0)
     end
-    local available = math.max(TAB_WIDTH, panel:GetWidth() - 32)
-    local capacity = math.floor((available + TAB_GAP) / (TAB_WIDTH + TAB_GAP))
-    local tabRows = math.ceil(#sections / capacity)
-    local columns = math.ceil(#sections / tabRows)
-    scroll:SetPoint("TOPLEFT", 16, -88 - (tabRows - 1) * (TAB_HEIGHT + TAB_GAP))
-    for index, section in ipairs(sections) do
-        local tab = tabs[index]
-        if not tab then
-            tab = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-            tab:SetSize(TAB_WIDTH, TAB_HEIGHT)
-            tab:SetScript("OnClick", function()
-                selected = index
-                scroll:SetVerticalScroll(0)
-                Render()
-            end)
-            tabs[index] = tab
-        end
-        local column, row = (index - 1) % columns, math.floor((index - 1) / columns)
-        tab:SetPoint("TOPLEFT", 16 + column * (TAB_WIDTH + TAB_GAP), -48 - row * (TAB_HEIGHT + TAB_GAP))
-        tab:SetText(section.label)
-        tab:SetEnabled(index ~= selected)
-        tab:Show()
+    for i = count+1, #tabs do tabs[i]:Hide() end
+    navigation:SetHeight(math.max(1, count*28))
+    local label = page and page.label
+    local jump = newSearch or requestedTab or label ~= activeTab
+    newSearch = nil
+    if jump then scroll:SetVerticalScroll(0) end
+    activeTab, requestedTab = label, nil
+    for i=1,count do tabs[i]:SetEnabled(tabs[i].category ~= label) end
+    empty:SetShown(not page)
+    heading:SetText(label or "No matches")
+    scope:SetText(label and (label == "Guild" and "Guild and account" or
+        label == "Advanced" and "Diagnostics" or "Account unless marked") or "")
+    local width = label == "Advanced" and 610 or 464
+    content:SetWidth(width)
+    scroll:SetScale(math.min(1, math.max(0.5, (panel:GetWidth()-226)/width)))
+    local list = page and page.children or {}
+    if list.build then
+        list.build(list)
+        if query ~= "" then MatchPage(page) end
     end
-    for index = #sections + 1, #tabs do tabs[index]:Hide() end
-    local page = sections[selected]
-    activeTab = page and page.label
-    for label, view in pairs(views) do
-        if not page or page.label ~= label then view:Hide() end
+    for key, view in pairs(views) do
+        if key ~= label then view:Hide() end
     end
     if page and page.create then
-        local view = views[page.label] or page.create(content)
-        views[page.label] = view
+        local view = views[label] or page.create(content)
+        views[label] = view
         for _, row in ipairs(rows) do row:Hide() end
         view:Show()
         content:SetHeight(view:GetHeight())
         return
     end
-    local list = page and page.children or {}
-    if list.build then list.build(list) end
-    local y = 2
+    local y, firstResult = 2, nil
     for index, item in ipairs(list) do
         local row = rows[index] or MakeRow(index)
         row.item = item
+        if item.match and not firstResult then firstResult = y end
         row:SetPoint("TOPLEFT", 3, -y)
+        row.match:SetShown(item.match == true)
         row.label:SetShown(item.kind == "title")
         row.check:SetShown(item.kind == "checkbox")
         row.action:SetShown(item.kind == "button")
-        if item.kind == "title" then row.label:SetText(item.label)
+        if item.kind == "title" then
+            row.label:SetWidth(width-20)
+            row.label:SetJustifyH("LEFT")
+            row.label:SetText(item.label)
         elseif item.kind == "checkbox" then
+            row.check.Text:SetWidth(width-58)
+            row.check.Text:SetJustifyH("LEFT")
             row.check.Text:SetText(item.label)
+            row.check:SetHitRectInsets(0, -math.min(width-55, row.check.Text:GetStringWidth() or 0), 0, 0)
             row.check:SetChecked(item.checked(item.data))
             local enabled = not item.enabled or item.enabled()
             row.check:SetEnabled(enabled)
@@ -185,13 +294,16 @@ Render = function()
         elseif item.kind == "button" then
             row.action:SetText(item.label)
             row.action:SetEnabled(not item.enabled or item.enabled())
-            row.action.menuArrow:SetShown(#item.children > 0)
+            row.action.menuArrow:SetShown(#item.children > 0 or item.children.native ~= nil)
         end
         local height = item.kind == "divider" and 12 or 30
+        if item.kind == "title" then height = math.max(height, (row.label:GetStringHeight() or 0) + 10) end
+        if item.kind == "checkbox" then height = math.max(height, (row.check.Text:GetStringHeight() or 0) + 8) end
         if item.create then
             -- Inline editors share the page scroll area with the standard controls.
             local view = views[item.label] or item.create(content)
             views[item.label] = view
+            view.settingsOffset = y
             view:SetPoint("TOPLEFT", 3, -y)
             view:Show()
             height = view:GetHeight()
@@ -202,6 +314,14 @@ Render = function()
     end
     for index = #list + 1, #rows do rows[index]:Hide() end
     content:SetHeight(y + 10)
+    if jump and firstResult then
+        if scroll.UpdateScrollChildRect then scroll:UpdateScrollChildRect() end
+        scroll:SetVerticalScroll(math.min(math.max(0, firstResult-36), scroll:GetVerticalScrollRange() or 0))
+    end
+end
+
+function Config.Editor(name)
+    return views[name]
 end
 
 Config.Refresh = Render
@@ -212,6 +332,7 @@ end
 
 function Config.Open(tab)
     if not category then return false end
+    if tab and query ~= "" then search:SetText("") end
     requestedTab = type(tab) == "string" and tab or nil
     Settings.OpenToCategory(category:GetID())
     if requestedTab then Render() end
@@ -319,15 +440,55 @@ function Config.Init(saved, build, tracker)
     local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalHuge")
     title:SetPoint("TOPLEFT", 16, -12)
     title:SetText(TITLE)
-    scroll = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", 16, -88)
-    scroll:SetPoint("BOTTOMRIGHT", -32, 16)
+    search = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    search:SetAutoFocus(false)
+    search:SetMaxLetters(64)
+    search:SetSize(180, 23)
+    search:SetPoint("TOPRIGHT", -76, -10)
+    local prompt = search:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    prompt:SetPoint("LEFT", 4, 0)
+    prompt:SetText("Search settings")
+    search:SetScript("OnTextChanged", function(self)
+        query = self:GetText():lower():match("^%s*(.-)%s*$")
+        newSearch = query ~= ""
+        prompt:SetShown(query == "")
+        sidebar:SetVerticalScroll(0)
+        scroll:SetVerticalScroll(0)
+        Render()
+    end)
+    search:SetScript("OnEscapePressed", function(self) self:SetText("") self:ClearFocus() end)
+    search:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    local clear = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    clear:SetPoint("TOPRIGHT", -14, -9)
+    clear:SetSize(54, 24)
+    clear:SetText("Clear ×")
+    clear:SetScript("OnClick", function() search:SetText("") search:ClearFocus() end)
+    sidebar = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
+    sidebar:SetPoint("TOPLEFT", 12, -51)
+    sidebar:SetPoint("BOTTOMLEFT", 12, 12)
+    sidebar:SetWidth(NAV_WIDTH)
+    navigation = CreateFrame("Frame", nil, sidebar)
+    navigation:SetSize(NAV_WIDTH, 1)
+    sidebar:SetScrollChild(navigation)
+    heading = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    heading:SetPoint("TOPLEFT", 198, -52)
+    scope = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    scope:SetPoint("TOPRIGHT", -34, -56)
+    empty = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    empty:SetPoint("TOPLEFT", 198, -85)
+    empty:SetText("Try a shorter search or clear the filter.")
+    local body = CreateFrame("Frame", nil, panel)
+    body:SetPoint("TOPLEFT", 194, -78)
+    body:SetPoint("BOTTOMRIGHT", -32, 16)
+    scroll = CreateFrame("ScrollFrame", nil, body, "UIPanelScrollFrameTemplate")
+    scroll:SetAllPoints(body)
     content = CreateFrame("Frame", nil, scroll)
-    content:SetWidth(610)
+    content:SetWidth(450)
     scroll:SetScrollChild(content)
     panel:SetScript("OnShow", Render)
     panel:SetScript("OnSizeChanged", Render)
     panel:SetScript("OnHide", function()
+        search:ClearFocus()
         for _, view in pairs(views) do view:Hide() end
     end)
     category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)

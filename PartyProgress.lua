@@ -427,13 +427,18 @@ function PartyProgress.Collect(sort, nearbyOnly, routePositions, priorities, onl
             local bUnknown = b.distanceSq == nil and routePositions[b.id] == nil
             if aUnknown ~= bUnknown then return bUnknown end
         end
-        if sort == "route" or sort == "items" or sort == "travel" or sort == "areas" or sort == "xp" or sort == "gold" then
+        if sort == "route" or sort == "items" or sort == "travel" or sort == "areas" or sort == "region" or sort == "difficulty" or sort == "xp" or sort == "gold" then
             local aStop, bStop = routePositions[a.id] or math.huge, routePositions[b.id] or math.huge
             if aStop ~= bStop then return aStop < bStop end
         end
         local normal = QuestLoomRouter.DifficultyTiers.normal
         local aTier, bTier = a.difficultyTier or normal, b.difficultyTier or normal
         if aTier ~= bTier then return aTier < bTier end
+        if sort == "difficulty" then
+            local first = QuestLoomRouter.SortDifficultyRank(a.difficulty)
+            local second = QuestLoomRouter.SortDifficultyRank(b.difficulty)
+            if first ~= second then return first < second end
+        end
         return QuestLoomRouter.QuestLess(a, b, sort)
     end)
     if currentQuestID and not currentParty and #members > 0 then

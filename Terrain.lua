@@ -456,7 +456,7 @@ end
 
 function Terrain.Plan(a, b, requestMap)
     if not Terrain.Enabled() or not MapPoint(a) or not MapPoint(b) then return end
-    local city = a.mapID == 1454 and b.mapID == 1454 and addon.CityPaths
+    local city = a.mapID == b.mapID and addon.CityPaths and addon.CityPaths.maps[a.mapID]
     local world = WorldPoint(a) and WorldPoint(b) and a.continentID == b.continentID
     if not city and not world then return end
     local row = cache[a]
@@ -465,10 +465,38 @@ function Terrain.Plan(a, b, requestMap)
     local routing = addon.PartyPlan and addon.PartyPlan.RouteOptions(options) or options
     local preferRoads = routing.stickToRoads == true and not (a.floorNumber or b.floorNumber or a.indoors or b.indoors)
     local plan, status
-    if city and addon.GroundPaths then
+    if city and city.mesh and addon.GroundPaths then
         plan, status = addon.GroundPaths.CityPlan(a, b, requestMap, preferRoads, world)
         if status == "pending" then return nil, status end
-        if not plan and requestMap then plan = city.LandmarkRoute(a, b, project) end
+        if not plan and requestMap then plan = addon.CityPaths.LandmarkRoute(a, b, project) end
+    end
+    if world and not city and addon.CityPaths and addon.GroundPaths then
+        local start, goal, exit, partial = addon.CityPaths.Connection(a, b)
+        if start then
+            plan, status = addon.GroundPaths.CityPlan(start, goal, requestMap, preferRoads, world)
+            if status == "pending" and requestMap then return nil, status end
+            if not plan and exit and not requestMap then
+                -- Price the exit even before the first search. A flight can win
+                -- immediately, in which case the full walk is never requested.
+                local yards = Yards(a, exit) + Yards(exit, b)
+                plan = {yards=yards, seconds=yards*1.25/7, source="City exit estimate"}
+            elseif plan and partial then
+                -- End the trail at the last mapped point. Never join it to
+                -- an unverified outdoor segment across a wall or cliff.
+                local path = plan.path
+                if start.surface then
+                    table.insert(path, 1, start)
+                    path.breaks = {[1]=true}
+                else
+                    path[#path+1] = goal
+                    path[#path+1] = b
+                    path.breaks = {[#path]=true}
+                end
+                plan.yards = plan.yards + Yards(exit, start.surface and a or b)
+                plan.seconds = plan.yards*1.25/7
+                plan.source = "Mapped city passage · outdoor walk estimated"
+            end
+        end
     end
     if not plan and world and not crossing and addon.GroundPaths then
         plan = addon.GroundPaths.Plan(a, b, requestMap, preferRoads)

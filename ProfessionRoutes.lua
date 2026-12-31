@@ -5,7 +5,7 @@ addon.ProfessionRoutes = Recipes
 local router = addon.Router
 local storage, knowledge = addon.CharacterStorage, addon.ProfessionKnowledge
 local EMPTY = {}
-local LOOKAHEAD, MAX_DETOUR, MAX_STANDALONE = 5, 75, 240
+local LOOKAHEAD = 5
 local STOCK_AGE, SITE_RADIUS = 300, 55
 local NEARBY_RECIPE_SECONDS, DEPARTURE_YARDS = 30, 200
 local settings, merchants, project, playerPosition, rerank
@@ -387,17 +387,17 @@ function Recipes.MinimapSites(player, active, worldMap)
     return cache.sites
 end
 
-local function BestGap(sites, from, to, limit)
-    local journey = router.AccessibleJourney
-    local direct = not to and 0 or journey(from, to)
+local function BestGap(sites, from, to, approachLimit)
+    if not SameSpace(from, to) then return end
+    local direct = router.AccessibleJourney(from, to)
     if not direct then return end
     local distance = router.Distance
-    local baseline = to and distance(from, to) or 0
+    local baseline = distance(from, to)
     local shortlist = {}
     for _, point in ipairs(sites) do
         local approach = distance(from, point)
         if approach < 1800 then
-            local delta = approach + (to and distance(point, to) or 0) - baseline
+            local delta = approach + distance(point, to) - baseline
             shortlist[#shortlist + 1] = { point = point, rank = delta + approach * .12 }
         end
     end
@@ -412,11 +412,10 @@ local function BestGap(sites, from, to, limit)
     local best, score, added
     for index = 1, math.min(8, #shortlist) do
         local point = shortlist[index].point
-        local approach, onward = journey(from, point), not to and 0 or journey(point, to)
-        if approach and onward then
-            local extra = math.max(0, approach + onward - direct)
+        local extra, approach = router.VendorDetour(from, point, to, direct)
+        if extra and (not approachLimit or approach <= approachLimit) then
             local rank = extra + approach * .12 - math.min(8, #point.recipeItems * 2) - (point.recipeSeenAt and 3 or 0)
-            if extra <= (limit or (to and MAX_DETOUR or MAX_STANDALONE)) and (not score or rank < score) then
+            if not score or rank < score then
                 best, score, added = point, rank, extra
             end
         end
@@ -465,7 +464,7 @@ function Recipes.ToggleWaypoints()
     rerank()
 end
 
-function Recipes.Insert(route, player, protectFirst)
+function Recipes.Insert(route, player, protectFirst, getHome, travel)
     paused.map, viewed.map, previousView.map = nil, nil, nil
     alertSites, mapSites = EMPTY, EMPTY
     if not (Recipes.Enabled() and player and player.continentID) then return end
@@ -492,13 +491,19 @@ function Recipes.Insert(route, player, protectFirst)
             if not skipped[site.vendorGiver] then sites[#sites + 1] = site end
         end
     end
-    local buyBeforeLeaving = CanBuyBeforeLeaving(player, route[1])
+    if #route == 0 or #sites == 0 then return end
+    local home = getHome and getHome()
+    local hearthLeg = SameSpace(player, home) and addon.TravelPlanner.HearthLeg(player, route, travel, home)
+    local buyBeforeLeaving = hearthLeg ~= 1 and CanBuyBeforeLeaving(player, route[1])
     if cleanup then
         for _, site in ipairs(sites) do
             if SameMerchant(route[cleanup], site) then
                 local stop = route[cleanup]
                 stop.recipeItems, stop.recipeSeenAt = site.recipeItems, site.recipeSeenAt
-                if buyBeforeLeaving and cleanup > 1 and BestGap({stop}, player, nil, NEARBY_RECIPE_SECONDS) then
+                if buyBeforeLeaving and cleanup > 1 then
+                    local nearby, _, extra = BestGap({stop}, player, route[1], NEARBY_RECIPE_SECONDS)
+                    if not nearby then return end
+                    stop.vendorExtraSeconds = extra
                     table.remove(route, cleanup)
                     table.insert(route, 1, stop)
                 end
@@ -507,21 +512,17 @@ function Recipes.Insert(route, player, protectFirst)
         end
         if free == 0 or cleanup == 1 then first = math.max(first, cleanup + 1) end
     end
-    -- Make a short local purchase before an automatic departure. The rest of
-    -- the itinerary, including a Hearthstone leg, can start at the seller.
+    -- A nearby seller still has to fit the first leg before departure.
     if buyBeforeLeaving and free ~= 0 then
-        local nearby, _, approach = BestGap(sites, player, nil, NEARBY_RECIPE_SECONDS)
-        if nearby then InsertStop(route, 1, nearby, approach) return end
+        local nearby, _, extra = BestGap(sites, player, route[1], NEARBY_RECIPE_SECONDS)
+        if nearby then InsertStop(route, 1, nearby, extra) return end
     end
     local best, score, at, added
-    local last = math.min(math.max(1, #route), LOOKAHEAD)
-    if first == 2 and #route == 1 then last = 2 end
+    local last = math.min(#route, LOOKAHEAD)
     for index = first, last do
-        local from = index == 1 and player or router.Exit(route[index - 1])
+        local from = index == hearthLeg and home or index == 1 and player or router.Exit(route[index - 1])
         if not SameSpace(player, from) then break end
-        local to = route[index]
-        if to and not SameSpace(player, to) then to = nil end
-        local point, rank, extra = BestGap(sites, from, to)
+        local point, rank, extra = BestGap(sites, from, route[index])
         if point then
             rank = rank + (index - 1) * 12
             if not score or rank < score then best, score, at, added = point, rank, index, extra end
@@ -630,7 +631,7 @@ function Recipes.ResetSkip()
     skipped = {}
 end
 
-local function SetRange(range)
+function Recipes.SetRange(range)
     if addon.PartyPlan and addon.PartyPlan.ControlsLocked() then return end
     if settings.recipeSkillRange == range then return end
     settings.recipeSkillRange = range
@@ -659,7 +660,7 @@ local function RangeEditor(parent)
     end
     local function Apply()
         local range = tonumber(field:GetText())
-        if range then SetRange(range) end
+        if range then Recipes.SetRange(range) end
         ShowRange()
     end
     local function Action(label, x, width, click)
@@ -671,7 +672,7 @@ local function RangeEditor(parent)
         return button
     end
     local apply = Action("Set skill range", 62, 140, Apply)
-    local always = Action("Always notify", 208, 140, function() SetRange(nil) ShowRange() end)
+    local always = Action("Always notify", 208, 140, function() Recipes.SetRange(nil) ShowRange() end)
     local hint = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     hint:SetPoint("TOPLEFT", 2, -32)
     hint:SetText("Enter profession skill points ahead. Use 0 for learnable now. A limit hides unknown ranks.")
@@ -689,7 +690,7 @@ local function RangeEditor(parent)
     return frame
 end
 
-function Recipes.Describe(menu, inConfig)
+function Recipes.Describe(menu)
     if not settings then return end
     local category = menu:CreateButton("Professions")
     local choices = {}
@@ -697,19 +698,12 @@ function Recipes.Describe(menu, inConfig)
     table.sort(choices, function(a, b) return a.label < b.label end)
     local plan = addon.PartyPlan
     local label = "Recipe alerts · " .. RangeLabel(settings.recipeSkillRange)
-    if inConfig then
-        category:CreateTitle(label)
-        category:CreatePanel("Recipe skill range", RangeEditor)
-    else
-        local alerts = category:CreateButton(label)
-        for _, range in ipairs({ false, 0, 5, 10, 15, 25, 50, 75, 100 }) do
-            local choice = alerts:CreateRadio(RangeLabel(range), function()
-                return settings.recipeSkillRange == (range or nil)
-            end, function() SetRange(range or nil) end)
-            if plan then choice:SetEnabled(plan.CanEdit) end
-        end
-        alerts:CreateButton("Custom range…", function() addon.SettingsPanel.Open("Professions") end)
-    end
+    if plan and plan.ControlsLocked() then category:CreateTitle("Party leader controls recipe routing.") end
+    local toggle = category:CreateCheckbox("Show recipe waypoints", function() return settings.recipeWaypoints ~= false end,
+        Recipes.ToggleWaypoints)
+    if plan and toggle then toggle:SetEnabled(plan.CanEdit) end
+    category:CreateTitle(label)
+    category:CreatePanel("Recipe skill range", RangeEditor)
     local distanceMenu = category:CreateButton("Notification range · " .. settings.recipeAlertDistance .. " yd")
     for _, yards in ipairs(ALERT_DISTANCES) do
         distanceMenu:CreateRadio(yards .. " yd", function() return settings.recipeAlertDistance == yards end,
@@ -748,10 +742,13 @@ function Recipes.Describe(menu, inConfig)
         end
     end
     category:CreateButton("Characters bank and inventories", addon.CharacterInventoryView.Show)
-    if inConfig then category:CreateTitle("Open each character's professions once to record their recipes.") end
-    if category.SetScrollMode then
-        local height = math.min(420, UIParent:GetHeight() * .72)
-        if (#choices + count + 6) * 24 > height then category:SetScrollMode(height) end
+    category:CreateTitle("Open each character's professions once to record their recipes.")
+    if addon.Tracker and addon.Tracker.ResetChoice then
+        addon.Tracker.ResetChoice(category, "recipe alerts", function()
+            settings.recipeAlertDistance = 250
+            Recipes.SetRange(nil)
+            addon.Tracker.UpdateRecipeAlert()
+        end, true)
     end
 end
 

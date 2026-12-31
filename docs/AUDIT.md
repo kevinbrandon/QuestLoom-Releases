@@ -11,6 +11,14 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.58.0 Forever beta
+
+The tracker can place personal waypoints on terrain and services. These pins stay in memory and are added after the party proposal. The optional HUD arrow uses the route already calculated for the map. The release includes generated walking data and excludes the separate Voices pack and its updater.
+
+Paired party members exchange eligibility checks for up to 20 quest IDs per message. Replies contain a flag per quest. The player clicks Share to send an invitation. Suggested loot mail prefills an editable note and preserves existing player text.
+
+Automated checks cover map clicks, city floors and departures, route priorities, settings, party sharing, mail and narration timing. Live Forever navigation, party interactions, audio and WowUp installation still need verification.
+
 ## 0.57.0 Forever beta
 
 The main addon supports a separate Voices preview. Narration stays local. With Party Route and nearby joke playback enabled, the party addon channel carries quest IDs, draw tickets, speaker selection, take numbers and completion timestamps. Recipients check roster membership and the selected speaker. Playback uses local files. The public QuestLoom snapshot excludes the voice pack, recordings, local voice tools and tests that load them.

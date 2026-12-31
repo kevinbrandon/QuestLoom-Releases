@@ -68,7 +68,7 @@ end
 
 function Market.NetworkIssue()
     if not options or options.auctionNetwork ~= true then
-        return "Auction Network off · Enable in QuestLoom Config → Auction"
+        return "Auction Network off · Enable in QuestLoom Config → Auction House"
     end
     if Market.Mode() == "Disabled" then return "Auction Network paused · Auction prices disabled" end
     if not Market.Enabled() then return "Auction Network unavailable · Character restrictions" end
@@ -446,19 +446,12 @@ function Market.Menu(menu)
         local at = Market.Stamp(data)
         provider:CreateTitle(house .. " · " .. source .. (at > 0 and " · " .. Market:Age(at) .. " ago" or Preview(house) and " · Browse minimums only" or " · No scan"))
     end
-    if Market.Native() then provider:CreateTitle(addon.AuctionScan.Status()) end
+    if Market.Native() then menu:CreateTitle(addon.AuctionScan.Status()) end
     if Market.Sharing() then
         local status = addon.AuctionPeers.Status()
-        if status then provider:CreateTitle(status) end
+        if status then menu:CreateTitle(status) end
     end
-    provider:CreateTitle("Auction Network shares native prices with your guild and home group.")
-    if Market.Sharing() then provider:CreateTitle(addon.AuctionNetwork.Report()) end
-    provider:CreateCheckbox("Allow one-hop graph sharing", function() return options.auctionRelay == true end,
-        function()
-            options.auctionRelay = not options.auctionRelay
-            addon.AuctionPeers.Reset()
-            Market.Changed()
-        end)
+    menu:CreateTitle("Auction sharing · Account")
     menu:CreateCheckbox("QuestLoom Auction Network", function() return options.auctionNetwork == true end,
         function()
             if options.auctionNetwork then
@@ -469,10 +462,21 @@ function Market.Menu(menu)
             addon.AuctionPeers.Reset()
             Market.Changed()
         end)
-    menu:CreateCheckbox("Show peer download progress automatically", Market.ShowDownloads, function()
+    menu:CreateTitle("Auction Network shares native prices with your guild and home group.")
+    if Market.Sharing() then menu:CreateTitle(addon.AuctionNetwork.Report()) end
+    local relay = menu:CreateCheckbox("Allow one-hop graph sharing", function() return options.auctionRelay == true end,
+        function()
+            options.auctionRelay = not options.auctionRelay
+            addon.AuctionPeers.Reset()
+            Market.Changed()
+        end)
+    if relay then relay:SetEnabled(function() return options.auctionNetwork == true end) end
+    local progress = menu:CreateCheckbox("Show peer download progress automatically", Market.ShowDownloads, function()
         options.showAuctionDownloads = not Market.ShowDownloads()
         addon.AuctionDownload.PreferenceChanged()
     end)
+    if progress then progress:SetEnabled(function() return options.auctionNetwork == true end) end
+    if not options.auctionNetwork then menu:CreateTitle("Enable the network to configure sharing and downloads.") end
     if Market.Sharing() then
         menu:CreateButton("View peer download", addon.AuctionDownload.Open)
     end

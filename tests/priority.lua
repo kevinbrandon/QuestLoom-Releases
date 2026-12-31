@@ -79,6 +79,30 @@ midway.worldX = 10
 assert(withRoadsidePickup(5)[1].questID == midway.questID, "Keep a pickup beside the boarding master")
 midway.worldX = 3000
 router.SetTravelContext(nil)
+-- Two nearby givers behind the player before leaving for a different map.
+-- Account for the whole walk even when each individual leg fits.
+do
+    local away, one, two = point(20, 6000), point(21, -200), point(22, -225)
+    away.mapID = 2
+    for _, giver in ipairs({one,two}) do
+        giver.questID, giver.questIDs, giver.questNames = giver.id, {giver.id}, {"Local"}
+        giver.pickupCount, giver.possiblePickupCount = 1, 1
+    end
+    local function departure(enabled)
+        local route = {away}
+        router.AddRoutePickups(route, {one,two}, start, 2, function() return false end, enabled)
+        return route
+    end
+    assert(#departure(false) == 1 and #departure(true) == 3)
+    two.worldX = -300
+    assert(#departure(true) == 2, "Only nearby givers qualify for the local visit")
+    two.worldX = -225
+    router.SetTerrain({Plan=function(from, to)
+        if to == one or to == two then return {seconds=from == start and 55 or 18, source="Walking path"} end
+    end, Blocks=function() return false end})
+    assert(#departure(true) == 2, "The second walk would exceed the remaining visit budget")
+    router.SetTerrain(nil)
+end
 local checks, shortRoute, distant = 0, {}, {}
 for i = 1, 24 do
     shortRoute[i] = point(i, i * 50)
@@ -110,6 +134,38 @@ C_QuestLog.GetQuestDifficultyLevel = nil
 Q.QuestieLocations = nil
 assert(router.QuestDifficulty(77, nil, player) == nil)
 assert(router.QuestDifficulty(77, -1, player) == "yellow")
+do
+    local function Goal(id, band, remaining, group)
+        local stop = point(id, id * 20)
+        stop.kind, stop.questID, stop.difficulty, stop.xpGroup = "objective", id, band, group
+        router.AssessDifficulty(stop, player, {rows={{type="monster", text="0/" .. remaining .. " targets"}}})
+        return stop
+    end
+    local order = router.PriorityOrder({partyQuestSort="difficulty"})
+    local grey, green = Goal(1, "grey", 20), Goal(2, "green", 10)
+    local few, many = Goal(3, "yellow", 1), Goal(4, "yellow", 8)
+    local group, unknown = Goal(5, "yellow", 1, true), Goal(6, nil, 1)
+    local orange, red = Goal(7, "orange", 1), Goal(8, "red", 1)
+    local ready = {kind="turnIn", turnInCount=1, difficulty="red"}
+    router.AssessDifficulty(ready, player)
+    many.completionStarted = true
+    local sorted = router.OrderByPriority({red,orange,many,group,unknown,green,grey,few,ready}, start, order, nil, true)
+    for i, stop in ipairs({ready,grey,green,few,many,group,unknown,orange,red}) do
+        assert(sorted[i] == stop, "Difficulty priority at " .. i)
+    end
+    local twin = Goal(9, "yellow", 1)
+    assert(router.OrderByPriority({twin, few}, start, order)[1] == twin, "Keep stable ties")
+    assert(router.OrderByPriority({twin, few}, start, {"difficulty","distance"})[1] == few)
+    assert(router.OrderByPriority({grey, ready}, start, {"difficulty"})[1] == ready)
+    assert(router.StopReason(many, "difficulty"):find("8 kills left"))
+    C_QuestLog.GetQuestTagInfo = function() return {tagName="Elite"} end
+    local tagged = Goal(10, "yellow", 1)
+    router.AssessDifficulty(tagged, player, router.DifficultyProfile(10))
+    assert(tagged.difficultyKey > group.difficultyKey and tagged.difficultyReason:find("Elite"))
+    C_QuestLog.GetQuestTagInfo = nil
+    assert(Goal(11, "yellow", 2).difficultyKey < many.difficultyKey)
+    print("Verified easiest-first color bands, group and elite quests, progress, priority ties and unknown data")
+end
 local tier = router.DifficultyTiers
 local delivery = { questID = 77, level = 10, difficulty = "green", kind = "turnIn" }
 assert(router.DifficultyTier(delivery, player) == tier.lastGreen)

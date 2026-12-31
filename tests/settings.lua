@@ -7,7 +7,11 @@ collectgarbage = function(mode)
 end
 local widget = {}
 function widget:SetScript(name, fn) self.scripts[name] = fn end
-function widget:SetText(text) self.text = text end
+function widget:SetText(text)
+    self.text = text
+    if self.scripts.OnTextChanged then self.scripts.OnTextChanged(self) end
+end
+function widget:GetText() return self.text end
 function widget:SetTexture(texture) self.texture = texture end
 function widget:SetFormattedText(fmt, ...) self:SetText(fmt:format(...)) end
 function widget:SetWidth(width) self.width = width end
@@ -77,7 +81,8 @@ engine.settings.ignore = {}
 local clears = 0
 engine.cache.Forget=function() clears=clears+1 end
 guildSettings.grants={}
-addon.GuildFinder.GuildRoster=Noop
+local rosterChecks = 0
+addon.GuildFinder.GuildRoster=function() rosterChecks = rosterChecks + 1 end
 addon.GuildExchange={Current=function() return inGuild and engine end,Scan=Noop,Mark=Noop}
 addon.GuildCache={Count=function() return 0 end}
 assert(loadfile("GuildWorkspace.lua"))("QuestLoom", addon)
@@ -111,7 +116,7 @@ local function Source()
 end
 local tracker = { lootButton=Source(), bankButton=Source() }
 addon.SettingsPanel.Init(saved, function(root)
-    local minimap = root:CreateButton("Minimap")
+    local minimap = root:CreateButton("General")
     minimap:CreateCheckbox("Flight masters", function() return saved.flight end, function() saved.flight = not saved.flight end)
     minimap:CreateCheckbox("Show launcher", function() return saved.showMinimapButton ~= false end,
         function() saved.showMinimapButton = saved.showMinimapButton == false end)
@@ -132,11 +137,12 @@ addon.SettingsPanel.Init(saved, function(root)
         return editor
     end)
     for _, label in ipairs({ "Travel", "Gathering", "Social" }) do root:CreateButton(label) end
+    root:CreateButton("Advanced"):CreatePanel("Profiler", addon.Profiler.CreateDashboard)
 end, tracker)
 local function Find(kind, text, named)
     for _, frame in ipairs(widgets) do
         local label = frame.Text and type(frame.Text) == "table" and frame.Text.text or frame.text
-        if frame.kind == kind and (not text or label == text) and (not named or frame.name == named) then return frame end
+        if frame.kind == kind and not (kind=="EditBox" and frame.parent==canvas) and (not text or label == text) and (not named or frame.name == named) then return frame end
     end
     error("Missing control " .. tostring(text or named))
 end
@@ -185,10 +191,23 @@ ctrlDown = false
 canvas:SetWidth(640)
 launcher.scripts.OnClick(launcher, "LeftButton")
 assert(canvas:IsShown() and Find("FontString", "QuestLoom Config").parent == canvas)
-local social, profiler = Find("Button", "Social"), Find("Button", "Profiler")
-assert(social.point[3] == -77 and profiler.point[3] == social.point[3]
-    and profiler.point[2] + profiler:GetWidth() <= canvas:GetWidth(), "Keep the added tabs inside Config")
-assert(Find("ScrollFrame").point[3] == -117, "Move the settings below both tab rows")
+local social, profiler = Find("Button", "Social"), Find("Button", "Advanced")
+assert(social.point[2] == profiler.point[2] and profiler.point[3] ~= social.point[3])
+local search
+for _, item in ipairs(widgets) do
+    if item.kind == "EditBox" and item.parent == canvas then search = item end
+end
+search:SetText("not-found")
+assert(Find("FontString","No matches"):IsShown() and not inline:IsShown())
+search:SetText("flight masters")
+assert(inline:IsShown() and not social:IsShown())
+search:SetText("debug")
+assert(Find("Button","Start capture") and not inline:IsShown())
+assert(rosterChecks == 0, "unrelated searches should not request guild roster data")
+search:SetText("clear guild cache")
+assert(rosterChecks == 1 and Find("Button", "Clear guild cache"):IsShown())
+search.scripts.OnEscapePressed(search)
+Find("Button", "General"):Click()
 local guild = Find("Button", "Guild")
 assert(inline:IsShown() and inline.point[3]==-62)
 guild:Click()
@@ -251,7 +270,7 @@ assert(Find("FontString","Verified relay unavailable"):IsShown())
 Find("Button","Hide sync details"):Click()
 Find("Button","Copy sync report"):Click()
 assert(Find("EditBox").text:find("cached characters"))
-Find("Button","Minimap"):Click()
+Find("Button","General"):Click()
 assert(inline:IsShown())
 assert(addon.SettingsPanel.Open("Guild") and not guild.enabled)
 inGuild = false
@@ -260,10 +279,10 @@ assert(not login.enabled and not login.checked)
 inGuild = true
 addon.SettingsPanel.RefreshTab("Guild")
 assert(login.enabled and login.checked)
-Find("Button", "Minimap"):Click()
+Find("Button", "General"):Click()
 canvas:SetWidth(860)
 canvas.scripts.OnSizeChanged(canvas)
-assert(profiler.point[3] == -48 and Find("ScrollFrame").point[3] == -88, "Use one row when it fits")
+assert(profiler:GetWidth() == social:GetWidth(), "Sidebar stays aligned after resize")
 launcher.scripts.OnDragStart(launcher)
 launcher.scripts.OnUpdate(launcher)
 launcher.scripts.OnDragStop(launcher)
@@ -281,9 +300,9 @@ Find("Button", "Tools"):Click()
 assert(Find("Button", "Appearance") == range and not range.menuArrow:IsShown(), "A reused action loses the dropdown arrow")
 
 Find("Button", "Editor"):Click()
-assert(canvas:IsShown() and editor:IsShown() and editor.parent.parent.parent == canvas)
+assert(canvas:IsShown() and editor:IsShown() and editor.parent.parent.parent.parent == canvas)
 assert(editor.parent.height == 451 and not range.parent:IsShown())
-Find("Button", "Profiler"):Click()
+Find("Button", "Advanced"):Click()
 assert(not editor:IsShown(), "Selecting the profiler hides the embedded editor")
 local start, stop = Find("Button", "Start capture"), Find("Button", "Stop")
 local dashboard = start.parent

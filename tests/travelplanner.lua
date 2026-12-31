@@ -106,6 +106,22 @@ local combo = assert(planner.Plan(point(400), {c}, freePass, home))
 assert(combo.kind == "hearth" and combo.from == a and combo.to == c and combo.via == 96)
 local returnHome = assert(planner.Plan(a, {c, a}, freePass, home))
 assert(returnHome.kind == "flight" and returnHome.index == 1)
+do
+    assert(returnHome.nextTravel.kind == "hearth" and Q.Router.HearthDeparture(returnHome) == 1,
+        "Keep the return Hearthstone when the reverse ticket is unknown")
+    local edges = { [1] = { [3] = ticket(111, 99, true) }, [3] = { [1] = ticket(106, 99, true) } }
+    local function trip(coins)
+        return planner.Plan(a, {to, point(-200)}, makePass(nodes, edges, coins), home)
+    end
+    local both = trip(198)
+    local back = assert(both.nextTravel)
+    assert(both.to == c and back.index == 2 and back.kind == "flight" and back.from == c and back.to == a
+        and back.fare == 99 and back.walkAfter == 200 and not Q.Router.HearthDeparture(both),
+        "Fly back to the bind town and save the stone for later")
+    assert(trip(197).nextTravel.kind == "hearth", "Budget both fares before preserving the stone")
+    edges[3][1].seconds = 500
+    assert(trip(198).nextTravel.kind == "hearth", "Keep the stone available for a much slower flight")
+end
 local walking = planner.BuildContext(nil, 0, walk)
 local reserve = assert(planner.Plan(point(300), {point(200), point(800), point(10)}, walking, home))
 assert(reserve.kind == "hearth" and reserve.index == 3)

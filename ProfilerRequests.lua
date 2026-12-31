@@ -150,7 +150,7 @@ local function Answer(e, id, token, kind)
         local ok, text = pcall(api.Report)
         if not ok or not share.ValidReport(text, true) then return Reply("unavailable") end
         e.profileAnswer, e[cooldown] = job, t + COOLDOWN
-        print(("QuestLoom · %s requested auction scan debug. Private reply. Disable in Config → Profiler."):format(
+        print(("QuestLoom · %s requested auction scan debug. Private reply. Disable in Config → Advanced → Profiler."):format(
             e.members[id].name))
         return Send(text)
     end
@@ -168,7 +168,7 @@ local function Answer(e, id, token, kind)
         Send(text)
     end)
     Reply("started")
-    print(("QuestLoom · %s requested 10s of %s. Private reply. Disable in Config → Profiler."):format(
+    print(("QuestLoom · %s requested 10s of %s. Private reply. Disable in Config → Advanced → Profiler."):format(
         e.members[id].name, session.memory and "QuestLoom timing and memory stats" or "QuestLoom timing stats"))
 end
 
@@ -192,7 +192,7 @@ function Requests.Receive(e, id, fields)
         if share.Receive(e.members[id], "P|" .. table.concat(fields, "|", 3), true, r.scan) then
             Feedback(e, r.scan and "Scan debug ready in Guild reports" or "Ready in Guild reports")
             local label = r.scan and "scan debug" or "report"
-            print(("QuestLoom · Private %s from %s ready in Config → Profiler → Guild reports."):format(
+            print(("QuestLoom · Private %s from %s ready in Config → Advanced → Profiler → Guild reports."):format(
                 label, e.members[id].name))
         end
     end

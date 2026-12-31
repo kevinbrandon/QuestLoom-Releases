@@ -117,6 +117,20 @@ LibQuestieDB.Item.npcDrops = singleDropper
 local native = point(101, 0.8, 0.5)
 assert(lib.PreferredMob(lib.GetObjectives(1, 101, true), start, native, point).x == 0.6)
 LibQuestieDB.Npc.rank = function() return 1 end
+do
+    local function Rate(rank, level)
+        LibQuestieDB.Npc.rank = function() return rank end
+        local player = {level=level}
+        local entry = {kind="objective", difficulty="yellow"}
+        addon.Router.AssessDifficulty(entry, player, addon.Router.DifficultyProfile(1))
+        return entry
+    end
+    local boss, rare, normal = Rate(3,10), Rate(4,10), Rate(0,10)
+    assert(boss.difficultyReason:find("Boss") and rare.difficultyKey == normal.difficultyKey)
+    assert(Rate(0,8).difficultyKey > normal.difficultyKey)
+    local ranked = Rate(1,10)
+    assert(normal.difficultyKey < ranked.difficultyKey and ranked.difficultyKey < boss.difficultyKey)
+end
 local elite = lib.GetObjectives(1, 101, true)
 assert(elite[1].mob.rank == 1 and not elite[1].spawn)
 assert(not lib.PreferredMob(elite, start, native, point))
@@ -707,6 +721,22 @@ do
     end
     assert(not next(visits()))
     while #pending > 0 do table.remove(pending, 1)() end
+    assert(db.ChainReturns(root, function(site) return site.mapID == 101 end))
+    assert(not db.ChainReturns(second, function() return true end))
+    assert(db.ChainReturns(second, function(site) return site.mapID == 101 end, nil, true),
+        "An unfinished chain objective can return for its final hand-in")
+    assert(not db.ChainReturns(root, function() return false end))
+    C_QuestLog.IsQuestFlaggedCompleted = function(id) return id ~= root end
+    assert(not db.ChainReturns(root, function() return true end))
+    C_QuestLog.IsQuestFlaggedCompleted = function() return false end
+    assert(db.CanAcceptShare(root) and not db.CanAcceptShare(first))
+    C_QuestLog.IsQuestFlaggedCompleted = function(id) return id == root end
+    assert(not db.CanAcceptShare(root) and db.CanAcceptShare(first))
+    assert(not db.CanAcceptShare(second) and not db.CanAcceptShare(other), "Missing group prerequisite or level")
+    C_QuestLog.IsOnQuest = function(id) return id == first end
+    assert(not db.CanAcceptShare(first))
+    C_QuestLog.IsOnQuest = function() return false end
+    C_QuestLog.IsQuestFlaggedCompleted = function() return false end
     local linked = db.AcceptedFollowUps({[root]=true}, {[first]=true, [second]=true})
     assert(linked[first] and linked[second] and not linked[other], "Only accept actual new steps of the chain")
     local chain = assert(visits()[handIn])
@@ -724,6 +754,11 @@ do
     local picks = offers()
     assert(#picks == 1 and picks[1].id == first and picks[1].rank == 1 and picks[1].point.x == .50)
     assert(#offers(first) == 0 and #offers(nil, function() return false end) == 0)
+    parents[1].returnRegion, parents[1].turnInGiver = 102, assert(picks[1].point.giver)
+    assert(#offers(nil, function() return false end) == 1, "Same giver outside the region can offer the return quest")
+    parents[1].turnInGiver = "1:9999"
+    assert(#offers(nil, function() return false end) == 0, "A different remote giver stays out of scope")
+    parents[1].returnRegion, parents[1].turnInGiver = nil, nil
     db.BeginPickupPass({ level = 13, greenRange = 5 })
     parents[2] = {questID=first, mapID=101, x=.50, y=.50}
     picks = offers(first)
@@ -738,5 +773,133 @@ do
     db.BeginPickupPass()
     competing = true
     assert(not visits()[handIn], "Competing eligible branches need a live choice")
-    print("Verified bounded quest chains, the objective and return legs, unmet requirements, and branches")
+    print("Verified quest chains, the objective and return legs, unmet requirements, and branches")
+end
+
+-- A courier goes out, comes back, then hands off to a nearby officer.
+-- The later field quest drops an item at an independently scheduled site.
+-- Use entirely different identifiers and coordinates from Silverpine.
+do
+    local out, back, report, fight, fork = 81001, 81002, 81003, 81004, 81005
+    local rows = {
+        [out]={startedBy={{31}}, nextQuestInChain=back},
+        [back]={startedBy={{32}}, preQuestSingle={out}},
+        [report]={startedBy={{31}}, preQuestSingle={back}},
+        [fight]={startedBy={{33}}, preQuestSingle={report}, questLevel=24},
+        [fork]={startedBy={{33}}, preQuestSingle={report}, requiredLevel=50},
+    }
+    local finish = {[out]=32,[back]=31,[report]=33,[fight]=33}
+    local dropsObjective, done = {[3]={{55}}}, {}
+    local spawns = {[31]={[7]={{15,20}}},[32]={[8]={{84,76}}},[33]={[7]={{17,20}}},[22]={[7]={{71,65}}}}
+    mapSource = "return { [7]=501,[8]=502 }"
+    LibQuestieDB = provider()
+    local q, npc = LibQuestieDB.Quest, LibQuestieDB.Npc
+    LibQuestieDB.Enum = {raceMaskById={1}, classKeys={TEST=1}, specialFlags={}, questFlags={}}
+    UnitLevel = function() return 17 end
+    C_Timer.After = function(_, callback) callback() end
+    C_QuestLog.IsQuestFlaggedCompleted = function(id) return done[id] or false end
+    npc.spawns = function(id) return spawns[id] end
+    q.name = function(id) return "Delivery " .. id end
+    q.GetAllIds = function() return {out,back,report,fight,fork} end
+    q.GetAll = function(id, fields)
+        local result = {}
+        for i, field in ipairs(fields) do result[i] = rows[id][field] end
+        return result
+    end
+    q.objectives = function(id) if id == fight then return dropsObjective end end
+    q.finishedBy = function(id) return {{finish[id]}} end
+    q.zoneOrSort = function() return 7 end
+    q.questLevel = function(id) return rows[id].questLevel or 16 end
+    q.questFlags, q.specialFlags, q.requiredSourceItems = function() end, function() end, function() end
+    local db, router = locations(), addon.Router
+    db.BeginPickupPass({level=17, greenRange=6},true,"orange")
+    local function home(p) return p.mapID == 501 end
+    local function away(p) return p.mapID == 502 end
+    local function eligible(id) return not done[id] end
+    db.ChainReturns(out, home)
+    assert(db.ChainReturns(out, home))
+    local function stop(id, map, x, y)
+        local s = point(map,x,y)
+        s.questID, s.questIDs, s.kind = id, {id}, "turnIn"
+        return s
+    end
+    local city, keep, side = stop(out,502,.84,.76),stop(91,501,.70,.64),stop(92,501,.01,.8)
+    city.turnInGiver, city.returnRegion = "1:32", 501
+    local offer = assert(db.ChainPickups({city}, eligible, home)[1])
+    assert(offer.id == back)
+    local function destination(allowed) return db.ChainDestinations(city,offer,point,allowed or eligible) end
+    local targets, hub = destination()
+    assert(targets and targets[1].mapID == 501 and targets[1].x == .71 and hub.x == .15)
+    local oldItem = C_Item
+    C_Item = {GetItemCount=function(id, bank) assert(id == 215 and not bank) return 1 end}
+    q.guaranteedItems = function(id) if id == back then return {215} end end
+    LibQuestieDB.Item.class = function() return 12 end
+    assert(not destination(), "Already carrying the guaranteed quest item")
+    q.guaranteedItems, C_Item = nil, oldItem
+    local function order(origin)
+        local stops = {side, keep, city}
+        router.PrepareVisit(stops,city,origin,targets,hub)
+        return stops
+    end
+    assert(order(hub)[1] == city and order(point(501,.9,.1))[2] == city)
+    assert(order(keep)[3] == city, "Don't leave a turn-in that's already in reach")
+    city.customOrder = true
+    assert(order(hub)[3] == city, "Respect explicit ranks")
+    city.customOrder, side.manualNext = nil, true
+    assert(order(hub)[1] == side)
+    side.manualNext = nil
+    keep.mapID = 503
+    assert(order(hub)[3] == city, "Same coordinates on another map cannot establish an overlap")
+    keep.mapID = 501
+    assert(not destination(function(id) return id ~= report end), "A skipped bridge stops the projection")
+    rows[fork].requiredLevel = 10
+    assert(not destination(), "A choice of follow-ups is ambiguous")
+    rows[fork].requiredLevel = 50
+    spawns[22][7][2] = {20,80}
+    assert(not destination(), "Scattered drops cannot predict the field visit")
+    spawns[22][7][2] = nil
+    assert(not db.ChainReturns(back, away), "A starting giver alone is insufficient")
+    done[out] = true
+    assert(db.ChainReturns(back, away), "Recognize a return to the original giver even after a reload")
+    assert(not db.ChainReturns(back, function() return false end))
+    finish[back] = 33
+    assert(not db.ChainReturns(back, away), "Unrelated deliveries do not inherit the exception")
+    finish[back] = 31
+    local delivery = stop(back,501,.15,.20)
+    local nextOffer = assert(db.ChainPickups({delivery},eligible,home)[1])
+    assert(nextOffer.id == report and db.ChainDestinations(delivery,nextOffer,point,eligible))
+    local officer = stop(report,501,.17,.20)
+    done[back] = true
+    assert(#db.ChainPickups({officer},eligible,home) == 0, "Future location evidence never adds a red pickup")
+    -- A second field visit only becomes relevant after a hub change and
+    -- more than 64 hand-ins. No intermediate quest is in the live log.
+    local first, chainIDs = 82000, {}
+    for offset = 0, 70 do
+        local id = first + offset
+        chainIDs[#chainIDs+1] = id
+        rows[id] = {startedBy={{offset > 2 and 35 or 32}}, preQuestSingle=offset > 0 and {id-1} or nil}
+        finish[id] = offset >= 2 and 35 or 32
+    end
+    spawns[34], spawns[35] = {[8]={{12,12}}}, {[8]={{10,30}}}
+    q.GetAllIds = function() return chainIDs end
+    q.objectives = function(id)
+        if id == first+2 then return {{{34}}} end
+        if id == first+70 then return dropsObjective end
+    end
+    local chainDB, root = locations(), stop(first,502,.84,.76)
+    chainDB.BeginPickupPass({level=17, greenRange=6},true,"orange")
+    chainDB.ChainReturns(first,home)
+    assert(chainDB.ChainReturns(first,home), "Recognize a return at the end of a long chain")
+    local nextStep = assert(chainDB.ChainPickups({root},eligible,nil)[1])
+    local sites, origin = chainDB.ChainDestinations(root,nextStep,point,eligible)
+    assert(#sites == 2 and sites[1].mapID == 502 and sites[2].mapID == 501)
+    local ordered = {side,keep,root}
+    router.PrepareVisit(ordered,root,origin,sites,origin)
+    assert(ordered[1] == root and #ordered == 3, "Plan ahead without adding speculative stops")
+    local visits = assert(chainDB.HubFollowUpVisits({root},point,eligible)[root])
+    assert(#visits == 70 and visits[70].id == first+70 and visits[70].target.mapID == 501)
+    local function skipBridge(id) return id ~= first+35 end
+    assert(#chainDB.ChainDestinations(root,nextStep,point,skipBridge) == 1)
+    assert(#chainDB.HubFollowUpVisits({root},point,skipBridge)[root] == 34)
+    print("Verified return deliveries and converging chains, skipped steps, scattered targets, branches and level limits")
 end

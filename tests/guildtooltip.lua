@@ -72,6 +72,11 @@ _G.SendMailNameEditBox = {
     GetText=function() return recipient end,
     SetText=function(_, value) recipient = value end,
 }
+local message, note = "", "Hey! QuestLoom thinks you could benefit from this loot. Hope it helps!"
+_G.SendMailBodyEditBox = {
+    GetText=function() return message end,
+    SetText=function(_, value) message = value end,
+}
 _G.SendMail = function() error("Only the player can send mail") end
 local function Attach(ref, slot)
     attachments[slot or 1] = ref
@@ -90,32 +95,53 @@ assert(#lines == 0 and #timers == 1, "Finish every batch before picking the winn
 Tick()
 assert(lines[1] == "Possible guild upgrade · Birch" and lines[2] == "Lv 15 Hunter · Waist · +34 score")
 assert(lines[3] == "Gear scan · 2 min ago" and scans == 1)
-assert(recipient == "", "Hovering alone never fills mail")
+assert(recipient == "" and message == "", "Hovering alone never fills mail")
 Attach(falcon)
-assert(recipient == "Birch" and scans == 1, "Reuse the top advisory for the exact attachment")
+assert(recipient == "Birch" and message == note and scans == 1, "Reuse the top advisory for the exact attachment")
 Attach(bear, 2)
-assert(recipient == "Birch", "Extra items cannot redirect a draft")
+assert(recipient == "Birch" and message == note, "Extra items cannot redirect a draft")
 Attach(nil, 2)
 Attach(nil)
-assert(recipient == "", "Removing the attachment clears an untouched automatic address")
+assert(recipient == "" and message == "", "Removing the attachment clears both automatic fields")
+message = "For your next dungeon!"
+Attach(falcon)
+assert(recipient == "Birch" and message == "For your next dungeon!")
+Attach(nil)
+assert(message == "For your next dungeon!", "Keep existing messages on removal")
+message = ""
+Attach(falcon)
+message = "I saved this for you."
+Attach(nil)
+assert(recipient == "" and message == "I saved this for you.", "Keep edits to a generated note")
+message = ""
+Attach(falcon)
+message = ""
+Attach(falcon)
+assert(message == "", "Respect a cleared note on repeated updates")
+Attach(nil)
+_G.SendMailBodyEditBox.IsForbidden = function() return true end
+Attach(falcon)
+assert(recipient == "Birch" and message == "")
+Attach(nil)
+_G.SendMailBodyEditBox.IsForbidden = nil
 Attach(falcon)
 Attach(bear, 2)
 Attach(old, 3)
 Attach(nil)
-assert(recipient == "", "Removing the item that supplied the address leaves no stale recipient")
+assert(recipient == "" and message == "", "No stale suggestion when multiple attachments remain")
 Attach(nil, 3)
 Attach(nil, 2)
 recipient = "Chosen Friend"
 Attach(falcon)
 Attach(nil)
-assert(recipient == "Chosen Friend", "Leave manual addresses alone")
+assert(recipient == "Chosen Friend" and message == "", "Leave manual addresses alone")
 recipient = ""
 Attach(bear, 4)
 Tick()
 assert(recipient == "")
 recipient = "Changed Mind"
 Tick()
-assert(recipient == "Changed Mind", "Typing during a roster scan wins")
+assert(recipient == "Changed Mind" and message == "", "Typing during a roster scan wins")
 Attach(nil, 4)
 recipient = ""
 Attach(bear, 4)
@@ -125,12 +151,16 @@ Tick()
 assert(recipient == "", "Do not address a removed attachment")
 Attach(bear, 4)
 Tick()
+message = "Typed during lookup"
 Tick()
+assert(message == "Typed during lookup")
 assert(recipient == "Ash", "A quick click without a hover checks the actual roll")
 recipient = ""
 Attach(bear, 4)
 assert(recipient == "" and #timers == 0, "Do not rewrite a manually cleared field on a repeat event")
 Attach(nil, 4)
+assert(message == "Typed during lookup")
+message = ""
 Attach(bear)
 view.MailChanged("MAIL_CLOSED")
 Tick()
@@ -139,7 +169,7 @@ assert(recipient == "")
 Attach(nil)
 options.guildMailAutofill = false
 Attach(falcon)
-assert(recipient == "")
+assert(recipient == "" and message == "")
 Attach(nil)
 options.guildMailAutofill = nil
 options.guildLootTooltips = false
@@ -341,7 +371,7 @@ Tick()
 assert(lines[1] == "Guild recipe matches · Leatherworking 75+" and #lines == 2)
 assert(lines[2] == "Fern · 75 · Can learn now", "Only a verified missing recipe belongs on the tooltip")
 Attach(pattern)
-assert(recipient == "Fern", "Prefer a confirmed recipe match over an online unverified one")
+assert(recipient == "Fern" and message == note, "Prefer a confirmed recipe match over an online unverified one")
 Attach(nil)
 do
     local redraws, before = 0, scans
@@ -825,7 +855,7 @@ do
         storageChanged("professions")
         C_Item.GetItemInfo = function() return nil end
         Attach("item:17056")
-        assert(recipient=="Orc Mage", "A class reagent uses the saved alt profile without cached item data or a prior hover")
+        assert(recipient=="Orc Mage" and message==note, "A class reagent uses the saved alt profile without cached item data or a prior hover")
         Attach(nil)
         assert(Supply(17056):find("Orc Mage · Class spell · Slow Fall · 2 in stock") and #lines==2)
         assert(Supply(17031):find("Teleport") and Supply(17032)=="Mail · No confirmed recipient")

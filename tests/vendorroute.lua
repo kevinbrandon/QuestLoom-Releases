@@ -65,6 +65,30 @@ local function plan(protect, start)
     return route
 end
 
+do
+    local oldSites, oldFree, oldGeneral = sightings, free, general
+    -- Cutac lies 696 yards south while Skull Rock is the next destination.
+    sightings = {{mapID=10,x=.1,y=.896,name="Cutac"}}
+    for _, slots in ipairs({0, 1}) do
+        free, general = slots, 0
+        local stops = plan()
+        assert(#stops == 2 and stops[1] == first, "Bag pressure cannot justify a detour away from Skull Rock")
+    end
+    sightings = {{mapID=10,x=.15,y=.2,name="Roadside merchant"}}
+    local original = addon.Router.AccessibleJourney
+    local direct = 20
+    addon.Router.AccessibleJourney = function(from, to)
+        if from == player and to == first then return direct end
+        return 15
+    end
+    assert(plan()[1].vendorExtraSeconds == 10, "Accept exactly ten extra seconds")
+    direct = 19.99
+    assert(#plan() == 2, "Terrain can make a nearby merchant too costly")
+    direct = nil
+    assert(#plan() == 2, "No comparable direct leg")
+    addon.Router.AccessibleJourney = original
+    sightings, free, general = oldSites, oldFree, oldGeneral
+end
 local route = plan()
 assert(#route==3 and route[1]==first and route[3]==second)
 local stop = route[2]
@@ -141,11 +165,11 @@ assert(plan()[1].kind=="vendor", "Count the encounter plan for a loot objective 
 first.spawnPlan = nil
 
 -- A long drop hunt can fill ten slots across several passes. The first
--- enemies are 68 yards away, with a merchant just beyond them at 115.
+-- enemies are 68 yards away, with a merchant just beyond them at 88.
 do
     local oldSites, oldRows = sightings, objectives[101]
     free = 10
-    sightings = {{mapID=10, x=.215, y=.2, name="Huntsman"}}
+    sightings = {{mapID=10, x=.188, y=.2, name="Huntsman"}}
     objectives[101] = {{type="item", numFulfilled=6, numRequired=6, finished=true},
         {type="item", numFulfilled=0, numRequired=6}}
     local hunt = quest(101, .168)
@@ -157,6 +181,8 @@ do
     end
     local stops = Hunt()
     assert(stops[1]==hunt and stops[2].label=="Huntsman" and stops[2].vendorFree==10)
+    hunt.spawnPlan.exit = point(10,.50,.20)
+    assert(Hunt()[1].kind == "vendor", "Do not move a sale to a leg that would require backtracking")
     free = 4
     assert(Hunt()[1].kind=="vendor", "Reserve one quest stack and three loot stacks before hunting")
     free = 0
@@ -212,7 +238,8 @@ assert(saved.vendorLocations["1:2719@10"].name=="Visited merchant")
 vendor.Init(saved, options, point, function() end)
 local noQuests = {}
 vendor.Insert(noQuests, {}, player)
-assert(noQuests[1].label=="Visited merchant" and not noQuests[1].possibleVendor)
+assert(#noQuests == 0, "Even full bags cannot create a standalone destination")
+assert(plan()[1].label=="Visited merchant" and not plan()[1].possibleVendor)
 options.vendorRouting = false
 assert(#plan()==2)
 
@@ -238,9 +265,16 @@ end
 local town1, town2, town3 = turnIn(204,.614,.93), turnIn(205,.619,.92), turnIn(206,.64,.93)
 local function planTown(bind, protect, canInclude)
     local stops = {north1,north2,north3,town1,town2,town3,onward}
-    vendor.Insert(stops, candidates, player, protect, bind, travel, canInclude)
+    vendor.Insert(stops, candidates, player, protect, function() return bind end, travel, canInclude or function() return false end)
     return stops
 end
+assert(#planTown()==7 and #planTown(home)==7, "Neither a distant seller nor a new hearth trip is on the way")
+sightings[1].x, sightings[1].y = .56, .445
+assert(planTown(home)[1].label=="West merchant", "Selling must not replace the planned northern leg with a trip south")
+-- Already headed to the bind area. Combine the sale with ready hand-ins.
+player = point(10,.55,.10)
+north1.worldX, north1.worldY = 615, 850
+sightings[1].x, sightings[1].y = .56, .24
 local regular = planTown()
 assert(regular[1].label=="West merchant" and regular[2]==north1 and regular[5]==town1)
 local grouped = planTown(home)
@@ -256,9 +290,10 @@ local chained = planTown(home, nil, function() return true end)
 assert(chained[1].label=="Town merchant" and chained[1].vendorHubSavings > grouped[1].vendorHubSavings,
     "Price the outgoing follow-up and later town hand-in in the vendor comparison")
 assert(#chained==#grouped and chained[5]==north1, "Future quest locations are estimates only")
+addon.QuestieLocations.HubFollowUpVisits = function() return {} end
 north3.xpTurnIn = town1
 local withReturn = planTown(home)
-assert(withReturn[1].label=="West merchant" and withReturn[2]==north1,
+assert(withReturn[1].label=="Town merchant" and withReturn[2]==north1 and withReturn[5]==town1,
     "Keep the later town visit when northern work already sends the player back there")
 north3.xpTurnIn = nil
 assert(planTown(home, true)[1]==north1, "A protected quest takes precedence")

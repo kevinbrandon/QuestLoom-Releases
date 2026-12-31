@@ -175,7 +175,7 @@ dialog()
 assert(#played == 8 and not next(character.narratedWaypoints))
 run(2.5)
 assert(#played == 9 and played[9] == 855 and not next(queued))
-assert(not next(character.narratedWaypoints))
+assert(character.narratedWaypoints[855].offerUntil == epoch + now + 1800)
 stop.questIDs = {7}
 check(10, 9) -- Offers alone do not enable proximity.
 offer, options.autoAcceptQuests = 7, true
@@ -188,7 +188,8 @@ accepted, offer = 7, 0
 options.autoNarrateQuests, options.autoAcceptQuests = true, false
 check(10, 9) -- The new objective cannot interrupt the greeting.
 run(2.5)
-assert(#played == 10 and played[10] == 7 and not next(character.narratedWaypoints))
+assert(#played == 10 and played[10] == 7 and character.narratedWaypoints[7].offerUntil == epoch + now + 1800)
+check(10, 10) -- No immediate replay after accepting near the objective.
 character.narratedWaypoints[855] = {nextAt=epoch + now + 3600} -- Legacy offer-only entry.
 reactions.Init(options, character)
 stop.questIDs = {855}
@@ -248,6 +249,50 @@ assert(played[16] == 855 and #played == 16 and not next(queued),
 assert(not addon.QuestDialogs.WaitingForGreeting())
 pack.PlayNarration = play
 print("Verified silent lists, selected offers and rapid switching without a backlog")
+
+local priorPlayed = played
+played, character = {}, {}
+reactions.Init(options, character)
+reactions.NarrateOffer(855)
+local offerUntil = epoch + now + 1800
+check(900, 1, area)
+check(10, 2)
+assert(played[2] == 7, "An offer must only suppress the same quest")
+assert(reactions.ToggleNarration(855) and character.narratedWaypoints[855].offerUntil == offerUntil)
+check(150, 2)
+epoch, now = offerUntil - 2, 0
+reactions.Init(options, character)
+check(900, 2, area)
+check(900, 2, area) -- Expiry during a visit is not another arrival.
+check(150, 2)
+check(900, 3, area)
+assert(played[3] == 855 and character.narratedWaypoints[855].nextAt == epoch + now + 3600)
+character = {}
+reactions.Init(options, character)
+reactions.NarrateOffer(855)
+stop.questIDs = {855}
+now = now + 1798
+check(150, 4)
+check(10, 5) -- Exactly 30 minutes later, with no 600-yard departure.
+assert(played[5] == 855)
+played, character = {}, {}
+options.offerDelayMinutes, options.narrationMinutes, options.narrationDeparture = 5, 15, 300
+reactions.Init(options, character)
+reactions.NarrateOffer(855)
+assert(character.narratedWaypoints[855].offerUntil == epoch + now + 300)
+check(350, 1)
+now = now + 300
+check(10, 2)
+assert(character.narratedWaypoints[855].nextAt == epoch + now + 900)
+now = now + 901
+check(299, 2)
+check(10, 2)
+check(300, 2)
+check(10, 3)
+options.offerDelayMinutes, options.narrationMinutes, options.narrationDeparture = nil, nil, nil
+played, character = priorPlayed, {}
+reactions.Init(options, character)
+print("Verified 30-minute per-quest offer suppression across reloads and objective-area visits")
 
 local muted = {}
 _G.MuteSoundFile = function(id) muted[id] = true end

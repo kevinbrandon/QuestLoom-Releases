@@ -17,14 +17,14 @@ SECRET_PATTERNS = {
     "local user path": r"(?i)(?:/(?:home|Users)/[^/\s\"']+/|\b[A-Z]:\\Users\\[^\\\s\"']+\\)",
     "character GUID": r"\bPlayer-\d+-[A-Fa-f0-9]{8}\b",
 }
-ADDONS = ("QuestLoom", "LoreAndDisorder", "QuestLoomVoices")
+ADDONS = ("QuestLoom", "QuestLoomVoices")
 LUA_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*\.lua\Z")
 
 
 def addon_source(root: Path, addon: str) -> Path:
-    if addon == "QuestLoomVoices":
-        return root / addon
-    return root if addon == "QuestLoom" else root.parent / "LoreAndDisorder"
+    if addon not in ADDONS:
+        raise ValueError(f"Unsupported addon: {addon}")
+    return root if addon == "QuestLoom" else root / addon
 
 
 def scan_text(name: str, data: bytes) -> None:
@@ -39,8 +39,6 @@ def scan_text(name: str, data: bytes) -> None:
 
 def release_files(root: Path, addon: str = "QuestLoom") -> tuple[str, dict[str, bytes]]:
     source = addon_source(root, addon)
-    if addon == "LoreAndDisorder" and not source.exists():
-        raise ValueError("Check out LoreAndDisorder next to QuestLoom")
     if source.is_symlink() or not source.is_dir():
         raise ValueError(f"{addon} must have a regular source directory")
     manifest_name = f"{addon}.toc"
@@ -134,6 +132,10 @@ def build(root: Path, output_dir: Path, addon: str = "QuestLoom") -> tuple[Path,
             # A fixed ZIP timestamp and permissions make the payload reproducible.
             entry = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
             entry.external_attr = 0o100644 << 16
+            if addon == "QuestLoomVoices":
+                # File comments live in the central directory. The companion
+                # updater can verify each changed member without the full ZIP.
+                entry.comment = b"sha256:" + hashlib.sha256(data).hexdigest().encode("ascii")
             output.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
     with zipfile.ZipFile(archive) as package:
         if package.testzip() or {name: package.read(name) for name in package.namelist()} != expected:

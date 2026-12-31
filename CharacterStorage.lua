@@ -32,12 +32,45 @@ local personal = {
     guildProfiles = true, guildNotes = true, localRecovery = true, explainTransition = true,
 }
 
+-- Only scalar, local preferences are eligible. Sharing permissions never
+-- change when a character switches between an override and account settings.
+local groups = {
+    narration = {"narrateQuestOffers", "autoNarrateQuests", "narrationYards",
+        "offerDelayMinutes", "narrationMinutes", "narrationDeparture"},
+    dialogs = {"autoAcceptQuests", "autoTurnInQuests"},
+}
+local groupFor, overrides = {}
+for name, keys in pairs(groups) do
+    for _, key in ipairs(keys) do groupFor[key] = name end
+end
+
+function Storage.Overridden(name)
+    return overrides and type(overrides[name]) == "table"
+end
+
+function Storage.ToggleOverride(name)
+    if not overrides or not groups[name] then return end
+    if Storage.Overridden(name) then
+        overrides[name] = nil
+    else
+        local snapshot = {}
+        for _, key in ipairs(groups[name]) do snapshot[key] = account.options[key] end
+        overrides[name] = snapshot
+    end
+end
+
 function Storage.BindOptions(character)
     local existing = type(character.options) == "table"
     local options = existing and character.options or {}
     local first = type(account.options) ~= "table"
     if first then account.options = {} end
     local shared = account.options
+    if type(character.settingOverrides) ~= "table" then character.settingOverrides = {} end
+    overrides = character.settingOverrides
+    local localSettings = overrides
+    for name in pairs(groups) do
+        if type(localSettings[name]) ~= "table" then localSettings[name] = nil end
+    end
 
     -- Only the logged-in character's saved variables are available. Keep the
     -- pre-upgrade value for existing alts until they get their own first login.
@@ -70,9 +103,16 @@ function Storage.BindOptions(character)
     -- WoW saves raw fields. Rebuild the lookup on each login so modules can
     -- read and edit both scopes without saving a second copy on the character.
     character.options = setmetatable(options, {
-        __index = shared,
+        __index = function(_, key)
+            local values = localSettings[groupFor[key]] or shared
+            return values[key]
+        end,
         __newindex = function(t, key, value)
-            if personal[key] then rawset(t, key, value) else shared[key] = value end
+            if personal[key] then rawset(t, key, value)
+            else
+                local values = localSettings[groupFor[key]] or shared
+                values[key] = value
+            end
         end,
     })
 end

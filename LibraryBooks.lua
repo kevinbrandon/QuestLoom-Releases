@@ -58,13 +58,10 @@ Site(79093,208860,1436,52.7,53.8,"Rumi of Gnomeregan: The Collected Works","Sent
 Site(78146,209848,1437,33.6,47.9,"Goaz Scrolls","Whelgar's Excavation · lower urn")
 Site(84399,228136,1452,60.7,37.7,"Ka-Boom!","Everlook · alchemy shop")
 
-local targets, position, changed, options
--- Automatic stops only live for the current visit. A manual choice always wins.
+local position, changed, options
+-- Skips last for the current visit. Each character uses its own quest and item state.
 local automatic, autoZone
 local nearby, nextCheck
-local function SelectedMap(id)
-    return targets[id] or automatic[id]
-end
 
 local function Read(fn, ...)
     if not fn then return end
@@ -73,9 +70,9 @@ local function Read(fn, ...)
 end
 
 local function Collected(site)
-    if Read(C_QuestLog.IsQuestFlaggedCompleted, site.id) then return "Turned in" end
+    if Read(C_QuestLog.IsQuestFlaggedCompleted, site.id) then return true end
     local count = Read(C_Item and C_Item.GetItemCount or GetItemCount, site.item, true)
-    if type(count) == "number" and count > 0 then return "Owned" end
+    return type(count) == "number" and count > 0
 end
 
 local function CurrentZone()
@@ -130,32 +127,22 @@ function Books.CheckAlerts(player, now)
 end
 
 function Books.Init(db, project, refresh)
-    if type(db.bookWaypoints) ~= "table" then db.bookWaypoints = {} end
     db.options = db.options or {}
-    targets, position, changed, options = db.bookWaypoints, project, refresh, db.options
+    position, changed, options = project, refresh, db.options
     nearby, nextCheck = nil, 0
     options.bookAlertSound = options.bookAlertSound == true
     Books.SetAlertRange(options.bookAlertRange)
     automatic, autoZone = {}, nil
-    for id, map in pairs(targets) do
-        if not (byQuest[id] and byQuest[id][map]) then targets[id] = nil end
-    end
 end
 
 function Books.Update(turnedIn)
-    if not next(targets) and not next(automatic) then return end
     local removed
-    local function Prune(picks)
-        for id, map in pairs(picks) do
-            if id == turnedIn or Collected(byQuest[id][map]) then
-                picks[id], removed = nil, true
-            end
+    for id, map in pairs(automatic) do
+        if id == turnedIn or Collected(byQuest[id][map]) then
+            automatic[id], removed = nil, true
         end
     end
-    Prune(targets)
-    Prune(automatic)
-    if removed then changed(false) end
-    return removed
+    if removed then changed() end
 end
 
 local function PartyRoute()
@@ -172,57 +159,7 @@ function Books.ItemID(id)
 end
 
 function Books.Selected(id)
-    return targets and SelectedMap(id) ~= nil and not PartyRoute()
-end
-
-function Books.List(onlySelected, query)
-    local search = query and query:lower():match("^%s*(.-)%s*$") or ""
-    local zone = CurrentZone()
-    local list, seen, owned, selected, available = {}, {}, 0, 0, 0
-    for _, site in ipairs(sites) do
-        local map = SelectedMap(site.id)
-        local status = Collected(site)
-        if not seen[site.id] then
-            seen[site.id] = true
-            if status then owned = owned + 1 end
-            if map then selected = selected + 1 end
-        end
-        if site.mapID == zone and not status and not map then available = available + 1 end
-        local name = MapName(site.mapID)
-        if (not onlySelected or map == site.mapID) and (search == "" or name:lower():find(search,1,true)
-            or site.title:lower():find(search,1,true) or site.detail:lower():find(search,1,true)) then
-            list[#list+1] = {site=site, zone=name, here=site.mapID == zone, status=status,
-                automatic=automatic[site.id] == site.mapID,
-                action=map == site.mapID and "Remove" or map and "Move here" or "Add"}
-        end
-    end
-    table.sort(list, function(a,b)
-        if a.here ~= b.here then return a.here end
-        if a.zone ~= b.zone then return a.zone < b.zone end
-        return a.site.title < b.site.title
-    end)
-    return list, owned, selected, available
-end
-
-function Books.Toggle(site)
-    if SelectedMap(site.id) == site.mapID then return Books.Remove(site.id) end
-    if Collected(site) then return end
-    targets[site.id], automatic[site.id] = site.mapID, nil
-    changed(true)
-end
-
-local function AddMissing(zone, picks)
-    local added = false
-    for _, site in ipairs(sites) do
-        if site.mapID == zone and not SelectedMap(site.id) and not Collected(site) then
-            picks[site.id], added = zone, true
-        end
-    end
-    return added
-end
-
-function Books.AddZone()
-    if AddMissing(CurrentZone(), targets) then changed(true) end
+    return automatic and automatic[id] ~= nil and not PartyRoute()
 end
 
 function Books.AutoEnabled()
@@ -239,9 +176,13 @@ function Books.SyncZone()
     if zone == autoZone then return end
     local removed = next(automatic) ~= nil
     automatic, autoZone = {}, zone
-    local added = zone and AddMissing(zone, automatic)
+    if zone then
+        for _, site in ipairs(sites) do
+            if site.mapID == zone and not Collected(site) then automatic[site.id] = zone end
+        end
+    end
     -- A zone change must never resume a paused route.
-    if added or removed then changed(false) end
+    if next(automatic) or removed then changed() end
 end
 
 function Books.SetAuto(enabled)
@@ -250,25 +191,18 @@ function Books.SetAuto(enabled)
 end
 
 function Books.Remove(id)
-    if not SelectedMap(id) then return end
-    targets[id], automatic[id] = nil, nil
-    changed(false)
-end
-
-function Books.Clear()
-    if not next(targets) and not next(automatic) then return end
-    for id in pairs(targets) do targets[id] = nil end
-    automatic = {}
-    changed(false)
+    if not automatic[id] then return end
+    automatic[id] = nil
+    changed()
 end
 
 function Books.Insert(route, start, dungeon, focus, skipped)
-    if not next(targets) and not next(automatic) then return end
+    if not next(automatic) then return end
     if not start or dungeon or focus or IsInInstance and IsInInstance() then return end
     if PartyRoute() then return end
     local first = router.PersonalStopStart(route, start)
     for _, site in ipairs(sites) do
-        if SelectedMap(site.id) == site.mapID and not (skipped and skipped[site.id])
+        if automatic[site.id] == site.mapID and not (skipped and skipped[site.id])
             and (not start.inRegion or start.inRegion(site)) then
             local stop = position(site.mapID, site.x, site.y)
             stop.kind, stop.bookID, stop.detail = "book", site.id, site.detail

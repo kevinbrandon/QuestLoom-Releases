@@ -15,7 +15,7 @@ python3 scripts/package_release.py
 
 `LUA_BIN=/path/to/lua ./tests/run.sh` selects a specific interpreter. Each Lua suite uses a fresh process and synthetic inputs. The same checks run on GitHub for pushes and pull requests. They need no repository secrets or game install.
 
-Lore & Disorder has its own repository, manifest, version, and checks. Contributors with access to the companion can check it out alongside QuestLoom to edit and test the catalogue. The QuestLoom tests use synthetic sayings.
+Use QuestLoom Voices for completion jokes. Keep audio assets separate from the main addon.
 
 ## Code style
 

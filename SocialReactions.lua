@@ -29,7 +29,7 @@ local function Read(value)
     return value
 end
 
--- The companion loads after QuestLoom. Look it up when opening Social or playing a joke.
+-- The companion loads after QuestLoom. Look it up when opening settings or playing a joke.
 function Reactions.VoicePack()
     local addons = _G.C_AddOns
     if not (addons and addons.IsAddOnLoaded and addons.GetAddOnLocalTable
@@ -45,7 +45,30 @@ function Reactions.NarrationPack(id)
 end
 
 local heard
-local NARRATION_COOLDOWN = 60 * 60
+local timers = {
+    {key="offerDelayMinutes", label="After an offer", default=30, choices={0, 5, 15, 30, 60}, unit=" min"},
+    {key="narrationMinutes", label="Objective replay delay", default=60, choices={0, 15, 30, 60, 120}, unit=" min"},
+    {key="narrationDeparture", label="Leave by at least", default=600, choices={100, 300, 600, 900, 1200}, unit=" yd"},
+}
+
+local function Timer(settings, timer)
+    for _, value in ipairs(timer.choices) do
+        if settings[timer.key] == value then return value end
+    end
+    return timer.default
+end
+
+function Reactions.DescribeTimers(menu, settings)
+    for _, timer in ipairs(timers) do
+        local choice = menu:CreateButton(timer.label .. " · " .. Timer(settings, timer) .. timer.unit)
+        choice:SetEnabled(function() return settings.autoNarrateQuests == true end)
+        for _, value in ipairs(timer.choices) do
+            choice:CreateRadio(value .. timer.unit, function(v) return Timer(settings, timer) == v end,
+                function(v) settings[timer.key] = v end, value)
+        end
+    end
+end
+
 -- The same entry radius used for the map's farming search. An exact
 -- objective-area hit has distance zero, even far from the route marker.
 local function InArea(proximity, id)
@@ -104,7 +127,15 @@ function Reactions.NarrateOffer(id)
     local pack, reason = AutomaticPack(true)
     if not pack then return reason end
     if not pack.HasNarration(id) then return "Recording missing" end
-    if pack.PlayNarration(id, true, PlaybackChanged(id)) then return "Playback started or already active" end
+    local alreadyPlaying = Reactions.narratingQuest == id
+    if pack.PlayNarration(id, true, PlaybackChanged(id)) then
+        if not alreadyPlaying then
+            local entry = heard[id] or {}
+            entry.offerUntil = NarrationTime() + Timer(options, timers[1])*60
+            heard[id] = entry
+        end
+        return "Playback started or already active"
+    end
     return "Voice pack busy or sound failed"
 end
 
@@ -128,9 +159,9 @@ function Reactions.CheckNarration(player, route, distances, distanceSq, proximit
         local inside = InArea(proximity, id) or (distances[id] and distances[id] <= radiusSq)
         -- The distance and time conditions can be satisfied in either order.
         -- Remaining inside a broad drop area is never a fresh arrival.
-        if not inside and d and d >= 600^2 then origin.departed = true end
+        if not inside and d and d >= Timer(options, timers[3])^2 then origin.departed = true end
         if (not origin.worldX or origin.departed) and stamp >= (origin.nextAt or 0)
-            and (not inside or not origin.inside) then
+            and stamp >= (origin.offerUntil or 0) and (not inside or not origin.inside) then
             heard[id] = nil
         else
             origin.inside = inside or nil
@@ -149,7 +180,7 @@ function Reactions.CheckNarration(player, route, distances, distanceSq, proximit
                     retryAt = now + 1
                     if pack.PlayNarration(id, false, PlaybackChanged(id)) then
                         heard[id] = {continentID=stop.continentID, worldX=stop.worldX, worldY=stop.worldY,
-                            nextAt=stamp + NARRATION_COOLDOWN, inside=true}
+                            nextAt=stamp + Timer(options, timers[2])*60, inside=true}
                     end
                     return
                 end
@@ -270,9 +301,11 @@ function Reactions.Init(saved, character)
     options, retryAt = saved, 0
     heard = character and character.narratedWaypoints
     if type(heard) ~= "table" then heard = {} end
-    -- Older builds stored cooldowns for offers without a waypoint.
+    -- Discard legacy offer-only hour timers, but keep the separate offer deadline.
     for id, origin in pairs(heard) do
-        if not origin.worldX then heard[id] = nil end
+        if not origin.worldX and (not origin.offerUntil or (not origin.inside and origin.offerUntil <= NarrationTime())) then
+            heard[id] = nil
+        end
     end
     if character then character.narratedWaypoints = heard end
     Reactions.SettingsChanged()

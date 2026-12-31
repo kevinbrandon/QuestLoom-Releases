@@ -677,6 +677,15 @@ function addon.TrackerTokenPosition(map, markers, index, x, y, expanded)
         local prior = markers[i]
         if prior.previewX then overlay.Occupy(occupied, prior.previewX, prior.previewY, prior.diameter/2 + 1) end
     end
+    -- Share the giver's center only when the pair fits. If displaced,
+    -- a QuestLoom sign travels with its number, while a native pin stays put.
+    local site = marker.giverSite
+    if site and not spawn and site.x >= left and site.x <= right and site.y >= top and site.y <= bottom
+        and overlay.HasSpace(site.x, site.y, occupied, radius)
+        and overlay.HasSpace(site.x, site.y, markers.givers, radius, site) then
+        marker.previewX, marker.previewY = site.x, site.y
+        return site.x, site.y, site.native
+    end
     local ax, ay
     if visible then
         if spawn then overlay.Occupy(occupied, spawn.siteX, spawn.siteY, spawn:GetWidth()/2 + 2) end
@@ -910,6 +919,67 @@ local function PlaceUnitPin(map, pin, x, y, occupied)
     pin:Show()
 end
 
+local function RegionTooltip(pin)
+    local region = pin.region
+    GameTooltip:SetOwner(pin, "ANCHOR_LEFT")
+    GameTooltip:SetText(region.name)
+    local n = #region.titles
+    GameTooltip:AddLine(n .. (n == 1 and " quest in your log" or " quests in your log"), 1, .84, .08)
+    for _, title in ipairs(region.titles) do GameTooltip:AddLine(title, 1, 1, 1, true) end
+    GameTooltip:Show()
+end
+
+-- Dark medallions distinguish totals from the solid gold route numbers.
+local function RegionPin(map)
+    local pin = CreateFrame("Frame", nil, map)
+    pin:SetSize(24, 24)
+    pin:SetFrameLevel(map:GetFrameLevel() + 4)
+    local function Disc(layer, size, r, g, b)
+        local disc = pin:CreateTexture(nil, layer)
+        disc:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask")
+        disc:SetSize(size, size)
+        disc:SetPoint("CENTER")
+        disc:SetVertexColor(r, g, b, 1)
+    end
+    Disc("BACKGROUND", 24, 1, .78, .15)
+    Disc("ARTWORK", 21, .09, .06, .025)
+    pin.label = pin:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    pin.label:SetPoint("CENTER")
+    pin.label:SetTextColor(1, .9, .48)
+    if pin.EnableMouseMotion then pin:EnableMouseMotion(true) end
+    local function Clear(self)
+        if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+    end
+    pin:SetScript("OnEnter", RegionTooltip)
+    pin:SetScript("OnLeave", Clear)
+    pin:SetScript("OnHide", Clear)
+    return pin
+end
+
+local function DrawRegionCounts(map, occupied)
+    if not map.questRegions and not map.regionPins then return end
+    local pins, used = map.regionPins or {}, 0
+    if map.questRegions then
+        for _, region in ipairs(map.questRegions) do
+            local x, y = map:Project(region)
+            if x and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
+                used = used + 1
+                local pin = pins[used] or RegionPin(map)
+                pins[used] = pin
+                if pin.region ~= region then
+                    pin.region = region
+                    pin.label:SetText(tostring(#region.titles))
+                    if GameTooltip:IsOwned(pin) then RegionTooltip(pin) end
+                end
+                pin:SetAlpha(map.regionAlpha)
+                PlaceUnitPin(map, pin, x * map:GetWidth(), y * map:GetHeight(), occupied)
+            end
+        end
+    end
+    for i = used + 1, #pins do pins[i]:Hide() pins[i].region = nil end
+    map.regionPins = pins
+end
+
 local function DrawParty(map)
     local occupied = map.unitOccupancy or {}
     map.unitOccupancy = occupied
@@ -936,6 +1006,7 @@ local function DrawParty(map)
             pin.dirty = true
         end
     end
+    DrawRegionCounts(map, occupied)
     return occupied
 end
 
@@ -1031,14 +1102,15 @@ local function BindWorldToken(map, token)
         source, startMap = nil, nil
     end
     token.cancelDrag = Cancel
-    if token.SetPassThroughButtons then token:SetPassThroughButtons("RightButton") end
+    token:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     token:SetScript("OnMouseDown", function(_, button)
-        if button ~= "LeftButton" then return end
+        if button ~= "LeftButton" and button ~= "RightButton" then return end
         dragged, source, startMap = false, token.stop, map.art.id
     end)
     token:SetScript("OnClick", function(_, button)
-        if button == "LeftButton" and not dragged and source and addon.Router.SameWaypoint(source, token.stop) then
+        if not dragged and source and addon.Router.SameWaypoint(source, token.stop) then
             source = nil
+            if button == "RightButton" then return addon.Tracker.RemoveMapWaypoint(token.stop) end
             if IsControlKeyDown and IsControlKeyDown() and addon.SocialReactions
                 and addon.SocialReactions.ToggleNarration(token.stop.manualQuestID or token.stop.questID) then return end
             addon.Tracker.ToggleTokenGlow(map, token)
@@ -1315,9 +1387,9 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
     if not drawInspection or dungeonOwner then map.player, map.party = UnitPin(map, "player", 28), {} end
 
     local lastX, lastY, dragged, dragging, target, delay, returning
-    local pressed, source, centerOnLoad, backing, useWorldBounds
+    local pressed, source, rightSource, centerOnLoad, backing, useWorldBounds
     local function Stop()
-        pressed, source, map.movingToken = nil, nil, nil
+        pressed, source, rightSource, map.movingToken = nil, nil, nil, nil
         view:SetScript("OnUpdate", nil)
         map:SetScript("OnUpdate", nil)
         delay, returning = nil, nil
@@ -1701,6 +1773,17 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
             end
         end
     end
+    -- Services and spawn icons accept hover while clicks reach the viewport.
+    -- Follow the visible pin's coordinates even on the rim of its hit area.
+    local function Hit(pool)
+        for i=pool and #pool or 0,1,-1 do
+            local pin = pool[i]
+            if pin:IsShown() and pin:IsMouseOver() then
+                if pin.point then return pin.point end
+                if pin.info and not pin.info.atPlayer then return pin.info.station or pin.info, pin.info end
+            end
+        end
+    end
     local function DropPoint()
         local x, y = Cursor()
         if x < 0 or y < 0 or x > 1 or y > 1 then return end
@@ -1711,12 +1794,29 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
             local id = level.art.id
             local u, v = (cx-level.x)/level.w, (cy-level.y)/level.h
             if u >= 0 and u <= 1 and v >= 0 and v <= 1 then
-                if id == source.mapID then return id, u, v end
+                if source and id == source.mapID then return id, u, v end
                 local info = C_Map.GetMapInfo and C_Map.GetMapInfo(id)
-                if info and Number(info.mapType) and info.mapType >= 3 then
+                local mapType = info and info.mapType
+                if (Number(mapType) and mapType >= 3) or (not mapType and id == map.homeArt.id) then
                     return id, u, v
                 end
             end
+        end
+    end
+    local function PlaceWaypoint()
+        local services, overlay = map.serviceLayout, map.pinOverlay
+        local point, info = Hit(map.sitePins)
+        if not point and services then point = Hit(services.recipes) or Hit(services.services) end
+        if not point and overlay then
+            point, info = Hit(overlay.travel)
+            if not point then point, info = Hit(overlay.bind) end
+            if not point then point, info = Hit(overlay.treasure) end
+        end
+        if point and point.mapID and point.x and point.y then
+            addon.Tracker.AddMapWaypoint(point.mapID, point.x, point.y, point, info)
+        else
+            local id, x, y = DropPoint()
+            if id then addon.Tracker.AddMapWaypoint(id, x, y) end
         end
     end
     local function Animate(_, elapsed)
@@ -1883,6 +1983,11 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
     local function MouseDown(buttonFrame, button)
         if dragging or pressed then return end
         dragged, centerOnLoad = false, nil
+        if button == "RightButton" then
+            local token = buttonFrame ~= view and buttonFrame or map:CursorToken()
+            rightSource = token and token.stop
+            return
+        end
         if button ~= "LeftButton" then return end
         Stop()
         lastX, lastY = Cursor()
@@ -1909,6 +2014,12 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
             dungeonOwner:ShowDungeon(nil)
         elseif dungeonOwner and not dragged and map.alternate then
             dungeonOwner:ShowDungeon(map.alternate)
+        elseif button == "RightButton" and token and token.stop and not drawInspection then
+            -- A route refresh can reuse this button between press and release.
+            if rightSource and addon.Router.SameWaypoint(rightSource, token.stop) then
+                addon.Tracker.RemoveMapWaypoint(token.stop)
+            end
+            rightSource = nil
         elseif button == "RightButton" then
             Stop()
             centerOnLoad, useWorldBounds = nil, nil
@@ -1916,9 +2027,10 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
             Render(1, 0, 0)
         elseif not dragged and token and button == "LeftButton" then
             addon.Tracker.ToggleTokenGlow(map, token)
-        elseif not dragged and not token then
+        elseif not dragged and not token and button == "LeftButton" then
             local owner = dungeonOwner or map
             if owner.toggleSize then owner.toggleSize()
+            elseif not drawInspection then PlaceWaypoint()
             elseif map.art.id and _G.OpenWorldMap then _G.OpenWorldMap(map.art.id) end
         end
     end

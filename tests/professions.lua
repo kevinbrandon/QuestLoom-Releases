@@ -162,6 +162,20 @@ assert(catalogReads == 1 and updates > 0)
 local route = plan()
 assert(route[1].kind == "recipe" and route[1].label == "Bay Cook" and #route[1].recipeItems == 2)
 do
+    local north = point(10,.1,.8)
+    local stops = {north}
+    recipes.Insert(stops, player)
+    assert(#stops == 1 and stops[1] == north, "A nearby recipe seller cannot divert a distant quest leg")
+    local cleanup = point(10,.24,.2)
+    cleanup.kind, cleanup.vendorGiver = "vendor", "1:40"
+    stops = {north, cleanup, objective}
+    recipes.Insert(stops, player)
+    assert(stops[1] == north and stops[2] == cleanup and cleanup.recipeItems, "Combine without promoting a detour")
+    stops = {}
+    recipes.Insert(stops, player)
+    assert(#stops == 0, "Recipe alerts alone cannot create an itinerary")
+end
+do
     local menu, choices = {}, {}
     function menu:CreateButton() return self end
     function menu.CreateTitle() end
@@ -171,9 +185,10 @@ do
         choices[label] = { selected=checked, click=toggle }
     end
     addon.CharacterInventoryView = {}
-    recipes.Describe(menu, false)
+    function menu.CreatePanel() end
+    recipes.Describe(menu)
     local count, nearest, yards = recipes.Nearby(player)
-    assert(choices["Always notify"].selected() and choices["250 yd"].selected())
+    assert(options.recipeSkillRange == nil and choices["250 yd"].selected())
     assert(count == 2 and nearest == "Bay Cook" and yards == 140)
     choices["100 yd"].click()
     assert(recipes.Nearby(player) == 0 and recipes.Nearby(point(10, .24, .2)) == 2)
@@ -200,21 +215,21 @@ do
         if id == 103 then return {lines={{leftText="Requires Alchemy (5)"}}} end
     end }
     C_Item.RequestLoadItemDataByID = function() requests = requests + 1 end
-    choices["Within 5 skill points"].click()
+    recipes.SetRange(5)
     assert(plan()[1] == objective and recipes.Nearby(player) == 0 and requests == 2)
     loaded = true
     fire("ITEM_DATA_LOAD_RESULT", 102, true)
     local items = plan()[1].recipeItems
     assert(#items == 1 and items[1].id == 102 and requests == 2, "Include exact skill threshold after async lookup")
-    choices["Learnable now"].click()
+    recipes.SetRange(0)
     assert(plan()[1] == objective and options.recipeSkillRange == 0)
     current.professions[185].rank = 27
     assert(plan()[1].recipeItems[1].id == 102)
     current.professions[185].rank = 22
     options.recipeCharacters.alt = true
-    choices["Within 10 skill points"].click()
+    recipes.SetRange(10)
     assert(#plan()[1].recipeItems[1].recipients == 1, "Compare each recipient's own rank")
-    choices["Within 15 skill points"].click()
+    recipes.SetRange(15)
     local offer = plan()[1].recipeItems[1]
     assert(#offer.recipients == 2)
     local requirement = {skill=185, required=0, rank=20}
@@ -227,7 +242,7 @@ do
     requirement.restricted = true
     assert(recipes.ReadyCount(offer, requirement) == 0)
     options.recipeCharacters.alt = nil
-    choices["Always notify"].click()
+    recipes.SetRange(nil)
     assert(#plan()[1].recipeItems == 2 and options.recipeSkillRange == nil)
     recipes.Insert({}, nil)
     assert(recipes.Nearby(player) == 0, "Clear old alerts when routing is unavailable")
@@ -248,6 +263,9 @@ local home = point(10, urgent.x, urgent.y)
 home.name = "Town inn"
 local travel = addon.TravelPlanner.Plan(player, route, addon.TravelPlanner.BuildContext(), home)
 assert(travel.kind == "hearth" and travel.index == 2, "Save the Hearthstone leg until after buying")
+route = {urgent}
+recipes.Insert(route, player, false, function() return home end, addon.TravelPlanner.BuildContext())
+assert(#route == 1 and route[1] == urgent, "Skip a seller on the walking path when already planning to hearth")
 urgent.manualNext = true
 route = {urgent, objective}
 recipes.Insert(route, player, true)
@@ -394,7 +412,7 @@ function menu.CreateCheckbox(_, _, checked, toggle, id)
 end
 addon.CharacterInventoryView = {}
 addon.SettingsPanel = {RefreshTab=function(tab) assert(tab == "Professions") refreshes = refreshes + 1 end}
-recipes.Describe(menu, true)
+recipes.Describe(menu)
 checks[185].toggle()
 assert(not recipes.Enabled() and not checks[185].checked(), "Disabling the final profession stops recipe routing")
 local before = updates

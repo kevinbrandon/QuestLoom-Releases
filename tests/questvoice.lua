@@ -6,114 +6,7 @@ local attempts, rejectSend, activeEdit = 0, false, nil
 local restricted = {}
 issecretvalue = function(value) return value == restricted end
 IsInInstance = function() return inside end
-local database, loadCount, installed, inCombat = nil, 0, true, false
-local catalogues = {
-    [5441] = {
-        "The first peon woke up before I said good morning.",
-        "The second peon thought I came to borrow his axe.",
-        "The third peon asked if the club was coming back tomorrow.",
-        "The fourth peon had already finished his nap when I found him.",
-        "The fifth peon took his pillow back to work with him.",
-    },
-    [94487] = {
-        "The first heirloom was wrapped in a clean cloth.",
-        "The second heirloom came with a very old label.",
-        "The third heirloom took up half the bag.",
-        "The fourth heirloom belonged to someone with my initials.",
-        "The fifth heirloom was heavier than I expected.",
-    },
-    [93317] = {
-        "The first crab claw went straight into the stew.",
-        "The second crab claw would barely fit in the pot.",
-        "The third crab claw needed a bigger spoon.",
-        "The fourth crab claw came with a recipe.",
-        "The fifth crab claw was still holding a pebble.",
-    },
-}
-_G.GetLocale = function() return "deDE" end
-InCombatLockdown = function() return inCombat end
-_G.C_AddOns = {
-    IsAddOnLoaded = function(name)
-        assert(name == "LoreAndDisorder")
-        return database ~= nil, database ~= nil
-    end,
-    LoadAddOn = function(name)
-        assert(name == "LoreAndDisorder" and not inCombat and not database)
-        loadCount = loadCount + 1
-        if not installed then return nil, "DISABLED" end
-        database = { apiVersion = 1, GetSayings = function(client, locale, id)
-            local sayings = client == "Forever" and locale == "enUS" and catalogues[id]
-            if sayings then return { unpack(sayings) } end
-        end }
-        return true
-    end,
-    GetAddOnLocalTable = function(name)
-        assert(name == "LoreAndDisorder" and database)
-        return database
-    end,
-}
-local panel, playerLeft
-local rootWidth, rootHeight = 1000, 700
-local widget = {}
-for _, method in ipairs({ "EnableMouse", "SetMovable", "RegisterForDrag", "SetBackdrop", "SetBackdropColor", "SetBackdropBorderColor",
-    "SetClampedToScreen", "SetFrameStrata", "SetJustifyH", "SetSpacing", "SetShadowColor",
-    "SetResizable", "SetResizeBounds", "SetNormalTexture", "SetPushedTexture",
-    "SetTextColor", "SetWordWrap", "RegisterForClicks", "SetScrollChild" }) do widget[method] = function() end end
-function widget:SetScript(key, callback) self[key] = callback end
-function widget:SetPoint(...)
-    self.point = {...}
-    self.points = self.points or {}
-    self.points[self.point[1]] = self.point
-end
-function widget:ClearAllPoints() self.point, self.points = nil, nil end
-function widget:SetSize(w,h) self.width,self.height = w,h end
-function widget:SetWidth(w) self.width = w end
-function widget:SetHeight(h) self.height = h end
-function widget:GetWidth() return self.width end
-function widget:GetHeight() return self.height end
-function widget:GetSize() return self.width,self.height end
-function widget:SetText(text) self.value = text end
-function widget:GetStringHeight() return math.ceil(#self.value * 6 / self.width) * 14 end
-function widget.CreateFontString() return setmetatable({}, {__index=widget}) end
-function widget:CreateTexture()
-    self.texture = setmetatable({}, {__index=widget})
-    return self.texture
-end
-function widget:SetAtlas(atlas) self.atlas = atlas end
-function widget:SetHighlightTexture(path, blend) self.highlight = {path, blend} end
-function widget:Show() self.visible = true end
-function widget:Hide() self.visible = false end
-function widget:IsShown() return self.visible == true end
-function widget:IsMouseOver() return self.mouseOver == true end
-function widget:SetAlpha(alpha) self.alpha = alpha end
-function widget:GetAlpha() return self.alpha or 1 end
-function widget:StartMoving() self.moving = true end
-function widget:StopMovingOrSizing() self.moving = false end
-function widget:SetUserPlaced(value) self.placed = value end
-function widget.GetEffectiveScale() return 1 end
-function widget.GetLeft() return 180 end
-function widget.GetTop() return 640 end
-function widget:SetVerticalScroll(offset) self.offset = offset end
-
-UIParent = {
-    GetSize=function() return rootWidth,rootHeight end, GetWidth=function() return rootWidth end,
-    GetHeight=function() return rootHeight end, GetEffectiveScale=function() return 1 end,
-    GetLeft=function() return 0 end, GetBottom=function() return 0 end, GetTop=function() return rootHeight end,
-}
-_G.C_Texture = {GetAtlasInfo=function(atlas) if atlas == "QuestBG-Parchment" then return {} end end}
-playerLeft = 120
-_G.PlayerFrame = {
-    GetRect=function() return playerLeft,420,175,47 end, GetEffectiveScale=function() return 1 end,
-    IsVisible=function() return true end,
-    SetPoint=function() error("Leave the native player frame alone") end,
-}
-CreateFrame = function(kind, name, parent)
-    if parent then
-        assert(parent ~= _G.PlayerFrame, "The chooser should own its frame")
-        local control = setmetatable({parent=parent}, {__index=widget})
-        if name == "QuestLoomSayPicker" then panel = control end
-        return control
-    end
+CreateFrame = function(kind)
     assert(kind == "Frame" and not handler)
     return {
         RegisterEvent = function(_, event) events[event] = true end,
@@ -155,7 +48,6 @@ addon.QuestItems = { GetActiveQuests = function() return active end }
 C_QuestLog = {
     GetInfo = function(index) if index == 3 then return { isHidden = true } end end,
     IsComplete = function(id) if ready[id] ~= nil then return ready[id] end return false end,
-    GetQuestObjectives = function() error("Funny mode uses written sayings by quest ID") end,
 }
 _G.C_ChatInfo = {
     InChatMessagingLockdown = function() return locked end,
@@ -181,18 +73,14 @@ active[3] = { title = "Hidden quest", index = 3 }
 active[5441] = { title = "Lazy Peons" }
 local voiceEnv = setmetatable({
     print = function(message) notices[#notices + 1] = message end,
-    math = setmetatable({ random = function() error("Funny mode uses explicit choices") end }, { __index = math }),
 }, { __index = _G })
-assert(loadfile("WindowMover.lua"))("QuestLoom", addon)
-addon.WindowMover.Init({})
-assert(loadfile("QuestSayPicker.lua"))("QuestLoom", addon)
 local loadVoice = assert(loadfile("QuestCompletionVoice.lua"))
 setfenv(loadVoice, voiceEnv)
 loadVoice("QuestLoom", addon)
 local voice, saved = addon.QuestCompletionVoice, {}
 voice.Init(saved)
 voice.SaySample()
-assert(voice.GetMode() == "off" and not handler and not panel and attempts == 0,
+assert(voice.GetMode() == "off" and not handler and attempts == 0,
     "Off creates no watcher, chooser or Say message")
 
 local sounds = {}
@@ -260,93 +148,12 @@ Fire("QUEST_LOG_UPDATE")
 Fire("QUEST_TURNED_IN", 1)
 Flush()
 assert(#sent == 0 and voice.PendingCount() == 0, "Readiness oscillation and turn-in do not replay a line")
-assert(loadCount == 0, "Off and Standard leave the catalogue unloaded")
 inside = true
-voice.SetMode("funny")
-assert(loadCount == 1 and database.apiVersion == 1)
 ready[5441] = true
 Fire("QUEST_LOG_UPDATE")
 Flush()
-assert(panel.visible and panel.title.value=="Lazy Peons" and #panel.entry.choices==5)
-assert(#sounds==3, "Sound and Funny mode can run together")
+Expect("Lazy Peons is ready to turn in.")
 voice.ToggleSound()
-assert(panel.visible and voice.PendingCount()==1)
-assert(panel.texture.atlas=="QuestBG-Parchment" and panel.skip.point[1]=="BOTTOMRIGHT" and panel.skip.value=="Skip")
-assert(panel.rows[1].highlight[1]=="Interface\\QuestFrame\\UI-QuestTitleHighlight" and panel.rows[1].highlight[2]=="ADD")
-assert(voice.HasChoices() and #sent==0 and attempts==1 and #notices==0)
-assert(panel.point[2]==UIParent and panel.point[4]==305, "Display beside the player frame")
-local picker = addon.QuestSayPicker
-assert(picker.GetFadeDelay()==15)
-panel:OnUpdate(15.25)
-assert(panel.visible and panel:GetAlpha()==.5, "Fade gradually once the idle delay expires")
-panel.mouseOver = true
-panel:OnUpdate(90)
-assert(panel.visible and panel:GetAlpha()==1, "Hover restores full opacity and keeps the picker open")
-panel.mouseOver = nil
-panel:OnUpdate(14.75)
-assert(panel:GetAlpha()==1, "Leaving the picker gets the full delay")
-active[94487], ready[94487] = { title = "Unwanted and Unworthy" }, true
-Fire("QUEST_ACCEPTED", 94487)
-Flush()
-assert(panel.visible and panel.title.value=="Lazy Peons" and panel.hint.value:find("1 waiting",1,true))
-panel.scroll:SetVerticalScroll(12)
-panel:OnUpdate(.75)
-assert(not panel.visible and voice.PendingCount()==2 and #sent==0, "A queued completion does not restart the timer")
-UserAction(voice.SayNext)
-assert(panel.visible and panel:GetAlpha()==1 and #sent==0 and panel.scroll.offset==12,
-    "/ql say reopens the choices without sending or resetting scroll")
-picker.SetFadeDelay(5)
-panel:OnUpdate(5.25)
-assert(saved.sayPickerFadeDelay==5 and panel:GetAlpha()==.5)
-UserAction(voice.SayNext)
-assert(panel.visible and panel:GetAlpha()==1, "A manual reopen during the fade refreshes the timer")
-picker.SetFadeDelay(0)
-panel:OnUpdate(90)
-assert(panel.visible and panel:GetAlpha()==1, "Never keeps the picker open")
-picker.SetFadeDelay(15)
-playerLeft = 805
-panel:OnUpdate(.2)
-assert(panel.point[4]==427, "Move to the left when the player frame is near the right edge")
-panel.dragHeader:OnDragStart()
-panel:OnUpdate(20)
-assert(panel.moving and panel.visible and panel:GetAlpha()==1, "Keep the chooser visible during a drag")
-panel.dragHeader:OnDragStop()
-playerLeft = 120
-panel:OnUpdate(.2)
-assert(panel.point[4]==180 and panel.point[5]==-60, "Portrait movement leaves the detached chooser alone")
-addon.WindowMover.ResetPositions()
-Flush()
-assert(panel.point[4]==305 and not panel.moving, "Reset restores the portrait anchor")
-local function Click(choice)
-    UserAction(function() panel.rows[choice]:OnClick() end)
-end
-Click(2)
-Expect("Lazy Peons. " .. catalogues[5441][2])
-assert(panel.title.value=="Unwanted and Unworthy" and #panel.entry.choices==5 and panel.scroll.offset==0)
-assert(panel.rows[3].text.value==catalogues[94487][3])
-Click(3)
-Expect("Unwanted and Unworthy. " .. catalogues[94487][3])
-assert(not panel.visible and voice.PendingCount()==0)
-
-do
-    local previousAttempts = attempts
-    active[7], ready[7] = { title = "An Unwritten Quest" }, true
-    Fire("QUEST_ACCEPTED", 7)
-    Flush()
-    assert(voice.PendingCount()==1 and not panel.visible and attempts==previousAttempts,
-        "An uncatalogued quest queues a plain announcement for manual Say, even indoors")
-    ExpectPreview("An Unwritten Quest is ready to turn in.")
-    UserAction(voice.SayNext)
-    Expect("An Unwritten Quest is ready to turn in.")
-end
-
-local longTitle = string.rep("é", 60)
-active[93317], ready[93317] = { title = longTitle }, true
-Fire("QUEST_ACCEPTED", 93317)
-Flush()
-Click(2)
-Expect(string.rep("é", 48) .. "... " .. catalogues[93317][2])
-
 inside = false
 voice.SetMode("standard")
 active[1], ready[1] = { title = "A Fresh Start" }, false
@@ -380,29 +187,16 @@ Fire("QUEST_ACCEPTED", 8)
 ready[8] = true
 voice.SetMode("off")
 assert(not next(events))
-voice.SetMode("funny")
+voice.SetMode("standard")
 Flush()
 voice.Init(saved)
 Fire("PLAYER_ENTERING_WORLD")
 Flush()
-assert(voice.GetMode() == "funny" and #sent == 0 and voice.PendingCount() == 0)
+assert(voice.GetMode() == "standard" and #sent == 0 and voice.PendingCount() == 0)
 voice.Init({})
 assert(voice.GetMode() == "off" and not next(events), "A different character starts muted")
 
 voice.Init(saved)
-rootWidth, rootHeight = 270, 340
-UserAction(voice.SaySample)
-assert(panel.visible and panel.title.value=="Lazy Peons" and voice.PendingCount()==0 and #sent==0)
-local listHeight = panel:GetHeight() + panel.scroll.points.TOPLEFT[3] - panel.scroll.points.BOTTOMRIGHT[3]
-assert(panel.skip.value=="Close" and panel:GetWidth()==250 and panel:GetHeight() < rootHeight)
-assert(listHeight > 0 and listHeight < panel.content:GetHeight(), "Wrapped sayings scroll within the parchment")
-Click(1)
-Expect("Lazy Peons. " .. catalogues[5441][1])
-rootWidth, rootHeight = 1000, 700
-UserAction(voice.SaySample)
-panel:OnUpdate(16)
-assert(not panel.visible and voice.PendingCount()==0 and #sent==0, "The sample fades without posting")
-
 inside, locked = true, true
 voice.SetMode("standard")
 local before = attempts
@@ -436,95 +230,12 @@ assert(voice.PendingCount() == 0 and not next(events) and #drafts == 1)
 
 active, ready = {}, {}
 locked, rejectSend = false, false
-voice.SetMode("funny")
-
-local function VerifyChoices(id, sayings, seen)
-    local title = "Testing Quest " .. id
-    active[id], ready[id] = { title = title }, true
-    Fire("QUEST_ACCEPTED", id)
-    Flush()
-    assert(panel.visible and panel.entry.title==title and #panel.entry.choices==5 and #sent==0)
-    for index, choice in ipairs(panel.entry.choices) do
-        assert(choice.text==sayings[index] and choice.text==panel.rows[index].text.value)
-        assert(choice.line==title .. ". " .. choice.text and not seen[choice.text])
-        assert(not choice.text:find("%%s") and #choice.line<=250)
-        seen[choice.text] = true
-    end
-    UserAction(function() panel.skip:OnClick() end)
-    assert(voice.PendingCount()==0 and not panel.visible and #sent==0)
-    active[id], ready[id] = nil, nil
-    Fire("QUEST_REMOVED", id)
-    Flush()
-end
-
-local seen = {}
-for id, sayings in pairs(catalogues) do
-    assert(#sayings==5)
-    VerifyChoices(id, sayings, seen)
-end
-
-active[100001], ready[100001] = { title = restricted }, true
-Fire("QUEST_ACCEPTED", 100001)
-Flush()
-assert(not panel.visible and voice.PendingCount()==1)
-ExpectPreview("Quest is ready to turn in.")
-UserAction(voice.SayNext)
-Expect("Quest is ready to turn in.")
-
-inside, locked = false, true
-active[5441], ready[5441] = { title = "Lazy Peons" }, false
-Fire("QUEST_ACCEPTED", 5441)
-active[5441] = nil
-Fire("QUEST_REMOVED", 5441)
-Fire("QUEST_TURNED_IN", 5441)
-Flush()
-assert(panel.visible and voice.PendingCount()==1, "A turn-in between log scans still opens the chooser")
-local chosen = panel.entry.choices[5].line
-activeEdit = { GetText=function() return "Existing message" end }
-Click(5)
-Flush()
-assert(voice.PendingCount()==1 and panel.visible and #drafts==1 and #sent==0)
-activeEdit = nil
-Click(5)
-Flush()
-assert(#drafts==2 and drafts[2]=="/say " .. chosen and voice.PendingCount()==0 and not panel.visible)
-voice.SetMode("off")
-assert(not next(events) and not panel.visible)
-
--- An unavailable or incompatible pack leaves manual completion Say usable.
-database, installed, locked = nil, false, false
-notices = {}
-voice.SetMode("funny")
-UserAction(voice.SaySample)
-assert(not panel.visible and #notices == 1 and notices[1]:find("Lore & Disorder", 1, true))
-notices = {}
-active[94487], ready[94487] = { title = "Unwanted and Unworthy" }, true
-Fire("QUEST_ACCEPTED", 94487)
-Flush()
-assert(not panel.visible and voice.PendingCount() == 1)
-ExpectPreview("Unwanted and Unworthy is ready to turn in.")
-UserAction(voice.SayNext)
-Expect("Unwanted and Unworthy is ready to turn in.")
-
-local failedLoads = loadCount
-installed, inCombat = true, true
-UserAction(voice.SaySample)
-assert(loadCount == failedLoads and not panel.visible)
-notices = {}
-inCombat = false
-Fire("PLAYER_ENTERING_WORLD")
-Flush()
-assert(loadCount == failedLoads + 1)
-UserAction(voice.SaySample)
-assert(panel.visible and #panel.entry.choices == 5 and loadCount == failedLoads + 1)
-UserAction(function() panel.skip:OnClick() end)
-
-database.apiVersion = 2
-UserAction(voice.SaySample)
-assert(not panel.visible and #notices == 1 and notices[1]:find("Lore & Disorder", 1, true))
-
 -- The optional companion finishes loading after the main addon.
-voice.SetMode("off")
+saved.questCompletionVoice = "funny"
+voice.Init(saved)
+assert(saved.questCompletionVoice == "off" and voice.GetMode() == "off")
+voice.SetMode("funny")
+assert(voice.GetMode() == "off" and #voice.Modes == 2)
 local jokes, priorAttempts = {}, attempts
 addon.SocialReactions = { VoicePack = function()
     return { PlayCompletionJoke = function(id) jokes[#jokes+1] = id end }
@@ -603,4 +314,4 @@ Complete(706)
 voice.ToggleSound()
 deferred()
 assert(#sounds == beforeCues+5, "Turning off the sound also silences pending cues")
-print("Verified Lore & Disorder loads on demand, displays five lines, and falls back to manual Say")
+print("Verified Standard Say, retired picker migration, private jokes and completion cues")

@@ -981,6 +981,30 @@ local function Attachment()
     return link, slot
 end
 
+local LOOT_NOTE = "Hey! QuestLoom thinks you could benefit from this loot. Hope it helps!"
+local function MailBody()
+    local body = _G.SendMailBodyEditBox
+    if not body or (body.IsForbidden and body:IsForbidden()) then return end
+    local text = body:GetText()
+    if Plain(text, "string") then return body, text end
+end
+
+-- Track the two fields independently. The player can edit either one.
+local function ClearSuggestion(job, address, text)
+    if job.note then
+        local body, message = MailBody()
+        job.note = nil
+        if message == LOOT_NOTE then body:SetText("") end
+    end
+    local name = job.filled
+    job.filled = nil
+    if name == text then
+        address:SetText("")
+        return ""
+    end
+    return text
+end
+
 local draft
 function View.MailChanged(event)
     if event ~= "MAIL_SEND_INFO_UPDATE" then draft = nil return end
@@ -993,11 +1017,10 @@ function View.MailChanged(event)
         -- item supplied the address in case the player removes that one.
         draft = draft or {}
         draft.multiple = true
-        if draft.filled == text then
+        if draft.filled then
             local original = _G.GetSendMailItemLink(draft.slot)
             if (not issecretvalue or not issecretvalue(original)) and original ~= draft.ref then
-                draft.filled = nil
-                address:SetText("")
+                ClearSuggestion(draft, address, text)
             end
         end
         return
@@ -1005,10 +1028,7 @@ function View.MailChanged(event)
     if draft and draft.ref == ref and draft.slot == slot and ref then return end
     local previous = draft
     draft = nil
-    if previous and previous.filled == text then
-        address:SetText("")
-        text = ""
-    end
+    if previous then text = ClearSuggestion(previous, address, text) end
     if not ref then return end
     local job = {ref=ref, slot=slot}
     draft = job
@@ -1035,6 +1055,11 @@ function View.MailChanged(event)
         if link ~= ref or index ~= slot then return end
         job.filled = row.name
         address:SetText(row.name)
+        local body, message = MailBody()
+        if Active() and message == "" then
+            job.note = true
+            body:SetText(LOOT_NOTE)
+        end
     end
     local matches, keep = SupplyMatches(ref, scope)
     if keep then return end

@@ -58,6 +58,10 @@ local function LoadProvider()
     return true
 end
 
+function Locations.HasProvider()
+    return provider ~= nil
+end
+
 function Locations.Provider()
     if LoadProvider() then return provider end
 end
@@ -1362,7 +1366,10 @@ local function UncheckedGate(value)
     return (type(value) == "table" and next(value) ~= nil) or (type(value) == "number" and value ~= 0)
 end
 
-local function CanSuggest(id, level, race, class, items, hasHandIn, projected)
+-- Future objectives can explain a trip even above today's suggestion
+-- range. They still need to pass actual acceptance requirements.
+local function CanSuggest(id, level, race, class, items, hasHandIn, projected, mode)
+    local sharing = mode == "share"
     if LIVE_OFFER_ONLY[id] then return false end
     local quest, enum = provider.Quest, provider.Enum
     if quest.blocked and quest.blocked(id) then return false end
@@ -1370,7 +1377,7 @@ local function CanSuggest(id, level, race, class, items, hasHandIn, projected)
     if type(title) == "string" and SKIP_SUGGESTION[title:lower()] then return false end
     local profile = quest.GetAll(id, PLAYER_REQUIREMENTS)
     if not profile or (profile[1] or 0) > level or ((profile[2] or 0) > 0 and level > profile[2])
-        or ((profile[5] or 0) > level + MAX_SUGGESTED_LEVEL_GAP and not hasHandIn)
+        or ((profile[5] or 0) > level + MAX_SUGGESTED_LEVEL_GAP and not hasHandIn and not mode)
         or not MatchesPlayer(profile[3], race) or not MatchesPlayer(profile[4], class) then return false end
 
     local flags = quest.questFlags(id)
@@ -1406,18 +1413,44 @@ local function CanSuggest(id, level, race, class, items, hasHandIn, projected)
     local function Meets(quests, all)
         for _, required in ipairs(quests) do
             local complete = projected[required] or TurnedIn(required)
+            if sharing then
+                if required < 0 then complete = C_QuestLog.IsOnQuest(-required) end
+                complete = Readable(complete) and complete == true
+            end
             if not all and complete then return true end
             if all and not complete then return false end
         end
         return all
     end
-    if alternatives and #alternatives > 0 then return Meets(alternatives, false) end
+    if alternatives and #alternatives > 0 then
+        return Meets(alternatives, false) and (not sharing or not group or Meets(group, true))
+    end
     if group and #group > 0 then
         return Meets(group, true)
     elseif priorSteps[id] and not Meets(priorSteps[id], false) then
         return false
     end
     return true
+end
+
+-- The recipient checks its own log and requirements. Never infer eligibility
+-- from a missing party progress row or send prerequisite history.
+function Locations.CanAcceptShare(id)
+    if not LoadProvider() or not provider.Quest.GetAllIds or not provider.Quest.GetAll
+        or not provider.Quest.name or not provider.Quest.name(id) or not provider.Enum then return false end
+    if not indexed then BuildPickupIndex() return false end
+    local active, done = C_QuestLog.IsOnQuest(id), TurnedIn(id)
+    if not Readable(active) or not Readable(done) or active ~= false or done ~= false then return false end
+    local _, _, race = UnitRace("player")
+    local _, class = UnitClass("player")
+    local level, enum = UnitLevel("player"), provider.Enum
+    if not Readable(level) or type(level) ~= "number" or level <= 0 or not Readable(race) or not Readable(class) then
+        return false
+    end
+    local raceFlag = enum.raceMaskById[race]
+    local classFlag = enum.classKeys[class] or (class == "DEATHKNIGHT" and enum.classKeys.DEATH_KNIGHT)
+    PreparePickupProfessions()
+    return CanSuggest(id, level, raceFlag, classFlag, {}, false, nil, "share")
 end
 
 function Locations.GiverKey(guid)
@@ -1726,7 +1759,10 @@ function Locations.ChainPickups(parents, canInclude, inRegion, onReady)
             Locations.VisitPickupPoints(map, function(child)
                 return not found[child] and canInclude(child)
             end, onReady, function(child, point)
-                if inRegion and not inRegion(point) then return end
+                -- A returning chain already visits this NPC outside the region.
+                -- Project that NPC's next offer without opening other remote givers.
+                if inRegion and not inRegion(point) and not (parent.returnRegion and parent.mapID == point.mapID
+                    and parent.turnInGiver and parent.turnInGiver == point.giver) then return end
                 local d = (parent.x - point.x)^2 + (parent.y - point.y)^2
                 local offer = found[child]
                 if not offer then
@@ -1767,33 +1803,40 @@ local function NearWaypoint(a, b, yards)
         and a.worldX and a.worldY and b.worldX and b.worldY and QuestLoomRouter.Distance(a, b) <= yards
 end
 
-local function VisitHubUnlocks(anchor, questIDs, projected, makePosition, canInclude, visit)
+-- Advance one projected hand-in, keeping a single completion set for the
+-- whole chain. Only count quests that become eligible at this step.
+local function VisitUnlocks(questIDs, completed, canInclude, visit, mode)
     if not indexed then return end
     local _, _, raceID = UnitRace("player")
     local _, classFile = UnitClass("player")
-    local level, faction = UnitLevel("player"), UnitFactionGroup("player")
+    local level = UnitLevel("player")
     if not Readable(level) or type(level) ~= "number" or level < 1 then return end
     local race, class = provider.Enum.raceMaskById[raceID], provider.Enum.classKeys[classFile]
-    local completed = {}
-    for id in pairs(projected or EMPTY) do completed[id] = true end
-    for _, id in ipairs(questIDs) do completed[id] = true end
     local follows = {}
     for _, parent in ipairs(questIDs) do
-        for id in pairs(successors[parent] or EMPTY) do follows[id] = true end
-    end
-    for id in pairs(follows) do
-        local entries = startsByMap[anchor.mapID] and startsByMap[anchor.mapID][id]
-        if entries and not completed[id] and canInclude(id)
-            and not CanSuggest(id, level, race, class, watchedPickupItems, false, projected)
-            and CanSuggest(id, level, race, class, watchedPickupItems, false, completed) then
-            for _, point in ipairs(entries.points) do
-                if point.npcID and GiverMatchesFaction(point, faction) then
-                    local at = makePosition(point.mapID, point.x, point.y)
-                    if NearWaypoint(anchor, at, 125) then visit(id, at, completed) end
-                end
+        for id in pairs(successors[parent] or EMPTY) do
+            if not completed[id] and canInclude(id)
+                and not CanSuggest(id, level, race, class, watchedPickupItems, false, completed, mode) then
+                follows[id] = true
             end
         end
     end
+    for _, id in ipairs(questIDs) do completed[id] = true end
+    for id in pairs(follows) do
+        if not completed[id] and CanSuggest(id, level, race, class, watchedPickupItems, false, completed, mode) then
+            visit(id)
+        end
+    end
+end
+
+-- An actual choice needs player input before either branch can affect ordering.
+local function NextUnlock(questIDs, completed, canInclude, mode)
+    local child, ambiguous
+    VisitUnlocks(questIDs, completed, canInclude, function(id)
+        if child then ambiguous = true end
+        child = id
+    end, mode)
+    if not ambiguous then return child end
 end
 
 -- A DB unlock can affect planning. It remains a possible offer until the
@@ -1823,8 +1866,15 @@ function Locations.QuickHubPickups(ready, pickups, makePosition, canInclude, onR
         end
     end
     for _, anchor in ipairs(ready) do
-        VisitHubUnlocks(anchor, {anchor.questID}, nil, makePosition, canInclude, function(id, at)
-            if not seen[id] and PossiblePickup(id, onReady) then Add(anchor, id, at, true, false) end
+        VisitUnlocks({anchor.questID}, {}, canInclude, function(id)
+            local entries = startsByMap[anchor.mapID] and startsByMap[anchor.mapID][id]
+            if entries and not seen[id] and PossiblePickup(id, onReady) then
+                for _, point in ipairs(entries.points) do
+                    if point.npcID and GiverMatchesFaction(point, UnitFactionGroup("player")) then
+                        Add(anchor, id, makePosition(point.mapID, point.x, point.y), true, false)
+                    end
+                end
+            end
         end)
     end
     return results
@@ -2419,6 +2469,88 @@ function Locations.ScanUnitDrops(units, current, done)
     return true
 end
 
+-- A completed A -> B delivery followed by B -> A is still a return
+-- trip after a reload. Require the same two givers in opposite roles.
+local function ReverseDelivery(id, inRegion)
+    local quest = provider.Quest
+    if not quest.finishedBy or not quest.objectives or next(quest.objectives(id) or EMPTY) then return end
+    local row = quest.GetAll(id, START_FIELDS)
+    if not row then return end
+    local faction, sources = UnitFactionGroup("player"), {}
+    local function CommonGiver(a, b, localOnly)
+        if not a or not b then return end
+        local matches = {}
+        for _, point in ipairs(EntityLocations(a, sources)) do
+            if GiverMatchesFaction(point, faction) and (not not inRegion(point)) == localOnly then
+                matches[point.giver] = true
+            end
+        end
+        for _, point in ipairs(EntityLocations(b, sources)) do
+            if matches[point.giver] then return true end
+        end
+    end
+    for _, list in ipairs({row[3] or EMPTY, row[4] or EMPTY, priorSteps[id] or EMPTY}) do
+        for _, parent in ipairs(list) do
+            local done = parent > 0 and TurnedIn(parent)
+            if Readable(done) and done and CommonGiver(row[1], quest.finishedBy(parent), true) then
+                local previous = quest.GetAll(parent, START_FIELDS)
+                if previous and CommonGiver(previous[1], quest.finishedBy(id), false) then return true end
+            end
+        end
+    end
+end
+
+-- Only real future stops count. A quest category or a starting NPC back
+-- home on the current step is not evidence of a return trip.
+function Locations.ChainReturns(id, inRegion, onReady, objective)
+    if not LoadProvider() or not provider.Quest.GetAllIds or not provider.Quest.GetAll then return false end
+    if not indexed then BuildPickupIndex(onReady) return false end
+    if not objective and ReverseDelivery(id, inRegion) then return true end
+    local faction, db = UnitFactionGroup("player"), provider.Quest
+    local sources = {}
+    local function Local(entities)
+        for _, point in ipairs(EntityLocations(entities, sources)) do
+            if GiverMatchesFaction(point, faction) and inRegion(point) then return true end
+        end
+    end
+    -- A chain's final step can send us out for an objective and back for
+    -- the hand-in. Never treat that hand-in as future work once ready.
+    if objective and db.finishedBy then
+        local row = db.GetAll(id, START_FIELDS)
+        if row and (priorSteps[id] or successors[id] or next(row[3] or EMPTY) or next(row[4] or EMPTY))
+            and Local(db.finishedBy(id)) then return true end
+    end
+    if not successors[id] then return false end
+    local level = UnitLevel("player")
+    if not Readable(level) then return false end
+    -- Branches may converge on a shared successor. Inspect each quest once.
+    local seen, queue, cursor = {[id]=true}, {id}, 1
+    while cursor <= #queue do
+        for child in pairs(successors[queue[cursor]] or EMPTY) do
+            if not seen[child] then
+                seen[child] = true
+                if ReachableGoal(child, level) and not (db.blocked and db.blocked(child)) then
+                    local row = db.GetAll(child, START_FIELDS)
+                    if row then
+                        if Local(row[1]) or db.finishedBy and Local(db.finishedBy(child)) then return true end
+                        local objectives = db.objectives and db.objectives(child)
+                        if objectives then
+                            for _, groups in ipairs(ObjectiveGroups(objectives)) do
+                                for _, group in ipairs(groups) do
+                                    if Local(group.sources) then return true end
+                                end
+                            end
+                        end
+                        queue[#queue + 1] = child
+                    end
+                end
+            end
+        end
+        cursor = cursor + 1
+    end
+    return false
+end
+
 -- Search once across recorded maps. Keep the best reachable site for
 -- the whole quest, or one per matched log row when resolving several.
 function Locations.FindObjectiveWaypoint(id, start, makePosition, cache, projected, rows)
@@ -2450,13 +2582,15 @@ function Locations.FindObjectiveWaypoint(id, start, makePosition, cache, project
                         mapped = C_Map.GetMapInfo(mapID) ~= nil
                         cache.maps[mapID] = mapped
                     end
-                    if mapped and (not start.inRegion or start.inRegion(point)) then
+                    local remote = mapped and start.inRegion and not start.inRegion(point)
+                    if mapped and (not remote or start.returnChain and start.returnChain(id, true)) then
                         local position = ObjectivePosition(point, makePosition, cache)
                         if position then
                             local connected = mapID == start.mapID
                                 or (position.continentID == start.continentID and position.continentID
                                     and position.worldX and position.worldY and start.worldX and start.worldY)
                             local rank = connected and 0 or mapID == assignedMap and 1 or 2
+                            if remote then rank = rank + 3 end
                             local distance = connected and QuestLoomRouter.Distance(start, position) or 0
                             if not best or rank < best.rank or (rank == best.rank and
                                 (distance < best.distance or (distance == best.distance and mapID < best.mapID))) then
@@ -2501,52 +2635,88 @@ function Locations.ObjectiveTargets(id, start, project, pass)
     if #matched > 0 then return matched end
 end
 
--- Compare travel for up to two known successors in a chain. Only trace an
--- unambiguous path, and use the waypoint without guessing combat duration.
+-- Only tightly grouped sites predict a useful visit. Scattered or missing
+-- locations do not prevent looking further down the quest chain.
+local function FieldSite(group, makePosition)
+    local sites = EntityLocations(group.sources)
+    local target
+    for _, site in ipairs(sites) do
+        local position = makePosition(site.mapID, site.x, site.y)
+        target = target or position
+        if not NearWaypoint(target, position, 250) then return end
+    end
+    return target
+end
+
+function Locations.ChainDestinations(parent, offer, makePosition, canInclude)
+    if not indexed or not provider.Quest.objectives or not provider.Quest.finishedBy then return end
+    local quest = provider.Quest
+    -- A single guaranteed quest item already in the bags gives no
+    -- preparation benefit. Never infer ownership from a choice of rewards.
+    local rewards = quest.guaranteedItems and quest.guaranteedItems(offer.id)
+    if rewards and #rewards == 1 and provider.Item and provider.Item.class
+        and provider.Item.class(rewards[1]) == 12 and HasCarriedItem(rewards[1]) then return end
+    local at = makePosition(offer.point.mapID, offer.point.x, offer.point.y)
+    if not NearWaypoint(parent, at, 125) then return end
+    local giver = Locations.FindTurnIn(offer.id, at, makePosition)
+    local hub = giver and makePosition(giver.mapID, giver.x, giver.y)
+    local id, completed, targets = offer.id, {[parent.questID]=true}, {}
+    while id do
+        local objectives = quest.objectives(id)
+        if objectives and next(objectives) then
+            for _, groups in ipairs(ObjectiveGroups(objectives)) do
+                for _, group in ipairs(groups) do
+                    local site = FieldSite(group, makePosition)
+                    if site then targets[#targets + 1] = site end
+                end
+            end
+        end
+        id = NextUnlock({id}, completed, canInclude, "future")
+    end
+    if #targets > 0 then return targets, hub or parent end
+end
+
+-- A travel quote needs each leg to be known. The initial pickup belongs
+-- at the hand-in hub. Subsequent quests can take us to other hubs.
 function Locations.HubFollowUpVisits(ready, makePosition, canInclude, onReady)
     if not LoadProvider() then return EMPTY end
     if not indexed then
         BuildPickupIndex(onReady)
         return EMPTY
     end
-    local results, quest, included, chains = {}, provider.Quest, {}, 0
+    local results, quest, included = {}, provider.Quest, {}
+    local function Eligible(id)
+        return not included[id] and canInclude(id) and (not pickupCeiling or PossiblePickup(id, onReady))
+    end
     for _, root in ipairs(ready) do
-        local anchor, parentIDs, completed = root, root.questIDs or {root.questID}, nil
-        local chain = {}
-        for _ = 1, 2 do
-            local step, successor, ambiguous
-            VisitHubUnlocks(anchor, parentIDs, completed, makePosition, canInclude, function(id, at, projected)
-                if included[id] or (pickupCeiling and not PossiblePickup(id, onReady)) then return end
-                if successor and successor ~= id then ambiguous = true end
-                successor = id
-                local category, objectives = quest.zoneOrSort(id), quest.objectives(id)
-                if not category or category <= 0 or dungeons[category] or dungeonAreas[category]
-                    or type(objectives) ~= "table" then return end
-                local target
-                if next(objectives) ~= nil then
-                    local mobs, objects = objectives[1] or EMPTY, objectives[2] or EMPTY
-                    if #mobs + #objects ~= 1 or objectives[3] or objectives[4] or objectives[5] or objectives[6] then return end
-                    local cache = Locations.NewObjectivePass(at.mapID, makePosition)
-                    local point = Locations.FindObjectiveWaypoint(id, at, makePosition, cache, true)
-                    target = point and makePosition(point.mapID, point.x, point.y)
-                    if not NearWaypoint(at, target, 2600) then return end
-                end
-                local giver = Locations.FindTurnIn(id, target or at, makePosition)
-                local finish = giver and makePosition(giver.mapID, giver.x, giver.y)
-                if not NearWaypoint(at, finish, 2600) then return end
-                if not step or QuestLoomRouter.Distance(anchor, at) < QuestLoomRouter.Distance(anchor, step.start) then
-                    step = { id = id, start = at, target = target, finish = finish, completed = projected }
-                end
-            end)
-            if not step or ambiguous then break end
-            included[step.id] = true
-            chain[#chain + 1] = step
-            anchor, parentIDs, completed = step.finish, {step.id}, step.completed
+        local anchor, parentIDs = root, root.questIDs or {root.questID}
+        local chain, completed = {}, {}
+        while true do
+            local id = NextUnlock(parentIDs, completed, Eligible)
+            if not id then break end
+            local category = quest.zoneOrSort(id)
+            if not category or category <= 0 or dungeons[category] or dungeonAreas[category] then break end
+            local pickup = Locations.FindQuestStart(id, anchor, makePosition)
+            local at = pickup and makePosition(pickup.mapID, pickup.x, pickup.y)
+            if not at or (#chain == 0 and not NearWaypoint(anchor, at, 125)) then break end
+            local target
+            local objectives = quest.objectives(id)
+            if objectives and next(objectives) then
+                -- Quote the nearest known site for a single objective, without
+                -- consulting live quest progress for a future quest.
+                local cache = Locations.NewObjectivePass(at.mapID, makePosition)
+                local point = Locations.FindObjectiveWaypoint(id, at, makePosition, cache, true)
+                target = point and makePosition(point.mapID, point.x, point.y)
+                if not target then break end
+            end
+            local giver = Locations.FindTurnIn(id, target or at, makePosition)
+            local finish = giver and makePosition(giver.mapID, giver.x, giver.y)
+            if not finish then break end
+            included[id] = true
+            chain[#chain + 1] = {id=id, start=at, target=target, finish=finish}
+            anchor, parentIDs = finish, {id}
         end
-        if #chain > 0 then
-            results[root], chains = chain, chains + 1
-            if chains == 3 then break end
-        end
+        if #chain > 0 then results[root] = chain end
     end
     return results
 end
@@ -2831,6 +3001,43 @@ function Locations.ObjectiveZones(id, start, project, pass, player, band, ceilin
     if not chosen or chosen.blocked then chosen = choices[1] end
     if chosen.blocked then return choices end
     return choices, chosen
+end
+
+-- Match live rows without enumerating or projecting spawn sites. A quest
+-- with alternate sources only inherits the rank of its chosen enemy.
+function Locations.DifficultyTargets(id, rows)
+    if not LoadProvider() or not provider.Quest.objectives then return end
+    local objectives = provider.Quest.objectives(id)
+    if not objectives then return end
+    local targets = {}
+    for kind, groups in ipairs(ObjectiveGroups(objectives)) do
+        for _, group in ipairs(groups) do
+            local _, matched, index = ObjectiveStatus(rows, objectiveTypes[kind], group, #groups == 1)
+            if matched and not GroupAction(kind, group, rows[index]) then
+                if targets[index] ~= nil then targets[index] = false
+                else targets[index] = group end
+            end
+        end
+    end
+    return targets
+end
+
+function Locations.DifficultyEnemy(group, preferred, item)
+    local sources = group.sources
+    local enemies = sources[1] or EMPTY
+    local id
+    if preferred then
+        for _, npc in ipairs(enemies) do
+            if npc == preferred then id = npc break end
+        end
+    end
+    if not id and #enemies == 1 and not (sources[2] and sources[2][1]) then id = enemies[1] end
+    if not id then return end
+    local npc = provider.Npc
+    local level = (npc.maxLevel and npc.maxLevel(id)) or (npc.minLevel and npc.minLevel(id))
+    local chance = item and group.id and DropChance(group.id, id, true)
+    if chance == 0 then return end
+    return npc.rank and npc.rank(id), level, chance
 end
 
 function Locations.GetObjectives(questID, mapID, wantSpawns, objectivePass)

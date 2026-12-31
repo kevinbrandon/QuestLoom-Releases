@@ -323,7 +323,7 @@ function Ground.CityPlan(a, b, request, roads, world)
     local city = addon.CityPaths
     local start, goal = city.Locate(a), city.Locate(b)
     if not start or not goal then return end
-    local goalKey = (roads and "city-road/" or "city/") .. goal
+    local goalKey = (roads and "city-road/" or "city/") .. a.mapID .. "/" .. goal
     local key = goalKey .. "/" .. start
     local chain = cache[key]
     if chain == nil then
@@ -335,7 +335,7 @@ function Ground.CityPlan(a, b, request, roads, world)
             for _, job in ipairs(jobs) do
                 if job.goalKey == goalKey then return nil, "pending" end
             end
-            Queue(city.Search(start, goal, roads), key, goalKey)
+            Queue(city.Search(a.mapID, start, goal, roads), key, goalKey)
             return nil, "pending"
         end
     end

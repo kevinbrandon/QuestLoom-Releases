@@ -220,29 +220,27 @@ local function FindSites(player, route, last, home)
 end
 
 local function BestInGap(sitesInReach, from, to, full)
-    -- Landmarks on a distant continent have no comparable approach leg.
-    if to and not SameSpace(from, to) then to = nil end
-    local cost = router.AccessibleJourney
-    local direct = not to and 0 or cost(from, to)
-    local lineDistance = to and router.Distance(from, to) or 0
+    if not SameSpace(from, to) then return end
+    local direct = router.AccessibleJourney(from, to)
+    if not direct then return end
+    local lineDistance = router.Distance(from, to)
     local shortlist = {}
     for _, site in ipairs(sitesInReach) do
         local approach = router.Distance(from, site)
-        local extra = math.max(0, approach + (to and router.Distance(site, to) or 0) - lineDistance)
+        local extra = math.max(0, approach + router.Distance(site, to) - lineDistance)
         shortlist[#shortlist + 1] = { at = site, rank = extra + (full and approach * .5 or 0) }
     end
     table.sort(shortlist, function(a, b) return a.rank < b.rank end)
     local best, score, extra
     for index = 1, math.min(#shortlist, VENDORS_PER_LEG) do
         local site = shortlist[index].at
-        local walk, onward = cost(from, site), not to and 0 or cost(site, to)
-        if walk and onward then
-            local seconds = math.max(0, walk + onward - (direct or 0))
+        local seconds, walk = router.VendorDetour(from, site, to, direct)
+        if seconds then
             local rank = seconds + (full and walk * .5 or 0)
             if not score or rank < score then best, score, extra = site, rank, seconds end
         end
     end
-    return best, score, direct and extra
+    return best, score, extra
 end
 
 local function HearthVisit(route, candidates, player, home, travel, vendors, regularVendor, at, canInclude)
@@ -278,7 +276,7 @@ local function HearthVisit(route, candidates, player, home, travel, vendors, reg
     table.insert(before, at, regularVendor)
     local trip = planner.Plan(player, candidate, travel, home)
     if not (trip and trip.index == 1 and trip.kind == "hearth") then return end
-    local followUps = canInclude and addon.QuestieLocations.HubFollowUpVisits(handIns, project, canInclude, changed) or EMPTY
+    local followUps = addon.QuestieLocations.HubFollowUpVisits(handIns, project, canInclude, changed)
     if count < 2 and not next(followUps) then return end
     if next(followUps) then
         local ordinary, grouped = {unpack(before)}, {unpack(after)}
@@ -295,7 +293,7 @@ local function HearthVisit(route, candidates, player, home, travel, vendors, reg
     end
 end
 
-function Vendor.Insert(route, candidates, player, protectFirst, home, travel, canInclude)
+function Vendor.Insert(route, candidates, player, protectFirst, getHome, travel, canInclude)
     forecast = nil
     local routing = addon.PartyPlan and addon.PartyPlan.RouteOptions(options) or options
     if not routing.vendorRouting or not Mapped(player) then return end
@@ -307,12 +305,16 @@ function Vendor.Insert(route, candidates, player, protectFirst, home, travel, ca
     if not deadline or skippedAt or not CanMakeRoom(bags) then return end
 
     local first = protectFirst and route[1] and 2 or 1
+    if not route[first] then return end
     local last = math.max(first, deadline)
-    if protectFirst or not SameSpace(player, home) then home = nil end
+    local home = getHome and getHome()
+    if not SameSpace(player, home) then home = nil end
     local vendors = FindSites(player, route, last, home)
+    if #vendors == 0 then return end
+    local hearthLeg = home and addon.TravelPlanner.HearthLeg(player, route, travel, home)
     local best, score, at, extra
     for index = last, first, -1 do
-        local from = index == 1 and player or router.Exit(route[index - 1])
+        local from = index == hearthLeg and home or index == 1 and player or router.Exit(route[index - 1])
         if SameSpace(player, from) then
             local site, rank, seconds = BestInGap(vendors, from, route[index], free == 0)
             if site and (not score or rank < score - .01) then best, score, at, extra = site, rank, index, seconds end
@@ -320,13 +322,13 @@ function Vendor.Insert(route, candidates, player, protectFirst, home, travel, ca
     end
     if not best then return end
 
-    if at == 1 and firstPassSlots and firstPassSlots < free and StartSweepFirst(player, route[1], best) then
-        -- Keep the sale in the forecast. Bag updates will bring it forward
-        -- when another pass would fill the remaining space.
-        at, extra = 2, nil
+    if at == 1 and (not hearthLeg or hearthLeg > 2) and firstPassSlots and firstPassSlots < free and StartSweepFirst(player, route[1], best) then
+        -- The end of a sweep may be far from its starting point.
+        local _, _, later = BestInGap({best}, router.Exit(route[1]), route[2], false)
+        if later then at, extra = 2, later end
     end
 
-    if home then
+    if hearthLeg == 1 and not protectFirst and canInclude then
         local combined, vendor, count, savings = HearthVisit(route, candidates, player, home, travel, vendors, best, at, canInclude)
         if combined then
             for index, stop in ipairs(combined) do route[index] = stop end

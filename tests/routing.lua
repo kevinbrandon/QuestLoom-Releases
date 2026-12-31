@@ -114,6 +114,59 @@ do
 end
 print("Verified area routing, projected hand-ins, conflicting deliveries and directed sweep exits")
 
+-- Model Sen'jin with three northern stops, two island objectives and
+-- a village hand-in. The same geometry must work in the other direction.
+do
+    local R = QuestLoomRouter
+    local function Point(id, yards, ready, map)
+        return {questID=id, mapID=map or 1411, continentID=1, worldX=0, worldY=yards,
+            label="Stop "..id, kind=ready and "turnIn" or "objective", turnInCount=ready and 1 or 0}
+    end
+    local order = {"region","items","distance"}
+    for _, sign in ipairs({1,-1}) do
+        local start = Point(0,0)
+        local town, road, gate = Point(1,1550*sign,true), Point(2,1420*sign), Point(3,2200*sign)
+        local village, beach, island = Point(4,90*sign,true), Point(5,-480*sign), Point(6,-910*sign)
+        local city = Point(7,2450*sign,true,1454)
+        town.itemSource, city.itemSource = "bags", "bags"
+        beach.xpTurnIn, island.xpTurnIn, gate.xpTurnIn = town, town, city
+        local input = {town,road,gate,village,beach,island,city}
+        local result = R.OrderByPriority(input,start,order,nil,true)
+        assert(result[1]==village and result[2]==beach and result[3]==island, "Finish southern work before item deliveries")
+        assert(result[4]==town and result[5]==road and result[6]==gate and result[7]==city)
+        assert(table.concat(order,",")=="region,items,distance" and input[1]==town)
+        assert(R.OrderByPriority({island,town},start,{"items","region"})[1]==town, "Respect a higher priority")
+        result = R.OrderByPriority({city,gate,road,town},start,R.PriorityOrder({partyQuestSort="region"}))
+        assert(result[1]==road and result[2]==town and result[3]==gate and result[4]==city, "Advance when local work clears")
+        -- The nearer camp is on the way out. Finish the opposite side first
+        -- when we know the onward trip, even if the destination isn't ready.
+        local north, south = Point(8,360*sign), Point(9,-710*sign)
+        assert(R.OrderByRegion({north,south}, start)[1]==north)
+        south.xpTurnIn = town
+        result = R.OrderByRegion({north,south}, start)
+        assert(#result==2 and result[1]==south, "Head toward a distant same-zone hand-in after finishing nearby work")
+        south.xpTurnIn = city
+        result = R.OrderByRegion({north,south}, start)
+        assert(#result==2 and result[1]==south and result[2]==north, "Price the future exit without a fake pin")
+        south.xpTurnIn = nil
+        result = R.OrderByRegion({north,city,south},start)
+        assert(result[1]==south and result[2]==north and result[3]==city)
+        local beside = Point(10,20,true)
+        assert(R.OrderByRegion({north,city,south,beside},start)[1]==beside and beside.nearbyTurnIn)
+        R.OrderByRegion({north,city,south,beside},south)
+        assert(not beside.nearbyTurnIn, "Moving away clears the old nearby hand-in")
+    end
+    local start, island, remote = Point(0,0), Point(1,1000), Point(2,50,true,1454)
+    local child = Point(3,540,false,9876)
+    QL.QuestieLocations = {RegionMap=function(map) return map==9876 and 1411 or map end}
+    local result = R.OrderByRegion({remote,island,child},start)
+    assert(result[3]==remote, "Finish the zone including child maps before crossing a nearby boundary")
+    QL.QuestieLocations = nil
+    assert(#R.OrderByRegion({},start)==0 and R.OrderByRegion({remote},start)[1]==remote)
+    assert(R.StopReason(island,"region",true)=="Finish this area before moving on")
+end
+print("Verified regional progression, local hand-ins, mirrored exits, zone boundaries and priority stacking")
+
 assert(loadfile("Terrain.lua"))("QuestLoom", QL)
 assert(loadfile("Gathering.lua"))("QuestLoom", QL)
 C_QuestLog = {}

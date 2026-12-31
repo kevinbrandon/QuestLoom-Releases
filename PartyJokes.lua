@@ -72,7 +72,7 @@ local function SendOffers(now)
 end
 
 function Jokes.Update(tracked)
-    local roster, now = addon.PartyPlan.JokeRoster(), GetTime()
+    local roster, now = addon.PartyPlan.PairedRoster(), GetTime()
     if not roster or (not tracked and group == roster and now < nextUpdate) then return end
     local pack = Pack(roster)
     if not pack then return end
@@ -109,7 +109,7 @@ function Jokes.Update(tracked)
 end
 
 function Jokes.Accept(id)
-    local pack = Pack(addon.PartyPlan.JokeRoster())
+    local pack = Pack(addon.PartyPlan.PairedRoster())
     if not pack then return end
     if rounds[id] and rounds[id].done then rounds[id] = nil end
     Enroll(pack, id, GetTime())
@@ -128,7 +128,7 @@ end
 -- Handling the party draw suppresses a solo joke for every participant.
 -- Only the local speaker can defer their own quest completion sound.
 function Jokes.Complete(id, after)
-    local roster = addon.PartyPlan.JokeRoster()
+    local roster = addon.PartyPlan.PairedRoster()
     local pack = Pack(roster)
     if not pack then return false end
     local round = rounds[id]
@@ -141,7 +141,7 @@ function Jokes.Complete(id, after)
     local message = ("D%x,%x,%d,%d"):format(id, round.tickets[roster.player].value, take, GetServerTime())
     if not addon.PartyPlan.SendJoke(roster, message) then
         C_Timer.After(.5, function()
-            if roster == addon.PartyPlan.JokeRoster() and Pack(roster) and rounds[id] == round then
+            if roster == addon.PartyPlan.PairedRoster() and Pack(roster) and rounds[id] == round then
                 addon.PartyPlan.SendJoke(roster, message)
             end
         end)

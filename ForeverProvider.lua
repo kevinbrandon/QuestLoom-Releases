@@ -241,6 +241,10 @@ local function Quests(db, old, dungeon)
     function quest.finishedBy(id)
         return Givers(db.qe and db.qe[id]) or Read(old,"finishedBy",id)
     end
+    function quest.guaranteedItems(id)
+        local rewards = db.qrw and db.qrw[id]
+        return rewards and rewards[4]
+    end
     function quest.objectives(id)
         local row, other = extra[id], Read(old,"objectives",id)
         if not row or not (row[8] or row[9] or row[10]) then return other end

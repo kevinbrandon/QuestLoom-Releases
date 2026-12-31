@@ -25,7 +25,7 @@ local QUEST_TITLE_INSET, QUEST_DETAIL_INSET = 24, 42
 local QUEST_USE_ICON_SIZE, QUEST_RIGHT_INSET = 32, 4
 local NEARBY_RANGES = { 250, 500, 750, 1000, 1500, 2000, 3000, 5000 }
 local DEFAULT_NEARBY_RANGE = 1000
-local DETAIL_RANGES_METERS, DEFAULT_DETAIL_RANGE_METERS = { 25, 50, 75, 100, 150, 200, 300, 500, 0 }, 100
+local DETAIL_RANGE = { default = 100, maximum = 500, step = 5 }
 local BAG_AUCTION_MINIMUMS = { 0, 10, 20, 25, 30, 50, 75, 100, 200, 500 }
 local METERS_PER_YARD = 0.9144
 local IDLE_FADE = { delay = 3, duration = 0.5, alpha = 0.25 }
@@ -73,6 +73,10 @@ local SORT_CHOICES = {
         description = "Ranks quests by net gold per hour. Adds cash and the vendor value of rewards, then subtracts quest costs and flight fares." },
     { id = "items", label = "Quest item turn-ins", short = "Items",
         description = "Prioritizes deliveries from your bags, then quests you can finish with a bank pickup. Uses your last personal bank scan." },
+    { id = "difficulty", label = "Easiest first", short = "Difficulty",
+        description = "Ready hand-ins first, then grey, green, yellow, orange and red. Within each color, favors solo work over groups, elites and bosses. Compares enemy levels, remaining counts and known drop chances." },
+    { id = "region", label = "Regional progression", short = "Regional",
+        description = "Finish nearby camps before moving toward distant hubs and the next zone. Put this first to keep turn-in priorities local." },
     { id = "teammates", label = "Most teammates", short = "Teammates",
         description = "Puts quests shared by the most party members first. Ties follow quest log order." },
 }
@@ -659,7 +663,8 @@ end
 
 local function UpdateRouteControls()
     local routing = Tracker.RouteOptions()
-    for key, button in pairs(panel.routeToggles) do
+    for _, button in pairs(panel.routeToggles) do
+        local key = button.routeOption
         local enabled = (button.localOnly and options or routing)[key] == true
         if key == "ignoreGreenPriority" then enabled = not enabled end
         if key == "routePaused" then
@@ -748,7 +753,7 @@ function Tracker.LayoutMapRange(map, bottom)
         slider.label = TrackerText.New(slider, "GameFontHighlightSmall", "detail")
         slider.label:SetPoint("RIGHT", slider, "LEFT", -6, 0)
         ThemeText(slider.label, "detail")
-        SetControlHint(slider, "Waypoints for this character\nChanges the map display only. The full route stays planned.\nLeft · Hide all trails and keep only minimap tokens\nRight · Entire route\nForeverDB shows how many visible Orgrimmar legs use the city walking map. Hover a pin for its path source.")
+        SetControlHint(slider, "Waypoints for this character\nChanges the map display only. The full route stays planned.\nLeft · Hide all trails and keep only minimap tokens\nRight · Entire route\nForeverDB shows how many visible city legs use the city walking map. Hover a pin for its path source.")
         slider:SetScript("OnValueChanged", function(self, value)
             if self.syncing then return end
             value = math.floor(value + .5)
@@ -801,11 +806,13 @@ function Tracker.LayoutRouteMap(bottom)
     if not map then
         map = addon.CreateRouteMap(panel.summary)
         Tracker.routeMap = map
-        map.toggleSize = function()
+        map.sizeButton = IconButton(map.viewport, "Interface\\Buttons\\UI-PlusButton-UP", "Maximize map", function()
             if layoutGesture then return end
             panel.mapMaximized = not panel.mapMaximized
             QueueRefresh()
-        end
+        end)
+        map.sizeButton:SetFrameLevel(map:GetFrameLevel() + 7)
+        map.sizeButton:SetPoint("TOPRIGHT", map.viewport, "TOPRIGHT", -4, -4)
         map.showGuild = options.showGuildLocations == true
         map.grips = { Tracker.CreateSummaryGrip(map, true), Tracker.CreateSummaryGrip(map, false) }
     end
@@ -818,6 +825,8 @@ function Tracker.LayoutRouteMap(bottom)
         local custom = options.trackerSummary
         width = custom and custom.width > width and math.min(custom.width, map.maxWidth) or map.maxWidth
     end
+    map.sizeButton:SetNormalTexture(panel.mapMaximized and "Interface\\Buttons\\UI-MinusButton-UP" or "Interface\\Buttons\\UI-PlusButton-UP")
+    map.sizeButton.tooltip = panel.mapMaximized and "Minimize map" or "Maximize map"
     for _, grip in ipairs(map.grips) do grip:SetShown(panel.mapMaximized == true) end
     local scale = math.min((width - 24) / art.w, maxHeight / art.h)
     Tracker.SizeSummary(math.max(panel:GetWidth(), width))
@@ -838,6 +847,7 @@ end
 
 local function UpdateHeaderLayout()
     local titleInset = 36 + (panel.strategyButton and panel.strategyButton:GetWidth() + 4 or 0)
+        + (panel.roadButton and panel.roadButton:GetWidth() + 4 or 0)
         + (panel.waypointButton and panel.waypointButton:GetWidth() + 4 or 0)
     panel.routeLabel:SetPoint("TOPLEFT", panel.summary, "TOPLEFT", 12, -5)
     panel.routeLabel:SetPoint("TOPRIGHT", panel.summary, "TOPRIGHT", -titleInset, -5)
@@ -1383,7 +1393,32 @@ function ItemRows.LayoutNarration(row, questID)
     return button:GetWidth() + 4
 end
 
-local function LayoutQuestUseIcon(row, quest, complete, expanded, narrationWidth)
+function Tracker.ShareChanged()
+    if panel then QueueRefresh() end
+end
+
+function ItemRows.LayoutShare(row, id)
+    local share = addon.PartyShare
+    if not (id and share and share.CanShareWaypoint and share.CanShareWaypoint(id)) then
+        if row.share then row.share:Hide() end
+        return 0
+    end
+    if not row.share then
+        row.share = Button(row, "Share", 56, function()
+            if row.header.stopNumber and not row.header.pickup and not row.header.partyOnly then
+                addon.PartyShare.SendWaypoint(row.header.questID)
+            end
+        end)
+        row.share:SetHeight(18)
+        row.share:SetPoint("TOPLEFT", row.header, "TOPRIGHT", 4, 0)
+        SetControlHint(row.share, "Share this quest with your party")
+        row.share:HookScript("OnEnter", function() EnterQuestRow(row) end)
+    end
+    row.share:Show()
+    return row.share:GetWidth() + 4
+end
+
+local function LayoutQuestUseIcon(row, quest, complete, expanded, narrationWidth, shareWidth)
     local id, link, texture, charges
     if expanded then id, link, texture, charges = ReadQuestUseItem(quest, complete) end
     if id and not row.useSlot and not InCombatLockdown() then
@@ -1397,9 +1432,11 @@ local function LayoutQuestUseIcon(row, quest, complete, expanded, narrationWidth
         ItemRows.SyncUseButton(slot)
     end
     local inset = QUEST_RIGHT_INSET + (id and (QUEST_USE_ICON_SIZE + 5) or 0) + narrationWidth
-    if row.detailRightInset ~= inset then
-        row.header:SetPoint("TOPRIGHT", -inset, 0)
-        row.detailRightInset = inset
+    row.detailRightInset = inset
+    local headerInset = inset + math.max(0, shareWidth - narrationWidth)
+    if row.headerRightInset ~= headerInset then
+        row.header:SetPoint("TOPRIGHT", -headerInset, 0)
+        row.headerRightInset = headerInset
     end
     row.useItemID = id
     return id and QUEST_USE_ICON_SIZE + 2 or 0
@@ -1907,7 +1944,8 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     row.detailsExpanded, row.autoExpanded = expanded, automatic
     row.previewExpanded, row.collapsed = preview, collapsed
     local narrationWidth = ItemRows.LayoutNarration(row, not collapsed and stopNumber and quest.id)
-    local iconHeight = LayoutQuestUseIcon(row, quest, complete, expanded, narrationWidth)
+    local shareWidth = ItemRows.LayoutShare(row, not bankOnly and not pickup and not partyOnly and stopNumber and quest.id)
+    local iconHeight = LayoutQuestUseIcon(row, quest, complete, expanded, narrationWidth, shareWidth)
     row.readyPrefix, row.readySuffix, row.readyObjective, row.readyPulsing = nil, nil, nil, nil
     local pulse = panel.readyPulses[quest.id]
     local risk = complete and (quest.nearGrey or QuestLoomRouter.UrgentTurnIn(quest)) and " · Near grey" or ""
@@ -1934,6 +1972,7 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
         row.header.label:SetText(title)
     end
     local headerHeight = RouteRows.TitleHeight(row, row.header.label)
+    if shareWidth > 0 then headerHeight = math.max(headerHeight, row.share:GetHeight()) end
     headerHeight = LayoutParty(row, not collapsed and quest.sharedMembers, headerHeight)
     row.header:SetHeight(headerHeight)
 
@@ -2070,7 +2109,6 @@ local function LayoutAbandoned(inventory, offset, width, partyFiltered)
         section:Hide()
         return offset
     end
-    section.offset = offset
     section:ClearAllPoints()
     section:SetPoint("TOPLEFT", panel.content, "TOPLEFT", 0, -offset)
     section:SetWidth(width)
@@ -2180,7 +2218,13 @@ function RouteRows.CreateTask()
     row.disclosure = IconButton(row, "Interface\\Buttons\\UI-PlusButton-UP", "Show task details", Toggle)
     row.disclosure:SetSize(16, 16)
     row.disclosure:SetPoint("TOPLEFT", 6, 0)
-    row:SetScript("OnClick", function(self) if not self.dragged then Toggle() end end)
+    row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    row:SetScript("OnClick", function(self, button)
+        if self.dragged then return end
+        if button == "RightButton" then
+            if self.stop.mapKey then Tracker.RemoveMapWaypoint(self.stop) end
+        else Toggle() end
+    end)
     row:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(self.stop.label)
@@ -2256,7 +2300,7 @@ end
 
 function RouteRows.LayoutTask(row, entry)
     local stop, current = entry.task, entry.stopIndex == 1
-    local key = stop.nodeKey or (stop.kind .. ":" .. stop.mapID .. ":" .. (stop.vendorGiver or stop.label))
+    local key = stop.mapKey or stop.nodeKey or (stop.kind .. ":" .. stop.mapID .. ":" .. (stop.vendorGiver or stop.label))
     if row.stop ~= stop then HideTooltip(row) end
     if row.key ~= key then row.key, row.open = key, nil end
     row.stop = stop
@@ -2267,6 +2311,7 @@ function RouteRows.LayoutTask(row, entry)
     if style then row.label:SetTextColor(style[1], style[2], style[3])
     else TextColor(row.label, current and "accent" or "quest") end
     local action = stop.kind == "book" and "Library book" or stop.kind == "vendor" and "Sell items"
+        or stop.mapKey and "Map pin"
         or stop.kind == "corpse" and "Recover"
         or stop.kind == "bank" and "Bank pickup"
         or stop.kind == "trainer" and "Train" or stop.kind == "gear" and "Farm gear" or style and "Gather" or ""
@@ -2274,7 +2319,9 @@ function RouteRows.LayoutTask(row, entry)
         local buy = RouteRows.RecipeIcon(stop)
         action = action == "" and buy or action .. " · " .. buy
     end
-    local title = RouteRows.NumberedTitle(stop.label .. " · " .. action, entry.stopIndex, current)
+    local label = stop.label
+    if stop.mapIcon then label = "|T" .. stop.mapIcon .. ":14:14|t " .. label end
+    local title = RouteRows.NumberedTitle(label .. " · " .. action, entry.stopIndex, current)
     row.label:SetText(title)
     local height = RouteRows.TitleHeight(row, row.label)
     row.disclosure:SetNormalTexture(expanded and "Interface\\Buttons\\UI-MinusButton-UP" or "Interface\\Buttons\\UI-PlusButton-UP")
@@ -2324,7 +2371,7 @@ function RouteRows.Merge(quests, routePositions, nearbyOnly, focus)
     local extras, known = {}, {}
     for _, quest in ipairs(quests) do known[quest.id] = true end
     for index, stop in ipairs(routeStops) do
-        if stop.kind == "gear" or not focus and (stop.kind == "book" or stop.kind == "vendor" or stop.kind == "recipe"
+        if stop.mapKey or stop.kind == "gear" or not focus and (stop.kind == "book" or stop.kind == "vendor" or stop.kind == "recipe"
             or stop.kind == "trainer" or stop.kind == "bank" or stop.profession) then
             local distanceSq = routedDistances and routedDistances[stop]
             if not nearbyOnly or (index == 1 and stop.kind == "bank") or (distanceSq and distanceSq <= rangeSq) then
@@ -2441,6 +2488,10 @@ local function GroupQuestLocations(quests, routePositions, focus)
                 end
             end
             key, name = Tracker.QuestArea(id, quest.header, point, routePositions[id], focus, spawnCache, viewed)
+            if point and point.returnRegion and point.returnRegion == panel.currentArea
+                and routePositions[id] and not next(selectedLocations) and not options.trackerAllAreas then
+                key, name = locations.RegionMap(point.returnRegion)
+            end
         end
         key, name = key or OTHER_LOCATION, name or "Other quests"
         local group = byKey[key]
@@ -3184,107 +3235,6 @@ function Tracker.GearStatLines(plan)
     return lines
 end
 
-function Tracker.RefreshBooks()
-    local frame = panel and panel.books
-    if not frame or not frame:IsShown() then return end
-    local list, owned, selected, available = addon.LibraryBooks.List(frame.selectedOnly, frame.search:GetText())
-    frame.status:SetText(("%d of 40 collected · %d waypoints · Personal routes only"):format(owned, selected))
-    frame.auto:SetChecked(addon.LibraryBooks.AutoEnabled())
-    frame.filter:SetText(frame.selectedOnly and "All books" or "Waypoints")
-    frame.add:SetText("Add this zone (" .. available .. ")")
-    frame.add:SetEnabled(available > 0)
-    frame.clear:SetEnabled(selected > 0)
-    local empty = frame.selectedOnly and selected == 0 and "No book waypoints. Choose All books to add one."
-        or "No matching books. Clear the search or change the filter."
-    frame.text:SetText(#list == 0 and empty or "")
-    local height = 0
-    for i, entry in ipairs(list) do
-        local row = frame.rows[i]
-        if not row then
-            row = CreateFrame("Frame", nil, frame.content)
-            frame.rows[i] = row
-            row.title = TrackerText.New(row, "GameFontNormal")
-            row.title:SetPoint("TOPLEFT", 0, -4)
-            row.title:SetPoint("TOPRIGHT", -104, -4)
-            row.detail = TrackerText.New(row, "GameFontHighlightSmall")
-            row.detail:SetPoint("TOPLEFT", row.title, "BOTTOMLEFT", 0, -3)
-            row.detail:SetPoint("TOPRIGHT", row.title, "BOTTOMRIGHT", 0, -3)
-            row.toggle = Button(row, "", 94, function() addon.LibraryBooks.Toggle(row.site) end)
-            row.toggle:SetPoint("RIGHT", -3, 0)
-        end
-        row.site = entry.site
-        row.title:SetText(entry.site.title)
-        local zone = entry.here and "|cff8ff1d7" .. entry.zone .. "|r" or entry.zone
-        row.detail:SetText((entry.automatic and "Auto · " or "") .. zone .. " · " .. entry.site.detail)
-        row.toggle:SetText(entry.status or entry.action)
-        row.toggle:SetEnabled(not entry.status)
-        row:SetPoint("TOPLEFT", 0, -height)
-        row:SetPoint("TOPRIGHT", 0, -height)
-        local size = math.max(42, row.title:GetStringHeight() + row.detail:GetStringHeight() + 14)
-        row:SetHeight(size)
-        row:Show()
-        height = height + size
-    end
-    for i = #list+1, #frame.rows do frame.rows[i]:Hide() end
-    frame.content:SetHeight(math.max(frame.scroll:GetHeight(), height))
-    frame.scroll:SetVerticalScroll(math.min(frame.scroll:GetVerticalScroll(), math.max(0, height-frame.scroll:GetHeight())))
-end
-
-function Tracker.ShowBooks()
-    if not panel.books then
-        local frame = CreateDetailsPanel("Library books", 580, 510, Tracker.RefreshBooks, 274)
-        panel.books = frame
-        frame.rows = {}
-        frame.auto = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
-        frame.auto:SetSize(24, 24)
-        frame.auto:SetPoint("TOPRIGHT", -244, -9)
-        frame.auto:SetHitRectInsets(0, -200, 0, 0)
-        local autoLabel = TrackerText.New(frame.auto, "GameFontHighlightSmall")
-        autoLabel:SetPoint("LEFT", frame.auto, "RIGHT", 3, 0)
-        autoLabel:SetWidth(204)
-        autoLabel:SetWordWrap(false)
-        autoLabel:SetText("Auto-add books on zone entry")
-        SetControlHint(frame.auto, "Add missing books while in this zone. Manual waypoints stay when you leave.")
-        frame.auto:SetScript("OnClick", function(self) addon.LibraryBooks.SetAuto(self:GetChecked()) end)
-        frame.scroll:ClearAllPoints()
-        frame.scroll:SetPoint("TOPLEFT", 14, -120)
-        frame.scroll:SetPoint("BOTTOMRIGHT", -28, 18)
-        local label = TrackerText.New(frame, "GameFontHighlightSmall")
-        label:SetPoint("TOPLEFT", 14, -95)
-        label:SetText("Book or location")
-        frame.search = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
-        frame.search:SetAutoFocus(false)
-        frame.search:SetHeight(22)
-        frame.search:SetPoint("TOPLEFT", label, "TOPRIGHT", 16, 5)
-        frame.search:SetPoint("TOPRIGHT", -28, -90)
-        frame.search:SetScript("OnEscapePressed", function(self)
-            self:SetText("")
-            self:ClearFocus()
-        end)
-        frame.search:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-        frame.search:SetScript("OnTextChanged", function()
-            frame.scroll:SetVerticalScroll(0)
-            Tracker.RefreshBooks()
-        end)
-        frame.add = Button(frame, "", 155, addon.LibraryBooks.AddZone)
-        frame.add:SetPoint("TOPLEFT", 14, -60)
-        frame.filter = Button(frame, "", 120, function()
-            frame.selectedOnly = not frame.selectedOnly
-            frame.scroll:SetVerticalScroll(0)
-            Tracker.RefreshBooks()
-        end)
-        frame.filter:SetPoint("LEFT", frame.add, "RIGHT", 6, 0)
-        frame.clear = Button(frame, "Clear waypoints", 150, addon.LibraryBooks.Clear)
-        frame.clear:SetPoint("TOPRIGHT", -28, -60)
-    end
-    panel.books.selectedOnly = false
-    if panel.books.search:GetText() ~= "" then panel.books.search:SetText("") end
-    panel.books:Show()
-    panel.books.scroll:SetVerticalScroll(0)
-    addon.LibraryBooks.Update()
-    Tracker.RefreshBooks()
-end
-
 function Tracker.ShowGear()
     Tracker.Show()
     if panel.lootDrawer then panel.lootDrawer:ShowQuestGear() end
@@ -3520,15 +3470,6 @@ local function ToggleBankView(self)
     Tracker.SetCollapsed(false)
 end
 
-local function ShowAbandonedItems()
-    if bankOnly then ToggleBankView(panel.bankButton) end
-    sharedWith, requireAll, selectedLocations = {}, false, {}
-    options.abandonedItemsExpanded = true
-    Tracker.SetCollapsed(false)
-    local maxScroll = math.max(0, panel.content:GetHeight() - (panel.listHeight or 0))
-    panel.scroll:SetVerticalScroll(math.min(panel.abandoned.offset or 0, maxScroll))
-end
-
 local function SetDungeonFocus(key, actions)
     if not Tracker.CanChangeRoute() then return end
     if key == "all" then key = nil end
@@ -3561,63 +3502,44 @@ local function AddDungeonEntries(menu, selected, selectDungeon)
     end
 end
 
-local function AddDungeonChoices(menu, actions)
+function Tracker.DescribeAutoFocus(menu, actions)
+    if not actions.autoDungeonFocusChanged then return end
+    Tracker.RouteControl(menu:CreateCheckbox("Automatically focus current dungeon",
+        function() return Tracker.RouteOptions().autoDungeonFocus ~= false end,
+        function()
+            if not Tracker.CanChangeRoute() then return end
+            options.autoDungeonFocus = options.autoDungeonFocus == false
+            actions.autoDungeonFocusChanged()
+            Refresh()
+        end))
+end
+
+local function AddDungeonChoices(menu, actions, separateFocus)
     local function Selected(key) return (GetDungeonFocus() or "all") == key end
     local function Select(key) SetDungeonFocus(key, actions) end
-    if actions.autoDungeonFocusChanged then
-        Tracker.RouteControl(menu:CreateCheckbox("Automatically focus current dungeon",
-            function() return Tracker.RouteOptions().autoDungeonFocus ~= false end,
-            function()
-                if not Tracker.CanChangeRoute() then return end
-                options.autoDungeonFocus = options.autoDungeonFocus == false
-                actions.autoDungeonFocusChanged()
-                Refresh()
-            end))
+    if not separateFocus and actions.autoDungeonFocusChanged then
+        Tracker.DescribeAutoFocus(menu, actions)
         menu:CreateDivider()
     end
     Tracker.RouteControl(menu:CreateRadio("All quests", Selected, Select, "all"))
     AddDungeonEntries(menu, Selected, Select)
 end
 
-local function AddShareFilter(sharing, share)
-    local filter = sharing:CreateButton("Share filter · " .. share.FilterLabel())
-    local opener, parent
-    filter:AddInitializer(function(frame, _, menu)
-        frame.fontString:SetTextToFit("Share filter · " .. share.FilterLabel())
-        opener, parent = frame, menu
-    end)
-    local scrollHeight = math.min(360, UIParent:GetHeight() * .5)
-    filter:SetScrollMode(scrollHeight)
-    filter:CreateTitle("Share filter"):AddInitializer(function(_, _, flyout)
-        local point = parent and parent:GetPoint()
-        if not point then return end
-        local leftward = point:sub(-5) == "RIGHT"
-        local room = leftward and (parent:GetLeft() - UIParent:GetLeft()) or (UIParent:GetRight() - parent:GetRight())
-        local width = math.floor(room - flyout.ScrollBar:GetWidth() - 12)
-        flyout:ClearAllPoints()
-        -- Continue away from the parent menus. At a narrow edge, dock above or below Party sharing.
-        if width >= 180 then
-            flyout:SetPoint(leftward and "TOPRIGHT" or "TOPLEFT", parent,
-                leftward and "TOPLEFT" or "TOPRIGHT", 0, opener:GetTop() - parent:GetTop())
-            filter:SetScrollMode(scrollHeight)
-            filter:SetMaximumWidth(width)
-        else
-            local above = UIParent:GetTop() - parent:GetTop()
-            local below = parent:GetBottom() - UIParent:GetBottom()
-            local openBelow = below >= above
-            flyout:SetPoint(openBelow and "TOPLEFT" or "BOTTOMLEFT", parent, openBelow and "BOTTOMLEFT" or "TOPLEFT")
-            filter:SetScrollMode(math.min(scrollHeight, math.max(44, math.max(above, below) - 20)))
-            filter:SetMaximumWidth(0)
-        end
-    end)
-    filter:CreateCheckbox("Current region", share.FilterSelected, share.ToggleFilter, "currentRegion")
-    filter:CreateCheckbox("All quests", share.FilterSelected, share.ToggleFilter)
+local function AddShareFilter(filter, share)
+    filter:SetScrollMode(math.min(360, UIParent:GetHeight() * .5))
+    filter:CreateTitle("Share filter")
+    local function Toggle(key)
+        share.ToggleFilter(key)
+        addon.SettingsPanel.RefreshTab("Party & Social")
+    end
+    filter:CreateCheckbox("Current region", share.FilterSelected, Toggle, "currentRegion")
+    filter:CreateCheckbox("All quests", share.FilterSelected, Toggle)
     local regions = share.Regions()
     if #regions > 0 then
         filter:CreateDivider()
         filter:CreateTitle("Regions")
         for _, region in ipairs(regions) do
-            filter:CreateCheckbox(region.name, share.FilterSelected, share.ToggleFilter, region.id)
+            filter:CreateCheckbox(region.name, share.FilterSelected, Toggle, region.id)
         end
     end
     local locations = addon.QuestieLocations
@@ -3625,7 +3547,7 @@ local function AddShareFilter(sharing, share)
         filter:CreateDivider()
         filter:CreateTitle(group.name)
         for _, dungeon in ipairs(group.entries) do
-            filter:CreateCheckbox(dungeon[1], share.FilterSelected, share.ToggleFilter, dungeon.key)
+            filter:CreateCheckbox(dungeon[1], share.FilterSelected, Toggle, dungeon.key)
         end
     end
     local other = share.OtherDungeons()
@@ -3633,7 +3555,7 @@ local function AddShareFilter(sharing, share)
         filter:CreateDivider()
         filter:CreateTitle("Other dungeons")
         for _, key in ipairs(other) do
-            filter:CreateCheckbox(locations.DungeonLabel(key), share.FilterSelected, share.ToggleFilter, key)
+            filter:CreateCheckbox(locations.DungeonLabel(key), share.FilterSelected, Toggle, key)
         end
     end
 end
@@ -3669,8 +3591,8 @@ function Tracker.LayoutSections()
     local below = footer and (TITLE_HEIGHT + height) or 0
     panel.summary:SetShown(expanded)
     panel.collapse.tooltip = options.trackerCollapsed and "Expand quest tracker"
-        or expanded and "Hide route controls\nClick terrain to switch map sizes. Drag a corner of the larger map to resize it."
-            .. "\nScroll to zoom, drag to pan, right-click to reset."
+        or expanded and "Hide route controls\nClick the + or − on the map to switch sizes. Drag a lower corner to resize the larger map."
+            .. "\nClick terrain or an icon to add a waypoint. Right-click a waypoint to remove it.\nScroll to zoom, drag to pan, right-click terrain to reset."
             .. "\nCtrl-left-click to zoom in or Ctrl-right-click to zoom out."
         or "Show route controls"
     panel.listShift = TITLE_HEIGHT + height - LIST_OFFSET
@@ -3854,7 +3776,7 @@ function Tracker.AddStopEntries(tooltip, stop, view)
         if color then tooltip:AddLine(label, color[1], color[2], color[3], true)
         else tooltip:AddLine(label, .72, .92, .89, true) end
     end
-    if stop.kind == "book" or stop.kind == "trainer" or stop.kind == "bank" then
+    if stop.mapKey or stop.kind == "book" or stop.kind == "trainer" or stop.kind == "bank" then
         tooltip:AddLine(stop.mapName .. " · " .. stop.detail, .72, .90, .86, true)
         if stop.training then
             for i=1,math.min(#stop.training,limit) do
@@ -4083,8 +4005,10 @@ end
 
 local function TravelDetail(plan)
     local to = plan.to and (plan.to.name:match("^[^,]+") or plan.to.name)
+    if plan.index > 1 then return QuestLoomRouter.TravelAfter(plan) end
     if plan.kind == "flight" then
         local nextStep = (plan.hops or 1) > 1 and " · then transfer"
+            or plan.nextTravel and (" · " .. QuestLoomRouter.TravelAfter(plan.nextTravel))
             or (plan.walkAfter or 0) > 0 and " · then walk" or ""
         return "Fly to " .. to .. nextStep
     end
@@ -4126,6 +4050,7 @@ end
 -- Grouped stops may contain several quests. A manually chosen member owns
 -- the focus title, row highlight, and party comparison together.
 local function FocusAtStop(stop)
+    if stop.mapKey then return nil, "Current stop · Map pin", stop.label end
     if stop.kind == "corpse" then return nil, "Current stop · Recover", stop.label end
     if stop.partyMembers then
         local id = stop.partyForYou and stop.questID or nil
@@ -4304,8 +4229,8 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
         panel.routeLabel:SetText(label .. " · " .. #stops .. (#stops == 1 and " stop" or " stops"))
         if inSearchArea then
             panel.routeDetail:SetText("In search area" .. (stop.targetLabel and " · " .. stop.targetLabel or ""))
-        elseif travelPlan and travelPlan.index == 1 then
-            local detail = stop.vendorHandIns and travelPlan.kind == "hearth"
+        elseif travelPlan and travelPlan.index <= 2 then
+            local detail = travelPlan.index == 1 and stop.vendorHandIns and travelPlan.kind == "hearth"
                 and string.format("Hearth to %s · %d %s", travelPlan.name, stop.vendorHandIns,
                     stop.vendorHandIns == 1 and "turn-in" or "turn-ins")
             panel.routeDetail:SetText(detail or TravelDetail(travelPlan))
@@ -4327,7 +4252,7 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
         panel.routeDetail:SetText("")
     end
     -- Keep navigation instructions visible, with the quest and its rationale on the row and tooltip.
-    local travelVisible = not not (stop and not inSearchArea and travelPlan and travelPlan.index == 1)
+    local travelVisible = not not (stop and not inSearchArea and travelPlan and travelPlan.index <= 2)
     if panel.routeDetail:IsShown() ~= travelVisible then
         panel.routeDetail:SetShown(travelVisible)
         QueueRefresh()
@@ -4538,12 +4463,13 @@ local function CreateListControls(parent, actions)
     panel.recalculate = refresh
     panel.routeToggles = {}
     local anchor = refresh
-    local function RouteToggle(key, texture, label, hint, toggle, localOnly)
-        local button = HeaderButton(localOnly and parent or tools, "", 23, function(self)
+    local function RouteToggle(key, texture, label, hint, toggle, localOnly, shortcut)
+        local container = (localOnly or shortcut) and parent or tools
+        local button = HeaderButton(container, "", 23, function(self)
             HideTooltip(self)
             toggle(actions)
         end)
-        if localOnly and anchor:GetParent() ~= parent then button:SetPoint("TOPRIGHT", -9, -4)
+        if anchor:GetParent() ~= container then button:SetPoint("TOPRIGHT", -9, -4)
         else button:SetPoint("RIGHT", anchor, "LEFT", -4, 0) end
         button.icon = button:CreateTexture(nil, "ARTWORK")
         if key == "routeLock" then
@@ -4558,7 +4484,8 @@ local function CreateListControls(parent, actions)
         TextureColor(button.selectedWash, "accent", .24)
         SetControlHint(button, "")
         button.label, button.hint, button.localOnly = label, hint, localOnly
-        panel.routeToggles[key], anchor = button, button
+        button.routeOption = key
+        panel.routeToggles[shortcut or key], anchor = button, button
         return button
     end
     if actions.toggleRouteLock then
@@ -4570,10 +4497,12 @@ local function CreateListControls(parent, actions)
                 UpdateRouteControls()
             end)
     end
-    if actions.terrainChanged and addon.Terrain then
-        panel.roadButton = RouteToggle("stickToRoads", "Interface\\Icons\\INV_Misc_Map_01", "Stick to roads",
-            "Prefer mapped roads and recorded paths when walking.", ToggleRoadPreference)
+    local function Roads(shortcut)
+        if not actions.terrainChanged or not addon.Terrain then return end
+        return RouteToggle("stickToRoads", "Interface\\Icons\\INV_Misc_Map_01", "Stick to roads",
+            "Prefer mapped roads and recorded paths when walking.", ToggleRoadPreference, false, shortcut)
     end
+    Roads()
     if actions.sortChanged then
         panel.greenButton = RouteToggle("ignoreGreenPriority", "Interface\\Icons\\INV_Misc_Note_05",
             "Prioritize green turn-ins", "On · Do ready green quests near the grey cutoff first.\nOff · Move a solo objective first only when it saves travel time.",
@@ -4599,6 +4528,7 @@ local function CreateListControls(parent, actions)
         button:GetNormalTexture():SetTexCoord(6/64, 53/64, 2/64, 49/64)
         panel.strategyButton, anchor = button, button
     end
+    panel.roadButton = Roads("roadShortcut")
     if actions.toggleWaypointAdvice then
         local button = RouteToggle("routePaused", "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask",
             "Waypoint advice", "", actions.toggleWaypointAdvice, true)
@@ -4633,7 +4563,9 @@ local function CreateListControls(parent, actions)
     nextStopDetails:EnableMouse(true)
     nextStopDetails:SetScript("OnMouseUp", function(_, button)
         local stop = routeStops[1]
-        if button == "RightButton" and stop and stop.manualQuestID then
+        if button == "RightButton" and stop and stop.mapKey then
+            Tracker.RemoveMapWaypoint(stop)
+        elseif button == "RightButton" and stop and stop.manualQuestID then
             Tracker.ShowQuestInspector(stop.manualQuestID)
         end
     end)
@@ -4644,9 +4576,15 @@ local function CreateListControls(parent, actions)
         GameTooltip:SetText(panel.focusTitle)
         GameTooltip:AddLine(panel.focusKind .. (stop.mapName and " · " .. stop.mapName or ""), .72, .80, .80)
         if not stop.partyMembers then GameTooltip:AddLine(panel.routeDetail:GetText(), 1, 0.83, 0.40, true) end
-        if travelPlan then AddTravelDetails(travelPlan) end
+        local leg = travelPlan
+        while leg do
+            AddTravelDetails(leg)
+            leg = leg.nextTravel
+        end
         AddFocusPartyDetails()
-        if stop.manualNext then
+        if stop.mapKey then
+            GameTooltip:AddLine("Right-click to remove this waypoint.", .72, .80, .80)
+        elseif stop.manualNext then
             GameTooltip:AddLine("Right-click to clear or inspect this next-stop override.", 0.72, 0.80, 0.80, true)
         end
         local routing = Tracker.RouteOptions()
@@ -4903,12 +4841,37 @@ local function DescribeSort(menu, actions)
         return not RouteRows.Custom() and not routing.sortThen and routing.partyQuestSort == choice
     end
     local function Select(choice) Tracker.ApplyStrategies(actions, {choice}) end
-    menu:CreateButton("Routing Strategy", function()
-        C_Timer.After(0, function()
-            if panel:IsShown() then Tracker.OpenStrategyPicker(actions) end
-        end)
-        return _G.MenuResponse and _G.MenuResponse.Close
-    end)
+    -- The tracker editor can be hidden behind Settings or disabled entirely.
+    -- Allow editing the same ordered list directly in the open menu.
+    local order = Tracker.AvailableStrategies(Tracker.RouteOptions())
+    local labels = {}
+    for _, choice in ipairs(SORT_CHOICES) do labels[choice.id] = choice.label end
+    menu:CreateTitle("Priorities · Each breaks ties above it")
+    for index, id in ipairs(order) do
+        local priority = Tracker.RouteControl(menu:CreateButton(index .. ". " .. labels[id]))
+        local function Move(offset)
+            local updated = {unpack(order)}
+            table.remove(updated, index)
+            if offset then table.insert(updated, index + offset, id) end
+            Tracker.ApplyStrategies(actions, updated)
+        end
+        if index > 1 then priority:CreateButton("Move up", function() Move(-1) end) end
+        if index < #order then priority:CreateButton("Move down", function() Move(1) end) end
+        if #order > 1 then priority:CreateButton("Remove priority", function() Move() end)
+        else priority:CreateTitle("Choose another strategy below") end
+    end
+    if #order < #SORT_CHOICES then
+        local add = Tracker.RouteControl(menu:CreateButton("Add priority"))
+        for _, choice in ipairs(SORT_CHOICES) do
+            if not QuestLoomRouter.UsesSort(Tracker.RouteOptions(), choice.id) then
+                add:CreateButton(choice.label, function()
+                    local updated = {unpack(order)}
+                    updated[#updated + 1] = choice.id
+                    Tracker.ApplyStrategies(actions, updated)
+                end)
+            end
+        end
+    end
     menu:CreateTitle("Use one strategy")
     if RouteRows.Custom() then menu:CreateTitle("Custom route · choose a sort to reset") end
     for _, choice in ipairs(SORT_CHOICES) do
@@ -5323,7 +5286,7 @@ function Tracker.CreateGatheringEditor(parent)
         message:SetShown(kind == nil)
         frame.minimumSlider:EnableMouse(kind ~= nil)
         frame:SetHeight(tableTop + 29 + 28 * (kind and #frame.rows[kind] or 0))
-        parent:SetHeight(frame:GetHeight())
+        parent:SetHeight((frame.settingsOffset or 0) + frame:GetHeight())
         RefreshCounts()
     end
     for _, kind in ipairs(gathering.Types) do
@@ -5512,7 +5475,7 @@ function Tracker.CreateAppearanceEditor(parent)
     if appearancePanel then return appearancePanel end
     local frame = CreateFrame("Frame", nil, parent)
     frame:Hide()
-    frame:SetSize(420, 1110)
+    frame:SetSize(420, 696)
     frame:SetPoint("TOPLEFT")
     appearancePanel = frame
 
@@ -5593,16 +5556,25 @@ function Tracker.CreateAppearanceEditor(parent)
 
     TrackerText.CreateControls(frame)
 
-    local colorTitle = NewText(frame, "GameFontHighlightSmall")
-    colorTitle:SetPoint("TOPLEFT", 14, -333)
-    colorTitle:SetText("Colors · click to edit")
-    colorTitle:SetTextColor(0.70, 0.80, 0.78)
+    local colors = CreateFrame("Frame", nil, frame)
+    colors:SetPoint("TOPLEFT", 0, -352)
+    colors:SetSize(420, 276)
+    local function ExpandColors(open)
+        colors:SetShown(open)
+        frame.colorsButton:SetText(open and "Hide colors and saved themes" or "Edit colors and save a theme")
+        frame.fade:SetPoint("TOPLEFT", 12, open and -630 or -364)
+        frame:SetHeight(open and 696 or 430)
+        parent:SetHeight(frame:GetHeight())
+        if not open then frame.themeName:ClearFocus() end
+    end
+    frame.colorsButton = Button(frame, "", 240, function() ExpandColors(not colors:IsShown()) end)
+    frame.colorsButton:SetPoint("TOPLEFT", 10, -328)
     frame.colorRows = {}
     for index, entry in ipairs(COLOR_ROLES) do
         local role = entry[1]
-        local row = CreateFrame("Button", nil, frame)
-        row:SetPoint("TOPLEFT", 12, -352 - 23 * (index - 1))
-        row:SetPoint("TOPRIGHT", -12, -352 - 23 * (index - 1))
+        local row = CreateFrame("Button", nil, colors)
+        row:SetPoint("TOPLEFT", 12, -23 * (index - 1))
+        row:SetPoint("TOPRIGHT", -12, -23 * (index - 1))
         row:SetHeight(22)
         row:SetScript("OnClick", function() ChooseThemeColor(role) end)
         local label = NewText(row, "GameFontHighlightSmall")
@@ -5636,24 +5608,24 @@ function Tracker.CreateAppearanceEditor(parent)
         end
     end
 
-    local nameLabel = NewText(frame, "GameFontHighlightSmall")
-    nameLabel:SetPoint("TOPLEFT", 14, -568)
+    local nameLabel = NewText(colors, "GameFontHighlightSmall")
+    nameLabel:SetPoint("TOPLEFT", 14, -216)
     nameLabel:SetText("Save these colors as a local theme")
-    frame.themeName = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
+    frame.themeName = CreateFrame("EditBox", nil, colors, "InputBoxTemplate")
     frame.themeName:SetAutoFocus(false)
     frame.themeName:SetMaxLetters(THEME_NAME_LENGTH)
     frame.themeName:SetSize(275, 22)
-    frame.themeName:SetPoint("TOPLEFT", 20, -583)
+    frame.themeName:SetPoint("TOPLEFT", 20, -231)
     frame.themeName:SetScript("OnEnterPressed", function() SaveTheme(frame) end)
     frame.themeName:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
     frame.themeName:SetScript("OnTextChanged", function()
         frame.themeMessage:SetText("Themes are shared across your account.")
     end)
-    frame.saveTheme = Button(frame, "Save theme", 90, function() SaveTheme(frame) end)
-    frame.saveTheme:SetPoint("TOPRIGHT", -14, -583)
-    frame.themeMessage = NewText(frame, "GameFontHighlightSmall")
-    frame.themeMessage:SetPoint("TOPLEFT", 14, -610)
-    frame.themeMessage:SetPoint("TOPRIGHT", -14, -610)
+    frame.saveTheme = Button(colors, "Save theme", 90, function() SaveTheme(frame) end)
+    frame.saveTheme:SetPoint("TOPRIGHT", -14, -231)
+    frame.themeMessage = NewText(colors, "GameFontHighlightSmall")
+    frame.themeMessage:SetPoint("TOPLEFT", 14, -258)
+    frame.themeMessage:SetPoint("TOPRIGHT", -14, -258)
     frame.themeMessage:SetTextColor(0.70, 0.80, 0.78)
     frame.themeMessage:SetText("Themes are shared across your account.")
     frame:SetScript("OnHide", function()
@@ -5676,22 +5648,12 @@ function Tracker.CreateAppearanceEditor(parent)
     end
     fade:SetScript("OnClick", UpdateFadeSetting)
     frame.fade = fade
-
-    frame.questIcons = Tracker.CreateQuestLocationEditor(frame)
-    frame.questIcons:SetPoint("TOPLEFT", 0, -655)
-    frame.questIcons:Show()
-    frame.trail = Tracker.CreateTrailEditor(frame)
-    frame.trail:SetPoint("TOPLEFT", 0, -891)
+    ExpandColors(false)
 
     local reset = Button(frame, "Reset to default", 112, function()
         Tracker.PlaceBar(false)
         options.trackerQuestPadding = 8
         options.trackerLevelLine = true
-        frame.questIcons.ResetMonster()
-        frame.questIcons.ResetArea()
-        frame.trail.Reset()
-        frame.questIcons.size:SetValue(14)
-        frame.questIcons.opacity:SetValue(85)
         TrackerText.Load()
         TrackerText.Refresh()
         sizeSlider:SetValue(100)
@@ -5724,22 +5686,24 @@ local function ToggleOption(parent, label, key, changed, shared, hint)
             tooltip:AddLine(hint, 1, 1, 1, true)
         end)
     end
+    return item
 end
 
-local function AddCompletionVoice(parent, voice)
+local function AddCompletionVoice(parent, voice, chat)
     if not voice then return end
     parent:CreateCheckbox("Play Quest Complete sound", voice.SoundEnabled, voice.ToggleSound)
     local sounds = parent:CreateButton("Completion sound · " .. voice.GetSound().label)
     for _, sound in ipairs(voice.Sounds) do
         sounds:CreateRadio(sound.label, function(id) return voice.GetSound().id == id end, voice.SetSound, sound.id)
     end
+    if voice.PendingCount() > 0 then chat:CreateButton("Say quest completion", voice.SayNext) end
     local mode = voice.GetMode()
-    local modes = parent:CreateButton("Completion voice · " .. mode:gsub("^%l", string.upper))
+    local modes = chat:CreateButton("Completion chat (/say) · " .. mode:gsub("^%l", string.upper))
     for _, choice in ipairs(voice.Modes) do
         modes:CreateRadio(choice.label, function(value) return voice.GetMode() == value end, voice.SetMode, choice.id)
     end
     if mode ~= "off" then
-        modes:CreateButton(mode == "funny" and "Try the sayings picker" or "Say a sample", voice.SaySample)
+        modes:CreateButton("Say a sample", voice.SaySample)
     end
 end
 
@@ -5768,256 +5732,27 @@ function Tracker.AddTargetNameplateSetting(minimap)
     control.hint = "Moves WoW’s target nameplate to the screen edge when possible. This setting also applies when QuestLoom is off."
 end
 
-local function DescribeConfig(menu, actions)
-    local minimap = menu:CreateButton("Minimap")
-    minimap:CreateTitle("Minimap")
-    minimap:CreateCheckbox("Show QuestLoom minimap button",
-        function() return options.showMinimapButton ~= false end,
-        function() options.showMinimapButton = options.showMinimapButton == false end)
-    if addon.GuildFinderView then
-        local guild = minimap:CreateCheckbox("Show Guild Info on the minimap",
-            function() return options.guildInfoOnMinimap ~= false end,
-            function()
-                options.guildInfoOnMinimap = options.guildInfoOnMinimap == false
-                Tracker.LayoutHeader()
-            end)
-        guild.hint = "Turn this off to put the Guild Info button back in the tracker header."
-    end
-    local function Launcher(key, label)
-        local item = minimap:CreateCheckbox("Show " .. label .. " on the minimap",
-            function() return options[key] ~= false end,
-            function()
-                options[key] = options[key] == false
-                Tracker.LayoutHeader()
-            end)
-        item.hint = "Turn this off to put the shortcut back in the tracker header."
-    end
-    if panel.lootButton then Launcher("lootOnMinimap", "loot") end
-    Launcher("bankOnMinimap", "bank and bags")
-    minimap:CreateCheckbox("Show waypoints on the world map",
-        function() return options.worldMapWaypoints ~= false end,
-        function() options.worldMapWaypoints = options.worldMapWaypoints == false end)
-    ToggleOption(minimap, "Show quest pickup and turn-in pins", "minimapInterests", actions.minimapChanged)
-    ToggleOption(minimap, "Show gathering areas", "gatheringPins")
-    ToggleOption(minimap, "Hide unconfirmed gathering sites on the header map", "hidePossibleGathering", nil, nil,
-        "Keep live markers and recent minimap sightings. Hover a yellow dot on the WoW minimap to confirm a matching site.")
-    ToggleOption(minimap, "Show current target", "minimapTarget")
-    Tracker.AddTargetNameplateSetting(minimap)
-    minimap:CreateDivider()
-    minimap:CreatePanel("Quest locations", Tracker.CreateQuestLocationEditor)
-    minimap:CreateDivider()
-    minimap:CreateTitle("Services on the minimap, tracker and world map")
-    if addon.MinimapServices then
-        for _, kind in ipairs(addon.MinimapServices.Kinds) do
-            minimap:CreateCheckbox(kind.label, function(key) return options.minimapServices[key] == true end,
-                function(key)
-                    options.minimapServices[key] = not options.minimapServices[key]
-                    addon.MinimapServices.Invalidate()
-                end, kind.key)
-        end
-        minimap:CreateTitle("ForeverDB or QuestieDB adds mailboxes, trainers, inns, banks, repairs and auction houses")
-    end
-
-    menu:CreatePanel("Gathering", Tracker.CreateGatheringEditor)
-    menu:CreatePanel("Appearance", Tracker.CreateAppearanceEditor)
-    if addon.GuildServiceView then addon.GuildServiceView.DescribeConfig(menu, options) end
-
-    local mover, bagHighlights = addon.WindowMover, addon.BagAuctionHighlights
-    if mover then
-        local windows = menu:CreateButton("Windows")
-        windows:CreateTitle("Drag QuestLoom windows by their titles.")
-        windows:CreateTitle("Drag the lower-right corner to resize. Reset restores sizes and positions.")
-        windows:CreateTitle("Blizzard windows")
-        local hideMap = windows:CreateCheckbox("Hide minimap",
-            function() return options.hideMinimap == true end,
-            function()
-                mover.SetMinimapHidden(not options.hideMinimap)
-                Tracker.LayoutHeader()
-            end)
-        hideMap.hint = "Hides the WoW minimap and puts Config and other shortcuts in the tracker header. Changes during combat wait until combat ends."
-        windows:CreateCheckbox("Enable movable windows",
-            function() return options.movableWindows == true end,
-            function() mover.SetEnabled(options.movableWindows ~= true) end)
-        windows:CreateTitle("Ctrl-drag a window title, the buff arrow or a debuff icon.")
-        windows:CreateTitle("Positions are saved account-wide. Use the map in windowed mode.")
-        windows:CreateButton("Reset window positions", mover.ResetPositions)
-        if addon.CharacterMail then
-            local mail = windows:CreateButton("Mail expiration warning")
-            mail:CreateTitle("Warn for all characters on this account")
-            for _, hours in ipairs({0,1,6,12,24,48,72,168,336}) do
-                local label = hours == 0 and "Off" or hours == 1 and "1 hour" or hours == 24 and "1 day"
-                    or hours < 24 and hours.." hours" or (hours/24).." days"
-                mail:CreateRadio(label, function(value) return addon.CharacterMail.Hours() == value end,
-                    function(value) addon.CharacterMail.SetHours(value) end, hours)
-            end
-        end
-        if addon.LootSpace then
-            windows:CreateTitle("Looting")
-            ToggleOption(windows, "Open full bags and highlight suggested swaps", "lootSpaceHints", addon.LootSpace.Queue)
-        end
-    end
-    if bagHighlights then
-        local auctions = menu:CreateButton("Auction")
-        if addon.AuctionMarket then addon.AuctionMarket.Menu(auctions) end
-        auctions:CreateTitle("Bags and personal bank")
-        auctions:CreateCheckbox("Sparkle when auction beats vendor",
-            function() return options.bagAuctionHighlights ~= false end,
-            function() bagHighlights.SetEnabled(options.bagAuctionHighlights == false) end)
-        ToggleOption(auctions, "Show $ on profitable auction items", "bagAuctionDollars", bagHighlights.SettingsChanged, nil,
-            "Mark stacks that beat your profit threshold at the lowest buyout after the auction cut, one deposit and vendor value.")
-        auctions:CreatePanel("$ profit threshold", function(parent)
-            return Tracker.CreateSliderEditor(parent, "Show $ above this stack profit", bagHighlights.MaxDollarStep, 1,
-                bagHighlights.GetDollarStep, bagHighlights.SetDollarStep,
-                function() return addon.QuestGold.CoinIcons(bagHighlights.DollarThreshold()) end,
-                "Uses the lowest buyout after costs. Zero marks any profit.")
-        end)
-        for _, tier in ipairs({ "silver", "gold" }) do
-            local count = bagHighlights.GetProfitSparkles(tier)
-            local amount = count == 0 and "Glow only" or tostring(count)
-            local profit = auctions:CreateButton("Sparkles at 1 " .. tier .. "+ profit · " .. amount)
-            for sparkles = 0, bagHighlights.MaxSparkles do
-                local label = sparkles == 0 and "Glow only" or sparkles .. (sparkles == 1 and " sparkle" or " sparkles")
-                profit:CreateRadio(label, function(value) return bagHighlights.GetProfitSparkles(tier) == value end,
-                    function(value) bagHighlights.SetProfitSparkles(tier, value) end, sparkles)
-            end
-        end
-        local intensity = auctions:CreateButton("Sparkle intensity · " .. bagHighlights.GetSparkleIntensity() .. "%")
-        for _, percent in ipairs(bagHighlights.SparkleIntensities) do
-            intensity:CreateRadio(percent .. "%", function(value) return bagHighlights.GetSparkleIntensity() == value end,
-                bagHighlights.SetSparkleIntensity, percent)
-        end
-        local minimum = auctions:CreateButton("Minimum above vendor · " .. bagHighlights.GetMinimumPercent() .. "%")
-        for _, percent in ipairs(BAG_AUCTION_MINIMUMS) do
-            minimum:CreateRadio(percent == 0 and "0% (any higher price)" or (percent .. "%"),
-                function(value) return bagHighlights.GetMinimumPercent() == value end,
-                bagHighlights.SetMinimumPercent, percent)
-        end
-        local duration = auctions:CreateButton("Listing duration · " .. bagHighlights.GetListingHours() .. " h")
-        for _, hours in ipairs(bagHighlights.ListingHours) do
-            duration:CreateRadio(hours .. " hours", function(value) return bagHighlights.GetListingHours() == value end,
-                bagHighlights.SetListingHours, hours)
-        end
-        auctions:CreateTitle("Compares the same quantity after the sale cut and one deposit.")
-        auctions:CreateTitle("Sparkle amounts use the lowest buyout for the stack.")
-        auctions:CreateTitle("The deposit is returned if the auction sells.")
-    end
-
-    local travel = menu:CreateButton("Travel")
-    travel:CreateTitle("Travel and path learning")
-    if addon.Transit then
-        ToggleOption(travel, "Boat and zeppelin timers", "transitTimers", addon.Transit.SettingsChanged)
-        ToggleOption(travel, "Share timers with guild and group", "transitSharing", addon.Transit.SettingsChanged)
-        ToggleOption(travel, "Listen for DockWatch and ForeverTransport reports", "transitPeers", addon.Transit.SettingsChanged)
-    end
-    ToggleOption(travel, "Add gathering detours", "gatheringDetours", actions.gatheringChanged, true)
-    ToggleOption(travel, "Suggest when to hearth", "hearthstoneRouting", actions.hearthstoneChanged, true)
-    ToggleOption(travel, "Use flight paths", "flightRouting", actions.flightsChanged, true)
-    if actions.vendorRoutingChanged then
-        ToggleOption(travel, "Vendor stops for bag space", "vendorRouting", actions.vendorRoutingChanged, true)
-    end
-    if actions.terrainChanged and addon.Terrain then
-        Tracker.RouteControl(travel:CreateCheckbox("Stick to roads",
-            function() return Tracker.RouteOptions().stickToRoads == true end,
-            function() ToggleRoadPreference(actions) end))
-        ToggleOption(travel, "Use mapped and learned ground paths", "terrainRouting", actions.terrainChanged, true)
-        ToggleOption(travel, "Learn from my ground travel", "terrainLearn", actions.terrainChanged)
-    end
-    if addon.ProfessionRoutes then addon.ProfessionRoutes.Describe(menu, true) end
-
-    local quests = menu:CreateButton("Questing")
-    quests:CreateTitle("Hold Shift to handle a dialog yourself")
-    ToggleOption(quests, "Auto-accept quests", "autoAcceptQuests")
-    ToggleOption(quests, "Auto-turn in completed quests", "autoTurnInQuests")
-    quests:CreateTitle("Choose rewards and confirm payments yourself")
-    quests:CreateDivider()
-    quests:CreatePanel("Lockboxes and treasure chests", function(parent)
-        return Tracker.CreateRangeEditor(parent, "Lockboxes and treasure chests", "treasureRange",
-            addon.Gathering.SetTreasureRange, "0 hides pins. Database locations are possible spawns.")
-    end)
-    ToggleOption(quests, "Play a lockpick sound when in range", "treasureSound")
-    if addon.LibraryBooks then
-        quests:CreateDivider()
-        quests:CreatePanel("Library books", function(parent)
-            return Tracker.CreateRangeEditor(parent, "Library books", "bookAlertRange",
-                addon.LibraryBooks.SetAlertRange, "Only missing books trigger alerts. No waypoint needed.")
-        end)
-        ToggleOption(quests, "Play a page-turn sound when in range", "bookAlertSound")
-    end
-
-    local social = menu:CreateButton("Social")
-    if addon.ForeverProvider then addon.ForeverProvider.CollectorMenu(social) end
-    ToggleOption(social, "Auto-thank players for buffs", "autoThankBuffs", addon.BuffThanks and addon.BuffThanks.SettingsChanged)
-    social:CreateTitle("Thanks go to the caster by name when available")
-    social:CreateTitle("Click the return buff when available")
-    ToggleOption(social, "Dance on level up", "danceOnLevelUp")
-    if addon.SocialReactions then
-        local questing = social:CreateButton("Questing")
-        questing:CreateTitle("Auto-play · Quest narration")
-        ToggleOption(questing, "Narrate when opening a quest offer", "narrateQuestOffers", nil, nil,
-            "Read only the quest you open after the NPC greeting. Choosing another quest switches the reading. The proximity timer does not apply.")
-        ToggleOption(questing, "Narrate near quest objectives", "autoNarrateQuests", nil, nil,
-            "Requires QuestLoom Voices. Approach an accepted quest's waypoint or objective area to listen. Pickups stay silent. Replay requires an hour and a 600-yard departure. Manual playback does not affect the timer.")
-        local function Range() return addon.SocialReactions.NarrationRange() end
-        local distance = questing:CreateButton("Play within · " .. Range() .. " yd")
-        for _, yards in ipairs({10, 25, 50, 75, 100, 150, 200, 300, 400, 500}) do
-            distance:CreateRadio(yards .. " yd", function(value) return Range() == value end,
-                function(value) options.narrationYards = value end, yards)
-        end
-        local voice = addon.QuestCompletionVoice
-        if voice and voice.ToggleJokes then
-            questing:CreateCheckbox("Play quest completion jokes", voice.JokesEnabled, voice.ToggleJokes)
-        end
-    end
-    local reactionsChanged = addon.SocialReactions and addon.SocialReactions.SettingsChanged
-    ToggleOption(social, "Play a private joke after fishing", "fishingPoleJokes", reactionsChanged, nil,
-        "Requires QuestLoom Voices and Restore weapons after fishing in Gathering. Only you hear the joke after the swap.")
-    ToggleOption(social, "Play a private Aspect of the Cheetah joke", "cheetahJokes", reactionsChanged, nil,
-        "Requires QuestLoom Voices. Play a joke for you after fighting three or more enemies with Cheetah active.")
-    local pack = addon.SocialReactions and addon.SocialReactions.VoicePack()
-    if pack and type(pack.Menu) == "function" then pack.Menu(social) end
-    if not pack or type(pack.PlayJoke) ~= "function" then
-        social:CreateTitle("Install or update QuestLoom Voices for private jokes")
-    end
-    local emotes = {CLAP = "Clap", CHEER = "Cheer", RANDOM = "Random"}
-    local reactions = social:CreateButton("Nearby level-ups · " .. (emotes[options.nearbyLevelEmote] or "Off"))
-    local function Selected(value) return (options.nearbyLevelEmote or false) == value end
-    local function Select(value)
-        options.nearbyLevelEmote = value or nil
-        if addon.BuffThanks then addon.BuffThanks.SettingsChanged() end
-    end
-    reactions:CreateTitle("Directed at the player who leveled up")
-    reactions:CreateRadio("Off", Selected, Select, false)
-    reactions:CreateRadio(emotes.CLAP, Selected, Select, "CLAP")
-    reactions:CreateRadio(emotes.CHEER, Selected, Select, "CHEER")
-    reactions:CreateRadio(emotes.RANDOM, Selected, Select, "RANDOM")
-    AddCompletionVoice(social, addon.QuestCompletionVoice)
-    local picker = addon.QuestSayPicker
-    if picker then
-        local function FadeLabel(seconds) return seconds == 0 and "Never" or (seconds .. " sec") end
-        local fade = social:CreateButton("Sayings picker fade · " .. FadeLabel(picker.GetFadeDelay()))
-        for _, seconds in ipairs(picker.FadeDelays) do
-            fade:CreateRadio(FadeLabel(seconds), function(value) return picker.GetFadeDelay() == value end,
-                picker.SetFadeDelay, seconds)
-        end
-    end
+function Tracker.DetailRangeLabel(meters)
+    return meters > 0 and (meters .. " m") or "Manual only"
 end
 
-local function DescribeOptions(menu, actions)
-    menu:CreateTitle("QuestLoom options")
-    if not Tracker.CanChangeRoute() then menu:CreateTitle("Party leader controls the route") end
-    local voice = addon.QuestCompletionVoice
-    if voice and voice.PendingCount() > 0 then
-        menu:CreateButton(voice.HasChoices() and "Choose a quest saying" or "Say quest completion", voice.SayNext)
-    end
-    local function DetailRangeLabel(meters) return meters > 0 and (meters .. " m") or "Manual only" end
-    local details = menu:CreateButton("Auto-open quests · " .. DetailRangeLabel(options.trackerDetailRangeMeters))
-    for _, range in ipairs(DETAIL_RANGES_METERS) do
-        details:CreateRadio(DetailRangeLabel(range), function(value) return options.trackerDetailRangeMeters == value end,
-            function(value) SetDetailRadius(value) Refresh() end, range)
-    end
+function Tracker.CreateDetailRangeEditor(parent)
+    local range = DETAIL_RANGE
+    return Tracker.CreateSliderEditor(parent, "Auto-open quests", range.maximum, range.step,
+        function() return options.trackerDetailRangeMeters end,
+        function(value)
+            local meters = math.floor(value / range.step + .5) * range.step
+            if meters == options.trackerDetailRangeMeters then return end
+            SetDetailRadius(meters)
+            QueueRefresh()
+        end, Tracker.DetailRangeLabel, "Expand tracker details within this distance. Set to 0 for manual only.")
+end
+
+function Tracker.DescribeDifficulty(menu, actions)
+    Tracker.DescribeAutoFocus(menu, actions)
     if addon.QuestieLocations and addon.QuestieLocations.DungeonGroups then
         local dungeon = addon.QuestieLocations.DungeonLabel(GetDungeonFocus())
-        AddDungeonChoices(menu:CreateButton("Dungeon filter" .. (dungeon and (" · " .. dungeon) or "")), actions)
+        AddDungeonChoices(menu:CreateButton("Dungeon filter" .. (dungeon and (" · " .. dungeon) or "")), actions, true)
     end
 
     local function DifficultyLabel(band) return band == "automatic" and "Automatic" or ("Up to " .. band) end
@@ -6035,11 +5770,10 @@ local function DescribeOptions(menu, actions)
     for _, band in ipairs(QuestLoomRouter.DifficultyBands) do
         Tracker.RouteControl(difficulty:CreateRadio(DifficultyLabel(band), IsDifficulty, SelectDifficulty, band))
     end
+end
 
-    if addon.ProfessionRoutes then addon.ProfessionRoutes.Describe(menu, false) end
-
-    local routing = menu:CreateButton("Route & map")
-    routing:CreateTitle("Tracker")
+function Tracker.DescribeRoute(routing, actions)
+    routing:CreateTitle("Strategy and area")
     local order, legacy = Tracker.AvailableStrategies(Tracker.RouteOptions())
     local label = "Party leader"
     if not legacy then
@@ -6067,7 +5801,8 @@ local function DescribeOptions(menu, actions)
     ToggleOption(routing, "Include dungeon quests", "includeDungeonQuests", actions.dungeonsChanged, true,
         "Route accepted dungeon quests. Eligible dungeon pickups still appear when this is off.")
     if actions.vendorRoutingChanged then
-        ToggleOption(routing, "Vendor stops for bag space", "vendorRouting", actions.vendorRoutingChanged, true)
+        ToggleOption(routing, "Vendor stops for bag space", "vendorRouting", actions.vendorRoutingChanged, true,
+            "Suggest a seller only when the stop adds at most 10 seconds to an existing route, even with full bags.")
     end
     if actions.hearthstoneBindChanged then
         ToggleOption(routing, "Suggest an inn to bind at", "hearthstoneBindSuggestions", actions.hearthstoneBindChanged, true)
@@ -6076,47 +5811,436 @@ local function DescribeOptions(menu, actions)
     routing:CreateDivider()
     routing:CreateTitle("Map display")
     ToggleOption(routing, "Keep quest area highlights", "keepQuestAreaHighlights", nil, true)
-
-    if actions.resetXP then
-        local xp = menu:CreateButton("XP tracking")
-        ToggleOption(xp, "Pause XP timer", "xpPaused", actions.pauseXP)
-        xp:CreateButton("Reset XP meter", actions.resetXP)
-    end
-    local quests = menu:CreateButton("Quest tools")
-    AddCompletionVoice(quests, voice)
-    local share = addon.PartyShare
-    if share then
-        local count = share.Count()
-        local sharing = quests:CreateButton("Party sharing" .. (count > 0 and (" · " .. count .. " queued") or ""))
-        AddShareFilter(sharing, share)
-        ToggleOption(sharing, "Announce completions and reply with progress", "partyQuestChat", function()
-            addon.PartyQuestChat.SetEnabled(options.partyQuestChat)
-        end)
-        ToggleOption(sharing, "Auto-queue newly accepted quests", "autoQueuePartyShares")
-        sharing:CreateButton("Share missing quests", share.StartAll)
-        sharing:CreateButton("Resume sharing", function() share.OpenNext() end)
-        sharing:CreateButton("Clear queue", share.Clear)
-    end
-    if addon.CharacterInventoryView then
-        quests:CreateButton("Characters bank and inventories", addon.CharacterInventoryView.Show)
-    end
-    if addon.QuestItems then quests:CreateButton("Abandoned quests", ShowAbandonedItems) end
-    quests:CreateButton("Abandon advisor", Tracker.ShowQuestReview)
-    quests:CreateButton("Quest gear", Tracker.ShowGear)
-    if addon.LibraryBooks then quests:CreateButton("Library books", Tracker.ShowBooks) end
 end
 
-function Tracker.OpenOptions()
-    if not panel then return end
-    if not panel:IsShown() then Tracker.Show() end
-    panel.optionsButton:Click()
+function Tracker.DescribeSharing(sharing)
+    ToggleOption(sharing, "Announce completions and reply with progress", "partyQuestChat", function()
+        addon.PartyQuestChat.SetEnabled(options.partyQuestChat)
+    end)
+    ToggleOption(sharing, "Auto-queue newly accepted quests", "autoQueuePartyShares")
+end
+
+function Tracker.ScopeChoice(page, group, label)
+    local storage = addon.CharacterStorage
+    if not storage or not storage.Overridden then return end
+    local function Personal() return storage.Overridden(group) end
+    local item = page:CreateCheckbox("Customize " .. label .. " for this character", Personal,
+        function() storage.ToggleOverride(group) end)
+    item.hint = "Start with account values. Uncheck to discard the override and use the account settings again."
+    page:CreateTitle(label .. " · " .. (Personal() and "Character" or "Account"))
+end
+
+function Tracker.ResetChoice(page, label, restore, shared)
+    local confirm = page:CreateButton("Reset " .. label .. "…")
+    if shared then Tracker.RouteControl(confirm) end
+    confirm:CreateButton("Restore defaults for " .. label, function()
+        if not shared or Tracker.CanChangeRoute() then restore() end
+    end)
+end
+
+local function DescribeConfig(menu, actions)
+    local general = menu:CreateButton("General")
+    local maps = menu:CreateButton("Maps & Waypoints")
+    local routes = menu:CreateButton("Route Planning")
+    local bags = menu:CreateButton("Bags & Loot")
+    local audio = menu:CreateButton("Voices & Sounds")
+    local advanced = menu:CreateButton("Advanced")
+    local pack = addon.SocialReactions and addon.SocialReactions.VoicePack()
+    local locations = addon.QuestieLocations
+    local market = addon.AuctionMarket
+    local guild = addon.GuildFinder and addon.GuildFinder.GuildSettings and addon.GuildFinder.GuildSettings()
+    local plan = addon.PartyPlan
+    local nav = _G.C_AddOns and _G.C_AddOns.IsAddOnLoaded and _G.C_AddOns.IsAddOnLoaded("ForeverDB_Nav")
+    general:CreateTitle("Current setup")
+    general:CreateCheckbox("Use the QuestLoom tracker", Tracker.IsEnabled,
+        function() Tracker.SetEnabled(not Tracker.IsEnabled()) end)
+    general:CreateTitle("Quest database · " .. (locations and locations.Source or
+        (locations and locations.HasProvider and locations.HasProvider() and "QuestieDB" or "Game markers")))
+    general:CreateTitle("Navigation · " .. (nav and "ForeverDB Nav loaded" or "Built-in paths"))
+    general:CreateTitle("QuestLoom Voices · " .. (pack and "Loaded" or "Unavailable"))
+    general:CreateTitle("Auction Network · " .. (market and market.Sharing and market.Sharing() and "Active"
+        or options.auctionNetwork and "Unavailable" or "Off"))
+    general:CreateTitle("Guild sync · " .. (not guild and "Unavailable" or guild.paused and "Paused" or "Enabled"))
+    general:CreateTitle("Party route · " .. (plan and plan.Status and plan.Status() or "Off"))
+    general:CreateTitle("Minimap shortcuts · Account")
+    Tracker.ResetChoice(general, "shortcuts", function()
+        options.showMinimapButton, options.bankOnMinimap = true, true
+        options.lootOnMinimap, options.guildInfoOnMinimap = true, true
+        Tracker.LayoutHeader()
+    end)
+    general:CreateCheckbox("Show QuestLoom minimap button",
+        function() return options.showMinimapButton ~= false end,
+        function() options.showMinimapButton = options.showMinimapButton == false end)
+    if addon.GuildFinderView then
+        local shortcut = general:CreateCheckbox("Show Guild Info on the minimap",
+            function() return options.guildInfoOnMinimap ~= false end,
+            function()
+                options.guildInfoOnMinimap = options.guildInfoOnMinimap == false
+                Tracker.LayoutHeader()
+            end)
+        shortcut.hint = "Turn this off to put the Guild Info button back in the tracker header."
+    end
+    local function Launcher(key, label)
+        local item = general:CreateCheckbox("Show " .. label .. " on the minimap",
+            function() return options[key] ~= false end,
+            function()
+                options[key] = options[key] == false
+                Tracker.LayoutHeader()
+            end)
+        item.hint = "Turn this off to put the shortcut back in the tracker header."
+    end
+    if panel.lootButton then Launcher("lootOnMinimap", "loot") end
+    Launcher("bankOnMinimap", "bank and bags")
+    maps:CreateTitle("Navigation")
+    local arrow = ToggleOption(maps, "Show 3D waypoint arrow", "waypointArrow", function()
+        if not addon.WaypointArrow and options.waypointArrow then
+            print("QuestLoom · Restart WoW to load the new waypoint arrow.")
+        end
+    end)
+    arrow.hint = "Drag the arrow to move it. Green means straight ahead, yellow means turn and red means turn around. It tilts for known changes in height."
+    maps:CreateButton("Reset arrow position", function()
+        if addon.WaypointArrow then addon.WaypointArrow.Reset(options) end
+    end)
+    maps:CreateTitle("Map visibility")
+    local limit = options.trackerMapStops
+    local waypointCount = maps:CreateButton("Visible waypoints · " .. (limit == "all" and "All" or limit) .. " · Character")
+    for _, count in ipairs({0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, "all"}) do
+        waypointCount:CreateRadio(count == "all" and "All" or tostring(count),
+            function(value) return options.trackerMapStops == value end,
+            function(value)
+                options.trackerMapStops = value
+                if Tracker.routeMap then
+                    Tracker.routeMap.stopLimit = value
+                    Tracker.LayoutHeader()
+                    if Tracker.RedrawRouteMap then Tracker.RedrawRouteMap(Tracker.routeMap) end
+                end
+            end, count)
+    end
+    if panel.guildMapButton then
+        maps:CreateCheckbox("Show online guildmates", function() return options.showGuildLocations == true end,
+            function() panel.guildMapButton:Click() end)
+    end
+    if addon.WindowMover then
+        local hideMap = maps:CreateCheckbox("Hide minimap",
+            function() return options.hideMinimap == true end,
+            function()
+                addon.WindowMover.SetMinimapHidden(not options.hideMinimap)
+                Tracker.LayoutHeader()
+            end)
+        hideMap.hint = "Hides the WoW minimap and puts Config and other shortcuts in the tracker header. Changes during combat wait until combat ends."
+    end
+    maps:CreateCheckbox("Show waypoints on the world map",
+        function() return options.worldMapWaypoints ~= false end,
+        function() options.worldMapWaypoints = options.worldMapWaypoints == false end)
+    ToggleOption(maps, "Show quest pickup and turn-in pins", "minimapInterests", actions.minimapChanged)
+    ToggleOption(maps, "Show current target", "minimapTarget")
+    Tracker.AddTargetNameplateSetting(maps)
+    maps:CreateDivider()
+    maps:CreatePanel("Quest locations", Tracker.CreateQuestLocationEditor)
+    maps:CreateDivider()
+    maps:CreateTitle("Services on the minimap, tracker and world map")
+    if addon.MinimapServices then
+        for _, kind in ipairs(addon.MinimapServices.Kinds) do
+            maps:CreateCheckbox(kind.label, function(key) return options.minimapServices[key] == true end,
+                function(key)
+                    options.minimapServices[key] = not options.minimapServices[key]
+                    addon.MinimapServices.Invalidate()
+                end, kind.key)
+        end
+        maps:CreateTitle("ForeverDB or QuestieDB adds mailboxes, trainers, inns, banks, repairs and auction houses")
+    end
+
+    maps:CreatePanel("Waypoint trail", Tracker.CreateTrailEditor)
+    Tracker.ResetChoice(maps, "map icons and trail", function()
+        local icons = addon.SettingsPanel.Editor("Quest locations")
+        icons.ResetMonster()
+        icons.ResetArea()
+        icons.size:SetValue(14)
+        icons.opacity:SetValue(85)
+        addon.SettingsPanel.Editor("Waypoint trail").Reset()
+    end)
+    local gathering = menu:CreateButton("Gathering")
+    ToggleOption(gathering, "Add gathering detours", "gatheringDetours", actions.gatheringChanged, true)
+    ToggleOption(gathering, "Hide unconfirmed gathering sites on the header map", "hidePossibleGathering", nil, nil,
+        "Keep live markers and recent minimap sightings. Hover a yellow dot on the WoW minimap to confirm a matching site.")
+    Tracker.ResetChoice(gathering, "resource visibility", function()
+        options.gatheringPins, options.hidePossibleGathering = true, false
+        addon.Gathering.SetThreshold(25)
+    end)
+    gathering:CreatePanel("Resources", Tracker.CreateGatheringEditor)
+    if not Tracker.CanChangeRoute() then
+        for _, page in ipairs({routes, gathering}) do page:CreateTitle("Party leader controls shared routing settings.") end
+    end
+    if actions.toggleWaypointAdvice then
+        routes:CreateCheckbox("Enable waypoint advice · Character", function() return not options.routePaused end,
+            actions.toggleWaypointAdvice)
+    end
+    Tracker.DescribeRoute(routes, actions)
+    Tracker.ResetChoice(routes, "suggested stops", function()
+        options.vendorRouting, options.bankRouting, options.classTrainerRouting = true, true, true
+        options.includeDungeonQuests, options.ignoreGreenPriority = true, false
+        if actions.vendorRoutingChanged then actions.vendorRoutingChanged() end
+        if actions.dungeonsChanged then actions.dungeonsChanged() end
+        if actions.sortChanged then actions.sortChanged() end
+        Tracker.UpdateBagControl()
+        UpdateRouteControls()
+    end, true)
+    if actions.resetXP then
+        general:CreateTitle("XP tracking · Character")
+        ToggleOption(general, "Pause XP timer", "xpPaused", actions.pauseXP)
+        general:CreateButton("Reset XP meter", actions.resetXP)
+    end
+    menu:CreatePanel("Appearance", Tracker.CreateAppearanceEditor)
+    if addon.GuildServiceView then addon.GuildServiceView.DescribeConfig(menu, options, bags) end
+
+    local mover, bagHighlights = addon.WindowMover, addon.BagAuctionHighlights
+    if mover then
+        local windows = menu:CreateButton("Windows")
+        windows:CreateTitle("Drag QuestLoom windows by their titles.")
+        windows:CreateTitle("Drag the lower-right corner to resize. Reset restores sizes and positions.")
+        windows:CreateTitle("Blizzard windows")
+        windows:CreateCheckbox("Enable movable windows",
+            function() return options.movableWindows == true end,
+            function() mover.SetEnabled(options.movableWindows ~= true) end)
+        windows:CreateTitle("Ctrl-drag a window title, the buff arrow or a debuff icon.")
+        windows:CreateTitle("Positions are saved account-wide. Use the map in windowed mode.")
+        windows:CreateButton("Reset window positions", mover.ResetPositions)
+    end
+    if addon.CharacterMail then
+        local mail = bags:CreateButton("Mail expiration warning")
+        mail:CreateTitle("Warn for all characters on this account")
+        for _, hours in ipairs({0,1,6,12,24,48,72,168,336}) do
+            local label = hours == 0 and "Off" or hours == 1 and "1 hour" or hours == 24 and "1 day"
+                or hours < 24 and hours.." hours" or (hours/24).." days"
+            mail:CreateRadio(label, function(value) return addon.CharacterMail.Hours() == value end,
+                function(value) addon.CharacterMail.SetHours(value) end, hours)
+        end
+    end
+    if addon.LootSpace then
+        bags:CreateTitle("Looting")
+        ToggleOption(bags, "Open full bags and highlight suggested swaps", "lootSpaceHints", addon.LootSpace.Queue)
+    end
+    Tracker.ResetChoice(bags, "treasure and mail alerts", function()
+        addon.Gathering.SetTreasureRange(100)
+        options.treasureSound = true
+        if addon.CharacterMail then addon.CharacterMail.SetHours(72) end
+    end)
+    if bagHighlights then
+        local auctions = menu:CreateButton("Auction House")
+        if addon.AuctionMarket then addon.AuctionMarket.Menu(auctions) end
+        auctions:CreateTitle("Bags and personal bank")
+        local function Sparkles() return options.bagAuctionHighlights ~= false end
+        if not Sparkles() then auctions:CreateTitle("Enable sparkles to adjust their appearance.") end
+        auctions:CreateCheckbox("Sparkle when auction beats vendor",
+            function() return options.bagAuctionHighlights ~= false end,
+            function() bagHighlights.SetEnabled(options.bagAuctionHighlights == false) end)
+        ToggleOption(auctions, "Show $ on profitable auction items", "bagAuctionDollars", bagHighlights.SettingsChanged, nil,
+            "Mark stacks that beat your profit threshold at the lowest buyout after the auction cut, one deposit and vendor value.")
+        auctions:CreatePanel("$ profit threshold", function(parent)
+            return Tracker.CreateSliderEditor(parent, "Show $ above this stack profit", bagHighlights.MaxDollarStep, 1,
+                bagHighlights.GetDollarStep, bagHighlights.SetDollarStep,
+                function() return addon.QuestGold.CoinIcons(bagHighlights.DollarThreshold()) end,
+                "Uses the lowest buyout after costs. Zero marks any profit.")
+        end)
+        for _, tier in ipairs({ "silver", "gold" }) do
+            local count = bagHighlights.GetProfitSparkles(tier)
+            local amount = count == 0 and "Glow only" or tostring(count)
+            local profit = auctions:CreateButton("Sparkles at 1 " .. tier .. "+ profit · " .. amount)
+            profit:SetEnabled(Sparkles)
+            for sparkles = 0, bagHighlights.MaxSparkles do
+                local label = sparkles == 0 and "Glow only" or sparkles .. (sparkles == 1 and " sparkle" or " sparkles")
+                profit:CreateRadio(label, function(value) return bagHighlights.GetProfitSparkles(tier) == value end,
+                    function(value) bagHighlights.SetProfitSparkles(tier, value) end, sparkles)
+            end
+        end
+        local intensity = auctions:CreateButton("Sparkle intensity · " .. bagHighlights.GetSparkleIntensity() .. "%")
+        intensity:SetEnabled(Sparkles)
+        for _, percent in ipairs(bagHighlights.SparkleIntensities) do
+            intensity:CreateRadio(percent .. "%", function(value) return bagHighlights.GetSparkleIntensity() == value end,
+                bagHighlights.SetSparkleIntensity, percent)
+        end
+        local minimum = auctions:CreateButton("Minimum above vendor · " .. bagHighlights.GetMinimumPercent() .. "%")
+        for _, percent in ipairs(BAG_AUCTION_MINIMUMS) do
+            minimum:CreateRadio(percent == 0 and "0% (any higher price)" or (percent .. "%"),
+                function(value) return bagHighlights.GetMinimumPercent() == value end,
+                bagHighlights.SetMinimumPercent, percent)
+        end
+        local duration = auctions:CreateButton("Listing duration · " .. bagHighlights.GetListingHours() .. " h")
+        for _, hours in ipairs(bagHighlights.ListingHours) do
+            duration:CreateRadio(hours .. " hours", function(value) return bagHighlights.GetListingHours() == value end,
+                bagHighlights.SetListingHours, hours)
+        end
+        auctions:CreateTitle("Compares the same quantity after the sale cut and one deposit.")
+        auctions:CreateTitle("Sparkle amounts use the lowest buyout for the stack.")
+        auctions:CreateTitle("The deposit is returned if the auction sells.")
+        Tracker.ResetChoice(auctions, "auction highlights", bagHighlights.Reset)
+    end
+
+    local travel = menu:CreateButton("Travel")
+    travel:CreateTitle(Tracker.CanChangeRoute() and "Travel and path learning" or "Party leader controls route choices.")
+    if addon.Transit then
+        ToggleOption(travel, "Boat and zeppelin timers", "transitTimers", addon.Transit.SettingsChanged)
+        local function Timers() return options.transitTimers == true end
+        if not Timers() then travel:CreateTitle("Enable timers to send or receive reports.") end
+        ToggleOption(travel, "Share timers with guild and group", "transitSharing", addon.Transit.SettingsChanged):SetEnabled(Timers)
+        ToggleOption(travel, "Listen for DockWatch and ForeverTransport reports", "transitPeers", addon.Transit.SettingsChanged):SetEnabled(Timers)
+    end
+    ToggleOption(travel, "Suggest when to hearth", "hearthstoneRouting", actions.hearthstoneChanged, true)
+    ToggleOption(travel, "Use flight paths", "flightRouting", actions.flightsChanged, true)
+    if actions.terrainChanged and addon.Terrain then
+        Tracker.RouteControl(travel:CreateCheckbox("Stick to roads",
+            function() return Tracker.RouteOptions().stickToRoads == true end,
+            function() ToggleRoadPreference(actions) end))
+        ToggleOption(travel, "Use mapped and learned ground paths", "terrainRouting", actions.terrainChanged, true)
+        ToggleOption(travel, "Learn from my ground travel", "terrainLearn", actions.terrainChanged)
+    end
+    Tracker.ResetChoice(travel, "travel routes", function()
+        options.hearthstoneRouting, options.flightRouting = true, true
+        options.stickToRoads, options.terrainRouting = false, true
+        if actions.hearthstoneChanged then actions.hearthstoneChanged() end
+        if actions.flightsChanged then actions.flightsChanged() end
+        if actions.terrainChanged then actions.terrainChanged() end
+        UpdateRouteControls()
+    end, true)
+    if addon.ProfessionRoutes then addon.ProfessionRoutes.Describe(menu) end
+
+    local quests = menu:CreateButton("Questing")
+    quests:CreatePanel("Auto-open quests", Tracker.CreateDetailRangeEditor)
+    quests:CreateTitle("Quest filters")
+    if not Tracker.CanChangeRoute() then quests:CreateTitle("Party leader controls shared quest filters.") end
+    Tracker.DescribeDifficulty(quests, actions)
+    quests:CreateButton("Abandon advisor", Tracker.ShowQuestReview)
+    quests:CreateDivider()
+    Tracker.ScopeChoice(quests, "dialogs", "Quest dialogs")
+    quests:CreateTitle("Hold Shift to handle a dialog yourself")
+    ToggleOption(quests, "Auto-accept quests", "autoAcceptQuests")
+    ToggleOption(quests, "Auto-turn in completed quests", "autoTurnInQuests")
+    quests:CreateTitle("Choose rewards and confirm payments yourself")
+    Tracker.ResetChoice(quests, "quest dialogs", function()
+        options.autoAcceptQuests, options.autoTurnInQuests = false, false
+    end)
+    bags:CreateDivider()
+    bags:CreatePanel("Lockboxes and treasure chests", function(parent)
+        return Tracker.CreateRangeEditor(parent, "Lockboxes and treasure chests", "treasureRange",
+            addon.Gathering.SetTreasureRange, "0 hides pins. Database locations are possible spawns.")
+    end)
+    ToggleOption(bags, "Play a lockpick sound when in range", "treasureSound")
+    if addon.LibraryBooks then
+        quests:CreateDivider()
+        quests:CreateCheckbox("Auto-add books on zone entry", addon.LibraryBooks.AutoEnabled, function()
+            addon.LibraryBooks.SetAuto(not addon.LibraryBooks.AutoEnabled())
+        end)
+        quests:CreatePanel("Library books", function(parent)
+            return Tracker.CreateRangeEditor(parent, "Library books", "bookAlertRange",
+                addon.LibraryBooks.SetAlertRange, "Only missing books trigger alerts. No waypoint needed.")
+        end)
+        ToggleOption(quests, "Play a page-turn sound when in range", "bookAlertSound")
+    end
+
+    local social = menu:CreateButton("Party & Social")
+    if plan and plan.SettingsChanged then
+        ToggleOption(social, "Party route", "partyRoute", function()
+            plan.SettingsChanged()
+            Tracker.PartySettingsChanged()
+        end)
+    end
+    if addon.PartyShare then
+        local share = addon.PartyShare
+        local count = share.Count()
+        social:CreateTitle("Quest sharing" .. (count > 0 and (" · " .. count .. " queued") or ""))
+        Tracker.DescribeSharing(social)
+        social:CreateButton("Share filter · " .. share.FilterLabel()).native = function(_, root)
+            AddShareFilter(root, share)
+        end
+        social:CreateButton("Share missing quests", share.StartAll)
+        social:CreateButton("Resume sharing", share.OpenNext)
+        social:CreateButton("Clear queue", share.Clear)
+    end
+    social:CreateTitle("Emotes and reactions")
+    if addon.ForeverProvider then addon.ForeverProvider.CollectorMenu(advanced) end
+    if addon.QuestDialogs and addon.QuestDialogs.Report then
+        advanced:CreateButton("Narration diagnostics", function()
+            addon.ShowCopyableReport("QuestLoom narration", addon.QuestDialogs.Report(options))
+        end)
+    end
+    if addon.AuctionScan and addon.AuctionScan.Report then
+        advanced:CreateButton("Auction scan diagnostics", function()
+            addon.ShowCopyableReport("QuestLoom auction scan", addon.AuctionScan.Report())
+        end)
+    end
+    if addon.ActionLog then advanced:CreateButton("Blocked actions", addon.ActionLog.Show) end
+    if addon.Profiler and addon.Profiler.CreateDashboard then
+        advanced:CreateTitle("Profiler")
+        advanced:CreatePanel("Profiler", addon.Profiler.CreateDashboard)
+    end
+    ToggleOption(social, "Auto-thank players for buffs", "autoThankBuffs", addon.BuffThanks and addon.BuffThanks.SettingsChanged)
+    social:CreateTitle("Thanks go to the caster by name when available")
+    social:CreateTitle("Click the return buff when available")
+    ToggleOption(social, "Dance on level up", "danceOnLevelUp")
+    if addon.SocialReactions then
+        local questing = audio
+        questing:CreateTitle(pack and "QuestLoom Voices · Loaded" or "Install or enable QuestLoom Voices to hear recordings")
+        Tracker.ScopeChoice(questing, "narration", "Private narration")
+        ToggleOption(questing, "Narrate when opening a quest offer", "narrateQuestOffers", nil, nil,
+            "Read only the quest you open after the NPC greeting. Choosing another quest switches the reading. Offers bypass proximity timers and start the offer delay for that quest.")
+        ToggleOption(questing, "Narrate near quest objectives", "autoNarrateQuests", nil, nil,
+            "Requires QuestLoom Voices. Approach an accepted quest's waypoint or objective area to listen. Pickups stay silent. Replay requires both the delay and departure distance for that quest. Manual playback leaves both timers unchanged.")
+        local function Range() return addon.SocialReactions.NarrationRange() end
+        local distance = questing:CreateButton("Play within · " .. Range() .. " yd")
+        for _, yards in ipairs({10, 25, 50, 75, 100, 150, 200, 300, 400, 500}) do
+            distance:CreateRadio(yards .. " yd", function(value) return Range() == value end,
+                function(value) options.narrationYards = value end, yards)
+        end
+        distance:SetEnabled(function() return options.autoNarrateQuests == true end)
+        if not options.autoNarrateQuests then questing:CreateTitle("Turn on objective narration to adjust distance and timers.") end
+        questing:CreateTitle("Manual playback ignores timers. Pickups stay silent.")
+        addon.SocialReactions.DescribeTimers(questing, options)
+        Tracker.ResetChoice(questing, "narration", function()
+            options.autoNarrateQuests, options.narrateQuestOffers = false, false
+            options.narrationYards, options.narrationDeparture = 100, 600
+            options.offerDelayMinutes, options.narrationMinutes = 30, 60
+        end)
+        questing:CreateTitle("Character jokes · Account")
+        local voice = addon.QuestCompletionVoice
+        if voice and voice.ToggleJokes then
+            questing:CreateCheckbox("Play quest completion jokes", voice.JokesEnabled, voice.ToggleJokes)
+        end
+    end
+    local reactionsChanged = addon.SocialReactions and addon.SocialReactions.SettingsChanged
+    local fishing = ToggleOption(audio, "Play a private joke after fishing", "fishingPoleJokes", reactionsChanged, nil,
+        "Requires QuestLoom Voices and Restore weapons after fishing in Gathering. Only you hear the joke after the swap.")
+    fishing:SetEnabled(function() return options.restoreFishingWeapons == true end)
+    if not options.restoreFishingWeapons then
+        audio:CreateButton("Set up weapon restoration in Gathering", function() addon.SettingsPanel.Open("Gathering") end)
+    end
+    ToggleOption(audio, "Play a private Aspect of the Cheetah joke", "cheetahJokes", reactionsChanged, nil,
+        "Requires QuestLoom Voices. Play a joke for you after fighting three or more enemies with Cheetah active.")
+    if pack and type(pack.Menu) == "function" then pack.Menu(audio) end
+    audio:CreateTitle("Completion sounds · Account")
+    AddCompletionVoice(audio, addon.QuestCompletionVoice, social)
+    local emotes = {CLAP = "Clap", CHEER = "Cheer", RANDOM = "Random"}
+    local reactions = social:CreateButton("Nearby level-ups · " .. (emotes[options.nearbyLevelEmote] or "Off"))
+    local function Selected(value) return (options.nearbyLevelEmote or false) == value end
+    local function Select(value)
+        options.nearbyLevelEmote = value or nil
+        if addon.BuffThanks then addon.BuffThanks.SettingsChanged() end
+    end
+    reactions:CreateTitle("Directed at the player who leveled up")
+    reactions:CreateRadio("Off", Selected, Select, false)
+    reactions:CreateRadio(emotes.CLAP, Selected, Select, "CLAP")
+    reactions:CreateRadio(emotes.CHEER, Selected, Select, "CHEER")
+    reactions:CreateRadio(emotes.RANDOM, Selected, Select, "RANDOM")
+    Tracker.ResetChoice(social, "social reactions", function()
+        options.autoThankBuffs, options.danceOnLevelUp = false, false
+        Select(false)
+    end)
 end
 
 function Tracker.LayoutHeader()
-    local edge = panel.optionsButton
+    local edge
     local gap = panel:GetWidth() < 300 and 1 or 3
     local function Place(button)
-        button:SetPoint("RIGHT", edge, "LEFT", -gap, 0)
+        button:SetPoint("RIGHT", edge or panel.header, edge and "LEFT" or "RIGHT", edge and -gap or -8, 0)
         edge = button
     end
     if panel.configButton then
@@ -6139,7 +6263,7 @@ function Tracker.LayoutHeader()
         Place(panel.partyPairing)
         if panel.shareZone then Place(panel.shareZone) end
     end
-    panel.title:SetPoint("RIGHT", edge, "LEFT", -3, 0)
+    panel.title:SetPoint("RIGHT", edge or panel.header, edge and "LEFT" or "RIGHT", edge and -3 or -8, 0)
     panel.title:SetFontObject("GameFontNormal")
     TrackerText.Apply(panel.title, "GameFontNormal", "header")
     if panel.title.IsTruncated and (panel.title:IsTruncated() or panel.title:GetStringHeight() > 24) then
@@ -6243,9 +6367,9 @@ local function CreatePanel(actions)
     for _, role in ipairs(TrackerText.roles) do panel.fontGroups[role[1]] = {} end
     panel.detailStates, panel.remoteOpen = {}, {}
     panel.questReadiness, panel.readyPulses = {}, {}
-    local meters = DEFAULT_DETAIL_RANGE_METERS
-    for _, range in ipairs(DETAIL_RANGES_METERS) do
-        if options.trackerDetailRangeMeters == range then meters = range break end
+    local meters = options.trackerDetailRangeMeters
+    if type(meters) ~= "number" or meters < 0 or meters > DETAIL_RANGE.maximum or meters % DETAIL_RANGE.step ~= 0 then
+        meters = DETAIL_RANGE.default
     end
     SetDetailRadius(meters)
     panel:Hide()
@@ -6392,13 +6516,6 @@ local function CreatePanel(actions)
         end)
     end
 
-    local quick = IconButton(header, "Interface\\Icons\\Trade_Engineering", "QuestLoom options", function(owner)
-        HideTooltip(owner)
-        addon.CreateContextMenu(owner, function(_, menu) DescribeOptions(menu, actions) end)
-    end)
-    panel.optionsButton = quick
-    quick:SetSize(18, 18)
-    quick:SetPoint("RIGHT", -8, 0)
     local config = addon.SettingsPanel and addon.SettingsPanel.Launcher
     if config then
         local button = IconButton(header, config.icon, config.title .. "\n" .. config.hint, function(self, mouseButton)
@@ -6416,7 +6533,7 @@ local function CreatePanel(actions)
             options.vendorRouting = not options.vendorRouting
             actions.vendorRoutingChanged()
             Tracker.UpdateBagControl()
-            if addon.SettingsPanel and addon.SettingsPanel.RefreshTab then addon.SettingsPanel.RefreshTab("Travel") end
+            if addon.SettingsPanel and addon.SettingsPanel.RefreshTab then addon.SettingsPanel.RefreshTab("Route Planning") end
         end)
         bag:SetSize(18, 18)
         bag.count = NewText(bag, "NumberFontNormalSmall")

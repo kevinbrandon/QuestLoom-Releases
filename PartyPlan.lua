@@ -22,7 +22,7 @@ local EMPTY = {}
 local options, project, refresh, registered
 local active, roster, lastRosterCheck, sendFailure
 local offers, received, localOffer, localStages, ordered, orderKey, published, current
-local customOrder, destinations
+local customOrder, destinations, shareCandidates
 local skipped, requested, difficultyPending = {}, {}, {}
 local lastSent, sentAt, nextSend
 local sharedSettings, settingsSent, settingsSentAt, nextSettingsSend, sentPriorities
@@ -95,7 +95,13 @@ local function EncodeSettings()
     -- Older clients read these as Route order. The retired trail field
     -- used lowercase hex, leaving uppercase codes for new travel strategies.
     local trail = options.partyQuestSort == "areas" and "B" or options.partyQuestSort == "travel" and "A" or "b"
-    return ("%x,%s,%d,%s,%x,%x,%s,%s"):format(flags, SORTS[options.partyQuestSort] and options.partyQuestSort or "route",
+    -- A/B exhaust the uppercase values understood by older readers. Pair
+    -- B with Nearest first for regional routes so they can still follow along.
+    local sort = SORTS[options.partyQuestSort] and options.partyQuestSort or "route"
+    if options.partyQuestSort == "region" then sort, trail = "distance", "B" end
+    -- Older followers still understand the base setting and leader's itinerary.
+    if options.partyQuestSort == "difficulty" then sort, trail = "distance", "A" end
+    return ("%x,%s,%d,%s,%x,%x,%s,%s"):format(flags, sort,
         options.partyNearbyRange or 1000, trail, professions, gathering,
         dungeon and DungeonKey(dungeon) or "", table.concat(areas, "/"))
 end
@@ -104,6 +110,8 @@ local function DecodeSettings(body)
     local flags, sort, range, trail, professions, gathering, dungeon, areas =
         body:match("^(%x+),(%a+),(%d+),(%x),(%x+),(%x),([^,]*),([^,]*)$")
     if not sort or not SORTS[sort] then return end
+    if sort == "distance" and trail == "B" then sort = "region" end
+    if sort == "distance" and trail == "A" then sort = "difficulty" end
     if sort == "route" and trail == "B" then sort = "areas" end
     if sort == "route" and trail == "A" then sort = "travel" end
     flags, range, trail = tonumber(flags, 16), tonumber(range), tonumber(trail, 16)
@@ -373,7 +381,7 @@ local function ReadRoster()
 end
 
 local function Reset()
-    customOrder, destinations = nil, {}
+    customOrder, destinations, shareCandidates = nil, {}, nil
     offers, skipped, requested, difficultyPending = {}, {}, {}, {}
     received, localOffer, localStages, ordered, orderKey, published, current = nil, nil, nil, nil, nil, nil, nil
     lastSent, sentAt, nextSend, sendFailure = nil, nil, 0, nil
@@ -412,7 +420,10 @@ local function UpdateRoster()
             -- A restricted or missing connection flag is not a reconnect.
             if offline ~= nil and offline ~= (member.offline == true) then
                 member.offline, changed = offline, true
-                if offline then offers[member.guid], incomingParts[member.guid] = nil, nil end
+                if offline then
+                    offers[member.guid], incomingParts[member.guid] = nil, nil
+                    if addon.PartyShare then addon.PartyShare.ForgetPeer(member.guid) end
+                end
             end
         end
         if not changed then return end
@@ -506,6 +517,7 @@ local function MakePoint(row, destination)
     point.partyOrigin = destination and row or row.partyOrigin
     point.questID, point.kind, point.owners = row.questID, row.kind, row.owners
     point.objectives = row.objectives
+    point.difficultyKey, point.difficultyReason = row.difficultyKey, row.difficultyReason
     point.label = StepKey(point)
     point.turnInCount = point.kind == "turnIn" and 1 or 0
     return point
@@ -540,8 +552,9 @@ local function CollectStops(start, own, context)
     if context then
         for _, row in ipairs(own) do eligible[row.questID] = true end
     end
+    local difficulty = router.UsesSort(options, "difficulty") and context
     local function MeetsCeiling(id)
-        if not context then return true end
+        if not options.questDifficulty then return true end
         if eligible[id] == nil then
             local band = router.QuestDifficulty(id, nil, context)
             eligible[id] = router.WithinDifficulty(band, options.questDifficulty)
@@ -565,16 +578,24 @@ local function CollectStops(start, own, context)
             local row = list.rows[index]
             if row then
                 local point = MakePoint(row)
-                if InSameSpace(start, point) and (not start.inRegion or start.inRegion(point))
+                if InSameSpace(start, point) and (not start.inRegion or start.inRegion(point)
+                    or row.kind ~= "pickup" and start.returnChain and start.returnChain(row.questID, row.kind == "objective"))
                     and not IsSkipped(point) and MeetsCeiling(row.questID) then
                     local match
                     for _, prior in ipairs(distinct) do
                         if NearbySameStep(prior, point) then match = prior break end
                     end
                     if match then
+                        if point.difficultyKey then
+                            match.difficultyKey, match.difficultyReason = point.difficultyKey, point.difficultyReason
+                        end
                         if not Includes(match.owners, list.member.bit) then match.owners = match.owners + list.member.bit end
                     else
                         point.owners = list.member.bit
+                        if difficulty and not point.difficultyKey then
+                            -- Teammate-only proposals carry no local combat or progress data.
+                            point.difficulty = router.QuestDifficulty(row.questID, nil, difficulty)
+                        end
                         distinct[#distinct + 1] = point
                     end
                 end
@@ -750,7 +771,7 @@ local function BuildOrder(start, own, manual, revision, context, lock, recalcula
         if not customOrder then previous = nil end
     end
     local ranks = lock and lock.party or not recalculate and customOrder
-    local byArea = router.UsesSort(options, "areas")
+    local byArea = router.UsesSort(options, "areas") or router.UsesSort(options, "region")
     local groupFollowUps = byArea or options.partyQuestSort == "travel"
     local needsHubs = byArea or router.UsesSort(options, "xp") or router.UsesSort(options, "gold")
     while #route < #selected do
@@ -850,11 +871,12 @@ local function DisplayPlan(rows, localStops, own)
 end
 
 function PartyPlan.Apply(route, priorities, start, lock, recalculate)
-    current = nil
+    current, shareCandidates = nil, nil
     if not (Enabled() and roster and not roster.leader.offline and RegisteredSender()) then return end
     if not start then localOffer, localStages, published, orderKey = "", nil, nil, nil return end
     local ranks = roster.player == roster.leader and not recalculate and (lock and lock.party or customOrder)
     local own = LocalGoals(route, priorities, start, ranks)
+    shareCandidates = own
     localOffer = Encode(own, false, LEGACY_STOPS)
     localStages = Encode(own, true)
     local rows, manual
@@ -873,12 +895,17 @@ function PartyPlan.Apply(route, priorities, start, lock, recalculate)
         local locations = addon.QuestieLocations
         local revision = locations and locations.PrerequisiteRevision and locations.PrerequisiteRevision() or 0
         local ceiling = options.questDifficulty
-        local context = ceiling and router.DifficultyContext()
+        local context = (ceiling or router.UsesSort(options, "difficulty")) and router.DifficultyContext()
         local limit = PlanLimit()
         local strategyKey = options.sortThen and table.concat(router.Strategies(options), ",") or options.partyQuestSort or "route"
-        local parts = { space, start.routeRegion or "", limit, strategyKey, lock and "locked" or "", localStages, manual and StepKey(manual) or "",
+        local parts = { space, start.routeRegion or "", start.returnChain and "chains" or "", limit, strategyKey,
+            lock and "locked" or "", localStages, manual and StepKey(manual) or "",
             tostring(options.stickToRoads == true), tostring(options.terrainRouting ~= false), revision,
             ceiling or "", context and context.level or "", context and context.greenRange or "" }
+        if router.UsesSort(options, "difficulty") then
+            -- Kill counts can change without moving a waypoint or finishing a row.
+            for _, stop in ipairs(own) do parts[#parts + 1] = stop.difficultyKey or "" end
+        end
         if router.UsesSort(options, "items") then
             for _, stop in ipairs(own) do
                 if stop.itemSource == "bags" then parts[#parts + 1] = "i" .. stop.questID end
@@ -891,7 +918,11 @@ function PartyPlan.Apply(route, priorities, start, lock, recalculate)
         local key = table.concat(parts, ":")
         if recalculate or orderKey ~= key or lock and lock.partyChanged then
             if ordered and ordered.strategyKey ~= strategyKey then ordered = nil end
-            ordered = BuildOrder(start, Decode(localStages, 0, true), manual, revision, context, lock, recalculate,
+            local proposals = Decode(localStages, 0, true)
+            for i, proposal in ipairs(proposals) do
+                proposal.difficultyKey, proposal.difficultyReason = own[i].difficultyKey, own[i].difficultyReason
+            end
+            ordered = BuildOrder(start, proposals, manual, revision, context, lock, recalculate,
                 limit, priorities)
             ordered.strategyKey = strategyKey
             if lock then
@@ -1201,6 +1232,7 @@ function PartyPlan.Tick()
     end
     if not (roster and not roster.leader.offline and RegisteredSender()) then return end
     if addon.PartyJokes then addon.PartyJokes.Update() end
+    if addon.PartyShare then addon.PartyShare.Tick(roster, now, shareCandidates) end
     local expired
     for guid, offer in pairs(offers) do
         if now - offer.at >= EXPIRE_AFTER then offers[guid], incomingParts[guid], expired = nil, nil, true end
@@ -1262,14 +1294,18 @@ function PartyPlan.Tick()
     RecordDiagnostics()
 end
 
--- Completion jokes use the existing opt-in route transport and validated
+-- Completion jokes and share checks use the opt-in route transport and validated
 -- roster. They never enter route snapshots, quest chat or diagnostics.
-function PartyPlan.JokeRoster()
+function PartyPlan.PairedRoster()
     if Enabled() and RegisteredSender() and roster and not roster.leader.offline then return roster end
 end
 
 function PartyPlan.SendJoke(group, body)
-    return group and group == PartyPlan.JokeRoster() and Send("J", body) == SendResult.Success
+    return group and group == PartyPlan.PairedRoster() and Send("J", body) == SendResult.Success
+end
+
+function PartyPlan.SendShareCheck(group, kind, body)
+    return group and group == PartyPlan.PairedRoster() and Send(kind, body) == SendResult.Success
 end
 
 local function Receive(prefix, message, channel, sender)
@@ -1282,10 +1318,14 @@ local function Receive(prefix, message, channel, sender)
         if Readable(short, "string") then author = roster.aliases[short:lower()] end
     end
     if not author or author == roster.player or author.offline then return end
-    local kind, signature, body = message:match("^([QNXYPRLSFTJ])(%x+):(.*)$")
+    local kind, signature, body = message:match("^([QNXYPRLSFTJVW])(%x+):(.*)$")
     if signature ~= roster.signature then return end
+    if kind == "V" or kind == "W" then
+        if addon.PartyShare and PartyPlan.PairedRoster() then addon.PartyShare.Receive(roster, author, kind, body) end
+        return
+    end
     if kind == "J" then
-        if addon.PartyJokes and PartyPlan.JokeRoster() then addon.PartyJokes.Receive(roster, author, body) end
+        if addon.PartyJokes and PartyPlan.PairedRoster() then addon.PartyJokes.Receive(roster, author, body) end
         return
     end
     if kind == "P" and body:sub(1, 1) == "0" then return end -- Mixed party compatibility copy.
@@ -1299,6 +1339,7 @@ local function Receive(prefix, message, channel, sender)
         incomingParts[author.guid] = nil
     end
     if kind == "L" and body == "" then
+        if addon.PartyShare then addon.PartyShare.ForgetPeer(author.guid) end
         if leading and offers[author.guid] then offers[author.guid] = nil refresh()
         elseif author == roster.leader then
             received, incomingParts = nil, {}

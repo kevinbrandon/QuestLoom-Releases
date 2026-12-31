@@ -253,7 +253,7 @@ function P.CreateDashboard(parent)
             or "No samples yet. Start a capture and play as usual.")
         empty:SetShown(#stats == 0)
         frame:SetHeight(math.max(385, 361 + #stats * 24))
-        parent:SetHeight(frame:GetHeight())
+        parent:SetHeight((frame.settingsOffset or 0) + frame:GetHeight())
         frame:SetScript("OnUpdate", session.running and Tick or nil)
     end
     frame:SetHeight(385)

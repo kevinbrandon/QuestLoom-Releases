@@ -2,11 +2,13 @@ local _, addon = ...
 local Share = {}
 addon.PartyShare = Share
 
--- Observe the player's native Share click. Only Blizzard sends the invitation.
+-- Queued shares use the native detail window. A waypoint click shares one quest directly.
 local pending, presented, batch, hooked = {}, nil, false, false
 local options, filters, recentAccepts = {}, {}, {}
 -- A header batch temporarily takes precedence over the saved-filter queue.
 local zoneQueue
+local paired, polls, approved, received, nextPoll, sequence = nil, {}, {}, {}, 0, 0
+local invited = {}
 
 function addon.OpenQuestActions(id)
     if InCombatLockdown() then return false end
@@ -226,6 +228,10 @@ function Share.OtherDungeons()
 end
 
 function Share.OnEvent(event, id, autoQueue)
+    if event == "QUEST_ACCEPTED" or event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED" then
+        if IsID(id) then approved[id] = nil end
+        if paired then nextPoll = math.min(nextPoll, GetTime() + 2) end
+    end
     if event == "QUEST_ACCEPTED" and autoQueue and IsID(id) and InParty() then
         if not Enqueue(id, nil, addon.PartyProgress.MissingQuestCheck()) and not filters.all then
             -- The log header or map can arrive in the first update after acceptance.
@@ -320,6 +326,130 @@ function Share.CanOpenSingle(id)
         if not Readable(active) or not active then return false, "Quest unavailable in your log." end
     end
     return true
+end
+
+local function Redraw()
+    if addon.Tracker and addon.Tracker.ShareChanged then addon.Tracker.ShareChanged() end
+end
+
+-- Ask about pushable waypoints already in our route proposal. Each response is a bit per
+-- requested ID, scoped to the requesting roster slot and poll number.
+function Share.Tick(group, now, candidates)
+    if paired ~= group then
+        paired, polls, approved, received, nextPoll = group, {}, {}, {}, 0
+        Redraw()
+    end
+    if not candidates or now < nextPoll then return end
+    nextPoll, polls, invited = now + 15, {}, {}
+    local changed
+    for id, peers in pairs(approved) do
+        for guid, expires in pairs(peers) do
+            if expires <= now then peers[guid], changed = nil, true end
+        end
+        if not next(peers) then approved[id] = nil end
+    end
+    if changed then Redraw() end
+    local ids, seen = {}, {}
+    for _, stop in ipairs(candidates) do
+        local id = stop.questID
+        if stop.kind ~= "pickup" and not seen[id] and CanShare(id) then
+            ids[#ids + 1], seen[id] = id, true
+        end
+    end
+    for i = 1, #ids, 20 do
+        sequence = (sequence + 1) % 65536
+        local token = ("%d%04x"):format(group.player.slot, sequence)
+        local batchIDs = {unpack(ids, i, math.min(i + 19, #ids))}
+        polls[token] = batchIDs
+        addon.PartyPlan.SendShareCheck(group, "V", token .. ":" .. table.concat(batchIDs, ","))
+    end
+end
+
+function Share.Receive(group, author, kind, body)
+    local token, data = body:match("^([1-5]%x%x%x%x):([%d,]+)$")
+    if not token then return end
+    local now = GetTime()
+    if kind == "V" then
+        if tonumber(token:sub(1, 1)) ~= author.slot or data:find(",,", 1, true)
+            or data:sub(1, 1) == "," or data:sub(-1) == "," then return end
+        local rate = received[author.guid]
+        if not rate or now - rate.start >= 2 then
+            rate = {start=now, count=0}
+            received[author.guid] = rate
+        end
+        if rate.count >= 2 or rate[token] then return end
+        rate.count, rate[token] = rate.count + 1, true
+        local flags = {}
+        for value in data:gmatch("%d+") do
+            local id = tonumber(value)
+            if #flags >= 20 or not IsID(id) or id > 0x7fffffff then return end
+            local ok, eligible = pcall(addon.QuestieLocations.CanAcceptShare, id)
+            flags[#flags + 1] = ok and eligible == true and "1" or "0"
+        end
+        addon.PartyPlan.SendShareCheck(group, "W", token .. ":" .. table.concat(flags))
+        return
+    end
+    local ids = polls[token]
+    if group ~= paired or not ids or data:find("[^01]") or #data ~= #ids or ids[author.guid] then return end
+    ids[author.guid] = true
+    local changed
+    for index, id in ipairs(ids) do
+        local eligible = not invited[id] and data:sub(index,index) == "1"
+        local peers = approved[id] or {}
+        if eligible ~= (peers[author.guid] ~= nil) then changed = true end
+        peers[author.guid] = eligible and now + 25 or nil
+        approved[id] = next(peers) and peers or nil
+    end
+    if changed then Redraw() end
+end
+
+function Share.ForgetPeer(guid)
+    for _, ids in pairs(polls) do ids[guid] = true end
+    for _, peers in pairs(approved) do peers[guid] = nil end
+    received[guid] = nil
+    Redraw()
+end
+
+function Share.CanShareWaypoint(id)
+    local peers = approved[id]
+    if not peers or not paired or paired ~= addon.PartyPlan.PairedRoster() or not Share.CanOpenSingle(id) then return false end
+    for _, member in ipairs(paired.members) do
+        local expires = peers[member.guid]
+        local guid = expires and UnitGUID(member.unit)
+        if expires and expires > GetTime() and not member.offline and Readable(guid) and guid == member.guid then
+            local check = C_QuestLog.IsUnitOnQuest
+            if not check then return true end
+            local ok, active = pcall(check, member.unit, id)
+            if ok and Readable(active) and not active then return true end
+        end
+    end
+    return false
+end
+
+-- Only called directly by the waypoint's hardware click. Verify both the
+-- log index and selected ID for clients with different native signatures.
+function Share.SendWaypoint(id)
+    if not Share.CanShareWaypoint(id) then Redraw() return end
+    local log = C_QuestLog
+    local index = log.GetLogIndexForQuestID and log.GetLogIndexForQuestID(id)
+    local info = IsID(index) and log.GetInfo and log.GetInfo(index)
+    if not (_G.QuestLogPushQuest and info and Readable(info.questID) and info.questID == id
+        and log.SetSelectedQuest and log.GetSelectedQuest) then return Share.OpenSingle(id) end
+    local previous = log.GetSelectedQuest()
+    local sent, result
+    local selected = pcall(log.SetSelectedQuest, id) and log.GetSelectedQuest()
+    if Readable(selected) and selected == id then
+        batch, presented = false, nil
+        sent, result = pcall(_G.QuestLogPushQuest, index)
+    end
+    if IsID(previous) and previous ~= id then pcall(log.SetSelectedQuest, previous) end
+    if not sent or result == false then return Share.OpenSingle(id) end
+    Remove(id)
+    approved[id] = nil
+    -- A slower reply to the same poll cannot re-enable this invitation.
+    invited[id] = true
+    Redraw()
+    return id
 end
 
 function Share.OpenSingle(id)

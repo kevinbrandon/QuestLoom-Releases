@@ -760,11 +760,11 @@ function Overlay.Occupy(occupied, x, y, spacing, questIDs)
     return point
 end
 
-function Overlay.HasSpace(x, y, occupied, padding)
+function Overlay.HasSpace(x, y, occupied, padding, ignore)
     for index = 1, occupied.count or #occupied do
         local point = occupied[index]
         local dx, dy = point.x - x, point.y - y
-        if dx * dx + dy * dy < ((point.spacing or 10) + (padding or 0)) ^ 2 then return false, point end
+        if point ~= ignore and dx * dx + dy * dy < ((point.spacing or 10) + (padding or 0)) ^ 2 then return false, point end
     end
     return true
 end
@@ -785,58 +785,54 @@ local function GiverLabel(marker, sign)
             if font then label:SetFont(font, 23, "THICKOUTLINE") end
             label:SetTextColor(1, .85, .04, 1)
             label:SetShadowOffset(1, -2)
+            label:SetPoint("CENTER", marker, "CENTER", 0, 0)
             marker.giverLabel = label
         end
         if marker.giverLabel then marker.giverLabel:SetText(sign or "") end
     end
-    if sign then return marker.giverLabel end
 end
 
--- The number can slide away from a giver. Anchor the sign to the map
--- instead, leaving the number and Blizzard's own pins in charge of input.
-function Overlay.ReserveGiver(markers, stop, x, y, marker, map)
+-- Keep the number and its sign on one button. A matching native pin already
+-- supplies the sign, so only the number needs to fade over it.
+function Overlay.ReserveGiver(markers, stop, x, y, marker)
     local turnIn = (stop.turnInCount or 0) > 0 or stop.kind == "turnIn"
     local pickup = (stop.pickupCount or 0) > 0 or stop.kind == "pickup" or stop.kind == "possiblePickup"
     local sites = markers.givers
-    if not marker or not map then
+    if not marker then
         if turnIn or pickup then Overlay.Occupy(sites, x, y, 14) end
         return
     end
-    local adjacent
+    marker.giverSite = false
     if turnIn or pickup then
-        -- Earlier stops and native pins may already mark this same giver.
-        for i=1,sites.count do
+        for i = 1, sites.count do
             local site = sites[i]
             if (site.x-x)^2 + (site.y-y)^2 < 12^2 then
-                if site.turnIn or site.pickup then adjacent = true end
+                if site.native and ((turnIn and site.turnIn) or (pickup and site.pickup)) then
+                    marker.giverSite = site
+                end
                 if site.turnIn then turnIn = false end
                 if site.pickup then pickup = false end
             end
         end
-        local site = Overlay.Occupy(sites, x, y, 14)
-        site.turnIn, site.pickup = turnIn, pickup
-    end
-    local sign = turnIn and (pickup and "?!" or "?") or pickup and "!" or false
-    local label = GiverLabel(marker, sign)
-    if not label then return end
-    local originalX, originalY = x, y
-    if adjacent then
-        local left, _, width = addon.TrackerViewportBounds(map)
-        x = x + (x+32 <= left+width and 22 or -22)
-    end
-    if map.playerX and map.playerY then
-        local px, py = map.playerX * map:GetWidth(), map.playerY * map:GetHeight()
-        if (x-px)^2 + (y-py)^2 < 27^2 then
-            local _, top, _, height = addon.TrackerViewportBounds(map)
-            local above = py-28 >= top+12 and (y <= py or py+28 > top+height-12)
-            y = above and py-28 or py+28
+        if turnIn or pickup then
+            local site = Overlay.Occupy(sites, x, y, 14)
+            site.turnIn, site.pickup, site.native = turnIn, pickup, false
+            marker.giverSite = site
         end
     end
-    if x ~= originalX or y ~= originalY then
-        local offset = Overlay.Occupy(sites, x, y, 14)
-        offset.turnIn, offset.pickup = false, false
+    GiverLabel(marker, turnIn and (pickup and "?!" or "?") or pickup and "!" or false)
+end
+
+-- Animate only the artwork. Hit testing, glow, elevation and parent map
+-- opacity stay constant through both halves of the cycle.
+function Overlay.FadeGiver(marker, alpha, overNative)
+    local number = (marker.giverSign or overNative) and alpha or 1
+    if marker.giverAlpha ~= number then
+        marker.giverAlpha = number
+        marker.texture:SetAlpha(number)
+        marker.number:SetAlpha(number)
     end
-    label:SetPoint("CENTER", map, "TOPLEFT", x, -y)
+    if marker.giverSign then marker.giverLabel:SetAlpha(1 - number) end
 end
 
 local directions = {{1,0}, {-1,0}, {0,1}, {0,-1}, {1,1}, {-1,1}, {1,-1}, {-1,-1}}

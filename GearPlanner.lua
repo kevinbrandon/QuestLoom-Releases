@@ -294,7 +294,7 @@ function Gear.AuctionScan()
     local db = addon.AuctionMarket or _G.AuctionDB
     if not (db and db.sv and db.PlayerHouse and db.SavedHouse and db.LastPrice)
         or (addon.AuctionMarket and not addon.AuctionMarket.Enabled()) then
-        return nil, "Enable auction prices in QuestLoom Config → Auction."
+        return nil, "Enable auction prices in QuestLoom Config → Auction House."
     end
     local house = db:PlayerHouse()
     local data = house and db:SavedHouse(house)

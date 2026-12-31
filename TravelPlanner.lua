@@ -9,6 +9,7 @@ local BOARD_SECONDS, HEARTH_SECONDS = 8, 18
 local MIN_SAVINGS, MAX_LEGS = 20, 8
 local MAX_LABELS = 64
 local HUB_YARDS = 240
+local KEEP_HEARTH_SECONDS = 180
 local EMPTY = {}
 
 local function finite(value)
@@ -305,6 +306,24 @@ local function bounded(states)
     return samples
 end
 
+-- Compare complete, affordable itineraries. Preserve the cooldown when a
+-- flight lands by the inn, without giving up a faster ride on another leg.
+local function preferFlight(free, used, home)
+    if free.seconds - used.seconds > KEEP_HEARTH_SECONDS then return false end
+    while used.choice do
+        local ride, alternative = free.choice, used.choice
+        if alternative.hearth then
+            if alternative.tail or not ride.tail or addon.Router.Distance(ride.tail.last, home) > HUB_YARDS then
+                return false
+            end
+        elseif ride.seconds > alternative.seconds then
+            return false
+        end
+        free, used = free.prior, used.prior
+    end
+    return true
+end
+
 local function planLegs(start, route, context, home, limit)
     local from, legs, free, used = start, {}, { { fare = 0, seconds = 0 } }, {}
     for index = 1, math.min(#route, limit) do
@@ -332,7 +351,10 @@ local function planLegs(start, route, context, home, limit)
     -- Spend the one currently ready Hearthstone only for a material net gain
     -- over the best affordable plan that preserves it.
     local best = free[#free]
-    if #used > 0 and best.seconds - used[#used].seconds >= MIN_SAVINGS then best = used[#used] end
+    local viaHome = used[#used]
+    if viaHome and best.seconds - viaHome.seconds >= MIN_SAVINGS and not preferFlight(best, viaHome, home) then
+        best = viaHome
+    end
     for i = #legs, 1, -1 do
         legs[i].choice, best = best.choice, best.prior
     end
@@ -361,16 +383,28 @@ function Planner.FirstStopTransportAdjustment(start, route, context, home)
     end
 end
 
+-- Shopping detours on a teleport leg start at the inn. A flight may
+-- precede this leg, so the first travel advisory alone is insufficient.
+function Planner.HearthLeg(start, route, context, home)
+    if not home or not context then return end
+    for index, leg in ipairs(planLegs(start, route, context, home, MAX_LEGS)) do
+        if leg.choice.hearth then return index end
+    end
+end
+
 function Planner.Plan(start, route, context, home)
     if not start or not context or #route == 0 then return end
     if not home and not next(context.origins) then return end
     local legs = planLegs(start, route, context, home, MAX_LEGS)
-    for i, leg in ipairs(legs) do
+    -- Keep every transport leg from the same fare and cooldown budget.
+    local advice
+    for i = #legs, 1, -1 do
+        local leg = legs[i]
         local choice = leg.choice
         local tail = choice.tail
         local ticket = tail and tail.ticket
         if choice.tail or choice.hearth then
-            return { kind = choice.hearth and "hearth" or "flight", index = i,
+            advice = { kind = choice.hearth and "hearth" or "flight", index = i, nextTravel = advice,
                 name = choice.hearth and choice.hearth.name or ticket.to.name,
                 from = ticket and ticket.from, to = ticket and ticket.to, fare = choice.fare,
                 estimated = tail and tail.estimated, hops = tail and tail.hops, finalTo = tail and tail.last,
@@ -379,6 +413,7 @@ function Planner.Plan(start, route, context, home)
                 savings = leg.walk - choice.seconds }
         end
     end
+    return advice
 end
 
 -- The vendor planner supplies an explicit comparison window with the same

@@ -582,6 +582,14 @@ function Highlights.SettingsChanged()
     end
 end
 
+function Highlights.Reset()
+    options.bagAuctionHighlights, options.bagAuctionDollars = true, false
+    options.bagAuctionMinPercent, options.bagAuctionListingHours = nil, nil
+    options.bagAuctionDollarStep, options.bagAuctionSparkleIntensity = nil, nil
+    for _, choice in pairs(PROFIT_SPARKLE_OPTIONS) do options[choice.setting] = nil end
+    Highlights.SettingsChanged()
+end
+
 function Highlights.SetEnabled(value)
     options.bagAuctionHighlights = not not value
     Highlights.SettingsChanged()

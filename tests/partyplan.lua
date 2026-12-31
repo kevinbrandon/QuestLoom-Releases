@@ -508,6 +508,31 @@ end
 print("Verified the shared ceiling, older-style proposals, delayed difficulty and personal settings after pairing")
 
 do
+    local host, guest = Client(1), Client(2)
+    clients = {host, guest}
+    local first, second = Stop(331, "objective", .18), Stop(332, "objective", .28)
+    host.route, guest.route = {first, second}, {Stop(332, "objective", .28), Stop(331, "objective", .18)}
+    host.options.partyQuestSort = "difficulty"
+    local function Rate(stop, amount)
+        stop.difficulty = "yellow"
+        host.router.AssessDifficulty(stop, {level=20}, {rows={{type="monster",numRequired=amount,numFulfilled=0}}})
+    end
+    Rate(first, 2)
+    Rate(second, 5)
+    SetEnabled(host, true)
+    SetEnabled(guest, true)
+    Step(2)
+    Step(2)
+    CheckOrder(host, guest)
+    assert(host.plan.Current()[1].questID == 331)
+    Rate(second, 1)
+    Render(host)
+    Step(2)
+    CheckOrder(host, guest)
+    assert(host.plan.Current()[1].questID == 332, "Remaining kills can change without a new party proposal")
+end
+
+do
     local host = Client(1, { [402] = { preQuestSingle = { 401 } } })
     local helper, peer = Client(2), Client(3)
     clients = {host, helper, peer}
@@ -729,7 +754,17 @@ do
     end
     print(("Barrens, 32 stops: Route order %.0f, Nearest first %.0f, Least travel %.0f direct yards")
         :format(yards, nearest, shortest))
-    host.options.partyQuestSort = "areas"
+    host.router.SetStrategies(host.options, {"difficulty","distance"})
+    Render(host)
+    Step(2)
+    CheckOrder(host, helper)
+    assert(helper.plan.LeaderOptions().partyQuestSort == "difficulty" and helper.plan.LeaderOptions().sortThen[1] == "distance")
+    host.router.SetStrategies(host.options, {"region","items"})
+    Render(host)
+    Step(2)
+    CheckOrder(host, helper)
+    assert(helper.plan.LeaderOptions().partyQuestSort == "region" and helper.plan.LeaderOptions().sortThen[1] == "items")
+    host.router.SetStrategies(host.options, {"areas"})
     Render(host)
     Step(2)
     assert(helper.plan.LeaderOptions().partyQuestSort == "areas")
@@ -979,6 +1014,11 @@ do
     Step(2)
     CheckOrder(host, helper)
     assert(#host.plan.Current() == 1 and Find(host, 1102), "Ignore out-of-region teammate suggestions")
+    host.start.returnChain = function(id, objective) return id == 1101 and objective end
+    Render(host)
+    Step(2)
+    CheckOrder(host, helper)
+    assert(#host.plan.Current() == 2 and Find(host, 1101), "Keep the leader's returning-chain exception on paired routes")
     host.start = Position(1442, .6, .1)
     host.start.routeRegion = 1442
     host.start.inRegion = function(point) return point.mapID == 1442 end
@@ -1105,4 +1145,66 @@ do
     assert(host.jokes.Complete(999) and #host.heard == 4, "No last-minute selection without a recording")
     SetEnabled(host, false)
     assert(not host.jokes.Complete(819))
+end
+
+-- Only a paired recipient can confirm that a missing quest is usable.
+do
+    leader, instance, packets, now = 1, false, {}, 20000
+    clients = {Client(1), Client(2), Client(3)}
+    local host, guest, other = unpack(clients)
+    local combat, pushes, selected, already = false, 0, 777, false
+    for _, client in ipairs(clients) do
+        local env, addon = client.env, client.addon
+        setfenv(assert(loadfile("PartyShare.lua")), env)("QuestLoom", addon)
+        env.InCombatLockdown = function() return combat end
+        addon.PartyProgress = {ActiveQuests=function() return {} end}
+        addon.QuestieLocations.CanAcceptShare = function(id) return client == guest and id == 102 end
+        SetEnabled(client, client ~= guest)
+    end
+    local share, log = host.addon.PartyShare, host.env.C_QuestLog
+    for id = 101, 140 do host.route[#host.route+1] = Stop(id, "objective", .1) end
+    Render(host)
+    log.IsPushableQuest = function() return true end
+    log.IsOnQuest = function() return true end
+    log.IsUnitOnQuest = function() return already end
+    log.GetLogIndexForQuestID = function(id) return id-100 end
+    log.GetInfo = function(index) return {questID=100+index} end
+    log.GetSelectedQuest = function() return selected end
+    log.SetSelectedQuest = function(id) selected = id end
+    host.env.QuestLogPushQuest = function(index)
+        assert(selected == 102 and index == 2)
+        pushes = pushes + 1
+    end
+    Step(1)
+    Deliver()
+    assert(not share.CanShareWaypoint(102), "An unpaired member cannot approve a quest")
+    SetEnabled(guest, true)
+    Step(15)
+    Deliver()
+    assert(share.CanShareWaypoint(102) and not share.CanShareWaypoint(101) and not share.CanShareWaypoint(121))
+    combat = true
+    share.SendWaypoint(102)
+    combat, already = false, true
+    share.SendWaypoint(102)
+    already = false
+    assert(pushes == 0 and share.SendWaypoint(102) == 102 and pushes == 1 and selected == 777)
+    share.SendWaypoint(102)
+    assert(pushes == 1)
+    Step(15)
+    Deliver()
+    assert(share.CanShareWaypoint(102))
+    local offered
+    log.GetInfo = function() return {questID=888} end
+    host.addon.OpenQuestActions = function(id) offered = id return true end
+    share.SendWaypoint(102)
+    assert(offered == 102 and pushes == 1, "A stale quest index opens the correct native details instead")
+    now = now + 26
+    assert(not share.CanShareWaypoint(102), "An expired eligibility reply cannot authorize a click")
+    Step(1)
+    Deliver()
+    assert(share.CanShareWaypoint(102))
+    SetEnabled(other, false)
+    SetEnabled(guest, false)
+    Deliver()
+    assert(not share.CanShareWaypoint(102), "Opting out revokes a recipient's approval")
 end

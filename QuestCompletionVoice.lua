@@ -5,15 +5,10 @@ addon.QuestCompletionVoice = Voice
 Voice.Modes = {
     { id = "off", label = "Off" },
     { id = "standard", label = "Standard" },
-    { id = "funny", label = "Funny" },
 }
 
-local options, frame, scanQueued, draftQueued, sample
+local options, frame, scanQueued, draftQueued
 local tracked, pending = {}, {}
-local SAY_LIMIT = 250 -- Leave space for the /say prefix in the native chat edit box.
-local SAYINGS_ADDON = "LoreAndDisorder"
-local SAYINGS_PER_QUEST = 5
-
 local function Readable(value)
     return not issecretvalue or not issecretvalue(value)
 end
@@ -39,50 +34,6 @@ local function PlainText(value)
         :gsub("|H.-|h%[?(.-)%]?|h", "%1"):gsub("|T.-|t", " "):gsub("|A.-|a", " ")
         :gsub("[<>|]", " "):gsub("&", " and "):gsub("[%c%s]+", " "):match("^%s*(.-)%s*$")
     if text ~= "" then return Fit(text, 100) end
-end
-
-local function SayingsDatabase()
-    local addons = _G.C_AddOns
-    if not (addons and addons.IsAddOnLoaded and addons.GetAddOnLocalTable) then return end
-    if not addons.IsAddOnLoaded(SAYINGS_ADDON) then
-        local locked = InCombatLockdown and InCombatLockdown()
-        if not Readable(locked) or locked or not addons.LoadAddOn then return end
-        local ok, loaded = pcall(addons.LoadAddOn, SAYINGS_ADDON)
-        if not ok or not Readable(loaded) or not loaded then return end
-    end
-    local ok, database = pcall(addons.GetAddOnLocalTable, SAYINGS_ADDON)
-    if ok and PublicTable(database) and Readable(database.apiVersion) and database.apiVersion == 1
-        and Readable(database.GetSayings) and type(database.GetSayings) == "function" then
-        return database
-    end
-end
-
-local function QuestSayings(id)
-    local database = SayingsDatabase()
-    if not database then return end
-    local locale = _G.GetLocale and _G.GetLocale() or "enUS"
-    local ok, sayings = pcall(database.GetSayings, "Forever", locale, id)
-    if ok and Readable(sayings) and sayings == nil and locale ~= "enUS" then
-        ok, sayings = pcall(database.GetSayings, "Forever", "enUS", id)
-    end
-    if ok and PublicTable(sayings) and #sayings == SAYINGS_PER_QUEST then return sayings end
-end
-
-local function FunnyCompletion(id, title)
-    local sayings = QuestSayings(id)
-    if not sayings then return end
-    local prefix = title .. (title:match("[.!?]$") and " " or ". ")
-    local limit = SAY_LIMIT - #prefix
-    local choices, seen = {}, {}
-    for index = 1, SAYINGS_PER_QUEST do
-        local saying = sayings[index]
-        if not Readable(saying) or type(saying) ~= "string" or saying:find("[<>|%c]") or not saying:find("%S") then return end
-        local text = Fit(saying, limit)
-        if seen[text] then return end
-        seen[text] = true
-        choices[index] = { text = text, line = prefix .. text }
-    end
-    return { title = title, choices = choices }
 end
 
 local function Say(line)
@@ -126,45 +77,8 @@ local function SayFromUserAction(line, complete)
     C_Timer.After(0, Draft)
 end
 
-local function CurrentPrompt()
-    return sample or pending[1]
-end
-
-local ShowPrompt
-local function FinishPrompt(entry)
-    if sample == entry then
-        sample = nil
-        ShowPrompt()
-    elseif pending[1] == entry then
-        table.remove(pending, 1)
-        ShowPrompt(true)
-    end
-end
-
-local function Choose(entry, index)
-    if CurrentPrompt() ~= entry then return end
-    local choice = entry.choices[index]
-    if choice then SayFromUserAction(choice.line, function() FinishPrompt(entry) end) end
-end
-
-local function Dismiss(entry)
-    if not draftQueued and CurrentPrompt() == entry then FinishPrompt(entry) end
-end
-
-ShowPrompt = function(preview, restart)
-    local entry, picker = CurrentPrompt(), addon.QuestSayPicker
-    if entry and entry.choices then
-        picker.Show(entry, #pending, Choose, Dismiss, restart)
-    else
-        picker.Hide()
-        if preview and entry then print("QuestLoom · Use /ql say to post “" .. entry.line .. "”") end
-    end
-end
-
 function Voice.GetMode()
-    local mode = options and options.questCompletionVoice
-    if mode == "standard" or mode == "funny" then return mode end
-    return "off"
+    return options and options.questCompletionVoice == "standard" and "standard" or "off"
 end
 
 function Voice.SoundEnabled()
@@ -237,61 +151,40 @@ local function QueueJoke(id, after)
     return ok and queued and ownsCue
 end
 
+local function Preview()
+    if pending[1] then print("QuestLoom · Use /ql say to post “" .. pending[1] .. "”") end
+end
+
 local function Announce(id, quest, turnedIn)
     quest.announced = true
     local after = Voice.SoundEnabled() and CompletionCue or nil
     if not QueueJoke(id, after) and after then after() end
-    local mode = Voice.GetMode()
-    if mode == "off" then return end
-    local title = PlainText(quest.title) or "Quest"
-    local entry = mode == "funny" and FunnyCompletion(id, title)
-    if not entry then
-        local line = StandardLine(title, turnedIn)
-        if mode == "standard" then
-            local inside = IsInInstance and IsInInstance()
-            -- Outdoor /say requires a hardware event. Quest log events never send it there.
-            if Readable(inside) and inside == true and Say(line) then return end
-        end
-        entry = { line = line }
-    end
-    pending[#pending + 1] = entry
-    if #pending == 1 then sample = nil end
-    ShowPrompt(#pending == 1)
+    if Voice.GetMode() == "off" then return end
+    local line = StandardLine(PlainText(quest.title) or "Quest", turnedIn)
+    local inside = IsInInstance and IsInInstance()
+    -- Outdoor /say requires a hardware event.
+    if Readable(inside) and inside == true and Say(line) then return end
+    pending[#pending + 1] = line
+    if #pending == 1 then Preview() end
 end
 
 function Voice.PendingCount()
     return #pending
 end
 
-function Voice.HasChoices()
-    return pending[1] and pending[1].choices ~= nil
-end
-
 function Voice.SayNext()
-    local entry = pending[1]
-    if not entry then
+    if not pending[1] then
         print("QuestLoom · No messages waiting for /say.")
-    elseif entry.choices then
-        sample = nil
-        ShowPrompt(false, true)
-    else
-        SayFromUserAction(entry.line, function()
-            sample = nil
-            FinishPrompt(entry)
-        end)
+        return
     end
+    SayFromUserAction(pending[1], function()
+        table.remove(pending, 1)
+        Preview()
+    end)
 end
 
 function Voice.SaySample()
-    local mode = Voice.GetMode()
-    if mode == "funny" then
-        sample = FunnyCompletion(5441, "Lazy Peons")
-        if sample then sample.example = true
-        else print("QuestLoom · Install or enable Lore & Disorder for the Funny sayings picker.") end
-        ShowPrompt()
-    elseif mode == "standard" then
-        SayFromUserAction(StandardLine("Lazy Peons"))
-    end
+    if Voice.GetMode() == "standard" then SayFromUserAction(StandardLine("Lazy Peons")) end
 end
 
 function Voice.Tracked()
@@ -338,9 +231,7 @@ end
 
 local function OnEvent(_, event, id)
     id = Number(id)
-    if event == "PLAYER_ENTERING_WORLD" and Voice.GetMode() == "funny" then
-        SayingsDatabase()
-    elseif event == "QUEST_ACCEPTED" and id then
+    if event == "QUEST_ACCEPTED" and id then
         if addon.PartyJokes then addon.PartyJokes.Accept(id) end
         Scan(id)
     elseif event == "QUEST_TURNED_IN" and id then
@@ -352,9 +243,7 @@ local function OnEvent(_, event, id)
 end
 
 local function Configure()
-    tracked, scanQueued, draftQueued, sample = {}, nil, nil, nil
-    pending = {}
-    ShowPrompt()
+    tracked, pending, scanQueued, draftQueued = {}, {}, nil, nil
     if Voice.GetMode() == "off" and not Voice.SoundEnabled() and not (Voice.JokesEnabled() and JokePack()) then
         if frame then frame:UnregisterAllEvents() end
         return
@@ -381,26 +270,19 @@ end
 
 function Voice.ToggleSound()
     options.questCompletionSound = not Voice.SoundEnabled()
-    -- Keep existing Say prompts and the picker intact when voice is already watching.
+    -- Keep existing Say prompts intact when voice is already watching.
     if Voice.GetMode() == "off" then Configure() end
 end
 
 function Voice.SetMode(mode)
-    if mode ~= "standard" and mode ~= "funny" and mode ~= "off" then return end
-    local wasOff = Voice.GetMode() == "off"
+    if (mode ~= "standard" and mode ~= "off") or mode == Voice.GetMode() then return end
     options.questCompletionVoice = mode
-    if mode == "funny" then SayingsDatabase() end
-    if wasOff ~= (mode == "off") then Configure()
-    elseif sample and mode ~= "funny" then
-        sample = nil
-        ShowPrompt()
-    end
+    Configure()
 end
 
 function Voice.Init(saved)
     options = saved
-    addon.QuestSayPicker.Init(saved, function(entry)
-        if sample == entry then sample = nil end
-    end)
+    -- Never convert a retired picker into automatic public announcements.
+    if saved.questCompletionVoice == "funny" then saved.questCompletionVoice = "off" end
     Configure()
 end
