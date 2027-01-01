@@ -45,7 +45,7 @@ local function Client(index, prerequisites)
     env.UnitGUID = function(unit) return units[unit] and people[units[unit]].guid end
     env.UnitIsConnected = function(unit)
         local person = people[units[unit]]
-        if not person.unknown then return not person.offline end
+        if person and not person.unknown then return not person.offline end
     end
     env.UnitFullName = function(unit)
         local person = people[units[unit]]
@@ -91,7 +91,7 @@ local function Client(index, prerequisites)
         return { RegisterEvent = function() end, SetScript = function(_, _, callback) client.event = callback end }
     end
     for _, file in ipairs({ "Router.lua", "QuestieLocations.lua", "Gathering.lua", "ProfessionKnowledge.lua",
-        "PartyQuestChat.lua", "PartyPlan.lua", "PartyJokes.lua" }) do
+        "PartyQuestChat.lua", "PartyPlan.lua", "PartyWaypoints.lua", "PartyJokes.lua" }) do
         setfenv(assert(loadfile(file)), env)("QuestLoom", addon)
     end
     addon.Tracker = client
@@ -157,6 +157,161 @@ local function CheckOrder(left, right)
         assert((stop.partyColor == nil) == (other.partyColor == nil))
         if stop.partyColor then assert(table.concat(stop.partyColor, ",") == table.concat(other.partyColor, ",")) end
     end
+end
+
+do
+    local before = now
+    local a, b, c = Client(1), Client(2), Client(3)
+    clients = {a, b, c}
+    for i, client in ipairs(clients) do
+        client.route = {Stop(100+i, "objective", .1*i)}
+        client.pings = 0
+        client.pins = client.addon.PartyWaypoints
+        client.pins.Init(function(map, x, y, site)
+            local pin = Position(map, x, y)
+            pin.label, pin.mapIcon, pin.mapDetail = site.label, site.icon, site.detail
+            return pin
+        end, function(list, fresh)
+            client.list = list
+            if fresh then client.pings = client.pings + 1 end
+        end)
+        SetEnabled(client, true)
+    end
+    Step(2)
+    Step(2)
+    assert(b.plan.CanCollaborate() and b.plan.ControlsLocked())
+    do
+        local plan, sent, secret = b.plan.Current(), #packets, {}
+        local map, x = 9001, .4
+        local api = b.env.C_Map
+        api.GetBestMapForUnit = function(unit)
+            assert(b.env.UnitGUID(unit) == people[leader].guid)
+            return map
+        end
+        api.GetPlayerMapPosition = function()
+            return {GetXY=function() return x, .2 end}
+        end
+        b.env.issecretvalue = function(value) return value == secret end
+        assert(not a.plan.JoinWaypoint(a.start))
+        local point = assert(b.plan.JoinWaypoint(b.start))
+        assert(point.title == "Join Adel River" and point.mapID == 9001 and point.distance == 600)
+        map = 900
+        assert(not b.plan.JoinWaypoint(b.start), "Cannot guide across continents")
+        map, x = 9000, secret
+        assert(not b.plan.JoinWaypoint(b.start), "Restricted coordinates cannot leave a stale waypoint")
+        assert(#packets == sent and plan == b.plan.Current() and b.pings == 0 and a.pings == 0)
+        api.GetBestMapForUnit, api.GetPlayerMapPosition, b.env.issecretvalue = nil, nil, nil
+    end
+    do
+        local zone = {instance=389}
+        for _, client in ipairs(clients) do
+            setfenv(assert(loadfile("DungeonRun.lua")), client.env)("QuestLoom", client.addon)
+            client.addon.DungeonTiles = {ragefirechasm=zone}
+            client.addon.DungeonRun.Enter({},"ragefirechasm")
+        end
+        b.addon.DungeonPosition = function(unit) if unit=="player" then return .3,.7 end end
+        b.addon.DungeonRun.Tick()
+        assert(#Deliver()==1)
+        assert(math.abs(a.addon.DungeonRun.Position("party2",zone)-.3)<.0001)
+        assert(math.abs(c.addon.DungeonRun.Position("party1",zone)-.3)<.0001)
+        assert(not a.addon.DungeonRun.Position("party1",zone))
+    end
+    local trainer = Position(9000, .51, .42)
+    trainer.label, trainer.mapIcon, trainer.mapDetail = "Mage Trainer", 1234, "Magic Quarter"
+    assert(b.pins.Add(trainer) and b.pins.Add(Position(9000,.3,.4)) and #packets == 1)
+    assert(c.pins.Add(Position(9000,.7,.4)) and #packets == 2)
+    local requests = Deliver()
+    local snapshots = Deliver()
+    for _, client in ipairs(clients) do
+        assert(#client.list == 2 and client.pings == 2)
+        local pin = client.list[2]
+        assert(pin.label == trainer.label and pin.mapIcon == trainer.mapIcon and pin.ownerName == "Bela Vale")
+    end
+    packets = snapshots
+    Deliver()
+    packets = requests
+    Deliver()
+    assert(#packets == 0 and b.pings == 2, "Replayed messages cannot place or ping twice")
+    local id = b.list[1].pinID
+    b.pins.Edit(b.list[1], Position(9000,.21,.45))
+    Deliver()
+    Deliver()
+    assert(c.list[1].pinID == id and c.list[1].x == .21 and c.pings == 2)
+    b.pins.Edit(b.list[2])
+    Deliver()
+    Deliver()
+    b.pins.Add(trainer)
+    assert(#packets == 1, "Removing your own new pin immediately refunds the cooldown")
+    Deliver()
+    Deliver()
+    now = now + 3.99
+    c.pins.Add(Position(9000,.56,.42))
+    assert(#packets == 0)
+    now = now + .01
+    c.pins.Add(Position(9000,.56,.42))
+    Deliver()
+    Deliver()
+    assert(#c.list == 3 and c.pings == 4)
+    assert(b.plan.RequestStrategies({"xp","region","items"}))
+    Deliver()
+    Step(2)
+    for _, client in ipairs(clients) do
+        local settings = client.plan.RouteOptions(client.options)
+        assert(table.concat(client.router.Strategies(settings), ",") == "xp,region,items")
+        assert(not client.options.partyQuestSort and not client.options.sortThen)
+    end
+    assert(b.plan.RequestDestination(Find(b, 101), Position(9000,.61,.42)))
+    Deliver()
+    Step(2)
+    assert(math.abs(Find(c, 101).x-.61)<.001)
+    b.pins.Edit(b.list[1], Position(9000,.32,.45))
+    b.plan.RequestStrategies({"gold"})
+    a.lock = {party={}}
+    Render(a)
+    Deliver()
+    Step(2)
+    assert(a.list[1].x == .56 and a.plan.RouteOptions(a.options).partyQuestSort == "xp")
+    assert(not b.plan.CanCollaborate() and not b.plan.RequestStrategies({"distance"}))
+    b.pins.Edit(b.list[1])
+    assert(#packets == 0 and not b.pins.CanDelete(b.list[1]))
+    a.pins.Edit(a.list[1],Position(9000,.52,.45))
+    Deliver()
+    assert(b.list[1].x == .52)
+    trainer.label = string.rep("A",44)
+    trainer.mapIcon = "Interface\\Icons\\INV_Misc_Book_01"
+    trainer.x = .59
+    b.pins.Add(trainer)
+    Deliver()
+    local fragments = Deliver()
+    assert(#fragments > 1 and b.list[1].x == .59 and b.list[1].mapIcon == trainer.mapIcon)
+    b.pins.Edit(b.list[1])
+    Deliver()
+    Deliver()
+    assert(#a.list == 3)
+    for _, client in ipairs(clients) do
+        assert(loadfile("DungeonOverlay.lua"))("QuestLoom", client.addon)
+        client.addon.DungeonByInstance = function(idValue) if idValue==389 then return "ragefirechasm" end end
+    end
+    local floorPin = b.addon.DungeonOverlay.MakePin
+    b.pins.Add(floorPin(389,.35,.62,{label="Taragaman"}))
+    Deliver()
+    Deliver()
+    assert(c.list[1].dungeonInstance==389 and not c.list[1].mapID and c.list[1].label=="Taragaman")
+    assert(not b.addon.DungeonOverlay.CanMove(b.list[1]) and a.addon.DungeonOverlay.CanMove(a.list[1]))
+    a.pins.Edit(a.list[1],Position(389,.1,.1))
+    assert(a.list[1].x==.35, "A UI map ID cannot replace a dungeon coordinate")
+    a.pins.Edit(a.list[1],floorPin(389,.44,.7))
+    Deliver()
+    assert(c.list[1].x==.44)
+    b.pins.Edit(b.list[1])
+    Deliver()
+    Deliver()
+    assert(#a.list==3)
+    SetEnabled(a,false)
+    Deliver()
+    assert(#a.list == 0 and #b.list == 0 and a.plan.RouteOptions(a.options) == a.options)
+    clients, packets, now = {}, {}, before
+    print("Verified shared pins, cooldowns, fragments, leader lock, objective edits and temporary party strategies")
 end
 
 local alpha, beta, gamma = Client(1), Client(2), Client(3)
@@ -1193,12 +1348,27 @@ do
     Step(9)
     chosen.jokes.Complete(451, nil, 3)
     Deliver()
-    assert(#late.heard == 2 and late.heard[2] == chosen.heard[2], "The next objective keeps the speaker")
+    assert(#late.heard == 1 and chosen.draws == 1, "A different objective cannot replay the same script")
     Finish(chosen, 451)
     Deliver()
     Finish(late, 451)
     Deliver()
-    assert(#late.heard == 3 and #chosen.heard == 3 and not host.heard[1], "Final completion closes the draw")
+    assert(#late.heard == 1 and #chosen.heard == 1 and not host.heard[1], "Final completion stays quiet")
+    for first = 1, 2 do
+        Party()
+        chosen.log[95981], late.log[95981] = {ready=false}, {ready=false}
+        Step(1)
+        Step(3)
+        chosen.jokes.Complete(95981, nil, first, first == 1 and 1 or nil)
+        local firstPackets = Deliver()
+        packets = firstPackets
+        Deliver()
+        chosen.jokes.Complete(95981, nil, nil, first == 2 and 1 or nil)
+        Deliver()
+        assert(#chosen.heard == 2 and #late.heard == 2 and not host.heard[1])
+        assert(chosen.heard[first] == "95981_o1/Test-GUID-2" and chosen.heard[3-first] == "95981/Test-GUID-2")
+        assert(late.heard[1] == chosen.heard[1] and late.heard[2] == chosen.heard[2])
+    end
     Party()
     Finish(chosen, 855)
     Deliver()

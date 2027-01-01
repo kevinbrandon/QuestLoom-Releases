@@ -2,6 +2,7 @@
 -- UI scenarios share a fake frame tree and drive actual tracker callbacks.
 local inventory = {items={},pickups={},byQuest={},bankQuests={},bagsKnown=true}
 local addon = {}
+assert(loadfile("AuraAccess.lua"))("QuestLoom", addon)
 assert(loadfile("MenuStyle.lua"))("QuestLoom", addon)
 local bankListener, bankReady
 addon.BankWindow = {
@@ -23,6 +24,8 @@ assert(loadfile("FishingWeapons.lua"))("QuestLoom", addon)
 assert(loadfile("MonsterIcons.lua"))("QuestLoom", addon)
 assert(loadfile("MinimapOverlay.lua"))("QuestLoom", addon)
 assert(loadfile("DungeonGuides.lua"))("QuestLoom", addon)
+assert(loadfile("DungeonRun.lua"))("QuestLoom", addon)
+assert(loadfile("DungeonOverlay.lua"))("QuestLoom", addon)
 assert(loadfile("GuildPortrait.lua"))("QuestLoom", addon)
 assert(loadfile("TrackerMap.lua"))("QuestLoom", addon)
 assert(loadfile("PartyProgress.lua"))("QuestLoom", addon)
@@ -104,6 +107,7 @@ function widget:SetBackdrop(backdrop) self.backdrop=backdrop end
 function widget:SetBackdropColor(...) self.background={...} end
 function widget:SetAlpha(alpha) self.alpha = alpha end
 function widget:GetAlpha() return self.alpha or 1 end
+function widget:SetClipsChildren(enabled) self.clipped = enabled end
 function widget.IsMouseOver(self) return self.mouseOver == true end
 function widget:SetColorTexture(...) self.color={...} end
 function widget:SetTextColor(...) self.textColor={...} end
@@ -182,6 +186,7 @@ function widget:GetBottom() return self:GetTop() - self:GetHeight() end
 function widget:GetLeft() return self.left or 0 end
 function widget:GetRight() return self:GetLeft() + self:GetWidth() end
 function widget:SetFrameLevel(level) self.frameLevel = level end
+function widget:SetFrameStrata(strata) self.strata = strata end
 function widget:GetParent() return self.parent end
 function widget:GetFrameLevel() return self.frameLevel or 1 end
 function widget:SetAllPoints(target) self.allPoints = target or self.parent end
@@ -349,6 +354,7 @@ local function InitManualDetails(state, actions)
     state.trackerDetailRangeMeters = 0
     addon.Tracker.Init(state, actions)
 end
+_G.Minimap = {GetFrameStrata=function() return "LOW" end}
 InitManualDetails(saved, {
     rebuild=noop,skip=noop,
     withdrawBank=function(stop) addon.withdrawn = stop end,
@@ -398,6 +404,8 @@ for _, frame in ipairs(created) do
     assert(not frame.text or not frame.text:find("5/10 Harpies", 1, true), "party objectives should not be inline")
 end
 assert(summary and summary.visible)
+assert(trackerPanel.strata == "BACKGROUND", "The high frame levels of the header map stay below a LOW minimap")
+_G.Minimap = nil
 local chips=summary.parent.partyChips
 assert(chips[1].anchors.TOPLEFT[4] > summary.anchors.TOPLEFT[4] and summary.anchors.TOPLEFT[4] > 0)
 assert(#chips==2 and chips[1].label.text:find("TestHunter", 1, true) and chips[1].label.text:find("5/10", 1, true))
@@ -933,13 +941,71 @@ do
         Redraw()
         local map = addon.Tracker.routeMap
         local view, oldCursor = map.viewport, GetCursorPosition
-        local wheel
-        for _, child in ipairs(created) do
-            if child.parent == view and child.wheelEnabled then wheel = child end
-        end
-        assert(view.mouseEnabled and view.wheelEnabled and wheel and wheel.allPoints == view)
+        local wheel = map.wheel
+        assert(view.mouseEnabled and view.wheelEnabled and wheel.wheelEnabled and wheel.allPoints == view)
         assert(wheel.mouseEnabled == false and wheel:GetFrameLevel() > map.player:GetFrameLevel()
             and wheel:GetFrameLevel() > map.grips[1]:GetFrameLevel(), "Wheel-only input above the map controls")
+        do
+            local originalDock, priorScale = addon.WindowMover.HeaderMinimap, view.scale
+            local host, mouseX, mouseY = nil, 100, 100
+            _G.GetCursorPosition = function() return mouseX, mouseY end
+            addon.WindowMover.HeaderMinimap = function(request, outdoors)
+                assert(not request or outdoors)
+                host = request
+                return host ~= nil, true
+            end
+            view.scale = .5
+            map:RefreshMinimap()
+            local inset = assert(host)
+            local box, toggle = inset.box, inset.toggle
+            assert(inset.clipped and box:IsShown() and box.mouseEnabled and not inset.overlay and not toggle.label)
+            assert(toggle.texture:find("MinusButton") and toggle.anchor[1]=="BOTTOMLEFT")
+            local width, height, zoom, pan = view:GetWidth(), view:GetHeight(), map.zoom, map.panX
+            do
+                local zoomInset, after, hide = addon.WindowMover.ZoomInset, C_Timer.After
+                addon.WindowMover.ZoomInset = function(target, delta)
+                    assert(target == inset and delta == -1)
+                    return 0
+                end
+                C_Timer.After = function(_, callback) hide = callback end
+                assert(box.wheelEnabled and box:GetFrameLevel() > wheel:GetFrameLevel())
+                box.scripts.OnMouseWheel(box, -1)
+                assert(hide and map.zoom == zoom and map.panX == pan)
+                hide()
+                addon.WindowMover.ZoomInset, C_Timer.After = zoomInset, after
+            end
+            local function Drag(control, dx, dy)
+                control.scripts.OnDragStart(control)
+                mouseX, mouseY = mouseX+dx, mouseY+dy
+                control.scripts.OnUpdate(control)
+                control.scripts.OnMouseUp(control)
+                assert(not control.scripts.OnUpdate and map.zoom==zoom and map.panX==pan)
+            end
+            local x, y, size = box.left, box.top, box.size
+            Drag(box,25,35)
+            assert(math.abs(box.left-x-50)<.01 and math.abs(box.top-y+70)<.01)
+            Drag(box.grip,15,-10)
+            assert(math.abs(box.size-size-30)<.01 and saved.headerInset.size==box.size)
+            Drag(box,1000,1000)
+            assert(box.left+box.size<=width and box.top>=0)
+            local preference = saved.headerInset.size
+            view:SetSize(160,100)
+            map:RefreshMinimap()
+            assert(box.size<preference and box.left+box.size<=160 and box.top+box.size<=100)
+            view:SetSize(width,height)
+            toggle.scripts.OnClick(toggle)
+            assert(not host and not box:IsShown() and toggle:IsShown() and toggle.texture:find("PlusButton"))
+            toggle.scripts.OnClick(toggle)
+            assert(host==inset and box:IsShown() and box.size==preference)
+            view:Hide()
+            assert(not host)
+            view:Show()
+            assert(host==inset and box.size==preference)
+            box.grip.scripts.OnClick(box.grip)
+            assert(not saved.headerInset and box.left==x and box.top==y)
+            addon.WindowMover.HeaderMinimap, _G.GetCursorPosition, view.scale = originalDock, oldCursor, priorScale
+            map:RefreshMinimap()
+        end
         do
             local function sample(id)
                 return {kind="objective",label="Test",questNames={"Test"},questIDs={id},
@@ -1193,6 +1259,20 @@ do
                 if unit == "party4" then return {GetXY=function() return .55,.66 end} end
             end
             map:TrackUnits(.5, .5)
+            do
+                local zoom, left, top = map.zoom, map.panX, map.panY
+                map:FocusWaypoint({mapID=zone, x=.4, y=.6})
+                local first = table.remove(timers)
+                map:FocusWaypoint({mapID=zone, x=.7, y=.3})
+                local second = table.remove(timers)
+                map:TrackUnits(.5,.5)
+                first()
+                assert(math.abs((map.panX+.5)/map.zoom-.7)<.001 and math.abs((map.panY+.5)/map.zoom-.3)<.001)
+                assert(map.playerX == .5 and map.playerY == .5 and not map.scripts.OnUpdate)
+                second()
+                assert(map.zoom == zoom and map.panX == left and map.panY == top)
+                map:TrackUnits(.5,.5)
+            end
             local teammate = map.party.party1
             assert(not teammate.arrow)
             assert(teammate:IsShown() and teammate.icon.portraitUnit == "party1" and teammate:GetWidth() == 20)
@@ -1289,8 +1369,9 @@ do
             assert(cityMap.terrain.used==0)
             do
                 local original, position = addon.QuestieLocations, UnitPosition
-                addon.QuestieLocations = {DungeonLabel=function(key) return key end}
+                addon.QuestieLocations = {DungeonLabel=function(key) return key end, Provider=noop, HasProvider=noop}
                 assert(loadfile("DungeonTiles.lua"))("QuestLoom", addon)
+                assert(loadfile("DungeonSpawns.lua"))("QuestLoom", addon)
                 local art = {}
                 for k,v in pairs(map.art) do art[k]=v end
                 art.id = 1413
@@ -1304,7 +1385,8 @@ do
                 assert(not cityMap:IsVisible() and dungeon:IsVisible() and dungeon.art.dungeon.instance==43)
                 assert(dungeon.interior.used==50 and dungeon.terrain.used==0 and not dungeon.player:IsShown())
                 local width = dungeon.interior[1]:GetWidth()
-                inner.scripts.OnMouseWheel(inner, 1)
+                assert(not cityMap.wheel:IsShown() and dungeon.wheel:IsVisible())
+                frame.scripts.OnMouseWheel(frame, 1)
                 inner.scripts.OnUpdate(inner,.2)
                 assert(dungeon.zoom==1.25 and math.abs(dungeon.interior[1]:GetWidth()-width*1.25)<.001)
                 local instance = 43
@@ -1315,19 +1397,175 @@ do
                 dungeon:RefreshDungeon()
                 assert(dungeon.player:IsShown() and dungeon.playerX > .44 and dungeon.playerX < .46)
                 assert(dungeon.party.party1:IsShown())
+                do
+                    local finder, clock, token = addon.GuildFinder, _G.GetTime, _G.UnitTokenFromGUID
+                    _G.GetTime = function() return 1 end
+                    _G.UnitTokenFromGUID = function(id) return id end
+                    addon.GuildFinder = {GuildRoster=function() return "Guild", {
+                        {online=true, identityGUID="party1", name="Party"},
+                        {online=true, identityGUID="target", name="Scout"},
+                    } end}
+                    local originalPosition = UnitPosition
+                    UnitPosition = function(unit)
+                        if unit=="target" then return -140, 80, -72, instance end
+                        return originalPosition(unit)
+                    end
+                    cityMap.showGuild = true
+                    dungeon:RefreshDungeon()
+                    assert(dungeon.guildPins[1].point.member.name=="Scout" and not dungeon.guildPins[2],
+                        "Live guild positions never duplicate a visible party pin")
+                    cityMap.showGuild = false
+                    cityMap:RefreshGuild()
+                    assert(not dungeon.guildPins[1]:IsShown())
+                    addon.GuildFinder, _G.GetTime, _G.UnitTokenFromGUID = finder, clock, token
+                    UnitPosition = originalPosition
+                end
                 instance = 0
                 dungeon:RefreshDungeon()
                 assert(not dungeon.party.party1:IsShown())
                 assert(not dungeon.player:IsShown(), "No outside player on a dungeon preview")
+                local wasInside = IsInInstance
+                IsInInstance = function() return true, "party" end
+                frame.scripts.OnMouseWheel(frame, -8)
+                dungeon.wheel.scripts.OnMouseWheel(dungeon.wheel, -1)
+                inner.scripts.OnUpdate(inner,.2)
+                assert(dungeon.zoom==1 and dungeon:IsVisible() and not cityMap.wheel:IsShown(),
+                    "Fast scrolling stops at the full dungeon even without a player position")
+                inner.scripts.OnMouseWheel(inner, -1)
+                assert(dungeon:IsVisible() and not inner.scripts.OnUpdate)
+                IsInInstance = wasInside
                 inner.scripts.OnMouseWheel(inner, -3)
-                assert(not inner:IsShown() and cityMap:IsVisible() and cityMap.zoom==16)
+                assert(not inner:IsShown() and cityMap:IsVisible() and cityMap.zoom==16 and cityMap.wheel:IsVisible())
+                do
+                    local share, pins, complete, ctrl = addon.PartyShare, addon.PartyWaypoints, C_QuestLog.IsComplete, ctrlDown
+                    local ready, calls, pings = false, 0, 0
+                    ctrlDown = false
+                    local provider = {bossItems={[11520]={}, [11519]={}, [11518]={}}}
+                    addon.QuestieLocations.Provider = function() return provider end
+                    addon.PartyShare = {DungeonQuests=function(key)
+                        assert(key=="ragefirechasm")
+                        calls = calls+1
+                        return {{id=5761, title="Slaying the Beast"}}
+                    end}
+                    C_QuestLog.IsComplete = function() return ready end
+                    addon.QuestieLocations.QuestLootUnits = function(id, action)
+                        assert(id==5761)
+                        return {{kind=1, id=action=="objective" and 11520 or 3216}}
+                    end
+                    addon.PartyWaypoints = {Add=function() return false end}
+                    addon.DungeonOverlay.Alert = function() pings=pings+1 end
+                    addon.DungeonOverlay.DrawPing = function() end
+                    cityMap:ShowDungeon("ragefirechasm")
+                    dungeon:RefreshDungeon()
+                    local site
+                    for _, pin in ipairs(dungeon.sitePins) do
+                        if pin:IsShown() and pin.point.npcID == 11520 then site = pin break end
+                    end
+                    assert(calls==1 and not dungeon.player:IsShown() and site.point.npcID==11520)
+                    assert(site.point.target.index==1 and site.point.detail:find("Slaying the Beast"))
+                    assert(dungeon.sitePins[1].point.boss and dungeon.sitePins[5]:IsShown())
+                    dungeon.wheel.scripts.OnMouseWheel(dungeon.wheel,1)
+                    inner.scripts.OnUpdate(inner,.2)
+                    assert(dungeon.zoom==1.25 and cityMap.zoom==16 and calls==1)
+                    dungeon.wheel.scripts.OnMouseWheel(dungeon.wheel,-1)
+                    inner.scripts.OnUpdate(inner,.2)
+                    assert(dungeon.zoom==1 and inner:IsShown())
+                    dungeon.wheel.scripts.OnMouseWheel(dungeon.wheel,1)
+                    inner.scripts.OnUpdate(inner,.2)
+                    inner.scripts.OnMouseDown(inner,"LeftButton")
+                    inner.scripts.OnClick(inner,"LeftButton")
+                    local token = dungeon.tokens[1]
+                    assert(pings==1 and token.stop.dungeonInstance==389 and not token.stop.mapID)
+                    assert(math.abs(token.stop.x-.5)<.001 and math.abs(token.stop.y-.5)<.001)
+                    token.scripts.OnMouseDown(token,"LeftButton")
+                    x = .75
+                    token.scripts.OnDragStart(token)
+                    token.scripts.OnDragStop(token)
+                    token.scripts.OnClick(token,"LeftButton")
+                    assert(dungeon.tokenCount==1 and math.abs(token.stop.x-.7)<.001)
+                    token.scripts.OnMouseDown(token,"RightButton")
+                    token.scripts.OnClick(token,"RightButton")
+                    assert(inner:IsShown() and dungeon.tokenCount==0)
+                    x = .5
+                    site.mouseOver = true
+                    inner.scripts.OnMouseDown(inner,"LeftButton")
+                    inner.scripts.OnClick(inner,"LeftButton")
+                    site.mouseOver = false
+                    assert(token.stop.x==site.point.x and token.stop.label==site.point.label)
+                    token.scripts.OnMouseDown(token,"RightButton")
+                    token.scripts.OnClick(token,"RightButton")
+                    addon.DungeonOverlay.SetShared({{dungeonInstance=43,x=.7,y=.6}, {dungeonInstance=389,x=.3,y=.4}})
+                    dungeon:RefreshDungeon()
+                    assert(dungeon.tokenCount==1 and token.stop.dungeonInstance==389)
+                    addon.DungeonOverlay.SetShared({})
+                    ready = true
+                    inner.scripts.OnEvent(inner,"QUEST_LOG_UPDATE")
+                    dungeon:RefreshDungeon()
+                    assert(dungeon.tokenCount==0 and calls==2 and not site.point.target, "No outdoor hand-in on an instance floor")
+                    local clock, alt, plan = _G.GetTime, _G.IsAltKeyDown, addon.PartyPlan
+                    _G.GetTime = function() return 42 end
+                    _G.IsAltKeyDown = function() return true end
+                    addon.PartyPlan = {SharingWaypoints=noop}
+                    provider.Npc = {name=function(id) return "Boss "..id end}
+                    provider.dungeonEncounters = {[389]={{n={11518}}, {n={11519}}, {n={11520}}}}
+                    addon.DungeonRun.Enter({},"ragefirechasm")
+                    dungeon:RefreshDungeon()
+                    assert(dungeon.caption.text:find("Bosses 0/3") and dungeon.fog.used>0)
+                    assert(not dungeon.caption.text:find("Alt-click",1,true))
+                    inner.scripts.OnMouseDown(inner,"LeftButton")
+                    inner.scripts.OnClick(inner,"LeftButton")
+                    assert(not dungeon.player:IsShown() and dungeon.tokenCount==1)
+                    token.scripts.OnMouseDown(token,"RightButton")
+                    token.scripts.OnClick(token,"RightButton")
+                    addon.DungeonRun.Arrive()
+                    dungeon:RefreshDungeon()
+                    assert(dungeon.player:IsShown() and dungeon.player.estimate:IsShown() and dungeon.tokenCount==0)
+                    assert(dungeon.fog.used>40 and dungeon.caption.text:find("Entrance estimate",1,true))
+                    do
+                        local getPosition, minimap, cvar = addon.DungeonRun.Position, _G.C_Minimap, _G.GetCVar
+                        local dock = addon.WindowMover.HeaderMinimap
+                        addon.WindowMover.HeaderMinimap = function(host) return host ~= nil end
+                        _G.GetCVar = function() return "0" end
+                        _G.C_Minimap = {GetViewRadius=function() return 60*dungeon.art.dungeon.width/dungeon:GetWidth() end}
+                        dungeon:RefreshDungeon()
+                        assert(not cityMap.nearby.overlay, "Never align native terrain to an estimated position")
+                        assert(cityMap.nearby.box:IsShown(), "Inset blocks waypoint clicks on the underlying terrain")
+                        addon.DungeonRun.Position = function(unit)
+                            if unit == "player" then return .5,.5 end
+                        end
+                        dungeon:RefreshDungeon()
+                        assert(cityMap.nearby.overlay and math.abs(cityMap.nearby.displaySize-120)<.01)
+                        assert(not cityMap.nearby.box:IsShown(), "Aligned overlay passes clicks to the map")
+                        _G.GetCVar = function() return "1" end
+                        dungeon:RefreshDungeon()
+                        assert(not cityMap.nearby.overlay, "Rotating terrain needs a separate inset")
+                        addon.DungeonRun.Position, _G.C_Minimap, _G.GetCVar = getPosition, minimap, cvar
+                        addon.WindowMover.HeaderMinimap = dock
+                    end
+                    addon.DungeonRun.Encounter("BOSS_KILL",77,"Boss 11520")
+                    dungeon:RefreshDungeon()
+                    for _, pin in ipairs(dungeon.sitePins) do
+                        if pin:IsShown() and pin.point.npcID == 11520 then site = pin break end
+                    end
+                    assert(dungeon.caption.text:find("Bosses 1/3") and site.point.defeated)
+                    assert(site.serviceIcon.texture:find("ReadyCheck-Ready",1,true))
+                    addon.DungeonRun.Enter({},nil)
+                    dungeon:RefreshDungeon()
+                    assert(dungeon.fog.used==0 and not site.point.defeated)
+                    _G.GetTime, _G.IsAltKeyDown, addon.PartyPlan = clock, alt, plan
+                    addon.QuestieLocations.Provider = noop
+                    addon.PartyShare, addon.PartyWaypoints, C_QuestLog.IsComplete, ctrlDown = share, pins, complete, ctrl
+                end
                 for key in pairs(addon.DungeonGuides) do
                     cityMap:ShowDungeon(key)
                     assert(dungeon.art.dungeon == addon.DungeonTiles[key] and dungeon:IsVisible(), key)
                     assert(dungeon.interior.used + dungeon.terrain.used > 0, key)
                 end
                 cityMap:ShowDungeon("blackrockdepths")
+                local oldShift = _G.IsShiftKeyDown
+                _G.IsShiftKeyDown = function() return true end
                 inner.scripts.OnClick(inner, "LeftButton")
+                _G.IsShiftKeyDown = oldShift
                 assert(dungeon.art.dungeon.instance==229 and dungeon.alternate=="blackrockdepths")
                 inner.scripts.OnClick(inner, "RightButton")
                 assert(not inner:IsShown() and cityMap:IsVisible())
@@ -1343,6 +1581,68 @@ do
                 map:ShowDungeon(nil)
                 addon.Tracker.LayoutRouteMap(25)
                 assert(map:IsVisible() and map.art.id==1413, "Keep the entrance open across refreshes")
+                do
+                    local plan, clock, now = addon.PartyPlan, _G.GetTime, 10
+                    _G.GetTime = function() return now end
+                    local originalMap = addon.Tracker.routeMap
+                    cityMap.sizeButton, cityMap.grips = originalMap.sizeButton, originalMap.grips
+                    addon.Tracker.routeMap = cityMap
+                    local db, settings = {}, {areas={[1454]=true}, dungeonFocus=false}
+                    addon.DungeonRun.Enter(db,"ragefirechasm")
+                    tracker.currentArea = "ragefirechasm"
+                    addon.Tracker.LayoutRouteMap(25)
+                    local floor = cityMap.dungeonView
+                    assert(floor:IsVisible() and floor.art.dungeon.instance==389)
+                    addon.PartyPlan = {RouteOptions=function() return settings end}
+                    addon.Tracker.LayoutRouteMap(25)
+                    assert(floor:IsVisible() and not cityMap:IsVisible(), "A party hand-in in Orgrimmar must not close Ragefire Chasm")
+                    tracker.currentArea = 1454
+                    addon.Tracker.LayoutRouteMap(25)
+                    assert(floor:IsVisible() and floor.art.dungeon.instance==389, "Keep the run through a stale outdoor area update")
+                    local after, pending = C_Timer.After
+                    C_Timer.After = function(_, f) pending=f end
+                    for _=1,5 do
+                        now = now+.55
+                        floor:Zoom(-1)
+                    end
+                    assert(floor:IsVisible() and not pending, "Slow scrolling stays at the full floor")
+                    now = now+1
+                    for _=1,4 do
+                        now = now+.08
+                        floor:Zoom(-1)
+                    end
+                    assert(pending and cityMap:IsVisible() and not floor:IsVisible() and cityMap.returnHint:IsVisible())
+                    addon.Tracker.LayoutRouteMap(25)
+                    assert(cityMap:IsVisible(), "Allow an intentional look outside through a party refresh")
+                    now = now+3
+                    cityMap:Zoom(1)
+                    now = now+2.1
+                    pending()
+                    assert(cityMap:IsVisible(), "Keep the outdoor map while zooming")
+                    addon.PartyPlan.SharingWaypoints = noop
+                    local getPosition, connected = addon.DungeonPosition, UnitIsConnected
+                    addon.DungeonPosition = function(unit) if unit=="player" then return .35,.6 end end
+                    UnitIsConnected = function() return false end
+                    now = now+5.1
+                    addon.DungeonRun.Tick()
+                    addon.DungeonPosition, UnitIsConnected = getPosition, connected
+                    pending()
+                    assert(floor:IsVisible() and not cityMap:IsVisible() and floor.zoom>=2)
+                    assert(math.abs(.35*floor.zoom-floor.panX-.5)<.001 and math.abs(.6*floor.zoom-floor.panY-.5)<.001)
+                    assert(not cityMap.returnHint:IsShown())
+                    now = now+61
+                    cityMap:ShowDungeon(nil)
+                    cityMap.viewport.scripts.OnClick(cityMap.viewport, "RightButton")
+                    assert(floor:IsVisible() and floor.player.estimate:IsShown(), "Right-click keeps the last known location")
+                    cityMap:ShowDungeon(nil)
+                    addon.DungeonRun.Enter(db,nil)
+                    addon.Tracker.LayoutRouteMap(25)
+                    now = now+6
+                    pending()
+                    assert(cityMap:IsVisible() and cityMap.art.id==1454 and not floor:IsVisible(), "Resume the party area on exit")
+                    C_Timer.After, addon.Tracker.routeMap = after, originalMap
+                    addon.PartyPlan, _G.GetTime = plan, clock
+                end
                 tracker.currentArea = savedArea
                 addon.Tracker.LayoutRouteMap(25)
                 assert(map:IsVisible() and not map.dungeonView:IsVisible())
@@ -2434,10 +2734,50 @@ do
         local oldTime = GetServerTime
         GetServerTime = function() return 90000 end
         alt.mail = {at=89900,messages={{items=items,expires=93600,money=0,cod=0}}}
+        local search = window.itemSearch
+        assert(search:IsShown())
+        local carried = {[2]={id=6443,name="Deviate Hide",count=3}, [9]={id=6443,name="Deviate Hide",count=5}}
+        player.bags = {at=89700,containers={{label="Backpack",items=carried}}}
+        player.mail = {messages={{items=items,expires=89999},{items=items,sent=89000,expires=95000}}}
+        alt.realm = "Other Realm"
+        search:SetText("  ViATE Hi  ")
+        assert(window.resultSummary.text:find("2 results") and window.headingCount==3 and window.slotCount==0)
+        assert(window.headings[1].text:find("Deviate Hide") and not window.tabs[1]:IsShown())
+        assert(window.headings[2].text:find("Main · Test Realm    Backpack ×8  ·  Mail (unconfirmed) ×2",1,true))
+        assert(window.headings[3].text:find("Bank alt · Other Realm    Bank ×2  ·  Mail ×2",1,true))
+        search:SetText("6443")
+        assert(window.headingCount==3)
+        search:SetText("644")
+        assert(window.headingCount==1 and window.headings[1].text:find("No matches"))
+        for i=1,31 do carried[10+i]={id=i,name=("Ore [%02d]"):format(i),count=1} end
+        search:SetText("ore [")
+        assert(window.resultPage==1 and window.next:IsShown())
+        window.next:Click()
+        assert(window.resultPage==2 and window.headings[1].text=="Ore [31]")
+        window.previous:Click()
+        assert(window.resultPage==1 and window.headings[1].text=="Ore [01]")
+        player.bags, player.mail, alt.realm = nil, nil, player.realm
+        search:SetText("")
+        assert(window.tabs[1]:IsShown() and not window.next:IsShown() and window.character==player)
         window.mailButton:Click()
+        assert(not search:IsShown())
         assert(window.showMail and window.slotCount==0 and window.headings[2].text:find("mailbox"))
         window.tabs[2]:Click()
         assert(window.showMail and window.headings[3].text:find("expires in 1h") and window.slots[1].item.id==6443)
+        alt.mailHistory={{at=89900,name="Sample Sender",subject="Craft request",body="Heavy Woolen Pants |T123|t"}}
+        window.historyButton:Click()
+        assert(window.slotCount==0 and window.headings[3].text:find("From Sample Sender"))
+        assert(window.headings[4].text=="Craft request" and window.headings[5].text=="Heavy Woolen Pants ||T123||t")
+        window.clearHistory:Click()
+        assert(alt.mailHistory and window.confirmClear)
+        window.tabs[1]:Click()
+        assert(not window.confirmClear and window.headingCount==2)
+        window.tabs[2]:Click()
+        window.clearHistory:Click()
+        window.clearHistory:Click()
+        assert(not alt.mailHistory and window.headingCount==2)
+        window.historyButton:Click()
+        assert(window.slots[1].item.id==6443)
         window.recipes:Click()
         assert(not window.showMail and window.showRecipes)
         addon.CharacterInventoryView.Show("alt","mail")
@@ -3510,6 +3850,16 @@ do
     assert(warning==12)
     addon.CharacterMail = nil
     local hideMap = ConfigMenu()["Maps & Waypoints"].children["Hide minimap"]
+    local outdoor = ConfigMenu()["Maps & Waypoints"].children["Embed minimap outdoors"]
+    local square = ConfigMenu()["Maps & Waypoints"].children["Square minimap inset"]
+    assert(not square.selected() and outdoor.selected())
+    square.click()
+    assert(square.selected() and outdoor.selected())
+    square.click()
+    assert(not square.selected() and outdoor.selected())
+    outdoor.click()
+    assert(not outdoor.selected() and ConfigMenu()["Maps & Waypoints"].children["Embed minimap in dungeons"].selected())
+    outdoor.click()
     assert(not hideMap.selected())
     hideMap.click()
     assert(hideMap.selected() and not saved.movableWindows)
@@ -3913,7 +4263,13 @@ do
         -- The log heading wins even when the next stop lies across the border.
         route[1].mapID = 22
         watched = {506}
-        assert(changeArea("QUEST_WATCH_LIST_CHANGED")=="501" and writes[4]=="-506" and writes[5]=="+501")
+        _G.C_Secrets = {ShouldAurasBeSecret=function() return true end}
+        assert(changeArea("QUEST_WATCH_LIST_CHANGED")=="506" and #writes==3 and tracker.watchDirty,
+            "Leave Blizzard watches alone while auras are restricted outside combat")
+        assert(changeArea("PLAYER_REGEN_ENABLED")=="506" and #writes==3)
+        _G.C_Secrets.ShouldAurasBeSecret = function() return false end
+        assert(changeArea("ADDON_RESTRICTION_STATE_CHANGED")=="501" and writes[4]=="-506" and writes[5]=="+501")
+        _G.C_Secrets = nil
         assert(tracker.rows[1].header.questID == 501 and tracker.rows[1].header.label.text:find("NOW",1,true)
             and tracker.rows[1].header.label.text:find("1.|r",1,true) and tracker.rows[2].header.questID == 503,
             "Current Region keeps the first waypoint even across the border")
@@ -4864,6 +5220,34 @@ do
     addon.Tracker.SetEnabled(false)
     flush()
     assert(native:IsShown() and native:GetAlpha() == .4, "Release the mask without overriding a later alpha")
+
+    local writesBeforeRestriction = nativeWrites
+    _G.C_Secrets = {ShouldAurasBeSecret=function() return true end}
+    addon.Tracker.SetEnabled(true)
+    events.scripts.OnEvent(events, "PLAYER_LEVEL_UP")
+    events.scripts.OnEvent(events, "QUEST_WATCH_UPDATE")
+    events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
+    flush()
+    assert(nativeWrites == writesBeforeRestriction and native:IsShown() and native:GetAlpha() == 0 and tracker:IsShown(),
+        "A level-up with secret auras must not trigger native managed layout callbacks")
+    local function unrestricted() return false end
+    _G.C_Secrets.ShouldAurasBeSecret = unrestricted
+    events.scripts.OnEvent(events, "ADDON_RESTRICTION_STATE_CHANGED")
+    _G.C_Secrets.ShouldAurasBeSecret = function() error("unavailable") end
+    flush()
+    assert(nativeWrites == writesBeforeRestriction, "Recheck after dispatch and defer when the predicate fails")
+    _G.C_Secrets.ShouldAurasBeSecret = unrestricted
+    events.scripts.OnEvent(events, "ADDON_RESTRICTION_STATE_CHANGED")
+    flush()
+    assert(nativeWrites == writesBeforeRestriction + 1 and not native:IsShown())
+    _G.C_Secrets.ShouldAurasBeSecret = function() return true end
+    addon.Tracker.SetEnabled(false)
+    flush()
+    assert(nativeWrites == writesBeforeRestriction + 1 and tracker:IsShown(), "Keep QuestLoom available until Show is safe")
+    _G.C_Secrets = nil
+    events.scripts.OnEvent(events, "ADDON_RESTRICTION_STATE_CHANGED")
+    flush()
+    assert(nativeWrites == writesBeforeRestriction + 2 and native:IsShown() and native:GetAlpha() == .4 and not tracker:IsShown())
 end
 print("Verified deferred stock tracker masking, stable placement and reversible tracker selection during combat")
 
@@ -5876,6 +6260,11 @@ do
         vendorRoutingChanged = noop, autoDungeonFocusChanged = noop })
     local partyTracker = currentTracker()
     local route = { partyStop, personal, later }
+    local join = { title = "Join Test member", distance = 145, icon = "crown" }
+    addon.Tracker.SetRouteState(true, route, 50, {}, {}, {}, nil, nil, nil, join)
+    flush()
+    assert(partyTracker.routeDetail.visible and partyTracker.routeDetail.text:find("Join Test member · 145 yd", 1, true))
+    assert(not partyTracker.rows[1].header.label.text:find("NOW|r") and partyTracker.routeLabel.text:find("3 stops"))
     addon.Tracker.SetRouteState(true, route, 50, {}, {}, { [partyStop] = 50^2, [personal] = 75^2, [later] = 900^2 })
     flush()
     assert(partyTracker.focusKind == "Party route · Turn in" and partyTracker.focusTitle == partyStop.title)
@@ -6028,6 +6417,12 @@ do
     assert(not party.children["Coordinate party route"] and party.children["Copy pairing debug"])
     pairing:Click()
     assert(configured and options.partyRoute)
+    local guide = ConfigMenu()["Party & Social"].children["Guide me to the party leader"]
+    assert(guide.selected())
+    guide.click()
+    assert(not guide.selected() and options.partyRoute)
+    guide.click()
+    assert(guide.selected())
     pairing.scripts.OnClick(pairing, "RightButton")
     assert(options.partyRoute and context.children["Copy pairing debug"].action == partyPlan.ShowDiagnostics)
     assert(not context.children["Planned stops · 40"])
@@ -6060,6 +6455,19 @@ do
     assert(partyPicker.rows.xp.mark.text == "1." and not partyPicker.rows.teammates.enabled)
     partyPicker.rows.teammates:Click()
     assert(not options.sortThen and not preferences.sortThen)
+    do
+        local can, request = partyPlan.CanCollaborate, partyPlan.RequestStrategies
+        local submitted
+        partyPlan.CanCollaborate = function() return true end
+        partyPlan.RequestStrategies = function(order) submitted = table.concat(order,",") end
+        addon.Tracker.PartySettingsChanged()
+        assert(partyPicker.rows.teammates.enabled and lockedSort.enabled())
+        partyPicker.rows.teammates:Click()
+        assert(submitted == "xp,teammates" and not options.sortThen and not preferences.sortThen)
+        partyPlan.CanCollaborate, partyPlan.RequestStrategies = can, request
+        addon.Tracker.PartySettingsChanged()
+        assert(not partyPicker.rows.teammates.enabled and not lockedSort.enabled())
+    end
     partyPicker.done:Click()
     partyTracker.strategyButton:Click()
     assert(partyPicker:IsShown() and not partyPicker.rows.teammates.enabled, "The shortcut respects the leader's priorities")

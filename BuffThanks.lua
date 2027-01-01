@@ -39,7 +39,7 @@ local function CanEmote()
 end
 
 local function Enabled()
-    return options.autoThankBuffs and CanEmote()
+    return options.autoThankBuffs and CanEmote() and not addon.AurasRestricted()
 end
 
 local function OtherPlayer(unit)
@@ -366,6 +366,7 @@ end
 -- Keep a baseline for clients that report complete snapshots or refresh
 -- an existing instance. An old login aura is not a new application.
 local function Snapshot(now, notify)
+    if addon.AurasRestricted() then return end
     local get = _G.C_UnitAuras.GetAuraDataByIndex
     if not get then return end
     local current = {}
@@ -476,7 +477,7 @@ local function OnEvent(_, event, unit, update)
     end
     if Read(unit) ~= "player" or not options.autoThankBuffs then return end
     local now = GetTime()
-    if InCombatLockdown() then lastResult = "Skipped during combat" return end
+    if addon.AurasRestricted() then lastResult = "Skipped while auras are restricted" return end
     local notify = now >= nextEmote and not (offer and offer.button == targetButton) and Enabled()
     if not Read(update) or Read(update.isFullUpdate) then return Snapshot(now,notify) end
     for _, id in ipairs(Read(update.removedAuraInstanceIDs) or {}) do

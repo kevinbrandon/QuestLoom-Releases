@@ -50,6 +50,11 @@ arrow.Update(player,stop)
 local hud, grip = frames[1], frames[2]
 local model = hud.model
 assert(hud.shown and model.shown and model.pitch == 0 and hud.label.text == "100 yd")
+local leader = point(100,0)
+leader.kind = "join"
+arrow.Update(player,leader)
+assert(hud.label.text == "Join party · 100 yd")
+arrow.Update(player,stop)
 assert(model.faces[1].shown and #model.faces[1].vertices == 4)
 local level = model.edges[1].start[2]
 heading = math.pi/2

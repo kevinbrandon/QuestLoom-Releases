@@ -538,14 +538,30 @@ function Finder.MapSharing()
     return guildScope ~= nil and options.guildMapGuild == guildScope
 end
 
+local function EncodePosition(id, x, y)
+    if not Integer(id, 1, 65535) then return end
+    if not (Readable(x, "number") and Readable(y, "number") and x >= 0 and y >= 0 and x <= 1 and y <= 1) then return end
+    x, y = math.floor(x * 65535 + .5), math.floor(y * 65535 + .5)
+    if x + y > 0 then return ("%x,%x,%x"):format(id, x, y) end
+end
+
 local function PositionMessage()
     if not (localPosition and Finder.MapSharing()) then return end
     local ok, point = pcall(localPosition)
-    if not ok or not PublicTable(point) or not Integer(point.mapID, 1, 65535) then return end
-    local x, y = point.x, point.y
-    if not (Readable(x, "number") and Readable(y, "number") and x >= 0 and y >= 0 and x <= 1 and y <= 1) then return end
-    x, y = math.floor(x * 65535 + .5), math.floor(y * 65535 + .5)
-    if x + y > 0 then return ("M%x,%x,%x"):format(point.mapID, x, y) end
+    local native = ok and PublicTable(point) and EncodePosition(point.mapID, point.x, point.y)
+    if addon.DungeonPosition then
+        local x, y, _, key = addon.DungeonPosition("player")
+        if key then
+            local room = EncodePosition(addon.DungeonTiles[key].instance, x, y)
+            if not room then return end
+            -- Some clients also supply a separate native map for the current floor.
+            if native and addon.QuestieLocations.DungeonForMap(point.mapID, key) then
+                room = room .. ":" .. native
+            end
+            return "MI" .. room
+        end
+    end
+    if native then return "M" .. native end
 end
 
 local function PublishPosition(now)
@@ -557,17 +573,36 @@ local function PublishPosition(now)
     if Send(body or "MX") then lastPosition, positionAt = body, body and now end
 end
 
-local function ReceivePosition(key, guid, body, now)
-    if body == "MX" then positions[key] = nil return end
-    if #body > 15 then return end
-    local id, x, y = body:match("^M(%x+),(%x+),(%x+)$")
+local function DecodePosition(data)
+    local id, x, y = data:match("^(%x+),(%x+),(%x+)$")
     if not id or #id > 4 or #x > 4 or #y > 4 then return end
     id, x, y = tonumber(id, 16), tonumber(x, 16), tonumber(y, 16)
     if id == 0 or x + y == 0 then return end
+    return id, x/65535, y/65535
+end
+
+local function ReceivePosition(key, guid, body, now)
+    if body == "MX" then positions[key] = nil return end
+    if #body > 31 then return end
     local member = GuildMembers()[key]
     if not member or member.ambiguous or member.current or not member.online
         or (member.identityGUID and Name(guid, 96) and member.identityGUID ~= guid) then return end
-    positions[key] = {guid=member.identityGUID, at=now, mapID=id, x=x/65535, y=y/65535}
+    local pos = {guid=member.identityGUID, at=now}
+    if body:sub(1, 2) == "MI" then
+        local room, floor = body:match("^MI([^:]+):(.+)$")
+        local instance, x, y = DecodePosition(room or body:sub(3))
+        local dungeon = instance and addon.DungeonByInstance(instance)
+        if not dungeon then return end
+        pos.dungeon, pos.dungeonX, pos.dungeonY = dungeon, x, y
+        if floor then
+            pos.mapID, pos.x, pos.y = DecodePosition(floor)
+            if not pos.mapID or not addon.QuestieLocations.DungeonForMap(pos.mapID, dungeon) then return end
+        end
+    else
+        pos.mapID, pos.x, pos.y = DecodePosition(body:sub(2))
+        if not pos.mapID then return end
+    end
+    positions[key] = pos
 end
 
 function Finder.MapPosition(key, member)
@@ -577,7 +612,7 @@ function Finder.MapPosition(key, member)
         positions[key] = nil
         return
     end
-    return {mapID=pos.mapID, x=pos.x, y=pos.y}
+    return {mapID=pos.mapID, x=pos.x, y=pos.y, dungeon=pos.dungeon, dungeonX=pos.dungeonX, dungeonY=pos.dungeonY}
 end
 
 local function UpdateTicker()

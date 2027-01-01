@@ -416,6 +416,7 @@ function Drawer.Attach(owner, keepVisible, options)
     local frame, model, dungeon, dungeonName, dungeonMap, areaMap, areaName
     local questID, questName, questAction
     local guideOpen, guideMap, openUnit, hoverRow, previewKey, pickupGuide
+    local dungeonLog
     local mapSettings, mapExpanded, sizing = options or {}, false
     local previewUnit, previewVisible
     local models, rows = {}, {}
@@ -444,7 +445,7 @@ function Drawer.Attach(owner, keepVisible, options)
         -- Coalesce large zone scans instead of rebuilding the loadout for every batch.
         C_Timer.After(upgrades and dataQueue and .2 or .05, function()
             filterRefreshQueued = nil
-            if upgrades or qualityFilter or classFilter or (mode == "dungeon" and pickupGuide == dungeon) then Render() end
+            if upgrades or qualityFilter or classFilter or mode == "dungeon" then Render() end
         end)
     end
 
@@ -1339,7 +1340,7 @@ function Drawer.Attach(owner, keepVisible, options)
                 end
                 -- Resize only the map during the drag. Rewrap loot rows on release.
                 local w = addon.WindowLayout.Fit(frame, WIDTH, 650, ExpandedSize)
-                guideMap:Display(dungeon, addon.DungeonGuides[dungeon], dungeonMap, size, size / 1.5)
+                guideMap:Display(dungeon, addon.DungeonGuides[dungeon], dungeonMap, size, size / 1.5, model.mapUnits)
                 frame.scroll:SetPoint("TOPLEFT", guideMap, "BOTTOM", 10 - w/2, -5)
             end)
         end)
@@ -1365,6 +1366,7 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function NextMap()
+        model.detail = nil
         guideMap.NextPage()
         Render()
     end
@@ -1375,7 +1377,8 @@ function Drawer.Attach(owner, keepVisible, options)
         elseif hoverRow == row then hoverRow = nil
         else return end
         if guideMap and guideMap:IsShown() then
-            guideMap:SetSources(openUnit, hoverRow and hoverRow.mapUnit, nil, mapExpanded and previewUnit)
+            guideMap:SetSources(model.detail and model.detail.site.unit or openUnit, hoverRow and hoverRow.mapUnit,
+                nil, mapExpanded and previewUnit)
             if enter and guideMap.HasSites(row.mapUnit) then
                 previewUnit = row.mapUnit ~= openUnit and row.mapUnit or nil
             end
@@ -1423,6 +1426,22 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function DrawGuide(guide, Line)
+        -- Loot scans redraw repeatedly. Read the log once until a quest or roster change.
+        if not dungeonLog or dungeonLog.key ~= dungeon then
+            local quests, canOffer = addon.PartyShare.DungeonQuests(dungeon)
+            dungeonLog = {key = dungeon, quests = quests, canOffer = canOffer}
+            for _, quest in ipairs(quests) do
+                quest.status = addon.PartyProgress.PlayerStatus(quest.id)
+            end
+        end
+        local quests = dungeonLog.quests
+        local header = Line("Your quests (" .. #quests .. ")", "quests", 0, nil, nil, true)
+        header.share:SetEnabled(dungeonLog.canOffer)
+        if #quests == 0 then Line("No quests for this dungeon in your log.", "muted", 10, nil, nil, true) end
+        for _, quest in ipairs(quests) do
+            local color = quest.status == "Ready to turn in" and "|cff68e88b" or "|cffadc5c7"
+            Line(quest.title .. "  ·  " .. color .. quest.status .. "|r", nil, 10, nil, nil, true)
+        end
         DrawPickups(Line)
         Line((guideOpen and "-  " or "+  ") .. "Map & strategy  ·  Lv " .. guide.levels, "heading", 0, ToggleGuide)
         if not guideOpen then return end
@@ -1495,7 +1514,7 @@ function Drawer.Attach(owner, keepVisible, options)
                         local portrait = expanded and switch and unit.kind == 1
                         local heading = Line(prefix .. UnitLabel(unit) .. count, portrait and "creature" or "heading", 0, switch)
                         if portrait then heading.creatureID = unit.id end
-                        if guideMap and guideMap:IsShown() and unit.kind == 1 then
+                        if guideMap and guideMap:IsShown() then
                             heading.mapUnit = unit
                             if unit == previewUnit then previewVisible = true end
                             heading:EnableMouse(true)
@@ -1535,6 +1554,25 @@ function Drawer.Attach(owner, keepVisible, options)
                 Line(waiting and "Checking item quality…" or "No matching creatures or drops.", "muted")
             end
         end
+    end
+
+    local function InspectSite(site)
+        local entry, unit = model, site.unit
+        local detail = {site=site}
+        entry.detail = detail
+        frame.scroll:SetVerticalScroll(0)
+        for _, source in ipairs(entry.units or EMPTY) do
+            if source.key == unit.key and source.items then detail.items = source.items break end
+        end
+        local function Active()
+            return frame:IsShown() and model == entry and entry.detail == detail
+        end
+        if not detail.items and not locations.ScanUnitDrops({unit}, Active, function(loot)
+            if not Active() then return end
+            detail.items = UnitItems(locations, unit, loot[unit.key])
+            Render()
+        end) then detail.items = EMPTY end
+        Render(unit)
     end
 
     Render = function(clicked)
@@ -1590,14 +1628,27 @@ function Drawer.Attach(owner, keepVisible, options)
             row:SetPoint("TOPLEFT", frame.content, "TOPLEFT", inset or 0, -height)
             row:SetPoint("TOPRIGHT", frame.content, "TOPRIGHT", 0, -height)
             local portrait = style == "creature"
+            if row.share then
+                row.share:Hide()
+                row.label:SetPoint("RIGHT", -3, 0)
+            end
             LayoutLootRow(row, item, portrait)
+            if style == "quests" then
+                if not row.share then
+                    row.share = Button(row, "Share", 74, function() addon.PartyShare.StartDungeon(dungeon) end)
+                    row.share:SetPoint("RIGHT", -3, 0)
+                end
+                row.label:SetPoint("RIGHT", -82, 0)
+                row.share:Show()
+            end
             local multiline = portrait or wrap == true or addon.WindowLayout.scale > 1
             row.label:SetWordWrap(multiline)
             row.label:SetText(item and ItemText(item, pick) or text)
-            if portrait or style == "heading" then row.label:SetTextColor(.96, .80, .45)
+            if portrait or style == "heading" or style == "quests" then row.label:SetTextColor(.96, .80, .45)
             elseif style == "muted" then row.label:SetTextColor(.68, .77, .78)
             else row.label:SetTextColor(.93, .95, .95) end
             local rowHeight = multiline and math.max(ROW, row.label:GetStringHeight() + 5) or ROW
+            if style == "quests" then rowHeight = math.max(rowHeight, 27) end
             if portrait then
                 rowHeight = math.max(rowHeight, PORTRAIT_SIZE + 4)
                 row.portraitTop = height
@@ -1621,7 +1672,8 @@ function Drawer.Attach(owner, keepVisible, options)
         local mapHeight, multiple
         if showGuide and guideOpen and frame:GetHeight() >= MIN_GUIDE_HEIGHT then
             if not guideMap then
-                guideMap = addon.CreateDungeonMap(frame)
+                guideMap = addon.CreateDungeonMap(frame, mapSettings)
+                guideMap.inspect = InspectSite
                 guideMap:SetPoint("TOP", frame, "TOP", 0, -151)
                 guideMap.caption = frame.mapTitle
                 guideMap.canvas.toggleSize = function()
@@ -1635,7 +1687,7 @@ function Drawer.Attach(owner, keepVisible, options)
             for _, grip in ipairs(guideMap.grips) do grip:SetShown(mapExpanded) end
             local large = mapExpanded and guideMap.largeWidth
             mapHeight, multiple = guideMap:Display(dungeon, guide, dungeonMap, large or width - MAP_INSET,
-                large and large / 1.5 or math.min(width * .67, frame:GetHeight() - GUIDE_SPACE))
+                large and large / 1.5 or math.min(width * .67, frame:GetHeight() - GUIDE_SPACE), model.mapUnits)
         end
         if guideMap and not mapHeight then guideMap:Hide() end
         frame.nextMap:SetShown(multiple == true)
@@ -1643,6 +1695,23 @@ function Drawer.Attach(owner, keepVisible, options)
         -- Floors can change height on wheel or hover without rebuilding the list.
         if mapHeight then frame.scroll:SetPoint("TOPLEFT", guideMap, "BOTTOM", 10 - width/2, -5)
         else frame.scroll:SetPoint("TOPLEFT", 10, -130) end
+        if clicked and model and model.detail and clicked ~= model.detail.site.unit then model.detail = nil end
+        local detail = mapHeight and model.detail
+        if detail then
+            local site = detail.site
+            local title = (site.chest and "Chest" or site.boss and "Boss" or "Creature") .. " · " .. site.label
+            local row = Line("−  " .. title, site.chest and "heading" or "creature", 0, function()
+                model.detail = nil
+                Render()
+            end)
+            row.creatureID = site.npcID
+            Line(("Possible spawn · %.1f, %.1f"):format(site.x*100,site.y*100), "muted", 12)
+            if not detail.items then Line("Looking up recorded drops…", "muted", 12)
+            elseif #detail.items == 0 then Line("No recorded loot available.", "muted", 12)
+            else
+                for _, item in ipairs(detail.items) do Line(nil, nil, 12, nil, item) end
+            end
+        end
         if showGuide and query == "" then
             DrawGuide(guide, Line)
             if guideOpen or (model.notice and not model.loading) then
@@ -1668,7 +1737,8 @@ function Drawer.Attach(owner, keepVisible, options)
         -- Clear it on a deliberate row toggle or when filtering out that enemy.
         if not previewVisible or clicked or not mapHeight then previewUnit = nil end
         if mapHeight then
-            guideMap:SetSources(openUnit, hoverRow and hoverRow.mapUnit, clicked, mapExpanded and previewUnit)
+            guideMap:SetSources(detail and detail.site.unit or openUnit, hoverRow and hoverRow.mapUnit, clicked,
+                mapExpanded and previewUnit)
         elseif showGuide and guideOpen and frame:GetHeight() < MIN_GUIDE_HEIGHT then
             frame.footer:SetText("Make the window taller to see the map.")
         end
@@ -1809,6 +1879,7 @@ function Drawer.Attach(owner, keepVisible, options)
                 local function Active() return frame:IsShown() and model == entry end
                 local function Loaded(units)
                     if not Active() then return end
+                    if inDungeon then entry.mapUnits = units end
                     entry.loading, entry.available, entry.units = false, true, units
                     entry.notice = #units == 0 and ("No loot sources are mapped to this " .. scope .. " in the database.") or nil
                     StartDrops(entry)
@@ -1869,6 +1940,7 @@ function Drawer.Attach(owner, keepVisible, options)
     end
 
     local function CloseDrawer(self)
+        dungeonLog = nil
         self.portraitRows = {}
         UpdatePortraits(self)
         mapExpanded, previewUnit = false, nil
@@ -1878,6 +1950,7 @@ function Drawer.Attach(owner, keepVisible, options)
         frame.plan, frame.requests, visiblePicks, routeMessage = nil, nil, {}, nil
         if gearSource then SetUpgrades(false) end
         if model and model.loading then models[model.mode] = nil end
+        if model then model.detail = nil end
         model = nil
         ClearNearby()
         dataQueue, pendingData = nil, {}
@@ -2100,13 +2173,26 @@ function Drawer.Attach(owner, keepVisible, options)
             end
             if event == "ADDON_LOADED" and name == "AuctionDB" then AuctionChanged() return end
             if event == "ADDON_LOADED" and name ~= "QuestieDB" and name ~= "ForeverDB" then return end
+            if event == "QUEST_DATA_LOAD_RESULT" and mode == "dungeon" and not gearSource then
+                if not dungeonLog or not Readable(name) then return end
+                local relevant = false
+                for _, quest in ipairs(dungeonLog.quests) do
+                    if quest.id == name then relevant = true break end
+                end
+                if not relevant then return end
+            end
+            dungeonLog = nil
+            if event == "GROUP_ROSTER_UPDATE" then
+                if mode == "dungeon" and not upgrades then RefreshFilteredSoon() end
+                return
+            end
             local zoneChanged = event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA"
             if zoneChanged then
                 ClearNearby()
                 UpdateClassFilter()
                 UpdateLocation()
                 if mode == "dungeon" and model and model.key == dungeon and models.dungeon == model then
-                    if guideOpen or pickupGuide == dungeon then Render() end
+                    Render()
                     return
                 end
             elseif event == "ADDON_LOADED" then
@@ -2114,7 +2200,7 @@ function Drawer.Attach(owner, keepVisible, options)
                 ClearNearby()
             elseif gearSource then RefreshFilteredSoon() return
             elseif mode ~= "quest" then
-                if event ~= "QUEST_DATA_LOAD_RESULT" then RefreshPickups() end
+                if mode == "dungeon" then RefreshFilteredSoon() end
                 return
             end
             Refresh()
@@ -2202,7 +2288,7 @@ function Drawer.Attach(owner, keepVisible, options)
             end)
         end
         for _, event in ipairs({"ADDON_LOADED", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "CALENDAR_UPDATE_EVENT_LIST",
-            "QUEST_LOG_UPDATE", "QUEST_DATA_LOAD_RESULT", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED",
+            "QUEST_LOG_UPDATE", "QUEST_DATA_LOAD_RESULT", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED", "GROUP_ROSTER_UPDATE",
             "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED", "PLAYER_MONEY",
             "ITEM_DATA_LOAD_RESULT", "GET_ITEM_INFO_RECEIVED"}) do
             pcall(frame.RegisterEvent, frame, event)

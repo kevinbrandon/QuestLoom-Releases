@@ -113,6 +113,50 @@ MeasureRank("Rank without recorded paths")
 MeasureRank("Rank with 15 separate paths", Walks(false))
 MeasureRank("Rank with one winding path", Walks(true))
 
+-- Replan after each 16-yard sample, with and without ring-buffer eviction.
+for _, count in ipairs({800, 900}) do
+    local zone = Walks(false)
+    zone.head = 1
+    while #zone.order > count do zone.records[table.remove(zone.order)] = nil end
+    terrain.Init({zones={[1420]=zone}}, {terrainRouting=true})
+    local a, b = Position(200, 120), Position(400, 120)
+    assert(terrain.Plan(a,b))
+    local i = 0
+    terrain.Sample(Position(0, 2000), i, true)
+    Measure("Learn and plan at " .. count .. " edges", 20, function()
+        i = i + 1
+        assert(terrain.Sample(Position(i*16, 2000), i, true))
+        return terrain.Plan(a, b, true)
+    end)
+end
+
+-- Include the real visibility, clustering and collision work, leaving out
+-- the client-side cost of drawing textures.
+do
+    addon.MonsterIcons = {sword=1}
+    assert(loadfile("MinimapOverlay.lua"))("QuestLoom", addon)
+    assert(loadfile("TrackerMap.lua"))("QuestLoom", addon)
+    local function noop() end
+    local marker = {SetAlpha=noop, SetPoint=noop, Show=noop}
+    addon.SetTrackerGlow = noop
+    addon.MinimapOverlay.QuestPin = function() return marker end
+    local map = {art={id=1420}, layer={x=0,y=0}, zoom=2, panX=.4, panY=.5,
+        GetWidth=function() return 1200 end, GetHeight=function() return 800 end,
+        viewport={GetWidth=function() return 600 end, GetHeight=function() return 400 end}}
+    local function project(point) return point.x, point.y end
+    local sites = {}
+    for i=1,64 do
+        local point = Position(i*71%1600-800, i*97%1600-800)
+        point.questLocation, point.questID, point.npcID = true, 1, 2
+        sites[i] = point
+    end
+    Measure("Pan across 64 quest sites", 300, function()
+        map.panX = map.panX + .001
+        addon.DrawTrackerSites(map, sites, project, 14, 85)
+        return true
+    end)
+end
+
 -- Measure a full asynchronous search, including all of its slices, across
 -- a synthetic ridge. Clear the solved path between runs.
 assert(loadfile("GroundPaths.lua"))("QuestLoom", addon)

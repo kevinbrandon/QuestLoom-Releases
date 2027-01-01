@@ -19,6 +19,10 @@ local function Client(name, guild, tag, map, quests, known)
     env.GetGuildInfo = function() return client.guild end
     env.BNGetInfo = function() return 1234, client.tag end
     env.UnitGUID = function() return client.guid end
+    env.UnitPosition = function() if client.room then return unpack(client.room) end end
+    addon.DungeonTiles = {ragefirechasm={instance=389, north=200, west=150, width=200, height=100}}
+    addon.QuestieLocations = {DungeonForMap=function(id) return id == 222 end}
+    setfenv(assert(loadfile("DungeonGuides.lua")), env)("QuestLoom", addon)
     env.UnitFullName = function() return client.name:match("^(%S+) (.+)$") end
     env.UnitLevel = function() return client.level end
     env.UnitClass = function() return nil, nil, client.classID or 1 end
@@ -559,6 +563,22 @@ do
     scout.tick()
     Deliver()
     assert(Location(), "Stationary heartbeat restores the position")
+    scout.room = {175, 50, 0, 389}
+    scout.finder.SetLocalPosition(function() return nil end)
+    time = time + 5
+    scout.tick()
+    assert(Packet(Deliver(), "MI"))
+    pos = assert(Location())
+    assert(pos.dungeon=="ragefirechasm" and not pos.mapID and math.abs(pos.dungeonX-.5)<.00002
+        and math.abs(pos.dungeonY-.25)<.00002, "Room coordinates work without a native map")
+    scout.finder.SetLocalPosition(function() return {mapID=222, x=.1, y=.4} end)
+    time = time + 5
+    scout.tick()
+    assert(Packet(Deliver(), "MI"))
+    assert(Location().mapID==222 and Location().dungeon=="ragefirechasm")
+    Receive(watcher, packet, nil, nil, nil, "MIffff,1,1")
+    Receive(watcher, packet, nil, nil, nil, "MI185,1,1:1,2,3")
+    assert(Location().mapID==222, "Unknown instances and inconsistent native floors are rejected")
     scout.finder.SetMapSharing(false)
     assert(Packet(Deliver(), "MX") and not Location())
     scout.finder.SetMapSharing(true)

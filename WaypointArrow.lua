@@ -271,6 +271,7 @@ function Arrow.Update(player, stop, path, advice)
     frame.stone:Hide()
     model:Show()
     model.heightLabel:SetText(pitch > 0 and "Up" or pitch < 0 and "Down" or "")
-    frame.label:SetText((advice and "Flight · " or "") .. math.floor(distance+.5) .. " yd")
+    local label = stop.kind == "join" and "Join party · " or advice and "Flight · " or ""
+    frame.label:SetText(label .. math.floor(distance+.5) .. " yd")
     frame:Show()
 end

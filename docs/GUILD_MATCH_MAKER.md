@@ -102,3 +102,29 @@ At initialization `GuildProfile.Migrate` preserves existing live preferences, pe
 Personal `guildScan` records and received `QuestLoomAccount.guildProfileCache` version 2 are separate. Character data permissions live under `QuestLoomAccount.guildSharing` by guild and character. Sender records and personal guild settings live under `QuestLoomDB.options.guildProfiles`. Only current guild members are eligible. Confirmed departures remove data. Partial rosters defer removal. The cache targets 1,000 subjects per guild and 5 MiB estimated payload across guilds. Expired and least recently used optional data go first. The limit does not bound the Lua heap.
 
 See the [wire protocol and score model](GUILD_PROTOCOL.md) and [test results, captures and live checklist](GUILD_MATCH_MAKER_UI.md).
+
+## Class macros
+
+Open **Guild Info → Macros** to see your class and four general shortcuts. Choose **All classes** to browse everything. Filter by use or search for a spell, a command like `/petfollow`, or a targeting term like `@focus` and press Enter. Selecting a macro shows the exact commands.
+
+1. Click **Copy macro**, press **Ctrl+C** while the text is highlighted, then press Escape.
+2. Type `/macro` in chat. Choose your character’s tab for class abilities or **General** for shared shortcuts. Click **New**, name the macro and use the question mark for an automatic spell icon. Choose your own icon for commands without a spell.
+3. Paste with **Ctrl+V**. Compare the lines with the preview. Drag the icon to your action bar and test the binding somewhere safe.
+
+The library uses English spell names. Check your spellbook for abilities, talents and localized names. Each press uses the first matching condition. A mouseover that matches but is out of range can block the fallback. If Shift changes action bars or fires another ability, move the macro to a key with a free Shift combination. The [Forever Handbook](https://wowforeverhandbook.com/macros) covers the editor and character limit. [SenseOS](https://senseos.gg/guides/wow-forever/macros/) explains stance numbers and conditional targeting.
+
+### First bindings to try
+
+| Class | Example | What to check |
+| --- | --- | --- |
+| [Warrior](https://foreverdb.net/macros/warrior) | Shield Bash or Pummel | Equip a shield in Battle or Defensive Stance. Berserker Stance selects Pummel. The macro leaves your equipment alone. |
+| [Paladin](https://foreverdb.net/macros/paladin) | Might or Wisdom | Hover a friendly frame and use Shift for Wisdom. Check which blessing you would replace. |
+| [Hunter](https://foreverdb.net/macros/hunter) | Send or recall pet | Target an enemy to send the pet. Hold Shift to call it back before the next pull. |
+| [Rogue](https://foreverdb.net/macros/rogue) | Kick | Set the caster as your focus. Hold Shift to interrupt it in melee range while keeping your current target. |
+| [Priest](https://foreverdb.net/macros/priest) | Power Word: Fortitude | Hover a friendly player to return a buff. Move the pointer away to use the selected ally, or hold Shift for yourself. |
+| [Shaman](https://foreverdb.net/macros/shaman) | Earth Shock | Set a caster as focus and keep your shock cooldown free for its next cast. |
+| [Mage](https://foreverdb.net/macros/mage) | Polymorph | Use the General focus shortcut on your control target. Hold Shift to refresh Polymorph without swapping targets. |
+| [Warlock](https://foreverdb.net/macros/warlock) | Spell Lock | Check the active Felhunter’s abilities and distance to the caster. |
+| [Druid](https://foreverdb.net/macros/druid) | Growl | In bear form, hover an enemy attacking your healer to taunt it while keeping your main target. |
+
+Macro text stays local. QuestLoom leaves your macro slots, keybindings and action bars under your control.

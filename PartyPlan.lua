@@ -20,6 +20,7 @@ local SendResult = Enum and Enum.SendAddonMessageResult
 local EMPTY = {}
 
 local options, project, refresh, registered
+local personalOptions
 local active, roster, lastRosterCheck, sendFailure
 local offers, received, localOffer, localStages, ordered, orderKey, published, current
 local customOrder, destinations, shareCandidates
@@ -152,7 +153,7 @@ function PartyPlan.LeaderOptions()
 end
 
 function PartyPlan.RouteOptions(saved)
-    return PartyPlan.LeaderOptions() or saved
+    return PartyPlan.LeaderOptions() or (saved == personalOptions and options) or saved
 end
 
 local function SetSharedSettings(snapshot)
@@ -381,6 +382,8 @@ local function ReadRoster()
 end
 
 local function Reset()
+    options = personalOptions
+    if addon.PartyWaypoints then addon.PartyWaypoints.Reset() end
     customOrder, destinations, shareCandidates = nil, {}, nil
     offers, skipped, requested, difficultyPending = {}, {}, {}, {}
     received, localOffer, localStages, ordered, orderKey, published, current = nil, nil, nil, nil, nil, nil, nil
@@ -432,6 +435,8 @@ local function UpdateRoster()
         ordered, orderKey, published, current = nil, nil, nil, nil
         lastSent, settingsSent = nil, nil
         if roster.leader.offline then
+            roster.joining = nil
+            if addon.PartyWaypoints then addon.PartyWaypoints.Reset() end
             localOffer, localStages = nil, nil
             received, incomingParts = nil, {}
             SetSharedSettings(nil)
@@ -893,6 +898,7 @@ function PartyPlan.Apply(route, priorities, start, lock, recalculate)
     local rows, manual
     if roster.player == roster.leader then
         if not next(offers) then
+            options = personalOptions
             customOrder, ordered, orderKey, published, difficultyPending = nil, nil, nil, nil, {}
             return
         end
@@ -975,6 +981,112 @@ end
 
 function PartyPlan.IsLeader()
     return roster ~= nil and roster.player == roster.leader
+end
+
+-- This is a display target only. Keep it out of proposals, saved pins,
+-- route numbering and the leader's locked itinerary.
+local JOIN_COLOR = {1, .78, .12}
+local function LeaderPoint(leader, player)
+    local unit = leader.unit
+    local guid = UnitGUID(unit)
+    if not Readable(guid, "string") or guid ~= leader.guid then return end
+    if UnitIsConnected then
+        local online = UnitIsConnected(unit)
+        if not Readable(online, "boolean") or not online then return end
+    end
+    local map = C_Map.GetBestMapForUnit(unit)
+    if not ID(map) then map = player.mapID end
+    local pos = C_Map.GetPlayerMapPosition(map, unit)
+    if (issecretvalue and issecretvalue(pos)) or not pos then return end
+    local x, y = pos:GetXY()
+    if not Coordinate(x) or not Coordinate(y) or (x == 0 and y == 0) then return end
+    return project(map, x, y)
+end
+
+function PartyPlan.JoinWaypoint(player)
+    if not Enabled() or not roster or roster.player == roster.leader or roster.leader.offline
+        or personalOptions.guideToLeader == false or not player or not player.continentID
+        or not player.worldX or not player.worldY or not Coordinate(player.x) or not Coordinate(player.y)
+        or (player.x == 0 and player.y == 0) then return end
+    local ok, point = pcall(LeaderPoint, roster.leader, player)
+    if not ok or not point or point.continentID ~= player.continentID or not point.worldX or not point.worldY then return end
+    local yards = router.Distance(player, point)
+    if yards ~= yards or yards >= math.huge then return end
+    -- Avoid changing targets back and forth as the group moves.
+    roster.joining = yards > (roster.joining and 30 or 80)
+    if not roster.joining then return end
+    point.kind, point.distance, point.color = "join", yards, JOIN_COLOR
+    point.title = "Join " .. roster.leader.name
+    point.detail = "Only you see this waypoint. Party directions resume within 30 yards."
+    point.icon = "Interface\\GroupFrame\\UI-Group-LeaderIcon"
+    return point
+end
+
+-- A follower can request an edit. The leader checks the live lock again on
+-- receipt. This does not grant permission to skip quests or change filters.
+function PartyPlan.SharingWaypoints()
+    local group = PartyPlan.PairedRoster()
+    if group and (sharedSettings or (group.player == group.leader and next(offers))) then return group end
+end
+
+function PartyPlan.CanCollaborate()
+    return PartyPlan.PairedRoster() and (PartyPlan.IsLeader() or
+        (sharedSettings and not sharedSettings.values.routeLocked)) or false
+end
+
+function PartyPlan.RequestStrategies(order)
+    if not PartyPlan.CanCollaborate() or PartyPlan.IsLeader() then return end
+    return Send("K", table.concat(order, ",")) == SendResult.Success
+end
+
+function PartyPlan.UsePersonalStrategies()
+    options = personalOptions
+end
+
+local function AcceptStrategies(body)
+    local order, seen = {}, {}
+    for id in (body .. ","):gmatch("([^,]*),") do
+        if seen[id] or not (SORTS[id] and id ~= "name" or id == "difficulty" or id == "region") then return end
+        order[#order+1], seen[id] = id, true
+    end
+    -- Keep remote choices session-only. Other settings still come from the
+    -- leader, even when the remote order has no secondary priorities.
+    local previous = options
+    options = setmetatable({partyQuestSort=order[1], sortThen=#order > 1 and {unpack(order, 2)} or false},
+        {__index=personalOptions, __newindex=personalOptions})
+    customOrder, orderKey, settingsSent, nextSettingsSend = nil, nil, nil, 0
+    if refreshSettings then refreshSettings(previous, options) end
+    refresh()
+end
+
+function PartyPlan.RequestDestination(stop, point)
+    if not PartyPlan.CanCollaborate() or PartyPlan.IsLeader() or stop.kind ~= "objective" then return end
+    local destination = point and ("%d,%.6f,%.6f"):format(point.mapID, point.x, point.y) or ""
+    return Send("O", Encode({stop}) .. ":" .. destination) == SendResult.Success
+end
+
+local function AcceptDestination(body)
+    local key, dest = body:match("^([^:]+):(.*)$")
+    if not key then return end
+    local match
+    for _, stop in ipairs(current or EMPTY) do
+        if stop.kind == "objective" and Encode({stop}) == key then
+            if match then return end
+            match = stop
+        end
+    end
+    if not match then return end
+    local point
+    if dest ~= "" then
+        local map, x, y = dest:match("^(%d+),(%d%.%d+),(%d%.%d+)$")
+        map, x, y = tonumber(map), tonumber(x), tonumber(y)
+        if not ID(map) or not Coordinate(x) or not Coordinate(y) or x+y == 0 then return end
+        local ok, info = pcall(C_Map.GetMapInfo, map)
+        if not ok or not Readable(info, "table") then return end
+        point = project(map, x, y)
+        if not point or not point.worldX or not point.worldY then return end
+    end
+    if PartyPlan.SetDestination(match, point) then refresh() end
 end
 
 -- Insert a log-backed quest that has a location but no shared row yet.
@@ -1242,6 +1354,7 @@ function PartyPlan.Tick()
         UpdateRoster()
     end
     if not (roster and not roster.leader.offline and RegisteredSender()) then return end
+    if addon.PartyWaypoints then addon.PartyWaypoints.Tick(roster, now) end
     if addon.PartyJokes then addon.PartyJokes.Update() end
     if addon.PartyShare then addon.PartyShare.Tick(roster, now, shareCandidates) end
     local expired
@@ -1253,6 +1366,7 @@ function PartyPlan.Tick()
     end
     if sharedSettings and now - sharedSettings.at >= EXPIRE_AFTER then
         incomingParts.settings = nil
+        if addon.PartyWaypoints then addon.PartyWaypoints.Reset() end
         SetSharedSettings(nil)
     end
     if expired then refresh() end
@@ -1315,8 +1429,23 @@ function PartyPlan.SendJoke(group, body)
     return group and group == PartyPlan.PairedRoster() and Send("J", body) == SendResult.Success
 end
 
+function PartyPlan.SendDungeonPosition(group, body)
+    return group and group == PartyPlan.SharingWaypoints() and Send("D", body) == SendResult.Success
+end
+
 function PartyPlan.SendShareCheck(group, kind, body)
     return group and group == PartyPlan.PairedRoster() and Send(kind, body) == SendResult.Success
+end
+
+function PartyPlan.SendWaypoints(group, body)
+    if group ~= PartyPlan.PairedRoster() then return false end
+    if #body <= MAX_MESSAGE - 10 then return Send("M", body) == SendResult.Success end
+    local count, checksum = math.ceil(#body / FRAGMENT_SIZE), Checksum(body)
+    if not PartyPlan.IsLeader() or count > MAX_FRAGMENTS then return false end
+    for i = 1, count do
+        if Send("H", Fragment(body, checksum, i, count)) ~= SendResult.Success then return false end
+    end
+    return true
 end
 
 local function Receive(prefix, message, channel, sender)
@@ -1329,8 +1458,29 @@ local function Receive(prefix, message, channel, sender)
         if Readable(short, "string") then author = roster.aliases[short:lower()] end
     end
     if not author or author == roster.player or author.offline then return end
-    local kind, signature, body = message:match("^([QNXYPRLSFTJVW])(%x+):(.*)$")
+    local kind, signature, body = message:match("^([QNXYPRLSFTJVWMHKOD])(%x+):(.*)$")
     if signature ~= roster.signature then return end
+    if kind == "D" then
+        if addon.DungeonRun and PartyPlan.SharingWaypoints() then
+            addon.DungeonRun.Receive(author.unit, body)
+        end
+        return
+    end
+    if kind == "M" or kind == "H" then
+        if not addon.PartyWaypoints or not PartyPlan.PairedRoster() then return end
+        if author ~= roster.leader and not offers[author.guid] then return end
+        if kind == "H" then
+            if author ~= roster.leader then return end
+            body = CollectParts("pins", body)
+        end
+        if body then addon.PartyWaypoints.Receive(roster, author, body) end
+        return
+    end
+    if kind == "K" or kind == "O" then
+        if not PartyPlan.IsLeader() or not offers[author.guid] or addon.Tracker.routeLock then return end
+        if kind == "K" then AcceptStrategies(body) else AcceptDestination(body) end
+        return
+    end
     if kind == "V" or kind == "W" then
         if addon.PartyShare and PartyPlan.PairedRoster() then addon.PartyShare.Receive(roster, author, kind, body) end
         return
@@ -1354,6 +1504,7 @@ local function Receive(prefix, message, channel, sender)
         if addon.PartyJokes then addon.PartyJokes.ForgetPeer(roster, author) end
         if leading and offers[author.guid] then offers[author.guid] = nil refresh()
         elseif author == roster.leader then
+            if addon.PartyWaypoints then addon.PartyWaypoints.Reset() end
             received, incomingParts = nil, {}
             SetSharedSettings(nil)
             refresh()
@@ -1405,6 +1556,7 @@ function PartyPlan.SetActive(value)
 end
 
 function PartyPlan.Init(saved, mapPosition, changed, settingsChanged, selections, history)
+    personalOptions = saved
     options, project, refresh = saved, mapPosition, changed
     refreshSettings, readSelections = settingsChanged, selections
     diagnostics = history

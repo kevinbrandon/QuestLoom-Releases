@@ -407,8 +407,8 @@ function Overlay.ClipLeg(x1, y1, x2, y2, radius)
     return x1 + first * dx, y1 + first * dy, x1 + last * dx, y1 + last * dy
 end
 
-local function CreatePin(parent)
-    local pin = CreateFrame("Frame", nil, parent or Minimap)
+local function CreatePin(parent, clickable)
+    local pin = CreateFrame(clickable and "Button" or "Frame", nil, parent or Minimap)
     pin.elevationLabel = false
     if not parent then pin:SetFrameStrata("MEDIUM") end
     pin:SetSize(12, 12)
@@ -447,6 +447,8 @@ local function CreatePin(parent)
     pin.serviceIcon:Hide()
     return pin
 end
+
+Overlay.CreatePin = CreatePin
 
 local function RecipePin(pool, used, site, parent)
     local pin = pool[used]
@@ -775,6 +777,8 @@ end
 function Overlay.BeginTokens(markers)
     markers.givers = markers.givers or {}
     markers.givers.count = 0
+    markers.signs = markers.signs or {}
+    markers.signs.count = 0
 end
 
 local function GiverLabel(marker, sign)
@@ -800,7 +804,10 @@ function Overlay.ReserveGiver(markers, stop, x, y, marker)
     local pickup = (stop.pickupCount or 0) > 0 or stop.kind == "pickup" or stop.kind == "possiblePickup"
     local sites = markers.givers
     if not marker then
-        if turnIn or pickup then Overlay.Occupy(sites, x, y, 14) end
+        if turnIn or pickup then
+            Overlay.Occupy(sites, x, y, 14)
+            Overlay.Occupy(markers.signs, x, y, 6)
+        end
         return
     end
     marker.giverSite = false
@@ -822,6 +829,24 @@ function Overlay.ReserveGiver(markers, stop, x, y, marker)
         end
     end
     GiverLabel(marker, turnIn and (pickup and "?!" or "?") or pickup and "!" or false)
+end
+
+-- Hold both endpoints so the sign and the artwork each have time to read.
+function Overlay.GiverAlpha(pulse)
+    return math.max(0, math.min(1, .5 + math.cos(pulse * .5)))
+end
+
+-- Compare against the final sign centers, since the route layout can move
+-- a pickup away from its original position to clear the player portrait.
+function Overlay.FadeNPCs(map, signs, alpha)
+    for _, pin in ipairs(map.sitePins or EMPTY) do
+        if type(pin.point) ~= "table" then break end
+        local covered = pin.point.npcID and not Overlay.HasSpace(pin.siteX, pin.siteY, signs, pin:GetWidth()/2)
+        if covered or pin.fadingNPC == true then
+            pin:SetAlpha((map.siteOpacity or 100) / 100 * (covered and alpha or 1))
+            pin.fadingNPC = covered or false
+        end
+    end
 end
 
 -- Animate only the artwork. Hit testing, glow, elevation and parent map
@@ -1116,17 +1141,20 @@ function Overlay.QuestPin(pool, index, point, parent, size, count)
     return pin
 end
 
-function Overlay.PulseQuestPins(alpha, arrived)
+function Overlay.PulseQuestPins(alpha, arrived, giverAlpha)
     for _, pin in ipairs(questPins) do
         if type(pin.point) ~= "table" then break end
         local pulse = pin.point.single and not (arrived and arrived[pin.point.questID]) and alpha or 1
+        if pin.overGiver then pulse = giverAlpha end
         pin.serviceIcon:SetAlpha(pulse)
         if pin.portraitReady then pin.stopPortrait:SetAlpha(pulse) end
     end
 end
 
-local function PaintQuestPin(index, location, size, opacity)
+local function PaintQuestPin(index, location, size, opacity, signs)
     local pin = Overlay.QuestPin(questPins, index, location.point, nil, size, location.spawnCount)
+    pin.overGiver = signs and pin.point.npcID and (pin.point.locationKind == "turnIn"
+        or not Overlay.HasSpace(location.x, location.y, signs, size / 2)) or false
     pin:SetAlpha(opacity / 100)
     pin:ClearAllPoints()
     pin:SetPoint("CENTER", Minimap, "CENTER", location.x, location.y)
@@ -1134,7 +1162,7 @@ local function PaintQuestPin(index, location, size, opacity)
 end
 
 function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, routedQuests,
-    gatheringPoints, routedGathering, servicePoints, known, size, opacity, tokens)
+    gatheringPoints, routedGathering, servicePoints, known, size, opacity, tokens, signs)
     local used, questUsed, gatheringUsed, serviceUsed = 0, 0, 0, 0
     local count, knownUsed = 0, 0
     if points or gatheringPoints or servicePoints or known then
@@ -1142,6 +1170,7 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
             local x, y = Overlay.Project(point, player, radius, cosine, sine)
             local distance = x and x * x + y * y
             if distance and distance <= 0.9 ^ 2 then
+                if signs and styles[point.kind] then Overlay.Occupy(signs, x * hw, y * hh, 6) end
                 local elevated = (point.floorNumber or point.elevation) and Overlay.ElevationHint(point, player)
                 local pinX, pinY = x * hw, y * hh
                 -- Show floor hints before ordinary interests in crowded hubs.
@@ -1202,7 +1231,7 @@ function Overlay.Update(points, player, radius, cosine, sine, hw, hh, occupied, 
                 local diameter = Overlay.QuestPinSize(location, size, tokens)
                 if not location.clustered and knownUsed < 32 and FitsQuestIcon(location, diameter, hw, hh, occupied) then
                     knownUsed = knownUsed + 1
-                    PaintQuestPin(knownUsed, location, diameter, opacity)
+                    PaintQuestPin(knownUsed, location, diameter, opacity, signs)
                     Overlay.Occupy(occupied, location.x, location.y, diameter / 2 + 1)
                 end
             elseif (isService and serviceUsed < 6 or not isService and questUsed < MAX_QUEST_INTERESTS)

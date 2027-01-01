@@ -29,6 +29,8 @@ function widget:Hide() self:SetShown(false) end
 function widget:IsShown() return self.shown end
 function widget:IsVisible() return self.shown and (not self.parent or self.parent:IsVisible()) end
 function widget:SetFocus() self.focus = true end
+function widget:SetMultiLine(value) self.multiLine = value end
+function widget:HighlightText() self.highlighted = self.text end
 function widget:HasFocus() return self.focus end
 function widget:ClearFocus() self.focus = false end
 function widget:SetEnabled(enabled) self.enabled = enabled end
@@ -81,7 +83,7 @@ local function Load(files) for _, name in ipairs(files) do assert(loadfile(name 
 Load({ "GearPlanner", "GuildParties", "GuildFlags", "GuildManifest", "GuildGearCatalog", "GuildGearCardinality",
     "GuildGearModel", "GuildGear", "GuildQuestCatalog", "GuildQuestHistory", "GuildQuestCoverage",
     "GuildServices", "GuildTalentCatalog", "GuildBuildReader", "GuildOwners", "GuildGroups", "GuildSync", "GuildProfile", "GuildCrafting",
-    "WindowMover", "GuildWorkspace", "GuildPresentation", "GuildWire" })
+    "WindowMover", "GuildWorkspace", "GuildPresentation", "GuildMacros", "GuildWire" })
 local time, bankOpen, sent, watching = 1767225600 + 103 * 86400, false, 0, nil
 local scope, player = "Fixture Guild", "Fixture-Self"
 GetServerTime = function() return time end
@@ -180,6 +182,61 @@ end
 prefs.guildView = "Loot"
 ui.Open()
 assert(ui.Current() == "Overview" and watching and prefs.guildView == "Overview")
+do
+    local window = Window("QuestLoomGuildFinder")
+    window.navigation.Macros.scripts.OnClick()
+    local modal, state = window.modal, ui.State("Macros")
+    assert(ui.Current()=="Macros" and state.class==8 and #ui.CurrentModel().rows==12)
+    Action(ui.CurrentModel().controls, "Mage")
+    Action(modal.list.rows, "Warrior")
+    assert(Find(ui.CurrentModel().rows, "Taunt") and not Find(ui.CurrentModel().rows, "Emergency Blink"))
+    Action(ui.CurrentModel().controls, "All uses")
+    Action(modal.list.rows, "Tanking")
+    assert(#ui.CurrentModel().rows==3)
+    Action(ui.CurrentModel().rows, "Sunder Armor")
+    local function CopyMacro(detail)
+        for _, row in ipairs(detail.rows) do
+            if row.button=="Copy macro" then row.action() return end
+        end
+        error("Missing Copy macro button")
+    end
+    CopyMacro(ui.CurrentModel().detail)
+    local input = modal.input
+    local expected = "#showtooltip\n/startattack [harm,nodead]\n/cast [harm,nodead] Sunder Armor"
+    assert(input:IsVisible() and input.multiLine and input:HasFocus() and input.highlighted==expected)
+    ui.Draw()
+    assert(input:GetText()==expected)
+    ui.Escape()
+    ui.Escape()
+    Action(ui.CurrentModel().controls, "Warrior")
+    Action(modal.list.rows, "All classes")
+    Action(ui.CurrentModel().controls, "Tanking")
+    Action(modal.list.rows, "All uses")
+    local rows, seen = ui.CurrentModel().rows, {}
+    assert(#rows==76)
+    for _, row in ipairs(rows) do
+        assert(not seen[row.key])
+        seen[row.key] = true
+        row.action()
+        local detail = ui.Model("Macros").detail
+        assert(detail.title==row.title)
+        CopyMacro(detail)
+        local text = input:GetText()
+        assert(#text<=255 and text:match("^#showtooltip\n/") and text==input.highlighted)
+        assert(not text:find("/run") and not text:find("/script"))
+        ui.Escape()
+    end
+    ui.Escape()
+    window.query:SetFocus()
+    window.query:SetText("FORTITUDE")
+    window.query.scripts.OnEnterPressed(window.query)
+    assert(#ui.CurrentModel().rows==1 and ui.CurrentModel().rows[1].classID==5)
+    Action(ui.CurrentModel().controls, "How to set up")
+    assert(modal:IsShown() and not input:IsShown() and not input.multiLine)
+    ui.Escape()
+    ui.Clear(state)
+    ui.Open("Overview")
+end
 local today = ui.CurrentModel()
 for _, id in ipairs({"Find Group", "Loot", "Reputation"}) do
     assert(not Window("QuestLoomGuildFinder").navigation[id])
@@ -1609,7 +1666,7 @@ do
     addon.GuildFinder.Request, C_Timer.NewTicker = originalRequest, newTicker
 end
 assert(sent == 0, "No UI navigation, preview, or editing writes to the guild")
-print("Verified six guild sections and direct tools, clean offline loot, 17-slot review, responsive layout, bank-sensitive crafting, and automatic sharing choices")
+print("Verified seven guild sections, class macros and direct tools, clean offline loot, 17-slot review, responsive layout, bank-sensitive crafting, and automatic sharing choices")
 local capture = os.getenv("QUESTLOOM_GUILD_FIXTURE")
 if capture then
     local output = assert(io.open(capture, "w"))

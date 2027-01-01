@@ -330,6 +330,118 @@ local function DrawProfessions(record, width)
     return y
 end
 
+local function ItemName(item)
+    if item.name and item.name ~= "" then return item.name end
+    local linkName = item.link and item.link:match("%[(.-)%]")
+    if linkName then return linkName end
+    local name = C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(item.id)
+    if (not issecretvalue or not issecretvalue(name)) and type(name) == "string" and name ~= "" then return name end
+    return "Item " .. item.id
+end
+
+local function FindItems(characters, query)
+    local results = {}
+    local id = tonumber(query:match("^(%d+)$") or query:match("item:(%d+)"))
+    local now = GetServerTime and GetServerTime()
+    for index, entry in ipairs(characters) do
+        local record, matches = entry.record, {}
+        local function Collect(items, location)
+            for _, item in pairs(items) do
+                local name = ItemName(item)
+                if (id and item.id == id) or (not id and name:lower():find(query, 1, true)) then
+                    local row = matches[name]
+                    if not row then
+                        row = { name=name, icon=item.icon, owner=index, counts={}, places={} }
+                        matches[name] = row
+                        results[#results+1] = row
+                    end
+                    if not row.counts[location] then row.places[#row.places+1] = location end
+                    row.counts[location] = (row.counts[location] or 0) + item.count
+                end
+            end
+        end
+        local function Containers(snapshot, fallback)
+            if not snapshot then return end
+            for _, bag in ipairs(snapshot.containers or {}) do Collect(bag.items, bag.label or fallback) end
+        end
+        Containers(record.bank, "Bank")
+        Containers(record.bags, "Bags")
+        if now and record.mail then
+            for _, letter in ipairs(record.mail.messages) do
+                if letter.expires > now then
+                    Collect(letter.items, letter.sent and "Mail (unconfirmed)" or "Mail")
+                end
+            end
+        end
+    end
+    table.sort(results, function(a, b)
+        if a.name ~= b.name then return a.name < b.name end
+        return a.owner < b.owner
+    end)
+    return results
+end
+
+-- Keep broad searches from creating a row for every item on the account.
+local function DrawResults(characters, query, width)
+    local rows, size = FindItems(characters, query), 30
+    local pages = math.max(1, math.ceil(#rows / size))
+    local page = math.min(frame.resultPage or 1, pages)
+    frame.resultPage = page
+    for _, tab in ipairs(frame.tabs) do tab:Hide() end
+    frame.previous:SetShown(pages > 1)
+    frame.next:SetShown(pages > 1)
+    frame.previous:SetEnabled(page > 1)
+    frame.next:SetEnabled(page < pages)
+    local summary = "All characters · " .. #rows .. (#rows == 1 and " result" or " results")
+    if pages > 1 then summary = summary .. (" · Page %d/%d"):format(page, pages) end
+    frame.resultSummary:SetText(summary)
+    if #rows == 0 then
+        local hint = DrawHeading("No matches in recorded banks, bags or mail. Open each character’s bank and mailbox to update them.",
+            "GameFontHighlight", LIGHT, 0, 0, width)
+        return hint:GetStringHeight() + 8
+    end
+    local y, lastName = 0
+    for i=(page-1)*size+1, math.min(page*size, #rows) do
+        local row = rows[i]
+        if row.name ~= lastName then
+            if lastName then y = y + 10 end
+            local icon = row.icon and ("|T" .. row.icon .. ":18|t  ") or ""
+            local title = DrawHeading(icon .. row.name, "GameFontNormal", GOLD, 0, y, width)
+            y, lastName = y + math.max(18, title:GetStringHeight()) + 4, row.name
+        end
+        local places = {}
+        for j, location in ipairs(row.places) do places[j] = location .. " ×" .. row.counts[location] end
+        local owner = CharacterTitle(characters[row.owner].record)
+        local line = DrawHeading(owner .. "    " .. table.concat(places, "  ·  "), "GameFontHighlight", LIGHT, 22, y, width-22)
+        y = y + line:GetStringHeight() + 6
+    end
+    return y
+end
+
+local function DrawMessages(record, width)
+    local history = record.mailHistory or {}
+    local y = 0
+    local function Line(label, template, color, gap)
+        local line = DrawHeading(label, template, color, 0, y, width)
+        y = y + math.max(14, line:GetStringHeight()) + gap
+    end
+    Line("Messages · " .. #history, "GameFontNormalLarge", GOLD, 10)
+    if #history == 0 then
+        Line("Open a letter or send a message at the mailbox to save its text here.", "GameFontHighlight", LIGHT, 8)
+    else
+        Line("Last 100 messages for this character · Saved locally", "GameFontHighlightSmall", LIGHT, 18)
+    end
+    for _, letter in ipairs(history) do
+        -- Treat player-written pipes as text, including links and texture tags.
+        local who = (letter.sent and "To " or "From ") .. letter.name:gsub("|", "||")
+        local stamp = (letter.sent and "Sent " or "Opened ") .. date("%b %d, %Y at %H:%M", letter.at)
+        Line(who .. "  ·  " .. stamp, "GameFontHighlightSmall", LINK, 3)
+        Line(letter.subject ~= "" and letter.subject:gsub("|", "||") or "(No subject)", "GameFontNormal", GOLD, 5)
+        Line(letter.body:gsub("|", "||"), "GameFontHighlight", LIGHT, 20)
+    end
+    return y
+end
+
 local function SetCharacter(entry, resetScroll)
     selected = entry.key
     if resetScroll then frame.scroll:SetVerticalScroll(0) end
@@ -385,6 +497,7 @@ Render = function()
     end
     local current = storage.Current()
     local record = entry and entry.record or {}
+    if frame.character ~= record or not frame.showMail or not frame.showHistory then frame.confirmClear = nil end
     frame.character, frame.currentRealm = record, current and current.realm
     frame.characterKey = entry and entry.key
     local panelWidth = addon.WindowLayout.Fit(frame, 790, 543)
@@ -395,8 +508,27 @@ Render = function()
         frame.questItems:SetWidth(narrow and 118 or 152)
         frame.questItems:SetText(narrow and "Quest items" or "Current quest items")
     end
-    DrawTabs(characters, panelWidth)
+    local showItems = not frame.showMail and not frame.showRecipes
+    local query = showItems and (frame.itemSearch:GetText() or ""):lower():match("^%s*(.-)%s*$") or ""
+    frame.itemSearch:SetShown(showItems)
+    frame.resultSummary:SetShown(query ~= "")
+    if query == "" then
+        frame.resultPage = nil
+        DrawTabs(characters, panelWidth)
+    end
     local nameInset = 14
+    if showItems then
+        local searchWidth = math.min(265, panelWidth * .48)
+        frame.itemSearch:SetWidth(searchWidth)
+        nameInset = searchWidth + 45
+    end
+    if frame.historyButton then
+        frame.historyButton:SetShown(not not frame.showMail)
+        frame.historyButton:SetText(frame.showHistory and "Inbox" or "Messages")
+        frame.clearHistory:SetShown(not not (frame.showMail and frame.showHistory and record.mailHistory))
+        frame.clearHistory:SetText(frame.confirmClear and "Confirm clear" or "Clear history")
+        if frame.showMail then nameInset = 126 end
+    end
     if frame.recipeSearch then
         frame.recipeSearch:SetShown(not not frame.showRecipes)
         if frame.showRecipes then
@@ -406,7 +538,9 @@ Render = function()
         end
     end
     frame.characterName:SetPoint("TOPRIGHT", -nameInset, -75)
-    if entry then
+    if query ~= "" then
+        frame.characterName:SetText("Bank, bags and mail")
+    elseif entry then
         frame.characterName:SetText(CharacterTitle(record))
     else
         frame.characterName:SetText("Waiting for character data.")
@@ -417,7 +551,11 @@ Render = function()
     local height
     if frame.mailButton then frame.mailButton:SetText(frame.showMail and "View inventory" or "View mail") end
     if frame.recipes then frame.recipes:SetText(frame.showRecipes and "View inventory" or "View recipes") end
-    if frame.showMail then
+    if query ~= "" then
+        height = DrawResults(characters, query, width)
+    elseif frame.showMail and frame.showHistory then
+        height = DrawMessages(record, width)
+    elseif frame.showMail then
         local title = record.mail and record.mail.partial and "Mail · Partial inbox" or "Mail"
         height = DrawSection(addon.CharacterMail.Snapshot(record), title,
             "Open this character's mailbox to confirm the inbox.", 0, 0, width)
@@ -453,6 +591,29 @@ Render = function()
     View.RefreshAuction()
 end
 
+local function ChangePage(delta)
+    if frame.resultPage then
+        frame.resultPage = frame.resultPage + delta
+        frame.scroll:SetVerticalScroll(0)
+    else
+        tabPage = tabPage + delta
+    end
+    Render()
+end
+
+local function SearchBox(hint, changed)
+    local search = CreateFrame("EditBox", nil, frame, "SearchBoxTemplate")
+    search:SetPoint("TOPRIGHT", -29, -68)
+    search:SetHeight(22)
+    search:SetAutoFocus(false)
+    search:SetMaxLetters(80)
+    if search.Instructions then search.Instructions:SetText(hint) end
+    search:HookScript("OnTextChanged", changed)
+    search:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    search:Hide()
+    return search
+end
+
 local function CreatePanel()
     frame = CreateFrame("Frame", "QuestLoomCharacterInventory", UIParent, "BackdropTemplate")
     frame:SetFrameStrata("DIALOG")
@@ -473,14 +634,18 @@ local function CreatePanel()
     close:SetPoint("TOPRIGHT", -2, -1)
     close:SetScript("OnClick", function() frame:Hide() end)
 
-    frame.previous = Button(frame, "<", 23, function() tabPage = tabPage - 1 Render() end)
-    frame.next = Button(frame, ">", 23, function() tabPage = tabPage + 1 Render() end)
+    frame.previous = Button(frame, "<", 23, function() ChangePage(-1) end)
+    frame.next = Button(frame, ">", 23, function() ChangePage(1) end)
     frame.next:SetPoint("TOPRIGHT", -15, -42)
     frame.previous:SetPoint("RIGHT", frame.next, "LEFT", -4, 0)
     frame.characterName = Text(frame, "GameFontHighlight")
     frame.characterName:SetPoint("TOPLEFT", 15, -75)
     frame.characterName:SetJustifyV("TOP")
     frame.characterName:SetWordWrap(false)
+    frame.resultSummary = Text(frame, "GameFontHighlight", GOLD)
+    frame.resultSummary:SetPoint("TOPLEFT", 15, -46)
+    frame.resultSummary:SetPoint("TOPRIGHT", -75, -46)
+    frame.resultSummary:SetWordWrap(false)
 
     frame.scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
     frame.scroll:SetPoint("TOPLEFT", 15, -113)
@@ -494,23 +659,21 @@ local function CreatePanel()
     end)
     frame.questItems = questItems
     questItems:SetPoint("BOTTOMLEFT", 15, 12)
+    frame.itemSearch = SearchBox("Search all characters", function()
+        frame.resultPage = nil
+        frame.scroll:SetVerticalScroll(0)
+        Render()
+    end)
     if addon.ProfessionKnowledge then
-        local search = CreateFrame("EditBox", nil, frame, "SearchBoxTemplate")
-        frame.recipeSearch = search
-        search:SetPoint("TOPRIGHT", -29, -68)
-        search:SetHeight(22)
-        search:SetAutoFocus(false)
-        search:SetMaxLetters(80)
-        if search.Instructions then search.Instructions:SetText("Search recipes") end
-        search:HookScript("OnTextChanged", function()
+        local search = SearchBox("Search recipes", function()
             if frame.showRecipes then
                 frame.scroll:SetVerticalScroll(0)
                 Render()
             end
         end)
-        search:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-        search:Hide()
+        frame.recipeSearch = search
         local recipes = Button(frame, "View recipes", 125, function()
+            frame.itemSearch:ClearFocus()
             frame.showMail = false
             frame.showRecipes = not frame.showRecipes
             if not frame.showRecipes then search:ClearFocus() end
@@ -521,7 +684,25 @@ local function CreatePanel()
         frame.recipes = recipes
     end
     if addon.CharacterMail then
+        frame.historyButton = Button(frame, "Messages", 105, function()
+            frame.showHistory = not frame.showHistory
+            frame.scroll:SetVerticalScroll(0)
+            Render()
+        end)
+        frame.historyButton:SetPoint("TOPRIGHT", -15, -69)
+        frame.clearHistory = Button(frame.content, "Clear history", 116, function()
+            if frame.confirmClear then
+                frame.confirmClear = nil
+                addon.CharacterMail.ClearHistory(frame.character)
+            else
+                frame.confirmClear = true
+                Render()
+            end
+        end)
+        frame.clearHistory:SetPoint("TOPRIGHT", 0, 0)
         frame.mailButton = Button(frame, "View mail", 125, function()
+            frame.itemSearch:ClearFocus()
+            frame.showHistory = false
             frame.showRecipes, frame.showMail = false, not frame.showMail
             if frame.recipeSearch then frame.recipeSearch:ClearFocus() end
             frame.scroll:SetVerticalScroll(0)
@@ -531,6 +712,9 @@ local function CreatePanel()
         else frame.mailButton:SetPoint("BOTTOMRIGHT",-20,12) end
     end
     frame:SetScript("OnHide", function()
+        frame.confirmClear = nil
+        frame.itemSearch:ClearFocus()
+        frame.itemSearch:SetText("")
         if frame.recipeSearch then frame.recipeSearch:ClearFocus() end
         for _, button in ipairs(frame.recipeRows) do HideTooltip(button) end
         for _, button in ipairs(frame.slots) do
@@ -543,8 +727,14 @@ end
 function View.Show(character, recipes)
     addon.CharacterMoney.Refresh()
     if not frame then CreatePanel() end
-    if not frame:IsShown() then selected, tabPage = nil, 1 end
+    if not frame:IsShown() then
+        selected, tabPage = nil, 1
+        frame.showHistory, frame.showMail, frame.showRecipes = false, false, false
+        frame.scroll:SetVerticalScroll(0)
+    end
     if type(character) == "string" then
+        frame.showHistory = false
+        if frame.itemSearch:GetText() ~= "" then frame.itemSearch:SetText("") end
         selected, tabPage = character, 1
         frame.locateCharacter = true
         frame.showMail = recipes == "mail" and addon.CharacterMail ~= nil
@@ -571,5 +761,5 @@ end
 
 storage.Listen(Render)
 if addon.CharacterMail then
-    addon.CharacterMail.Listen(function() if frame and frame.showMail then Render() end end)
+    addon.CharacterMail.Listen(function() if frame and (frame.showMail or frame.resultPage) then Render() end end)
 end

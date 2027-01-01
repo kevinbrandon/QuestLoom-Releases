@@ -300,6 +300,7 @@ local function CandidateSites(player, route, targets, carried)
     local current, buyer = storage.Current()
     local now, gold = Now(), CurrentMoney()
     local function Add(site)
+        if locations.ExcludedRecipeVendor(site.giver) then return end
         local point = project(site.mapID, site.x, site.y)
         if not point or not SameSpace(player, point) or player.inRegion and not player.inRegion(point) then return end
         point.label, point.vendorGiver = site.name, site.giver
@@ -540,7 +541,7 @@ local function ObserveMerchant()
     local guid, name = UnitGUID("npc"), UnitName("npc")
     if not (point and point.continentID and current and Valid(guid, "string") and Valid(name, "string") and name ~= "") then return end
     local giver = addon.QuestieLocations.GiverKey(guid)
-    if not giver or giver:sub(1, 2) ~= "1:" then return end
+    if not giver or giver:sub(1, 2) ~= "1:" or addon.QuestieLocations.ExcludedRecipeVendor(giver) then return end
     local count = _G.GetMerchantNumItems and _G.GetMerchantNumItems()
     local api, item = _G.C_MerchantFrame, C_Item
     if not (Valid(count, "number") and count > 0 and api and api.GetItemInfo and item and item.GetItemInfoInstant) then return end
@@ -614,7 +615,8 @@ function Recipes.KnownOffers(name)
     if not player then return found end
     local query = knowledge.ShortRecipeName(name)
     for _, vendor in pairs(merchants or EMPTY) do
-        if vendor.realm == player.realm and (not vendor.faction or vendor.faction == player.faction) then
+        if vendor.realm == player.realm and (not vendor.faction or vendor.faction == player.faction)
+            and not addon.QuestieLocations.ExcludedRecipeVendor(vendor.giver) then
             for _, item in ipairs(vendor.recipes or EMPTY) do
                 if knowledge.ShortRecipeName(item.name) == query then
                     found[#found + 1] = { name = vendor.name, item = item.id, at = item.seenAt or vendor.at, price = item.price,

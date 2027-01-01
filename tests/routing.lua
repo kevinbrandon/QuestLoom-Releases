@@ -445,6 +445,28 @@ do
     assert(not T.Plan(west,east))
     walk(-20,20)
     assert(T.Plan(west,east) and not T.Plan(east,west), "New samples must update reachability without inventing reverse walks")
+    do
+        -- Exercise a live index through leaf additions and ring-buffer evictions.
+        -- Keep every coordinate inside the test map on separate parallel walks.
+        local records = {}
+        T.Init(records, options, pos)
+        for row=1,9 do
+            T.ResetSample()
+            for col=0,100 do tick(100+col*16,row*200,true) end
+            assert(T.Plan(p(100,row*200),p(292,row*200)))
+        end
+        local a, b = p(100,200), p(292,200)
+        assert(T.Plan(a,b))
+        T.ResetSample()
+        for col=0,12 do tick(100+col*16,2000,true) end
+        local startPoint, endPoint = p(100,2000), p(292,2000)
+        local live = assert(T.Plan(startPoint,endPoint))
+        assert(not T.Plan(a,b) and not T.Plan(endPoint,startPoint))
+        assert(#records.zones[200].order == 900 and records.zones[200].head == 13)
+        T.Init(records,options,pos)
+        assert(not T.Plan(a,b) and T.Plan(startPoint,endPoint).yards == live.yards)
+        T.Init(data,options,pos)
+    end
     print("Verified directional ground recording, restart persistence, teleport and non-ground rejection, and independent recording toggle")
 
     function IsFlying() return true end

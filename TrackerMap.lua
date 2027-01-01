@@ -506,8 +506,17 @@ local function PaintArea(map, zone, focus)
     area:SetSize(w, h)
     area:SetMapID(zone)
     area:DrawNone()
-    for id in pairs(focus) do area:DrawBlob(id, true) end
-    area:Show()
+    -- A completed quest has a destination pin, but no active objective
+    -- area. Don't ask the native renderer to paint a stale objective.
+    local drawn = false
+    for id in pairs(focus) do
+        local complete = C_QuestLog and C_QuestLog.IsComplete and C_QuestLog.IsComplete(id)
+        if (not issecretvalue or not issecretvalue(complete)) and not complete then
+            area:DrawBlob(id, true)
+            drawn = true
+        end
+    end
+    if drawn then area:Show() else area:Hide() end
 end
 
 function addon.DrawTrackerQuestArea(map, zone, focus, color, opacity)
@@ -550,28 +559,40 @@ end
 -- separate dense groups as the view zooms in, without scaling up the icons.
 function addon.DrawTrackerSites(map, points, project, size, opacity, tokens, focus)
     if not points and not map.sitePins then return end
+    local w, h = map:GetWidth(), map:GetHeight()
+    local left, top, width, height = ViewportBounds(map)
+    -- Pins are anchored to the canvas. Panning only changes the layout
+    -- when a site crosses an edge. Measure from the last full layout so
+    -- a succession of small moves cannot accumulate into a missed crossing.
     if map.drawnSites == points and map.siteLayer == map.layer and map.siteZoom == map.zoom
         and map.siteSize == size and map.siteOpacity == opacity and map.siteTokens == tokens and map.siteFocus == focus
-        and map.siteX == map.panX and map.siteY == map.panY
-        and map.siteWidth == map:GetWidth() and map.siteHeight == map:GetHeight() then return end
+        and map.siteWidth == w and map.siteHeight == h and map.siteProject == project
+        and map.siteViewWidth == width and map.siteViewHeight == height
+        and (left == map.siteX or math.abs(left-map.siteX) < map.siteMarginX)
+        and (top == map.siteY or math.abs(top-map.siteY) < map.siteMarginY) then return end
     map.drawnSites, map.siteLayer, map.siteZoom = points, map.layer, map.zoom
-    map.siteX, map.siteY = map.panX, map.panY
+    map.siteX, map.siteY, map.siteProject = left, top, project
+    map.siteViewWidth, map.siteViewHeight = width, height
+    map.siteMarginX, map.siteMarginY = math.huge, math.huge
     map.siteSize, map.siteOpacity, map.siteTokens = size, opacity, tokens
     map.siteFocus = focus
-    map.siteWidth, map.siteHeight = map:GetWidth(), map:GetHeight()
+    map.siteWidth, map.siteHeight = w, h
     local pins, used = map.sitePins or {}, 0
     map.sitePins = pins
     if points and opacity > 0 then
-        local w, h = map:GetWidth(), map:GetHeight()
-        local left, top, width, height = ViewportBounds(map)
         local visible = {}
         for _, point in ipairs(points) do
             local x, y = project(point, map.art.id, map)
             if x and y then
                 x, y = x * w, y * h
+                map.siteMarginX = math.min(map.siteMarginX, math.abs(x-left), math.abs(x-(left+width)))
+                map.siteMarginY = math.min(map.siteMarginY, math.abs(y-top), math.abs(y-(top+height)))
                 if x >= left and x <= left + width and y >= top and y <= top + height then
                     visible[#visible+1] = {x=x, y=y, point=point, order=#visible+1, focused=focus and focus[point.questID]}
                 end
+            else
+                -- An unresolved cross-zone projection can become available on the next pan.
+                map.siteMarginX, map.siteMarginY = 0, 0
             end
         end
         local overlay, occupied = addon.MinimapOverlay, {}
@@ -784,21 +805,45 @@ local function UnitMapPoint(map, unit)
     return {mapID=id, x=x, y=y}
 end
 
--- Instance coordinates belong to a separate world. Never project outdoor
--- waypoints into a dungeon or pass synthetic map IDs to the native map API.
-local function DungeonPosition(zone, unit)
-    if not UnitPosition then return end
-    local ok, north, west, height, instance = pcall(UnitPosition, unit)
-    if not ok or not Number(instance) or instance ~= zone.instance or not Number(north)
-        or not Number(west) or (north == 0 and west == 0) then return end
-    local x, y = (zone.west-west)/zone.width, (zone.north-north)/zone.height
-    if x >= 0 and x <= 1 and y >= 0 and y <= 1 then return x, y, Number(height) and math.floor(height) or nil end
-end
-
 local function PartyPosition(map, unit)
-    if map.art.dungeon then return DungeonPosition(map.art.dungeon, unit) end
+    if map.art.dungeon then return addon.DungeonRun.Position(unit, map.art.dungeon) end
     local point = UnitMapPoint(map, unit)
     if point then return map:Project(point) end
+end
+
+local function GuildPoint(map, unit, key, member)
+    local dungeon, point = map.guildDungeon
+    if unit and dungeon and (map.art.dungeon or map.guildEntrance) then
+        local x, y, _, found = addon.DungeonPosition(unit)
+        if found then
+            if found ~= dungeon then return end
+            if map.guildEntrance then return nil, dungeon end
+            return {x=x, y=y}
+        end
+    elseif unit then
+        local ok, pos = pcall(UnitMapPoint, map, unit)
+        if ok then point = pos end
+    end
+    if not point and addon.GuildFinder.MapPosition then
+        point = addon.GuildFinder.MapPosition(key, member)
+        if point then point.shared = true end
+    end
+    if not dungeon then
+        if point and point.dungeon then return end
+        return point, map.guildZoneIDs[member.zone]
+    end
+
+    local locations = addon.QuestieLocations
+    if point then
+        if point.dungeon and point.dungeon ~= dungeon then return end
+        if map.art.dungeon and point.dungeon == dungeon then
+            return {x=point.dungeonX, y=point.dungeonY, shared=point.shared}
+        end
+        if not map.guildEntrance and not map.art.dungeon and point.mapID == map.art.id then return point end
+        if point.dungeon or locations.DungeonForMap(point.mapID, dungeon) then return nil, dungeon end
+        return
+    end
+    if locations.DungeonForName(member.zone) == dungeon then return nil, dungeon end
 end
 
 -- The roster normally gives only a localized zone. Keep those names together
@@ -807,7 +852,7 @@ local function GuildLocations(map)
     local _, members = addon.GuildFinder.GuildRoster()
     local points, zones = {}, {}
     if not members then return points end
-    if not map.guildZoneIDs then
+    if not map.guildDungeon and not map.guildZoneIDs then
         map.guildZoneIDs = {}
         for _, id in ipairs(addon.GuildManifest.latest.zones) do
             local info = C_Map.GetMapInfo(id)
@@ -820,33 +865,23 @@ local function GuildLocations(map)
             local unit = guid and _G.UnitTokenFromGUID and _G.UnitTokenFromGUID(guid)
             if issecretvalue and issecretvalue(unit) then unit = nil end
             if guid and not unit and addon.GuildWorkspace then unit = addon.GuildWorkspace.VisibleUnit(guid) end
-            local pin = map.party[unit]
+            local pin = map.party and map.party[unit]
             if unit ~= "player" and not (pin and pin:IsShown()) then
-                local point
-                if unit then
-                    local ok, pos = pcall(UnitMapPoint, map, unit)
-                    if ok then point = pos end
-                end
-                if not point and addon.GuildFinder.MapPosition then
-                    point = addon.GuildFinder.MapPosition(key, member)
-                    if point then point.shared = true end
-                end
+                local point, id = GuildPoint(map, unit, key, member)
                 if point then
                     point.member, point.unit = member, unit
                     point.names = {member.name}
                     points[#points + 1] = point
-                else
-                    local id = map.guildZoneIDs[member.zone]
-                    if id then
-                        if not zones[id] then
-                            zones[id] = {mapID=id, x=.5, y=.5, zone=member.zone, names={}}
-                            points[#points + 1] = zones[id]
-                        end
-                        local names = zones[id].names
-                        names[#names + 1] = member.name
-                        if not zones[id].member or member.name < zones[id].member.name then
-                            zones[id].member, zones[id].unit = member, unit
-                        end
+                elseif id then
+                    if not zones[id] then
+                        local label = map.guildDungeon and addon.QuestieLocations.DungeonLabel(id) or member.zone
+                        zones[id] = {mapID=id, x=.5, y=.5, zone=label, dungeon=map.guildDungeon, names={}}
+                        points[#points + 1] = zones[id]
+                    end
+                    local names = zones[id].names
+                    names[#names + 1] = member.name
+                    if not zones[id].member or member.name < zones[id].member.name then
+                        zones[id].member, zones[id].unit = member, unit
                     end
                 end
             end
@@ -861,7 +896,7 @@ if addon.Profiler then GuildLocations = addon.Profiler.Wrap("Collect guild map l
 local function GuildTooltip(pin)
     local point = pin.point
     GameTooltip:SetOwner(pin, "ANCHOR_LEFT")
-    GameTooltip:SetText(point.zone and (point.zone .. " · Zone only")
+    GameTooltip:SetText(point.zone and (point.zone .. (point.dungeon and " · In dungeon" or " · Zone only"))
         or (point.shared and "Shared guildmate location" or "Guildmate location"))
     for i = 1, math.min(20, #point.names) do GameTooltip:AddLine(point.names[i], .55, 1, .6) end
     if #point.names > 20 then GameTooltip:AddLine("+" .. (#point.names - 20) .. " more") end
@@ -980,6 +1015,18 @@ local function DrawRegionCounts(map, occupied)
     map.regionPins = pins
 end
 
+local function PositionSource(pin, source)
+    local approximate = source and source ~= "Shared"
+    if approximate and not pin.estimate then
+        pin.estimate = pin:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        pin.estimate:SetPoint("BOTTOMRIGHT", 4, -2)
+        pin.estimate:SetText("~")
+        pin.estimate:SetShadowOffset(1, -1)
+    end
+    if pin.estimate then pin.estimate:SetShown(approximate == true) end
+    pin:SetAlpha(approximate and .76 or 1)
+end
+
 local function DrawParty(map)
     local occupied = map.unitOccupancy or {}
     map.unitOccupancy = occupied
@@ -990,7 +1037,7 @@ local function DrawParty(map)
     for i = 1, 4 do
         local unit = "party" .. i
         local pin = map.party[unit]
-        local ok, x, y = pcall(PartyPosition, map, unit)
+        local ok, x, y, _, source = pcall(PartyPosition, map, unit)
         if ok and Number(x) and Number(y) and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
             if not pin then
                 pin = UnitPin(map, unit, 20)
@@ -1000,6 +1047,7 @@ local function DrawParty(map)
                 addon.PartyProgress.DrawPortrait(pin.icon, unit)
                 pin.dirty = nil
             end
+            if map.art.dungeon then PositionSource(pin, source) end
             PlaceUnitPin(map, pin, x * map:GetWidth(), y * map:GetHeight(), occupied)
         elseif pin then
             pin:Hide()
@@ -1019,7 +1067,9 @@ local function DrawGuild(map, occupied)
             map.guildPoints, map.guildRefresh = GuildLocations(map), now + 2
         end
         for _, point in ipairs(map.guildPoints) do
-            local x, y = map:Project(point)
+            local x, y
+            if map.guildDungeon then x, y = point.x, point.y
+            else x, y = map:Project(point) end
             if x and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
                 used = used + 1
                 local pin = pins[used] or GuildPin(map)
@@ -1030,10 +1080,10 @@ local function DrawGuild(map, occupied)
                     pin.count:SetText(point.zone and tostring(#point.names) or "")
                     if GameTooltip:IsOwned(pin) then GuildTooltip(pin) end
                 end
-                if point.zone and point.mapID == map.art.id then
+                if point.zone and (map.guildDungeon or point.mapID == map.art.id) then
                     -- Inside the zone, avoid implying an exact spot at its center.
                     if pin.line then pin.line:Hide() end
-                    pin:SetPoint("CENTER", map.viewport, "TOPLEFT", 15, -15)
+                    pin:SetPoint("CENTER", map.viewport, "TOPLEFT", 15, map.caption and -38 or -15)
                     pin:Show()
                 else
                     PlaceUnitPin(map, pin, x * map:GetWidth(), y * map:GetHeight(), occupied)
@@ -1044,6 +1094,8 @@ local function DrawGuild(map, occupied)
     for i = used + 1, #pins do pins[i]:Hide() pins[i].point = nil end
     map.guildPins = pins
 end
+
+addon.DrawGuildPins = DrawGuild
 
 local function RefreshUnitPortraits(map, event, unit)
     if event == "GROUP_ROSTER_UPDATE" then unit = nil end
@@ -1201,28 +1253,218 @@ function addon.DrawDungeonRooms(map, zone, z)
     pool.used = used
 end
 
+-- Minimap terrain is always centered on the actual player. An estimate
+-- or a rotated map would put native party dots in the wrong rooms.
+local function OverlayDiameter(map, zone)
+    if map.positionHint ~= "Live" or not map.playerX or not C_Minimap or not C_Minimap.GetViewRadius
+        or not GetCVar or GetCVar("rotateMinimap") ~= "0" then return end
+    local ok, radius = pcall(C_Minimap.GetViewRadius)
+    if not ok or not Number(radius) then return end
+    local sx, sy = map:GetWidth()/zone.width, map:GetHeight()/zone.height
+    local diameter = 2*radius*sx
+    if math.abs(sx-sy) <= .01*sx and diameter >= 72 and diameter <= map.viewport:GetWidth()*1.75 then
+        return diameter
+    end
+end
+
+-- Keep the inset controls at UI scale. Only the native renderer's host
+-- scales, so the corner buttons work even at the smallest inset size.
+local function InsetBounds(owner)
+    local view = owner.viewport
+    local bottom = owner.grips and owner.grips[1]:IsShown() and 20 or 5
+    local w, h = math.max(1,view:GetWidth()-10), math.max(1,view:GetHeight()-bottom-22)
+    return w, h, bottom, math.min(w, h, math.max(64,view:GetHeight()*.75))
+end
+
+local function LayoutInset(owner, host)
+    local w, h, bottom, maximum = InsetBounds(owner)
+    local layout = owner.minimapSettings and owner.minimapSettings.headerInset
+    if type(layout) ~= "table" then layout = nil end
+    local wanted = layout and Number(layout.size) and layout.size or math.min(128,w*.23,h*.4)
+    local size = math.min(maximum,math.max(48,wanted))
+    local x = layout and Number(layout.x) and math.max(0,math.min(1,layout.x)) or 0
+    local y = layout and Number(layout.y) and math.max(0,math.min(1,layout.y)) or 1
+    local left, top = 5+x*(w-size), 22+y*(h-size)
+    local box = host.box
+    if box.left ~= left or box.top ~= top or box.size ~= size then
+        box.left, box.top, box.size = left, top, size
+        box:SetSize(size,size)
+        box:SetPoint("TOPLEFT",owner.viewport,"TOPLEFT",left,-top)
+    end
+    if host.displaySize ~= size then
+        host.displaySize = size
+        host:SetScale(size/128)
+    end
+    host.toggle:SetPoint("BOTTOMLEFT",owner.viewport,"BOTTOMLEFT",5,bottom)
+end
+
+local function CreateInset(owner)
+    local view = owner.viewport
+    local host = CreateFrame("Frame",nil,view)
+    host:SetSize(128,128)
+    host:SetClipsChildren(true)
+    host.folded = false
+    local box = CreateFrame("Frame",nil,view)
+    host.box = box
+    box:SetFrameLevel(owner:GetFrameLevel()+12)
+    box:EnableMouse(true)
+    box:EnableMouseWheel(true)
+    local widest = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    widest:SetPoint("TOP", 0, -4)
+    widest:Hide()
+    box:SetScript("OnMouseWheel", function(_, delta)
+        local zoom = addon.WindowMover.ZoomInset(host, delta)
+        if zoom == 0 and not widest:IsShown() then
+            widest:SetText("Widest")
+            widest:Show()
+            C_Timer.After(1.2, function() widest:Hide() end)
+        elseif zoom ~= 0 then
+            widest:Hide()
+        end
+    end)
+    box:RegisterForDrag("LeftButton")
+    local grip = addon.WindowLayout.ResizeGrip(box)
+    box.grip = grip
+    grip:SetPoint("BOTTOMRIGHT")
+    grip:RegisterForClicks("RightButtonUp")
+    grip:SetScript("OnClick",function()
+        owner.minimapSettings.headerInset = nil
+        LayoutInset(owner,host)
+    end)
+    local function Begin(control)
+        local startX, startY = GetCursorPosition()
+        local scale = view:GetEffectiveScale()
+        local left, top, size = box.left-5, box.top-22, box.size
+        local saved = owner.minimapSettings
+        local layout = {size=size}
+        local function Update()
+            local mx, my = GetCursorPosition()
+            local dx, dy = (mx-startX)/scale, (startY-my)/scale
+            local w, h, _, limit = InsetBounds(owner)
+            local x, y = left, top
+            if control == grip then
+                local delta = math.abs(dx)>math.abs(dy) and dx or dy
+                layout.size = math.min(limit,math.max(48,size+delta))
+            else
+                x, y = x+dx, y+dy
+            end
+            -- Save the fraction of travel along each axis so the inset
+            -- stays on the same edge when switching header sizes.
+            layout.x = math.max(0,math.min(1,x/math.max(1,w-layout.size)))
+            layout.y = math.max(0,math.min(1,y/math.max(1,h-layout.size)))
+            saved.headerInset = layout
+            LayoutInset(owner,host)
+        end
+        control:SetScript("OnUpdate",Update)
+    end
+    local function Finish(control)
+        local update = control:GetScript("OnUpdate")
+        if update then control:SetScript("OnUpdate",nil) update() end
+    end
+    for _, control in ipairs({box,grip}) do
+        control:SetScript("OnDragStart",Begin)
+        control:SetScript("OnDragStop",Finish)
+        control:SetScript("OnMouseUp",Finish)
+        control:SetScript("OnHide",function(self) self:SetScript("OnUpdate",nil) end)
+    end
+    local toggle = CreateFrame("Button",nil,view)
+    host.toggle = toggle
+    toggle:SetSize(20,20)
+    toggle:SetFrameLevel(box:GetFrameLevel()+2)
+    toggle:SetScript("OnClick",function()
+        if addon.AurasRestricted() then return end
+        host.folded = not host.folded
+        owner:RefreshMinimap()
+    end)
+    function host:UpdateControls(shown)
+        box:SetShown(shown and not self.overlay or false)
+        toggle:SetShown(shown or (self.folded and self.enabled) or false)
+        if self.iconFolded ~= self.folded then
+            self.iconFolded = self.folded
+            toggle:SetNormalTexture(self.folded and "Interface\\Buttons\\UI-PlusButton-UP"
+                or "Interface\\Buttons\\UI-MinusButton-UP")
+        end
+    end
+    return host
+end
+
+-- One host belongs to the expanded header across floor changes. The
+-- outdoor map can show another zone entirely, so always use an inset there.
+local function NearbyView(owner)
+    local view, mover = owner.viewport, addon.WindowMover
+    if not mover or not mover.HeaderMinimap or not view:IsVisible() or not owner.homeArt then return end
+    local map = owner.dungeonView
+    local zone = map and map.viewport:IsShown() and map.art and map.art.dungeon
+    local active = zone and addon.DungeonRun.Active(zone)
+    local diameter = active and OverlayDiameter(map,zone)
+    local host = owner.nearby
+    if not host then
+        owner.minimapSettings = owner.minimapSettings or {}
+        host = CreateInset(owner)
+        owner.nearby = host
+    end
+    local overlay = not not diameter
+    if host.overlay ~= overlay then
+        host.overlay = overlay
+        host:ClearAllPoints()
+        host:SetPoint("CENTER",diameter and map.player or host.box,"CENTER")
+        host:SetFrameLevel(diameter and map:GetFrameLevel() or owner:GetFrameLevel()+9)
+    end
+    if diameter then
+        if host.displaySize ~= diameter then
+            host.displaySize = diameter
+            host:SetScale(diameter/128)
+        end
+        local _, _, bottom = InsetBounds(owner)
+        host.toggle:SetPoint("BOTTOMLEFT",view,"BOTTOMLEFT",5,bottom)
+    else
+        LayoutInset(owner,host)
+    end
+    local shown, enabled = mover.HeaderMinimap(not host.folded and host or nil, not (active or owner.activeDungeon))
+    host.enabled = enabled
+    host:UpdateControls(shown)
+end
+
 local function DrawDungeon(map)
     local zone = map.art.dungeon
-    local x, y, z = DungeonPosition(zone, "player")
+    local x, y, z, source = addon.DungeonRun.Position("player", zone)
+    map.positionHint = x and (source or "Live") or "Position unavailable"
     if x then
+        PositionSource(map.player, source)
         map.player:SetPoint("CENTER", map, "TOPLEFT", x*map:GetWidth(), -y*map:GetHeight())
         map.player:Show()
     else map.player:Hide() end
     map:TrackUnits(x, y)
     addon.DrawDungeonRooms(map, zone, z)
+    addon.DungeonRun.DrawFog(map)
+    addon.DungeonOverlay.Draw(map)
+    if map.viewport:IsVisible() then map.header:RefreshMinimap() end
 end
 
-local function ShowDungeon(owner, key)
+local function BossList(map)
+    local killed, count, total, names = addon.DungeonRun.Status(map.art.dungeon)
+    if not names then return end
+    GameTooltip:SetOwner(map.bossHover, "ANCHOR_LEFT")
+    GameTooltip:SetText(("Bosses %d/%d"):format(count, total))
+    for _, boss in ipairs(names) do
+        if killed[boss.id] then GameTooltip:AddLine(boss.label .. " · Defeated", .5, 1, .5, true)
+        else GameTooltip:AddLine(boss.label, .85, .85, .85, true) end
+    end
+    GameTooltip:Show()
+end
+
+local function ShowDungeon(owner, key, recenter)
     local zone = key and addon.DungeonTiles and addon.DungeonTiles[key]
     local map = owner.dungeonView
     if not zone then
         if map then map.viewport:Hide() end
+        owner.wheel:Show()
         owner:Show()
         return
     end
     if not map then
         map = addon.CreateRouteMap(owner.viewport, DrawDungeon, owner)
-        owner.dungeonView = map
+        owner.dungeonView, map.header = map, owner
         map.viewport:SetPoint("CENTER", owner.viewport)
         local background = map:CreateTexture(nil, "BACKGROUND")
         background:SetAllPoints(map)
@@ -1234,9 +1476,30 @@ local function ShowDungeon(owner, key)
         map.caption:SetPoint("TOPLEFT", 6, -6)
         map.caption:SetPoint("TOPRIGHT", -6, -6)
         map.caption:SetJustifyH("LEFT")
+        local hover = CreateFrame("Frame", nil, banner)
+        map.bossHover = hover
+        hover:SetPoint("TOPLEFT", 5, -3)
+        hover:SetSize(235, 18)
+        if hover.EnableMouseMotion then hover:EnableMouseMotion(true) end
+        hover:SetScript("OnEnter", function() BossList(map) end)
+        hover:SetScript("OnLeave", function()
+            if GameTooltip:IsOwned(hover) then GameTooltip:Hide() end
+        end)
+        hover:Hide()
         map.RefreshDungeon = DrawDungeon
     end
     local base = owner.homeArt
+    map.guildDungeon, map.guildRefresh = key, nil
+    local focus = {zoom=1, x=.5, y=.5}
+    if recenter then
+        local x, y = addon.DungeonRun.Position("player", zone)
+        if x then
+            -- At 1x the entire floor is clamped into view. Zoom just enough
+            -- to center the player without exposing empty space at an edge.
+            local edge = math.min(x, y, 1-x, 1-y)
+            focus = {zoom=math.min(MAX_ZOOM, math.max(2, .5/math.max(edge,.001))), x=x, y=y}
+        end
+    end
     if not map.homeArt or map.homeArt.dungeon ~= zone or map.homeArt.w ~= base.w or map.homeArt.h ~= base.h then
         local guide = addon.DungeonGuides[key]
         map.alternate = nil
@@ -1245,17 +1508,19 @@ local function ShowDungeon(owner, key)
                 and addon.DungeonTiles[other] then map.alternate = other break end
         end
         local label = addon.QuestieLocations.DungeonLabel(key)
-        if map.alternate then label = label .. " · Click for " .. addon.QuestieLocations.DungeonLabel(map.alternate) end
-        map.caption:SetText(label .. " · Right-click to return")
-        map:Fit({dungeon=zone, w=base.w, h=base.h, cols=0, rows=0}, owner.tileScale)
+        if map.alternate then label = label .. " · Shift-click for " .. addon.QuestieLocations.DungeonLabel(map.alternate) end
+        map.captionLabel = label
+        map:Fit({dungeon=zone, w=base.w, h=base.h, cols=0, rows=0}, owner.tileScale, focus)
     else
-        map:Fit(map.homeArt, owner.tileScale, {zoom=1, x=.5, y=.5})
+        map:Fit(map.homeArt, owner.tileScale, focus)
     end
     if map.interior.used == 0 and not map.terrain.loaded then
         map.viewport:Hide()
+        owner.wheel:Show()
         owner:Show()
         return
     end
+    owner.wheel:Hide()
     owner:Hide()
     map.viewport:Show()
 end
@@ -1388,7 +1653,10 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
 
     local lastX, lastY, dragged, dragging, target, delay, returning
     local pressed, source, rightSource, centerOnLoad, backing, useWorldBounds
+    local preview, outside, burstStart, burstCount
     local function Stop()
+        preview = nil
+        burstStart, burstCount = nil, nil
         pressed, source, rightSource, map.movingToken = nil, nil, nil, nil
         view:SetScript("OnUpdate", nil)
         map:SetScript("OnUpdate", nil)
@@ -1574,6 +1842,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         Pan(map.panX + dx * step, map.panY + dy * step)
     end
     local function ResumeFollow(wait)
+        if preview then return end
         local x, y = CenterTarget()
         if x and (returning or x ~= map.panX or y ~= map.panY) then
             if wait then delay = wait end
@@ -1592,12 +1861,18 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
             DrawInterior(self, player)
         end
         local occupied = DrawParty(self)
-        if self.showGuild then DrawGuild(self, occupied) end
+        if dungeonOwner then self.showGuild = dungeonOwner.showGuild end
+        DrawGuild(self, occupied)
         ResumeFollow()
     end
     function map:RefreshGuild()
         self.guildRefresh, self.guildPoints = nil, nil
         DrawGuild(self, self.showGuild and DrawParty(self))
+        local dungeon = self.dungeonView
+        if dungeon and dungeon.viewport:IsShown() then
+            dungeon.guildRefresh = nil
+            dungeon:RefreshDungeon()
+        end
     end
     -- The pin canvas can change at a gate without bounding the drag there.
     local function LayerIndex(zoom, x, y)
@@ -1647,8 +1922,15 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         if detail:IsShown() then DrawExploration(detail, map.levels[map.layerIndex - 1]) end
         if backing and backing:IsShown() then DrawExploration(backing, backing.layer) end
     end
-    view:SetScript("OnShow", RefreshExploration)
+    view:SetScript("OnShow", function()
+        RefreshExploration()
+        if map.RefreshMinimap then map:RefreshMinimap() end
+    end)
     view:SetScript("OnEvent", function(_, event, unit)
+        if event == "QUEST_LOG_UPDATE" then
+            map.dungeonTargetsDirty = true
+            return
+        end
         if event == "PLAYER_DEAD" or event == "PLAYER_ALIVE" then
             if not view:IsVisible() or not map.layer then return end
             if event == "PLAYER_ALIVE" then
@@ -1683,11 +1965,42 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         RefreshExploration()
     end)
     pcall(view.RegisterEvent, view, "MAP_EXPLORATION_UPDATED")
+    if dungeonOwner then pcall(view.RegisterEvent, view, "QUEST_LOG_UPDATE") end
     if not drawInspection or dungeonOwner then
         pcall(view.RegisterEvent, view, "UNIT_PORTRAIT_UPDATE")
         pcall(view.RegisterEvent, view, "GROUP_ROSTER_UPDATE")
         pcall(view.RegisterEvent, view, "PLAYER_DEAD")
         pcall(view.RegisterEvent, view, "PLAYER_ALIVE")
+    end
+    -- Preview a party ping without moving the player pin, selecting a new
+    -- quest area or disturbing the user's zoom once the preview ends.
+    function map:FocusWaypoint(point)
+        if not view:IsVisible() or not self.layer or dragging or pressed or lastX then return end
+        if point.dungeonInstance ~= (self.homeArt.dungeon and self.homeArt.dungeon.instance) then return end
+        local levels = self.homeLevels
+        if point.mapID ~= self.homeArt.id then
+            local ok, art = pcall(addon.MapArt, point.mapID)
+            if not ok or not art then return end
+            levels = {{art=art, x=0, y=0, w=1, h=1}}
+        end
+        local prior = preview or {levels=self.levels, zoom=self.zoom, x=self.panX, y=self.panY,
+            bounds=useWorldBounds, center=centerOnLoad}
+        local zoom = math.max(2, math.min(MAX_ZOOM, self.zoom * math.min(self.layer.w, self.layer.h)))
+        Stop()
+        preview, centerOnLoad, useWorldBounds = prior, nil, nil
+        self.levels = levels
+        local x, y = Clamp(levels[1], zoom, point.x * zoom - .5, point.y * zoom - .5)
+        Render(zoom, x, y)
+        -- Manual interaction cancels the return. A second ping extends the
+        -- preview and retains the camera from before the first ping.
+        local token = {}
+        prior.token = token
+        C_Timer.After(4, function()
+            if preview ~= prior or prior.token ~= token then return end
+            preview, self.levels = nil, prior.levels
+            useWorldBounds, centerOnLoad = prior.bounds, prior.center
+            Render(prior.zoom, prior.x, prior.y)
+        end)
     end
     function map:RecenterAfterHearth(point)
         if not view:IsVisible() or not self.layer then return end
@@ -1723,6 +2036,10 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         return zoom, (to.west - west) / to.width, (to.north - north) / to.height
     end
     function map:Fit(art, scale, focus, live)
+        if preview and art == self.homeArt and scale == self.tileScale and not focus then return end
+        if preview then
+            self.levels, self.zoom, self.panX, self.panY = preview.levels, preview.zoom, preview.x, preview.y
+        end
         Stop()
         local wasLive = self.live
         if live ~= nil then self.live = live end
@@ -1788,6 +2105,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         local x, y = Cursor()
         if x < 0 or y < 0 or x > 1 or y > 1 then return end
         local cx, cy = (map.panX + x) / map.zoom, (map.panY + y) / map.zoom
+        if dungeonOwner then return map.art.dungeon.instance, cx, cy end
         -- Store zone coordinates even when the viewport shows its parent.
         local levels = CursorBranch(map, cx, cy) or map.levels
         for _, level in ipairs(levels) do
@@ -1832,10 +2150,40 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         end
         Render(zoom, x, y)
     end
+    local function ReturnToDungeon()
+        local key = outside.key
+        outside = nil
+        map.returnHint:Hide()
+        if map.activeDungeon == key and addon.DungeonRun.CurrentKey() == key then
+            map:ShowDungeon(key, true)
+        end
+    end
     local function Zoom(_, delta)
+        -- The header and dungeon share a viewport. Forward any wheel event
+        -- delivered to the header while its outdoor canvas is hidden.
+        if map.dungeonView and map.dungeonView.viewport:IsShown() then
+            return map.dungeonView:Zoom(delta)
+        end
         if dragging or pressed or delta == 0 then return end
+        if outside then outside.last = GetTime() end
         local previous = target and target.zoom or map.zoom
         local zoom = previous * 1.25 ^ delta
+        -- Count separate ticks against the full floor. One large delta or
+        -- the tail of an in-progress zoom must not leave the dungeon.
+        if dungeonOwner and dungeonOwner.activeDungeon then
+            if zoom < 1 and previous <= 1 and map.zoom <= 1 then
+                local now = GetTime()
+                if not burstStart or now-burstStart > .45 then burstStart, burstCount = now, 0 end
+                burstCount = burstCount+1
+                if burstCount >= 4 then dungeonOwner:ShowDungeon(nil) end
+                return
+            end
+            burstStart, burstCount = nil, nil
+            zoom = math.max(1, zoom)
+        elseif zoom < 1 and (dungeonOwner or map.entranceGuide and not Outdoor()) and IsInInstance then
+            local inside, kind = IsInInstance()
+            if inside and (kind == "party" or not kind) then zoom = 1 end
+        end
         if dungeonOwner and zoom < 1 then dungeonOwner:ShowDungeon(nil) return end
         if zoom < 1 and Outdoor() and not map.levels.minimum then LoadParents(map) end
         local x, y = Cursor()
@@ -1890,11 +2238,13 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         if branch then Render(map.zoom, map.panX, map.panY) end
         view:SetScript("OnUpdate", Animate)
     end
+    map.Zoom = Zoom
     view:SetScript("OnMouseWheel", Zoom)
     -- Catch wheel input above pins, models and resize handles. Use the fixed
     -- viewport bounds, never the much larger zoomed canvas. Clicks, drags
     -- and tooltip hovers still go to the controls underneath.
     local wheel = CreateFrame("Frame", nil, view)
+    map.wheel = wheel
     wheel:SetAllPoints(view)
     wheel:SetFrameLevel(map:GetFrameLevel() + 8)
     wheel:EnableMouse(false)
@@ -1919,6 +2269,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         else Pan(x, y) end
     end
     local function Drag()
+        if outside then outside.last = GetTime() end
         local x, y = Cursor()
         -- Only a press on terrain owns a pan. A fixed or temporarily
         -- unavailable waypoint still owns the entire gesture.
@@ -1941,15 +2292,23 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         if moving then id, x, y = DropPoint() end
         Stop()
         if moving then
-            if id then addon.Tracker.MoveDestination(moving, id, x, y) end
-            addon.Tracker.RedrawRouteMap(map)
+            if dungeonOwner then
+                if id then addon.DungeonOverlay.Move(moving, id, x, y) end
+                addon.DungeonOverlay.Draw(map)
+            else
+                if id then addon.Tracker.MoveDestination(moving, id, x, y) end
+                addon.Tracker.RedrawRouteMap(map)
+            end
         end
         ResumeFollow(1)
     end
     local function DragStart()
         if not lastX or dragging then return end
         dragged, dragging = true, true
-        if source and addon.Tracker.CanMoveDestination(source) then map.movingToken = pressed end
+        if source then
+            local canMove = dungeonOwner and addon.DungeonOverlay.CanMove or addon.Tracker.CanMoveDestination
+            if canMove(source) then map.movingToken = pressed end
+        end
         if not pressed then view:SetScript("OnUpdate", Drag) end
         Drag()
     end
@@ -1991,7 +2350,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         if button ~= "LeftButton" then return end
         Stop()
         lastX, lastY = Cursor()
-        if not drawInspection then
+        if not drawInspection or dungeonOwner then
             -- Ctrl modifies clicks for zoom, never the owner of a drag.
             pressed = buttonFrame ~= view and buttonFrame or map:CursorToken(true)
             if pressed then
@@ -2007,13 +2366,23 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         pressed, source = nil, nil
         lastX, lastY = nil, nil
         if not dragged and IsControlKeyDown() then
-            if button == "LeftButton" and token and token.stop and addon.SocialReactions
+            if not dungeonOwner and button == "LeftButton" and token and token.stop and addon.SocialReactions
                 and addon.SocialReactions.ToggleNarration(token.stop.manualQuestID or token.stop.questID) then return end
             Zoom(view, button == "RightButton" and -1 or 1)
-        elseif dungeonOwner and button == "RightButton" then
-            dungeonOwner:ShowDungeon(nil)
-        elseif dungeonOwner and not dragged and map.alternate then
-            dungeonOwner:ShowDungeon(map.alternate)
+        elseif dungeonOwner then
+            if dragged and button == "LeftButton" then return end
+            if button == "RightButton" then
+                if token and token.stop then
+                    if rightSource == token.stop then addon.DungeonOverlay.Remove(token.stop) end
+                    addon.DungeonOverlay.Draw(map)
+                elseif not rightSource then dungeonOwner:ShowDungeon(nil) end
+                rightSource = nil
+            elseif map.alternate and _G.IsShiftKeyDown and _G.IsShiftKeyDown() then
+                dungeonOwner:ShowDungeon(map.alternate)
+            elseif not token then
+                local id, x, y = DropPoint()
+                if id then addon.DungeonOverlay.Place(map, id, x, y, Hit(map.sitePins)) end
+            end
         elseif button == "RightButton" and token and token.stop and not drawInspection then
             -- A route refresh can reuse this button between press and release.
             if rightSource and addon.Router.SameWaypoint(rightSource, token.stop) then
@@ -2021,6 +2390,7 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
             end
             rightSource = nil
         elseif button == "RightButton" then
+            if outside then ReturnToDungeon() return end
             Stop()
             centerOnLoad, useWorldBounds = nil, nil
             map.levels = map.homeLevels
@@ -2029,7 +2399,9 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
             addon.Tracker.ToggleTokenGlow(map, token)
         elseif not dragged and not token and button == "LeftButton" then
             local owner = dungeonOwner or map
-            if owner.toggleSize then owner.toggleSize()
+            local group = map.pickSite and Hit(map.sitePins)
+            if group then map.pickSite(group)
+            elseif owner.toggleSize then owner.toggleSize()
             elseif not drawInspection then PlaceWaypoint()
             elseif map.art.id and _G.OpenWorldMap then _G.OpenWorldMap(map.art.id) end
         end
@@ -2054,13 +2426,45 @@ function addon.CreateRouteMap(summary, drawInspection, dungeonOwner, entrance)
         Bind(token)
     end
     if not drawInspection then
-        function map:ShowDungeon(key)
+        map.RefreshMinimap = NearbyView
+        function map:ShowDungeon(key, recenter)
             Stop()
-            ShowDungeon(self, key)
+            outside = nil
+            if self.returnHint then self.returnHint:Hide() end
+            ShowDungeon(self, key, recenter)
+            self:RefreshMinimap()
+            if not key and self.activeDungeon then
+                local peek = {key=self.activeDungeon, last=GetTime()}
+                outside = peek
+                if not self.returnHint then
+                    local hint = CreateFrame("Frame", nil, view)
+                    self.returnHint = hint
+                    hint:SetAllPoints(view)
+                    hint:SetFrameLevel(self:GetFrameLevel()+6)
+                    hint.label = hint:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+                    hint.label:SetPoint("TOPLEFT", 6, -6)
+                    hint.label:SetShadowOffset(1,-1)
+                end
+                self.returnHint.label:SetText("Right-click to return to " .. addon.QuestieLocations.DungeonLabel(peek.key))
+                self.returnHint:Show()
+                self.levels, useWorldBounds, centerOnLoad = self.homeLevels, nil, nil
+                Render(1, 0, 0)
+                local function CheckReturn()
+                    if outside ~= peek then return end
+                    local left = 5 - (GetTime()-peek.last)
+                    if left > 0 then C_Timer.After(left, CheckReturn)
+                    elseif dragging or lastX then C_Timer.After(.25, CheckReturn)
+                    else ReturnToDungeon() end
+                end
+                C_Timer.After(5, CheckReturn)
+            end
         end
     end
     Bind(view)
-    view:SetScript("OnHide", Stop)
+    view:SetScript("OnHide", function()
+        Stop()
+        if map.nearby then addon.WindowMover.HeaderMinimap(nil) end
+    end)
     return map
 end
 

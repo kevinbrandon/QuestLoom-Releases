@@ -239,8 +239,8 @@ function QuestItems.EntryForObjective(group, objective)
     return match
 end
 
--- A tracker refresh can check readiness, synchronize watches and build rows
--- in the same callback. Share native log records only for that callback.
+-- Route scans and tracker refreshes each share native log records only
+-- within their own synchronous callback, including collapsed-quest checks.
 function QuestItems.LogInfo(index, snapshot)
     if not snapshot then return C_QuestLog.GetInfo(index) end
     if snapshot[index] == nil then

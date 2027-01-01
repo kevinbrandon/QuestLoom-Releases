@@ -99,12 +99,15 @@ function Config.GuildOnMinimap()
 end
 
 local function RefreshButton()
-    if button then button:SetShown(options.showMinimapButton ~= false) end
-    if guildButton then guildButton:SetShown(Config.GuildOnMinimap()) end
+    local mover = addon.WindowMover
+    local visible = not (mover and mover.MinimapEmbedded and mover.MinimapEmbedded())
+    if button then button:SetShown(visible and options.showMinimapButton ~= false) end
+    if guildButton then guildButton:SetShown(visible and Config.GuildOnMinimap()) end
     for _, shortcut in ipairs(shortcuts) do
-        shortcut:SetShown(options[shortcut.setting] ~= false)
+        shortcut:SetShown(visible and options[shortcut.setting] ~= false)
     end
 end
+Config.RefreshLaunchers = RefreshButton
 
 local Render
 local function MakeRow(index)

@@ -7,7 +7,7 @@ Voice.Modes = {
     { id = "standard", label = "Standard" },
 }
 
-local options, frame, scanQueued, draftQueued
+local options, frame, scanQueued, bankQueued, draftQueued
 local tracked, pending = {}, {}
 local function Readable(value)
     return not issecretvalue or not issecretvalue(value)
@@ -139,15 +139,22 @@ local function CompletionCue()
     return true
 end
 
-local function QueueJoke(id, after, objective)
+local function QueueJoke(id, quest, after, objective, variant)
     local pack = Voice.JokesEnabled() and JokePack()
     if not pack then return end
     if addon.PartyJokes then
-        local handled, ownsCue = addon.PartyJokes.Complete(id, after, objective)
+        local handled, ownsCue = addon.PartyJokes.Complete(id, after, objective, variant)
         if handled then return ownsCue end
     end
+    -- Both delivery styles use the same script. Deduplicate before rolling a take.
+    local key = variant and (id .. "_o" .. variant) or id
+    if quest.played and quest.played[key] then return end
     -- Older packs return only a playback flag and cannot run the cue.
-    local ok, queued, ownsCue = pcall(pack.PlayCompletionJoke, id, after)
+    local ok, queued, ownsCue = pcall(pack.PlayCompletionJoke, key, after)
+    if ok and queued then
+        quest.played = quest.played or {}
+        quest.played[key] = true
+    end
     return ok and queued and ownsCue
 end
 
@@ -155,10 +162,10 @@ local function Preview()
     if pending[1] then print("QuestLoom · Use /ql say to post “" .. pending[1] .. "”") end
 end
 
-local function Announce(id, quest, turnedIn)
+local function Announce(id, quest, turnedIn, variant)
     quest.announced = true
     local after = Voice.SoundEnabled() and CompletionCue or nil
-    if (quest.jokeFinished or not QueueJoke(id, after)) and after then after() end
+    if (quest.jokeFinished or not QueueJoke(id, quest, after, nil, variant)) and after then after() end
     if Voice.GetMode() == "off" then return end
     local line = StandardLine(PlainText(quest.title) or "Quest", turnedIn)
     local inside = IsInInstance and IsInInstance()
@@ -191,15 +198,36 @@ function Voice.Tracked()
     return tracked
 end
 
+-- Watching the Roads. The original recording is about Watchers. Prefer the
+-- live target label over the quest's listed order when the client exposes it.
+local function Variant(id, index, objective)
+    if id ~= 95981 then return end
+    local text = objective and objective.text
+    if Readable(text) and type(text) == "string" then
+        text = text:lower()
+        if text:find("dalaran wizard", 1, true) then return 1 end
+        if text:find("dalaran watcher", 1, true) then return end
+    end
+    if index == 1 then return 1 end
+end
+
 -- Each slot starts with a silent baseline. A completed slot stays latched
 -- through inventory changes, temporary missing counts and repeated log events.
-local function CheckObjectives(id, quest)
+local function CheckObjectives(id, quest, ready, banking)
     if quest.jokeFinished or not C_QuestLog.GetQuestObjectives then return end
     local objectives = C_QuestLog.GetQuestObjectives(id)
-    if not PublicTable(objectives) or #objectives < 2 or #objectives > 16 then return end
+    if not PublicTable(objectives) or #objectives == 0 or #objectives > 16 then
+        return quest.remainingVariant
+    end
+    if #objectives == 1 then
+        local row = objectives[1]
+        if not banking or not PublicTable(row) or not Readable(row.type) or row.type ~= "item" then
+            return quest.remainingVariant
+        end
+    end
     local seen = quest.objectives or {}
     quest.objectives = seen
-    local newlyDone, allDone = nil, true
+    local newlyDone, allDone, remaining = nil, true, nil
     for index, objective in ipairs(objectives) do
         local complete
         if PublicTable(objective) then
@@ -210,22 +238,41 @@ local function CheckObjectives(id, quest)
                 complete = false
             end
         end
-        if not complete then allDone = false end
+        if not complete then
+            allDone = false
+            if complete == false then remaining = Variant(id, index, objective) end
+        end
         if complete and seen[index] == false then newlyDone = newlyDone or index end
         if seen[index] ~= true and complete ~= nil then seen[index] = complete end
     end
     -- One recording covers all objectives finished together. The ready flag
     -- can arrive a frame after the final item. Leave chat and cues to Announce.
+    if ready and not newlyDone then return quest.remainingVariant end
+    quest.remainingVariant = remaining
+    -- Record the stack even when it came from storage. The ready flag may
+    -- follow the last item after the bank has already closed.
+    if banking then
+        if allDone and (newlyDone or #objectives == 1) then quest.jokeFinished = true end
+        return
+    end
     if not newlyDone then return end
+    local variant = Variant(id, newlyDone, objectives[newlyDone])
+    if ready then return variant end
     if allDone then
         quest.jokeFinished = true
-        QueueJoke(id)
+        QueueJoke(id, quest, nil, nil, variant)
     else
-        QueueJoke(id, nil, newlyDone)
+        QueueJoke(id, quest, nil, newlyDone, variant)
     end
 end
 
-local function Scan(acceptedID)
+local function Banking()
+    local bank = addon.BankWindow
+    return bank and bank.Status and bank.Status() ~= "closed"
+end
+
+local function Scan(acceptedID, banking)
+    banking = banking or Banking()
     local active = addon.QuestItems.GetActiveQuests()
     if not active then return end
     local nextLog = {}
@@ -240,10 +287,18 @@ local function Scan(acceptedID)
             local ready = C_QuestLog.IsComplete(id)
             if Readable(ready) and type(ready) == "boolean" then
                 if ready and not quest.announced then
-                    if quest.ready == false then Announce(id, quest) end
+                    if quest.ready == false then
+                        local variant
+                        if banking then
+                            quest.jokeFinished = true
+                        elseif watchObjectives then
+                            variant = CheckObjectives(id, quest, true)
+                        end
+                        Announce(id, quest, false, variant)
+                    end
                     quest.announced = true -- An already ready quest is a silent baseline.
                 elseif not ready and not quest.announced and watchObjectives then
-                    CheckObjectives(id, quest)
+                    CheckObjectives(id, quest, false, banking)
                 end
                 quest.ready = ready
             end
@@ -255,12 +310,15 @@ local function Scan(acceptedID)
     if addon.PartyJokes then addon.PartyJokes.Update(tracked) end
 end
 
-local function QueueScan()
+local function QueueScan(bankClosed)
+    -- Coalesced updates can run a frame after the last withdrawal.
+    bankQueued = bankQueued or bankClosed or Banking()
     if scanQueued then return end
     local function Refresh()
         if scanQueued ~= Refresh then return end
-        scanQueued = nil
-        Scan()
+        local banking = bankQueued
+        scanQueued, bankQueued = nil, nil
+        Scan(nil, banking)
     end
     scanQueued = Refresh
     C_Timer.After(0, Refresh)
@@ -270,17 +328,20 @@ local function OnEvent(_, event, id)
     id = Number(id)
     if event == "QUEST_ACCEPTED" and id then
         if addon.PartyJokes then addon.PartyJokes.Accept(id) end
-        Scan(id)
+        Scan(id, bankQueued)
     elseif event == "QUEST_TURNED_IN" and id then
         local quest = tracked[id]
-        if quest and quest.seen and quest.ready == false and not quest.announced then Announce(id, quest, true) end
+        if quest and quest.seen and quest.ready == false and not quest.announced then
+            Announce(id, quest, true, quest.remainingVariant)
+        end
     end
     -- Defer removal so a same-frame turn-in can still find the quest's title and ready state.
-    QueueScan()
+    QueueScan(event == "BANKFRAME_CLOSED")
 end
 
 local function Configure()
-    tracked, pending, scanQueued, draftQueued = {}, {}, nil, nil
+    local previous = tracked
+    tracked, pending, scanQueued, bankQueued, draftQueued = {}, {}, nil, nil, nil
     if Voice.GetMode() == "off" and not Voice.SoundEnabled() and not (Voice.JokesEnabled() and JokePack()) then
         if frame then frame:UnregisterAllEvents() end
         return
@@ -291,7 +352,12 @@ local function Configure()
     end
     for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "QUEST_ACCEPTED", "QUEST_LOG_UPDATE", "QUEST_WATCH_UPDATE",
         "QUEST_TURNED_IN", "QUEST_REMOVED" }) do frame:RegisterEvent(event) end
+    pcall(frame.RegisterEvent, frame, "BANKFRAME_CLOSED")
     Scan()
+    -- Sound and chat settings can rebuild the baseline midway through a quest.
+    for id, quest in pairs(tracked) do
+        if previous[id] then quest.played = previous[id].played end
+    end
 end
 
 -- QuestLoom loads before its optional voice pack. Start watching only once

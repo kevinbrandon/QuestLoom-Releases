@@ -88,8 +88,63 @@ local function Item(link,name,id,icon,count,quality)
         name=Plain(name,"string") and name or nil, quality=Number(quality) and quality or nil}
 end
 
--- Only read headers and attachment slots. Opening mail bodies can mark
--- letters read, and we need neither their contents nor the correspondents.
+-- Keep letters separate from the expiring inventory snapshot. Never call
+-- GetInboxText during a scan, since that can mark unopened mail as read.
+local pendingLetter, hookedReader
+local function Letter(name, subject, body)
+    if not Plain(name,"string") or not name:find("%S") or not Plain(subject,"string")
+        or not Plain(body,"string") or not body:find("%S") then return end
+    return {name=name, subject=subject, body=body}
+end
+
+local function SaveLetter(letter, days)
+    local record, now = storage.Current(), Now()
+    if not record or not now then return end
+    local history = record.mailHistory or {}
+    if days then
+        -- Inbox indices shift as mail is collected. Match rereads by the
+        -- estimated delivery deadline, allowing for rounded days remaining.
+        letter.deadline = now + math.floor(days * DAY)
+        for _, old in ipairs(history) do
+            if old.deadline and math.abs(old.deadline - letter.deadline) <= 120
+                and old.name == letter.name and old.subject == letter.subject and old.body == letter.body then return end
+        end
+    else
+        letter.sent = true
+    end
+    letter.at = now
+    table.insert(history, 1, letter)
+    if #history > 100 then table.remove(history) end
+    record.mailHistory = history
+    Changed("history")
+end
+
+function Mail.ClearHistory(record)
+    record.mailHistory = nil
+    Changed("history")
+end
+
+local function ReadOpenLetter(reader)
+    if not opened or (reader.IsForbidden and reader:IsForbidden()) or not reader:IsShown() then return end
+    local index = _G.InboxFrame and _G.InboxFrame.openMailID
+    local body = _G.OpenMailBodyText
+    if not Number(index) or index < 1 or not body or (body.IsForbidden and body:IsForbidden()) then return end
+    local _,_,sender,subject,_,_,days = _G.GetInboxHeaderInfo(index)
+    if not Number(days) then return end
+    local letter = Letter(sender, subject, body:GetText())
+    if letter then SaveLetter(letter, days) end
+end
+
+local function HookReader()
+    local reader = _G.OpenMailFrame
+    if not reader or reader == hookedReader or (reader.IsForbidden and reader:IsForbidden()) then return end
+    -- The first Update precedes Show. Switching letters can update in place.
+    local function CaptureOpenLetter() pcall(ReadOpenLetter, reader) end
+    if reader.HookScript then reader:HookScript("OnShow", CaptureOpenLetter) end
+    if hooksecurefunc and reader.Update then hooksecurefunc(reader, "Update", CaptureOpenLetter) end
+    hookedReader = reader
+end
+
 local function ReadMessage(index, now)
     local _,_,_,_,money,cod,days,count = _G.GetInboxHeaderInfo(index)
     if not Number(days) or not Number(money) or not Number(cod)
@@ -209,8 +264,8 @@ local function Amount(fn)
     return Number(value) and value or 0
 end
 
--- Keep requests on the requesting character. Only the item and address
--- persist. The player's edited mail never goes into SavedVariables.
+-- Only the item and address persist in the queue. Edited drafts stay
+-- transient until the game confirms a send.
 local prepared, submitted, prepareToken
 local empty = {}
 function Mail.CraftRequests()
@@ -375,6 +430,7 @@ local function BeforeSend()
 end
 
 local function AfterSend(address, subject, body)
+    pendingLetter = Letter(address, subject, body)
     if prepared then CaptureRequest(address, subject, body) end
     -- The default send button can clear its attachments before this hook.
     -- Keep its pre-click copy only when the actual recipient agrees.
@@ -385,6 +441,7 @@ end
 local function OnEvent(_, event)
     if event == "MAIL_SHOW" then
         opened = true
+        HookReader()
         local button = _G.SendMailMailButton
         if button and button ~= hookedButton and button.HookScript then
             button:HookScript("PreClick",BeforeSend)
@@ -407,7 +464,10 @@ local function OnEvent(_, event)
         local ok, items = pcall(Attachments)
         draft = ok and items or nil
     else
+        local letter = pendingLetter
+        pendingLetter = nil
         if event == "MAIL_SEND_SUCCESS" then
+            if letter then SaveLetter(letter) end
             prepared = nil
             if submitted then
                 Mail.CancelCraftRequest(submitted)

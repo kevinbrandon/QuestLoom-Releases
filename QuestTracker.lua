@@ -238,6 +238,11 @@ function Tracker.CanChangeRoute()
     return not addon.PartyPlan or addon.PartyPlan.CanEdit()
 end
 
+function Tracker.CanChangeStrategies()
+    local plan = addon.PartyPlan
+    return Tracker.CanChangeRoute() or (plan and plan.CanCollaborate and plan.CanCollaborate()) or false
+end
+
 function Tracker.PartyAreas()
     -- A leader's temporary map preview must not redirect party proposals.
     if not options.trackerAllAreas and not GetDungeonFocus() then
@@ -250,6 +255,8 @@ end
 function Tracker.LiveArea()
     local locations = addon.QuestieLocations
     if not locations then return end
+    local active = addon.DungeonRun and addon.DungeonRun.CurrentKey()
+    if active then return active end
     if IsInInstance and IsInInstance() then
         if locations.CurrentDungeon then return locations.CurrentDungeon() end
         return
@@ -275,8 +282,8 @@ function Tracker.Previewing()
         and next(selectedLocations) ~= nil and panel.currentArea ~= nil
 end
 
-function Tracker.RouteControl(item)
-    if item and item.SetEnabled then item:SetEnabled(Tracker.CanChangeRoute) end
+function Tracker.RouteControl(item, permission)
+    if item and item.SetEnabled then item:SetEnabled(permission or Tracker.CanChangeRoute) end
     return item
 end
 
@@ -783,7 +790,11 @@ function Tracker.LayoutRouteMap(bottom)
     local selected = Tracker.RouteOptions().areas or selectedLocations
     local area = next(selected)
     local single = area and not next(selected, area) and area
-    local id = (type(single) == "number" or addon.DungeonTiles and addon.DungeonTiles[single]) and single or panel.currentArea
+    -- Party settings can arrive after zoning and still point to the leader's
+    -- outdoor turn-ins. They filter the list but must not replace our floor.
+    local active = addon.DungeonRun and addon.DungeonRun.CurrentKey()
+    local selectedMap = type(single) == "number" or addon.DungeonTiles and addon.DungeonTiles[single]
+    local id = active or selectedMap and single or panel.currentArea
     local dungeon = addon.DungeonTiles and addon.DungeonTiles[id] and id
     if dungeon then id = addon.DungeonGuides[dungeon].mapID end
     if type(id) ~= "number" then
@@ -805,6 +816,7 @@ function Tracker.LayoutRouteMap(bottom)
     end
     if not map then
         map = addon.CreateRouteMap(panel.summary)
+        map.minimapSettings = options
         Tracker.routeMap = map
         map.sizeButton = IconButton(map.viewport, "Interface\\Buttons\\UI-PlusButton-UP", "Maximize map", function()
             if layoutGesture then return end
@@ -834,14 +846,15 @@ function Tracker.LayoutRouteMap(bottom)
     local changed = map.homeArt ~= art
     local live = not dungeon and id == panel.currentArea
     if changed or map.tileScale ~= scale or map.live ~= live then map:Fit(art, scale, nil, live) end
-    if map.dungeonArea ~= dungeon or changed and map.dungeonView then
-        map.dungeonArea = dungeon
+    if map.dungeonArea ~= dungeon or map.activeDungeon ~= active or changed and map.dungeonView then
+        map.dungeonArea, map.activeDungeon = dungeon, active
         map:ShowDungeon(dungeon)
     elseif map.dungeonView and map.dungeonView.viewport:IsShown() and map.dungeonView.tileScale ~= scale then
         map.dungeonView:Fit(map.dungeonView.homeArt, scale)
     end
     map.viewport:SetPoint("TOP", panel.summary, "TOP", 0, -bottom - 4)
     map.viewport:Show()
+    map:RefreshMinimap()
     return bottom + 4 + math.ceil(map.viewport:GetHeight())
 end
 
@@ -1469,7 +1482,7 @@ end
 
 -- A session lock also controls row order without changing the saved sort.
 function RouteRows.Ordered()
-    return not bankOnly and (Tracker.RouteLocked() or RouteRows.Custom() or Tracker.RouteOptions().sortThen ~= nil)
+    return not bankOnly and (Tracker.RouteLocked() or RouteRows.Custom() or type(Tracker.RouteOptions().sortThen) == "table")
 end
 
 function RouteRows.ClearCustom()
@@ -1915,7 +1928,7 @@ local function LayoutQuest(row, quest, stopNumber, inventory, partyStop)
     row.header.gameDistanceSq = stopNumber and not partyOnly and not pickup and addon.PartyProgress.QuestDistanceSq(quest.id) or nil
     local title = quest.title
     if quest.level and quest.level > 0 then title = string.format("[%d] %s", quest.level, title) end
-    local current = stopNumber == 1 and (partyOnly or quest.id == panel.focusID)
+    local current = not panel.joining and stopNumber == 1 and (partyOnly or quest.id == panel.focusID)
     if stopNumber then title = RouteRows.NumberedTitle(title, stopNumber, current) end
     local complete = not partyOnly and not pickup and C_QuestLog.IsComplete(quest.id)
     complete = Readable(complete) and complete
@@ -2299,7 +2312,7 @@ function RouteRows.LayoutBankButton(row)
 end
 
 function RouteRows.LayoutTask(row, entry)
-    local stop, current = entry.task, entry.stopIndex == 1
+    local stop, current = entry.task, not panel.joining and entry.stopIndex == 1
     local key = stop.mapKey or stop.nodeKey or (stop.kind .. ":" .. stop.mapID .. ":" .. (stop.vendorGiver or stop.label))
     if row.stop ~= stop then HideTooltip(row) end
     if row.key ~= key then row.key, row.open = key, nil end
@@ -2413,7 +2426,7 @@ end
 -- another region or with the tracker collapsed. Never use a browsed map here.
 function Tracker.SyncWatches(positions, snapshot)
     local area, log, locations = panel.currentArea, C_QuestLog, addon.QuestieLocations
-    if not area or not options.trackerEnabled or InCombatLockdown() then return end
+    if not area or not options.trackerEnabled or addon.AurasRestricted() then return end
     panel.watchDirty = nil
     if not (log.AddQuestWatch and log.RemoveQuestWatch and log.GetNumQuestWatches
         and log.GetQuestIDForQuestWatchIndex) then return end
@@ -2460,7 +2473,8 @@ end
 local function GroupQuestLocations(quests, routePositions, focus)
     local locations = addon.QuestieLocations
     local grouped, byKey = {}, {}
-    local spawnCache = {previous = panel.locationSources, sources = {}}
+    local spawnCache = {previous = panel.locationSources, sources = {},
+        previousGroups = panel.locationGroups, groups = {}}
     local runs = RouteRows.Ordered() and {} or nil
     local viewedMaps, sourceMap
     if locations and locations.ViewedQuestMaps then
@@ -2512,6 +2526,7 @@ local function GroupQuestLocations(quests, routePositions, focus)
         end
     end
     panel.locationSources, panel.localQuestPOIs = spawnCache.sources, localPOIs
+    panel.locationGroups = spawnCache.groups
     local sharedAreas = Tracker.RouteOptions().areas
     local selected, names = sharedAreas or selectedLocations, {}
     for key in pairs(selected) do
@@ -3647,7 +3662,7 @@ function Tracker.ResetPosition()
     if not panel then return end
     FinishLayoutGesture()
     options.trackerPosition, options.trackerWidth, options.trackerHeight = nil, nil, nil
-    options.trackerSummary, panel.mapMaximized = nil, false
+    options.trackerSummary, options.headerInset, panel.mapMaximized = nil, nil, false
     panel:SetWidth(WIDTH)
     QueueRefresh()
     panel:ClearAllPoints()
@@ -3679,7 +3694,7 @@ local function ReadNativeAlpha()
     if ok and Readable(alpha) and type(alpha) == "number" and alpha >= 0 and alpha <= 1 then return alpha end
 end
 
--- Arm the mask in advance because Show and Hide are restricted during combat.
+-- Mask without changing Blizzard's managed frame layout while auras are secret.
 local function MaskNativeTracker()
     local alpha = ReadNativeAlpha()
     if alpha and alpha > 0 and pcall(nativeTracker.SetAlpha, nativeTracker, 0) then
@@ -3701,24 +3716,24 @@ end
 local function ApplyVisibility()
     if not panel then return end
     local enabled = options.trackerEnabled
-    local inCombat = InCombatLockdown()
+    local restricted = addon.AurasRestricted()
     if enabled then
         MaskNativeTracker()
-        if not inCombat and NativeIsShown() then
+        if not restricted and NativeIsShown() then
             local ok = pcall(nativeTracker.Hide, nativeTracker)
             hidNative = hidNative or (ok and not NativeIsShown())
         end
     else
         RestoreNativeAlpha()
-        if not inCombat and hidNative and NativeTrackerAvailable() then
+        if not restricted and hidNative and NativeTrackerAvailable() then
             local ok = NativeIsShown() or pcall(nativeTracker.Show, nativeTracker)
             if ok then hidNative = false end
         end
     end
     -- Keep an available tracker if the player requests Blizzard's while
-    -- it still needs a protected Show after combat.
+    -- it still needs a protected Show.
     local waitingForNative = not enabled and (nativeAlphaBeforeMask ~= nil
-        or (inCombat and hidNative and not NativeIsShown()))
+        or (restricted and hidNative and not NativeIsShown()))
     panel:SetShown(enabled or waitingForNative)
     returnButton:SetShown(not enabled and not panel:IsShown())
     QueueRefresh()
@@ -4169,7 +4184,7 @@ function RouteRows.UpdatePortrait(owner, id, force)
     addon.MonsterIcons.BindModel(owner, id, force, RouteRows.PreparePortrait, RouteRows.PortraitChanged)
 end
 
-function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, numberedDistances, travel, proximity, player)
+function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, numberedDistances, travel, proximity, player, join)
     Tracker.PartySettingsChanged()
     if panel.waypointButton and panel.waypointAdvice ~= enabled then
         panel.waypointAdvice = enabled
@@ -4188,7 +4203,15 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
     end
     local focus = GetDungeonFocus()
     local inSearchArea = enabled and stops[1] and stops[1].inSearchArea or nil
-    if routeStops ~= stops or routeDungeonFocus ~= focus or panel.inSearchArea ~= inSearchArea then
+    local joining = join and true or nil
+    if panel.joining ~= joining then
+        panel.joining = joining
+        QueueRefresh()
+    end
+    local activeDungeon = addon.DungeonRun and addon.DungeonRun.CurrentKey()
+    if routeStops ~= stops or routeDungeonFocus ~= focus or panel.inSearchArea ~= inSearchArea
+        or panel.activeDungeon ~= activeDungeon then
+        panel.activeDungeon = activeDungeon
         panel.objectiveNumbers = {}
         for index, waypoint in ipairs(stops) do
             if waypoint.objectiveIndex and (not waypoint.partyMembers or waypoint.partyForYou) then
@@ -4247,12 +4270,18 @@ function Tracker.SetRouteState(enabled, stops, distance, priorities, distances, 
         if panel.lootDrawer then panel.lootDrawer:SetQuest() end
         UpdatePartySummary(nil)
         panel.focusTitle, panel.focusKind, panel.focusDifficulty = nil, nil, nil
-        panel.routeLabel:SetText(enabled and (focus and "No waypoints for this dungeon" or "No quest waypoints")
+        local floor = activeDungeon or focus
+        panel.routeLabel:SetText(enabled and (floor and addon.DungeonTiles and addon.DungeonTiles[floor]
+            and "Dungeon map · Click to place a waypoint" or focus and "No waypoints for this dungeon" or "No quest waypoints")
             or "Route paused")
         panel.routeDetail:SetText("")
     end
     -- Keep navigation instructions visible, with the quest and its rationale on the row and tooltip.
-    local travelVisible = not not (stop and not inSearchArea and travelPlan and travelPlan.index <= 2)
+    if join then
+        if not stop then panel.routeLabel:SetText("Party route") end
+        panel.routeDetail:SetText(string.format("|T%s:16|t %s · %.0f yd · Only you", join.icon, join.title, join.distance))
+    end
+    local travelVisible = not not (join or stop and not inSearchArea and travelPlan and travelPlan.index <= 2)
     if panel.routeDetail:IsShown() ~= travelVisible then
         panel.routeDetail:SetShown(travelVisible)
         QueueRefresh()
@@ -4490,7 +4519,7 @@ local function CreateListControls(parent, actions)
     end
     if actions.toggleRouteLock then
         RouteToggle("routeLock", 525908, "Lock route",
-            "Keep unfinished stops in order this session. Accepted chain quests fit along the route. Progress, sales and recipes still update.\nDrag to adjust the plan or Recalculate to replace it and stay locked.",
+            "Keep unfinished stops in order this session. Accepted chain quests fit along the route. Progress, sales and recipes still update.\nParty members can move waypoints and edit strategy only while unlocked. The leader can still edit the plan.",
             function()
                 if not Tracker.CanChangeRoute() then return end
                 actions.toggleRouteLock()
@@ -4583,7 +4612,10 @@ local function CreateListControls(parent, actions)
         end
         AddFocusPartyDetails()
         if stop.mapKey then
-            GameTooltip:AddLine("Right-click to remove this waypoint.", .72, .80, .80)
+            if stop.ownerName then GameTooltip:AddLine("Placed by " .. stop.ownerName, 1, .84, .08) end
+            if not stop.pinID or addon.PartyWaypoints.CanDelete(stop) then
+                GameTooltip:AddLine("Right-click to remove this waypoint.", .72, .80, .80)
+            end
         elseif stop.manualNext then
             GameTooltip:AddLine("Right-click to clear or inspect this next-stop override.", 0.72, 0.80, 0.80, true)
         end
@@ -4646,7 +4678,9 @@ function Tracker.AvailableStrategies(settings)
 end
 
 function Tracker.ApplyStrategies(actions, order)
-    if not Tracker.CanChangeRoute() or #order == 0 then return end
+    if not Tracker.CanChangeStrategies() or #order == 0 then return end
+    if not Tracker.CanChangeRoute() then return addon.PartyPlan.RequestStrategies(order) end
+    if addon.PartyPlan and addon.PartyPlan.UsePersonalStrategies then addon.PartyPlan.UsePersonalStrategies() end
     RouteRows.ClearCustom()
     QuestLoomRouter.SetStrategies(options, order)
     actions.sortChanged()
@@ -4711,7 +4745,7 @@ function Tracker.OpenStrategyPicker(actions)
         end
 
         local function Change(id, destination)
-            if not Tracker.CanChangeRoute() then return end
+            if not Tracker.CanChangeStrategies() then return end
             local active = Tracker.AvailableStrategies(Tracker.RouteOptions())
             if table.concat(active, ",") ~= picker.orderKey then
                 picker:Refresh()
@@ -4729,7 +4763,7 @@ function Tracker.OpenStrategyPicker(actions)
                 if enabled then order[#order+1] = key end
             end
             if #order == 0 then return end
-            options.strategyOrder = slots
+            if Tracker.CanChangeRoute() then options.strategyOrder = slots end
             if table.concat(order, ",") ~= picker.orderKey then Tracker.ApplyStrategies(picker.actions, order) end
             picker:Refresh()
         end
@@ -4763,7 +4797,7 @@ function Tracker.OpenStrategyPicker(actions)
         picker:SetScript("OnHide", CancelDrag)
         local function StartDrag(self)
             self.dragged = true
-            if not Tracker.CanChangeRoute() then return end
+            if not Tracker.CanChangeStrategies() then return end
             HideTooltip(self)
             picker.dragging = self
             self:SetAlpha(.5)
@@ -4801,11 +4835,11 @@ function Tracker.OpenStrategyPicker(actions)
             SetControlHint(row, choice.description)
         end
         function picker:Refresh()
-            local editable = Tracker.CanChangeRoute()
+            local editable = Tracker.CanChangeStrategies()
             local order, legacy = Tracker.AvailableStrategies(Tracker.RouteOptions())
             local key = table.concat(order, ",")
             if not editable or self.orderKey ~= key then CancelDrag() end
-            self.order, self.orderKey = Slots(order, editable), key
+            self.order, self.orderKey = Slots(order, Tracker.CanChangeRoute()), key
             self.hint:SetText(editable and "Click to toggle. Drag to set priority."
                 or legacy and "Leader also uses retired strategies." or "Party leader’s priorities")
             local ranks = {}
@@ -4848,7 +4882,7 @@ local function DescribeSort(menu, actions)
     for _, choice in ipairs(SORT_CHOICES) do labels[choice.id] = choice.label end
     menu:CreateTitle("Priorities · Each breaks ties above it")
     for index, id in ipairs(order) do
-        local priority = Tracker.RouteControl(menu:CreateButton(index .. ". " .. labels[id]))
+        local priority = Tracker.RouteControl(menu:CreateButton(index .. ". " .. labels[id]), Tracker.CanChangeStrategies)
         local function Move(offset)
             local updated = {unpack(order)}
             table.remove(updated, index)
@@ -4861,7 +4895,7 @@ local function DescribeSort(menu, actions)
         else priority:CreateTitle("Choose another strategy below") end
     end
     if #order < #SORT_CHOICES then
-        local add = Tracker.RouteControl(menu:CreateButton("Add priority"))
+        local add = Tracker.RouteControl(menu:CreateButton("Add priority"), Tracker.CanChangeStrategies)
         for _, choice in ipairs(SORT_CHOICES) do
             if not QuestLoomRouter.UsesSort(Tracker.RouteOptions(), choice.id) then
                 add:CreateButton(choice.label, function()
@@ -4875,7 +4909,7 @@ local function DescribeSort(menu, actions)
     menu:CreateTitle("Use one strategy")
     if RouteRows.Custom() then menu:CreateTitle("Custom route · choose a sort to reset") end
     for _, choice in ipairs(SORT_CHOICES) do
-        local item = Tracker.RouteControl(menu:CreateRadio(choice.label, IsSelected, Select, choice.id))
+        local item = Tracker.RouteControl(menu:CreateRadio(choice.label, IsSelected, Select, choice.id), Tracker.CanChangeStrategies)
         Describe(item, choice.label, choice.description)
     end
     menu:CreateDivider()
@@ -5928,6 +5962,22 @@ local function DescribeConfig(menu, actions)
                 Tracker.LayoutHeader()
             end)
         hideMap.hint = "Hides the WoW minimap and puts Config and other shortcuts in the tracker header. Changes during combat wait until combat ends."
+        local function RefreshInset()
+            if Tracker.routeMap then Tracker.routeMap:RefreshMinimap() end
+        end
+        local function Embed(label, key, hint)
+            local embed = maps:CreateCheckbox(label, function() return options[key] ~= false end, function()
+                options[key] = options[key] == false
+                RefreshInset()
+            end)
+            embed.hint = hint
+        end
+        Embed("Embed minimap outdoors", "embedOutdoorMinimap",
+            "Show your live minimap in the expanded header. Drag it to move it or drag the lower-right grip to resize.")
+        Embed("Embed minimap in dungeons", "embedDungeonMinimap",
+            "Overlay the minimap on the active dungeon map when aligned. Estimates use the movable inset.")
+        local square = ToggleOption(maps, "Square minimap inset", "squareMinimapInset", RefreshInset)
+        square.hint = "Show the corners of the live inset. Scroll over the inset to zoom it independently of the header map."
     end
     maps:CreateCheckbox("Show waypoints on the world map",
         function() return options.worldMapWaypoints ~= false end,
@@ -6143,6 +6193,10 @@ local function DescribeConfig(menu, actions)
             plan.SettingsChanged()
             Tracker.PartySettingsChanged()
         end)
+        local guide = social:CreateCheckbox("Guide me to the party leader",
+            function() return options.guideToLeader ~= false end,
+            function() options.guideToLeader = options.guideToLeader == false end)
+        guide.hint = "In Party route, show a personal waypoint beyond 80 yards. Resume party directions within 30 yards."
     end
     if addon.PartyShare then
         local share = addon.PartyShare
@@ -6238,14 +6292,16 @@ end
 
 function Tracker.LayoutHeader()
     local edge
+    local mover = addon.WindowMover
+    local headerButtons = options.hideMinimap or (mover and mover.MinimapEmbedded and mover.MinimapEmbedded())
     local gap = panel:GetWidth() < 300 and 1 or 3
     local function Place(button)
         button:SetPoint("RIGHT", edge or panel.header, edge and "LEFT" or "RIGHT", edge and -gap or -8, 0)
         edge = button
     end
     if panel.configButton then
-        panel.configButton:SetShown(options.hideMinimap == true)
-        if options.hideMinimap then Place(panel.configButton) end
+        panel.configButton:SetShown(headerButtons == true)
+        if headerButtons then Place(panel.configButton) end
     end
     if panel.bagButton then Place(panel.bagButton) end
     if panel.recipeAlert then Place(panel.recipeAlert) end
@@ -6255,7 +6311,7 @@ function Tracker.LayoutHeader()
         local button = panel.shortcuts[i]
         local onMap = button == panel.guildButton and config and config.GuildOnMinimap and config.GuildOnMinimap()
         if button.launcher then onMap = options[button.launcher.setting] ~= false end
-        local visible = (options.hideMinimap or not onMap) and (button == panel.bankButton or not options.trackerCollapsed)
+        local visible = (headerButtons or not onMap) and (button == panel.bankButton or not options.trackerCollapsed)
         button:SetShown(visible)
         if visible then Place(button) end
     end
@@ -6360,6 +6416,11 @@ end
 
 local function CreatePanel(actions)
     panel = CreateFrame("Frame", "QuestLoomTracker", UIParent, "BackdropTemplate")
+    -- The map's terrain, pins and wheel catcher span dozens of frame levels.
+    -- Keep their common parent (including its backdrop) below the native HUD.
+    local minimap = _G.Minimap
+    local strata = minimap and minimap.GetFrameStrata and minimap:GetFrameStrata()
+    panel:SetFrameStrata((strata == "LOW" or strata == "BACKGROUND") and "BACKGROUND" or "LOW")
     panel.summaryFolded = true
     panel.themedText = {}
     panel.xpState = {}
@@ -6764,7 +6825,7 @@ function Tracker.Init(savedOptions, actions)
     end)
     local events = CreateFrame("Frame")
     for _, event in ipairs({ "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
-        "QUEST_LOG_UPDATE", "QUEST_POI_UPDATE", "QUEST_WATCH_LIST_CHANGED", "QUEST_WATCH_UPDATE",
+        "ADDON_RESTRICTION_STATE_CHANGED", "QUEST_LOG_UPDATE", "QUEST_POI_UPDATE", "QUEST_WATCH_LIST_CHANGED", "QUEST_WATCH_UPDATE",
         "QUEST_DATA_LOAD_RESULT", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED",
         "DISPLAY_SIZE_CHANGED", "UI_SCALE_CHANGED", "MODIFIER_STATE_CHANGED", "PLAYER_LEVEL_UP",
         "GROUP_ROSTER_UPDATE", "UNIT_CONNECTION", "PARTY_LEADER_CHANGED", "UNIT_PORTRAIT_UPDATE", "UNIT_MODEL_CHANGED", "ZONE_CHANGED_NEW_AREA",
@@ -6774,6 +6835,9 @@ function Tracker.Init(savedOptions, actions)
         pcall(events.RegisterEvent, events, event)
     end
     events:SetScript("OnEvent", function(_, event, name)
+        -- Restriction predicates can be transitional inside the notification.
+        -- Recheck next frame and retry any still-dirty watches via ApplyVisibility.
+        if event == "ADDON_RESTRICTION_STATE_CHANGED" then return QueueVisibility() end
         if event == "BAG_UPDATE_DELAYED" then Tracker.UpdateBagControl() return end
         if event == "PLAYER_TARGET_CHANGED" or ((event == "UNIT_PORTRAIT_UPDATE" or event == "UNIT_MODEL_CHANGED")
             and Readable(name) and name == "target") then addon.MonsterIcons.TargetChanged() end
@@ -6798,7 +6862,7 @@ function Tracker.Init(savedOptions, actions)
         elseif event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" then
             if event == "PLAYER_ENTERING_WORLD" then UpdatePartyRoster() panel.questCountDirty = true end
             WatchNativeTracker()
-            ApplyVisibility()
+            QueueVisibility()
             QueueRefresh(true)
         elseif event == "PLAYER_REGEN_DISABLED" then
             if options.trackerEnabled then MaskNativeTracker() end
@@ -6823,6 +6887,7 @@ function Tracker.Init(savedOptions, actions)
             if panel.lootDrawer then panel.lootDrawer:Place() end
             QueueRefresh()
         else
+            if event == "QUEST_DATA_LOAD_RESULT" then panel.locationGroups = nil end
             if event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED"
                 or event == "QUEST_TURNED_IN" or event == "QUEST_WATCH_LIST_CHANGED" then panel.questCountDirty = true end
             if options.trackerEnabled and (event == "QUEST_WATCH_LIST_CHANGED" or event == "QUEST_WATCH_UPDATE"

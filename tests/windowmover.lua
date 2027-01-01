@@ -167,6 +167,7 @@ UIParent.GetChildren = function() return bag, map, odd, standalone, hud end
 UIPanelWindows, _G.UISpecialFrames = { GameFullscreen = { area = "full" } }, { "CustomSpecial" }
 
 local addon, options = {}, {}
+assert(loadfile("AuraAccess.lua"))("QuestLoom", addon)
 assert(loadfile("BankWindow.lua"))("QuestLoom", addon)
 addon.BankWindow.Init()
 local bankEvents = frames[#frames]
@@ -248,17 +249,106 @@ local function Fire(name, ...)
 end
 do
     local cluster = Make("MinimapCluster")
+    _G.C_Secrets = {ShouldAurasBeSecret=function() return true end}
     addon.WindowMover.SetMinimapHidden(true)
+    assert(cluster:IsShown(), "Don't hide an Edit Mode system while auras are secret")
+    _G.C_Secrets = nil
+    Fire("ADDON_RESTRICTION_STATE_CHANGED")
     assert(options.hideMinimap and not cluster:IsShown())
     cluster:SetShown(true)
     Flush()
     assert(not cluster:IsShown())
+    local mini = Make("Minimap", .9)
+    mini.parent = cluster
+    function mini:GetParent() return self.parent end
+    function mini:SetParent(parent) self.parent = parent end
+    function mini:GetScale() return self.scale end
+    function mini:IsProtected() return self.protected end
+    local host = Make("Nearby")
+    host.w = 80
+    local rim = Make("MinimapBackdrop")
+    rim.parent = mini
+    function rim:GetParent() return self.parent end
+    function mini:IsMouseEnabled() return self.mouse end
+    function mini:IsMouseWheelEnabled() return self.wheel end
+    function mini:EnableMouseWheel(enabled) self.wheel = enabled end
+    function frame:GetFrameLevel() return self.level or 1 end
+    function frame:GetFrameStrata() return self.strata or "LOW" end
+    host.level, host.strata, mini.wheel = 12, "BACKGROUND", true
+    mini.zoom, mini.mask = 2, "Textures\\MinimapMask"
+    function mini:GetZoom() return self.zoom end
+    function mini.GetZoomLevels() return 4 end
+    function mini:SetZoom(level)
+        assert(level >= 0 and level < self:GetZoomLevels())
+        self.zoom = level
+    end
+    function mini:SetMaskTexture(mask) self.mask = mask end
+    mini.mouse = true
+    mini.protected = true
+    assert(not addon.WindowMover.HeaderMinimap(host) and mini:GetParent()==cluster)
+    mini.protected = false
+    assert(addon.WindowMover.HeaderMinimap(host) and mini:GetParent()==host and mini:IsVisible())
+    assert(not rim:IsShown() and not mini.mouse)
+    assert(mini.strata == "BACKGROUND" and mini.level == 13 and not mini.wheel)
+    assert(mini:GetScale()==80/mini.w and mini:GetPoint(1)=="CENTER" and not cluster:IsShown())
+    local zoom = addon.WindowMover.ZoomInset
+    assert(mini.mask == "Textures\\MinimapMask" and mini.zoom == 0 and zoom(host, -1) == 0)
+    options.squareMinimapInset = true
+    assert(addon.WindowMover.HeaderMinimap(host) and mini.mask:find("WHITE8X8"))
+    assert(zoom(host, 1) == 1 and zoom(host, 1) == 2 and zoom(host, 1) == 3 and zoom(host, 1) == 3)
+    host.overlay = true
+    assert(addon.WindowMover.HeaderMinimap(host) and mini.mask == "Textures\\MinimapMask")
+    assert(not zoom(host, -1) and mini.zoom == 3, "Aligned terrain uses the route map wheel")
+    host.overlay = false
+    assert(addon.WindowMover.HeaderMinimap(host) and mini.mask:find("WHITE8X8") and mini.zoom == 3)
+    options.squareMinimapInset = false
+    assert(addon.WindowMover.HeaderMinimap(host) and mini.mask == "Textures\\MinimapMask" and mini.zoom == 3)
     combat = true
+    assert(not zoom(host, -1) and mini.zoom == 3)
+    addon.WindowMover.HeaderMinimap(nil)
+    assert(mini:GetParent()==host)
     addon.WindowMover.SetMinimapHidden(false)
     assert(not cluster:IsShown())
     combat = false
     Fire("PLAYER_REGEN_ENABLED")
     assert(cluster:IsShown() and not options.hideMinimap)
+    assert(mini:GetParent()==cluster and mini:GetPoint(1)=="TOPRIGHT" and mini:GetScale()==.9)
+    assert(rim:IsShown() and mini.mouse and not addon.WindowMover.MinimapEmbedded())
+    assert(mini.strata == "LOW" and mini.level == 1 and mini.wheel)
+    assert(mini.zoom == 2 and mini.mask == "Textures\\MinimapMask" and not zoom(host, -1))
+    options.embedDungeonMinimap = false
+    assert(not addon.WindowMover.HeaderMinimap(host) and cluster:IsShown())
+    function host:UpdateControls(active) self.active = active end
+    mini.mask = "Custom"
+    function mini:GetMaskTexture() return self.mask end
+    options.squareMinimapInset = nil
+    combat = true
+    assert(not addon.WindowMover.HeaderMinimap(host,true) and cluster:IsShown())
+    combat = false
+    Fire("PLAYER_REGEN_ENABLED")
+    assert(host.active and mini:GetParent()==host and not cluster:IsShown(), "Outdoor inset docks after combat")
+    assert(mini.mask == "Custom" and mini.zoom == 0)
+    options.squareMinimapInset = true
+    assert(addon.WindowMover.HeaderMinimap(host,true) and mini.mask:find("WHITE8X8"))
+    options.embedOutdoorMinimap = false
+    assert(not addon.WindowMover.HeaderMinimap(host,true) and not host.active and cluster:IsShown())
+    assert(mini.mask == "Custom" and mini.zoom == 2)
+    options.embedDungeonMinimap = true
+    mini.protected = true
+    assert(not addon.WindowMover.HeaderMinimap(host) and cluster:IsShown())
+    mini.protected = false
+    local parent = mini.SetParent
+    mini.SetParent = function() error("Cannot reparent") end
+    assert(not addon.WindowMover.HeaderMinimap(host) and cluster:IsShown() and mini:GetPoint(1)=="TOPRIGHT")
+    mini.SetParent = parent
+    assert(not addon.WindowMover.HeaderMinimap(host) and cluster:IsShown(), "Do not retry every frame")
+    addon.WindowMover.HeaderMinimap(nil)
+    assert(addon.WindowMover.HeaderMinimap(host) and not cluster:IsShown() and not options.hideMinimap)
+    assert(not rim:IsShown() and not mini.mouse and mini:IsVisible())
+    addon.WindowMover.HeaderMinimap(nil)
+    assert(cluster:IsShown() and mini:GetParent()==cluster and rim:IsShown() and mini.mouse)
+    _G.MinimapBackdrop = nil
+    _G.Minimap = nil
     cluster:SetShown(false)
     addon.WindowMover.SetMinimapHidden(true)
     addon.WindowMover.SetMinimapHidden(false)
@@ -344,8 +434,12 @@ assert(TitleGrip(arrow) and not TitleGrip(buffs), "Only the arrow is a buff drag
 Move(arrow, -80, -40)
 Pos(buffs, 570, -100)
 assert(options.windowPositions.BuffFrame and not next(arrow.hooks) and not arrow.anchorHook and not next(arrow.scripts))
+_G.C_Secrets = {ShouldAurasBeSecret=function() return true end}
 Native(buffs, -20)
 Flush()
+assert(buffs:GetPoint(1) == "TOPRIGHT" and not TitleGrip(arrow), "Defer buff frame placement during restrictions")
+_G.C_Secrets = nil
+Fire("ADDON_RESTRICTION_STATE_CHANGED")
 Pos(buffs, 570, -100)
 buffs:SetIsEditing(true)
 Flush()
@@ -519,6 +613,7 @@ Control(false)
 AssertIdle()
 assert(bag:GetPoint(1) == "TOPLEFT")
 local fresh, character = {}, {movableWindows = true, windowPositions = options.windowPositions, windowMoveLocked = true}
+assert(loadfile("AuraAccess.lua"))("QuestLoom", fresh)
 assert(loadfile("BankWindow.lua"))("QuestLoom", fresh)
 fresh.BankWindow.Init()
 bankEvents = frames[#frames]

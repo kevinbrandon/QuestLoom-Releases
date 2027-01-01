@@ -36,7 +36,8 @@ local function CanTouch(frame)
     return not Locked() and not (frame.IsForbidden and frame:IsForbidden())
 end
 
-local function InventoryReady(state)
+local function WindowReady(state)
+    if state.aura then return not addon.AurasRestricted() end
     return not state.inventory or (not BankWindow.IsOpening()
         and (state.name ~= "BankFrame" or BankWindow.GetFrame() == state.frame))
 end
@@ -374,7 +375,7 @@ end
 -- the frame's own scale for SetPoint, including Blizzard's scaled bag frames.
 local function Place(state, key, x, y)
     local frame = state.frame
-    if not InventoryReady(state) or not CanTouch(frame) then return end
+    if not WindowReady(state) or not CanTouch(frame) then return end
     local ratio = Ratio(frame)
     local w, h = frame:GetWidth(), frame:GetHeight()
     if not ratio or not Number(w) or not Number(h) or w <= 0 or h <= 0 then return end
@@ -410,7 +411,7 @@ end
 
 local function StartDrag(state, control)
     local frame = state.frame
-    if drag or not options.movableWindows or not IsControlKeyDown() or not InventoryReady(state)
+    if drag or not options.movableWindows or not IsControlKeyDown() or not WindowReady(state)
         or not CanTouch(frame) or not IsWindowed(state) then return end
     local key = Key(state)
     local ok, left, top, rootScale = pcall(Bounds, frame)
@@ -422,7 +423,7 @@ local function StartDrag(state, control)
     drag = { state = state, control = control, key = key,
         cursorX = x, cursorY = y, scale = rootScale, x = left, y = top }
     control:SetScript("OnUpdate", function()
-        if not CanTouch(frame) or not frame:IsVisible() or not IsWindowed(state) or drag.key ~= Key(state)
+        if not WindowReady(state) or not CanTouch(frame) or not frame:IsVisible() or not IsWindowed(state) or drag.key ~= Key(state)
             or not IsControlKeyDown() then
             StopDrag(control)
             Queue()
@@ -509,7 +510,7 @@ local function RestorePlacement(state, enabled, visible, windowed, key)
 end
 
 local function RefreshWindow(state, enabled, ctrl)
-    if not InventoryReady(state) then
+    if not WindowReady(state) then
         ShowTitleGrip(state, false)
         return
     end
@@ -523,7 +524,7 @@ end
 
 local function RefreshTitleGrip(state, ctrl)
     local frame = state.frame
-    ShowTitleGrip(state, ctrl and InventoryReady(state) and CanTouch(frame)
+    ShowTitleGrip(state, ctrl and WindowReady(state) and CanTouch(frame)
         and frame:IsVisible() and IsWindowed(state) and Key(state) ~= nil)
 end
 
@@ -623,23 +624,171 @@ end
 -- Only restore a frame we hid ourselves. Other UI addons may already have
 -- hidden the cluster when this option is enabled.
 local hiddenMap, watchedMap
+local nearby, docked, rejectedHost
+
+-- Leave the Edit Mode system in place. Borrow just the rendering surface
+-- while the header map is visible, and restore its original layout.
+local function CanEmbed(mini, cluster)
+    if not mini or mini == cluster or not CanTouch(mini) or not mini:IsShown()
+        or (mini.IsProtected and mini:IsProtected()) or mini:GetWidth() <= 0 then return false end
+    if docked then return mini:GetParent() == docked.host end
+    local parent = mini:GetParent()
+    while parent and parent ~= cluster do parent = parent:GetParent() end
+    return parent == cluster and (cluster == hiddenMap or mini:IsVisible())
+end
+
+local function DockChanged(host)
+    -- Combat can defer docking until after the last header refresh.
+    if host.UpdateControls then host:UpdateControls(docked ~= nil) end
+    if addon.SettingsPanel and addon.SettingsPanel.RefreshLaunchers then addon.SettingsPanel.RefreshLaunchers() end
+    if addon.Tracker and addon.Tracker.LayoutHeader and addon.Tracker.routeMap then addon.Tracker.LayoutHeader() end
+end
+
+function Mover.MinimapEmbedded()
+    return docked ~= nil
+end
+
+-- Most clients expose only a mask setter. Avoid replacing a custom shape
+-- we cannot recover, and use WoW's stock round mask for the stock minimap.
+local function OriginalMask(mini)
+    if mini.GetMaskTexture then
+        local ok, mask = pcall(mini.GetMaskTexture, mini)
+        if ok and (not issecretvalue or not issecretvalue(mask))
+            and (type(mask) == "string" or Number(mask)) then return mask end
+    end
+    if _G.GetMinimapShape then
+        local ok, shape = pcall(_G.GetMinimapShape)
+        if not ok or (issecretvalue and issecretvalue(shape)) or shape ~= "ROUND" then return end
+    end
+    return "Textures\\MinimapMask"
+end
+
+local function InsetView(mini, state)
+    local square = not state.host.overlay and options.squareMinimapInset == true
+    if mini.SetMaskTexture and square ~= state.square then
+        state.square = square
+        if square then
+            local mask = OriginalMask(mini)
+            if mask and pcall(mini.SetMaskTexture, mini, "Interface\\Buttons\\WHITE8X8") then state.mask = mask end
+        elseif state.mask and pcall(mini.SetMaskTexture, mini, state.mask) then
+            state.mask = nil
+        end
+    end
+    -- Changing zoom also changes the radius used to decide if terrain
+    -- aligns. Keep one zoom until undocking to avoid bouncing between modes.
+    if state.host.overlay or state.zoom ~= nil or not (mini.GetZoom and mini.SetZoom and mini.GetZoomLevels) then return end
+    local ok, zoom = pcall(mini.GetZoom, mini)
+    local valid, levels = pcall(mini.GetZoomLevels, mini)
+    if ok and valid and Number(zoom) and Number(levels) and zoom >= 0 and zoom < levels then
+        state.zoom, state.levels = zoom, levels
+        if zoom ~= 0 then pcall(mini.SetZoom, mini, 0) end
+    end
+end
+
+function Mover.ZoomInset(host, delta)
+    local mini = _G.Minimap
+    if not docked or docked.host ~= host or host.overlay or not docked.levels or delta == 0
+        or not mini or not CanTouch(mini) or addon.AurasRestricted() or mini:GetParent() ~= host then return end
+    local ok, zoom = pcall(mini.GetZoom, mini)
+    if not ok or not Number(zoom) then return end
+    local nextZoom = math.max(0, math.min(docked.levels - 1, zoom + (delta > 0 and 1 or -1)))
+    if nextZoom == zoom or pcall(mini.SetZoom, mini, nextZoom) then return nextZoom end
+end
+
+local function RestoreMinimap(mini, moved)
+    local original = docked
+    docked = nil
+    if original.mask then pcall(mini.SetMaskTexture, mini, original.mask) end
+    if original.zoom ~= nil then pcall(mini.SetZoom, mini, original.zoom) end
+    if not moved then
+        mini:ClearAllPoints()
+        if mini:GetParent() ~= original.parent then mini:SetParent(original.parent) end
+        mini:SetScale(original.scale)
+        if original.strata then mini:SetFrameStrata(original.strata) end
+        if original.level then mini:SetFrameLevel(original.level) end
+        Apply(mini, original.points)
+    end
+    if original.mouse ~= nil then mini:EnableMouse(original.mouse) end
+    if original.wheel ~= nil then mini:EnableMouseWheel(original.wheel) end
+    for _, frame in ipairs(original.hidden) do frame:SetShown(true) end
+    DockChanged(original.host)
+end
+
+local function DockMinimap(mini, host)
+    if not docked then
+        docked = {parent=mini:GetParent(), scale=mini:GetScale(), points=Points(mini), host=host,
+            width=mini:GetWidth(), hidden={}, level=mini.GetFrameLevel and mini:GetFrameLevel(),
+            strata=mini.GetFrameStrata and mini:GetFrameStrata(), mouse=mini.IsMouseEnabled and mini:IsMouseEnabled(),
+            wheel=mini.IsMouseWheelEnabled and mini:IsMouseWheelEnabled()}
+        mini:ClearAllPoints()
+        mini:SetParent(host)
+        mini:SetPoint("CENTER",host,"CENTER",0,0)
+        if docked.mouse then mini:EnableMouse(false) end
+        if docked.wheel then mini:EnableMouseWheel(false) end
+        -- Some clients attach the rim to the map itself, others to the cluster.
+        local function HideChild(frame)
+            if frame and CanTouch(frame) and frame:GetParent()==mini and frame:IsShown()
+                and not (frame.IsProtected and frame:IsProtected()) then
+                docked.hidden[#docked.hidden+1] = frame
+                frame:SetShown(false)
+            end
+        end
+        HideChild(_G.MinimapBackdrop)
+        HideChild(_G.MinimapBorder)
+        HideChild(mini.ZoomHitArea)
+        HideChild(mini.ZoomIn)
+        HideChild(mini.ZoomOut)
+        if docked.strata then mini:SetFrameStrata(host:GetFrameStrata()) end
+        InsetView(mini, docked)
+        DockChanged(host)
+    else
+        InsetView(mini, docked)
+    end
+    if docked.size ~= host:GetWidth() then
+        docked.size = host:GetWidth()
+        mini:SetScale(docked.size/docked.width)
+    end
+    if docked.level and mini:GetFrameLevel() ~= host:GetFrameLevel()+1 then
+        mini:SetFrameLevel(host:GetFrameLevel()+1)
+    end
+end
+
 local function UpdateMinimap()
-    local map = hiddenMap or _G.MinimapCluster or _G.Minimap
-    if not map or not CanTouch(map) then return end
-    if options.hideMinimap then
+    local mini = _G.Minimap
+    local map = hiddenMap or _G.MinimapCluster or mini
+    if not options or not map or not CanTouch(map) or addon.AurasRestricted() then return end
+    if docked then
+        if not mini or not CanTouch(mini) or (mini.IsProtected and mini:IsProtected()) then return end
+        if mini:GetParent() ~= docked.host then RestoreMinimap(mini, true) end
+    end
+    local host = nearby and nearby ~= rejectedHost and nearby:IsVisible()
+        and CanEmbed(mini, map) and nearby or nil
+    if docked and docked.host ~= host then RestoreMinimap(mini) end
+    if options.hideMinimap or host then
         if watchedMap ~= map then
             watchedMap = map
             map:HookScript("OnShow", function()
-                if options.hideMinimap then C_Timer.After(0, UpdateMinimap) end
+                if options.hideMinimap or docked then C_Timer.After(0, UpdateMinimap) end
             end)
         end
         if map:IsShown() then
             map:SetShown(false)
             hiddenMap = map
         end
+        if host and hiddenMap == map and not map:IsShown() then
+            if not pcall(DockMinimap, mini, host) or mini:GetParent() ~= host then
+                -- Don't repeatedly hide and reshow the cluster on each redraw.
+                rejectedHost = host
+                if docked then RestoreMinimap(mini) end
+                if not options.hideMinimap then
+                    hiddenMap = nil
+                    map:SetShown(true)
+                end
+            end
+        end
     elseif hiddenMap then
-        map:SetShown(true)
         hiddenMap = nil
+        map:SetShown(true)
     end
 end
 
@@ -653,11 +802,16 @@ local function Listen()
         Queue()
     end)
     for _, event in ipairs({ "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "USE_COMBINED_BAGS_CHANGED",
-        "BANK_TABS_CHANGED",
+        "BANK_TABS_CHANGED", "ADDON_RESTRICTION_STATE_CHANGED",
         "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "DISPLAY_SIZE_CHANGED", "UI_SCALE_CHANGED", "MODIFIER_STATE_CHANGED" }) do
         pcall(events.RegisterEvent, events, event)
     end
     events:SetScript("OnEvent", function(_, event, key)
+        if event == "ADDON_RESTRICTION_STATE_CHANGED" then
+            C_Timer.After(0, UpdateMinimap)
+            Queue()
+            return
+        end
         if event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" then UpdateMinimap() end
         if event == "PLAYER_REGEN_DISABLED" then
             StopDrag()
@@ -684,6 +838,18 @@ end
 local function BeginWatching()
     Listen()
     if not Locked() then Refresh("Window discovery", Discover) end
+end
+
+function Mover.HeaderMinimap(host, outdoors)
+    if not options or not _G.Minimap then return end
+    local enabled = options[outdoors and "embedOutdoorMinimap" or "embedDungeonMinimap"] ~= false
+    if not enabled then host = nil end
+    if not host and not nearby and not docked then return false, enabled end
+    if host ~= nearby then rejectedHost = nil end
+    nearby = host
+    if host and not events then Listen() end
+    UpdateMinimap()
+    return docked and docked.host == host, enabled
 end
 
 function Mover.SetMinimapHidden(hidden)

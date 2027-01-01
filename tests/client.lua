@@ -344,6 +344,36 @@ do
     assert(firstWorld.texture.path == marker.texture.path and firstWorld.width == marker.width
         and firstWorld.number.text == marker.number.text and firstWorld.number.color[1] == 0)
     do
+        local mini, mover = nil, QL.WindowMover
+        for _, f in ipairs(TerrainFrames) do
+            if f.parent == Minimap and f.visible and f.stop == bridgeStop then mini = f end
+        end
+        assert(mini and mini.texture.visible and mini.number.color[1] == 0)
+        QL.WindowMover = {MinimapEmbedded=function() return true end}
+        for _ = 1, 2 do
+            TerrainFrames[1]:OnUpdate(.2)
+            assert(mini.visible and mini.texture.visible == false and mini.number.text == "1"
+                and mini.number.flags == "THICKOUTLINE" and mini.number.color[1] == 1,
+                "Docking removes the filled disc even without moving or changing zoom")
+            assert(marker.texture.visible == false and marker.number.flags == "THICKOUTLINE"
+                and marker.giverLabel.text == "?" and firstWorld.texture.visible,
+                "The header turn-in keeps its sign without a second disc, the world map stays independent")
+        end
+        local kind, count = bridgeStop.kind, bridgeStop.turnInCount
+        bridgeStop.kind, bridgeStop.turnInCount = "objective", 0
+        TerrainFrames[1]:OnUpdate(.2)
+        assert(marker.texture.visible and marker.number.color[1] == 0 and mini.texture.visible == false,
+            "The same header number regains its disc when the turn-in clears")
+        bridgeStop.kind, bridgeStop.turnInCount = kind, count
+        TerrainFrames[1]:OnUpdate(.2)
+        assert(marker.texture.visible == false and marker.giverLabel.text == "?")
+        QL.WindowMover = mover
+        TerrainFrames[1]:OnUpdate(.2)
+        assert(mini.texture.visible and mini.number.flags == "" and mini.number.color[1] == 0
+            and marker.texture.visible and marker.number.flags == "",
+            "Folding the inset restores standalone minimap markers")
+    end
+    do
         local header, world = marker.giverLabel, firstWorld.giverLabel
         assert(header.text=="?" and world.text=="?" and header.flags=="THICKOUTLINE")
         assert(header.point[2]==marker and world.point[2]==firstWorld)
@@ -647,8 +677,12 @@ do
         local log = {{isHeader=true,title="Hillsbrad"}, info(), info(), {questID=548,title="Far quest"},
             {questID=549,title="Hidden",isHidden=true}}
         C_QuestLog.GetNumQuestLogEntries = function() return #log, 3 end
-        C_QuestLog.GetInfo = function(index) return log[index] end
-        QL.QuestItems.GetActiveQuests = function() return {[550]={header="Hillsbrad",title="Collapsed"}} end
+        local logReads = 0
+        C_QuestLog.GetInfo = function(index) logReads = logReads + 1 return log[index] end
+        QL.QuestItems.GetActiveQuests = function(snapshot)
+            for index = 1, #log do assert(QL.QuestItems.LogInfo(index, snapshot) == log[index]) end
+            return {[550]={header="Hillsbrad",title="Collapsed"}}
+        end
         local reads = 0
         QL.QuestieLocations.QuestRegionMap = function(id, header)
             reads = reads + 1
@@ -664,6 +698,7 @@ do
         end
         QL.Tracker.RedrawRouteMap(preview)
         local badge, other = unpack(preview.regionPins)
+        assert(logReads == #log, "Collapsed quest lookup shares the visible log scan")
         assert(badge.visible and badge.label.text == "2" and other.label.text == "1" and reads == 3)
         assert(badge.alpha == 1 and other.motion and not rawget(other, "mouse"))
         local lines = {}
@@ -836,6 +871,11 @@ do
     flush(Timers)
     assert(#TerrainRoute == before+1 and TerrainRoute[1].x == .25)
     QL.Tracker.RemoveMapWaypoint(trainer)
+    local pin = TerrainRoute[1]
+    assert(QL.Tracker.CanMoveDestination(pin))
+    QL.Tracker.MoveDestination(pin, map, .35, .45)
+    flush(Timers)
+    assert(TerrainRoute[1].mapKey == pin.mapKey and TerrainRoute[1].x == .35)
     QL.Tracker.RemoveMapWaypoint(TerrainRoute[1])
     flush(Timers)
     assert(#TerrainRoute == before and not TerrainRoute[1].mapKey)
@@ -1725,6 +1765,16 @@ do
         local headerSite = preview.sitePins[1]
         assert(headerSite.visible and headerSite.point == site.point and headerSite.stopPortrait.creature == 1)
         do
+            local signs = {{x=headerSite.siteX, y=headerSite.siteY, spacing=6}}
+            for _, phase in ipairs({{0,1}, {math.pi,.5}, {2*math.pi,0}}) do
+                O.FadeNPCs(preview, signs, O.GiverAlpha(phase[1]))
+                assert(math.abs(headerSite.alpha - .85*phase[2]) < .001 and headerSite.stopPortrait.visible)
+            end
+            signs[1].x = headerSite.siteX + 20
+            O.FadeNPCs(preview, signs, 0)
+            assert(headerSite.alpha == .85, "A displaced sign restores the configured NPC opacity")
+        end
+        do
             QL.Tracker.HoveredQuest = function() return 99156 end
             QL.Tracker.RedrawRouteMap(preview)
             local area = assert(preview.questArea)
@@ -1776,6 +1826,25 @@ do
         assert(headerSite.spawnCount == 3 and headerSite.badge.label.text == "×3")
         assert(preview.sitePins[2].spawnCount == 2 and headerSite.halo.width > preview.sitePins[2].halo.width)
         assert(not preview.sitePins[3] or not preview.sitePins[3].visible)
+        do
+            local projections = 0
+            local function count(point) projections = projections+1 return point.x, point.y end
+            preview.layer, preview.viewport = {x=0,y=0}, {GetWidth=function() return 300 end,GetHeight=function() return 200 end}
+            preview.zoom, preview.panX, preview.panY = 2, .5, .5
+            local function pan(x)
+                preview.panX = x
+                QL.DrawTrackerSites(preview, sites, count, 14, 85)
+            end
+            pan(.50)
+            pan(.48)
+            pan(.45)
+            assert(projections == #sites and headerSite.spawnCount == 3)
+            pan(.35)
+            assert(projections == 2*#sites and not preview.sitePins[2].visible, "An edge crossing must refresh the cluster layout")
+            pan(.50)
+            assert(preview.sitePins[2].visible, "Panning back brings hidden sites into view")
+            preview.layer, preview.viewport, preview.zoom, preview.panX, preview.panY = nil, nil, nil, nil, nil
+        end
         preview.GetWidth = function() return 3600 end
         QL.DrawTrackerSites(preview, sites, Project, 14, 85)
         assert(preview.sitePins[5].visible and headerSite.spawnCount == 1 and not headerSite.badge.visible
@@ -1978,6 +2047,42 @@ do
     QL.QuestieLocations.FindTurnIn = function() return {mapID=1420, x=oldX, y=oldY, giver="1:123"} end
     events:OnEvent("QUEST_LOG_UPDATE")
     assert(Pins()[1].stopPortrait.creature == 123, "An expanded turn-in shows its NPC")
+    do
+        local prior, npc = time, Pins()[1]
+        time = math.pi/2
+        assert(Pins()[1] == npc and npc.stopPortrait.alpha == 0 and npc.serviceIcon.alpha == 0,
+            "A cached minimap portrait fully reveals the native turn-in even when routing is paused")
+        time = math.pi
+        assert(Pins()[1] == npc and npc.stopPortrait.alpha == 1 and npc.alpha == settings.questIconOpacity/100)
+        local styles, enumerate = _G.POIButtonUtil, WorldMapFrame.EnumeratePinsByTemplate
+        _G.POIButtonUtil = {Style={QuestComplete=2, QuestAvailable=3}}
+        local nativePin = {IsForbidden=function() return false end, IsVisible=function() return true end,
+            GetPosition=function() return oldX, oldY end, GetStyle=function() return 2 end}
+        WorldMapFrame.EnumeratePinsByTemplate = function()
+            local nextSign = nativePin
+            return function()
+                local result = nextSign
+                nextSign = nil
+                return result
+            end
+        end
+        time = math.pi/2
+        Pins()
+        assert(worldSite.alpha==0 and worldSite.visible, "Native hand-in stays readable with no route numbers")
+        nativePin.GetStyle = function() return 3 end
+        Pins()
+        assert(worldSite.alpha==0, "Offer signs get the same protection")
+        _G.POIButtonUtil, WorldMapFrame.EnumeratePinsByTemplate = styles, enumerate
+        Pins()
+        assert(worldSite.alpha==settings.questIconOpacity/100, "Cached site recovers after native sign disappears")
+        time = prior
+        local layer = {GetWidth=function() return 300 end, GetHeight=function() return 200 end,
+            GetFrameLevel=function() return 1 end}
+        QL.DrawTrackerQuestArea(layer, 1420, {[99156]=true}, "Gold", 50)
+        assert(not layer.questArea.visible, "Completed quests need no area outside the giver marker")
+        QL.DrawTrackerQuestArea(layer, 1420, {[99156]=true,[99157]=true}, "Gold", 50)
+        assert(layer.questArea.visible and layer.questArea.areaQuest == 99157)
+    end
     QL.QuestieLocations.FindTurnIn = findTurnIn
     events:OnEvent("QUEST_LOG_UPDATE")
     local remaining = Pins()
@@ -3666,9 +3771,15 @@ TerrainTick()
 flush(Timers)
 assert(not TerrainRoute[1].recentFollowUp, "Drop the offer when the player leaves the hand-in area")
 position.x = .22
+C_GossipInfo.GetAvailableQuests = function() return {{questID=787, title="The New Horde"}} end
+events:OnEvent("GOSSIP_SHOW")
+flush(Timers)
+assert(TerrainRoute[1].questID == 787 and TerrainRoute[1].possiblePickupCount == 0,
+    "A live offer of The New Horde can still be routed")
 C_GossipInfo.GetAvailableQuests = function() return {} end
 events:OnEvent("GOSSIP_SHOW")
 flush(Timers)
+assert(TerrainRoute[1].questID ~= 787, "An empty greeting clears the live offer")
 local unlocked = false
 QL.QuestieLocations.GetPickups = function(start, canInclude)
     if unlocked and start.mapID == 1420 and canInclude(92404) then
@@ -4555,6 +4666,22 @@ do
     CheckRoute("ZONE_CHANGED_NEW_AREA", "cityofdalaran", 92621)
     zoneName, zoneType = "Test Raid", "raid"
     CheckRoute("PLAYER_ENTERING_WORLD", nil, 92623)
+    local inside, minimap = IsInInstance, _G.GetMinimapZoneText
+    events:OnEvent("PLAYER_ENTERING_WORLD")
+    zoneName, zoneType = "", "none"
+    IsInInstance = function() return true,"party" end
+    _G.GetMinimapZoneText = function() return "Ragefire Chasm" end
+    flush(Timers)
+    assert(QL.DungeonRun.CurrentKey()=="ragefirechasm", "Recover late instance info after the portal")
+    _G.GetMinimapZoneText = nil
+    events:OnEvent("ZONE_CHANGED_NEW_AREA")
+    flush(Timers)
+    assert(QL.DungeonRun.CurrentKey()=="ragefirechasm", "Keep the known floor while party instance details are unavailable")
+    IsInInstance = function() return false,"none" end
+    events:OnEvent("PLAYER_ENTERING_WORLD")
+    flush(Timers)
+    assert(not QL.DungeonRun.CurrentKey())
+    IsInInstance, _G.GetMinimapZoneText = inside, minimap
 end
 print("Verified automatic dungeon entry and exit, temporary manual overrides, restored preferences, and raid exclusion")
 
@@ -5608,6 +5735,77 @@ do
         end
     end
     assert(world and mini, "The incoming party stop colors the trail on both maps")
+    do
+        local guide, oldArrow = QL.WaypointArrow, preferences.waypointArrow
+        local oldUpdate, oldPosition, oldOnline = guide.Update, C_Map.GetPlayerMapPosition, UnitIsConnected
+        local target, leaderX, online = nil, .60, true
+        preferences.waypointArrow = true
+        UnitIsConnected = function() return online end
+        C_Map.GetPlayerMapPosition = function(id, unit)
+            if unit == "party1" then
+                if leaderX then return v(leaderX, .5) end
+                return
+            end
+            return oldPosition(id, unit)
+        end
+        guide.Update = function(_, destination, path, advice)
+            if destination.kind == "join" then assert(not path and not advice) end
+            target = destination
+        end
+        local function sample(x)
+            leaderX, target = x, nil
+            TerrainTick()
+            flush(Timers)
+            local dots, numbered = WorldTrailOn(map)
+            assert(#TerrainRoute == 1 and TerrainRoute == plan.Current() and numbered[1].stop == TerrainRoute[1])
+            assert(target)
+            return dots
+        end
+        local dots = sample(.6)
+        assert(target.kind == "join" and target.title == "Join Skye Vale" and math.abs(target.distance - 420) < .01)
+        assert(dots[1] and dots[1].color == target.color)
+        local crown, edge
+        for _, frame in ipairs(TerrainFrames) do
+            if frame.visible and frame.info == target then
+                if frame.parent == canvas then crown = frame end
+                if frame.parent == Minimap then edge = frame end
+            end
+        end
+        assert(crown and edge, "Leader has a separate map crown and minimap edge pin")
+        sample(.515)
+        assert(target.kind == "join" and target.x == .515, "Keep following a moving leader until close")
+        sample(.505)
+        assert(target == TerrainRoute[1] and not crown.visible and not edge.visible)
+        sample(.515)
+        assert(target == TerrainRoute[1], "After regrouping, stay on the plan in the buffer zone")
+        sample(.6)
+        assert(target.kind == "join")
+        sample(nil)
+        assert(target == TerrainRoute[1] and not crown.visible, "Drop an unavailable position immediately")
+        online = false
+        sample(.6)
+        assert(target == TerrainRoute[1])
+        online, preferences.guideToLeader = true, false
+        sample(.6)
+        assert(target == TerrainRoute[1], "Following the leader is a personal choice")
+        preferences.guideToLeader, preferences.waypointArrow = nil, oldArrow
+        guide.Update, C_Map.GetPlayerMapPosition, UnitIsConnected = oldUpdate, oldPosition, oldOnline
+    end
+    do
+        local sounds, camera, oldSound, oldMap = 0, nil, _G.PlaySound, QL.Tracker.routeMap
+        _G.PlaySound = function() sounds = sounds + 1 end
+        QL.Tracker.routeMap = {FocusWaypoint=function(_, placed) camera = placed end}
+        local packet = "M" .. header .. ":s51,1;51,2," .. map .. ",0.550000,0.410000,Mailbox,111,"
+        for _=1,2 do relay:OnEvent("CHAT_MSG_ADDON", prefix, packet, "PARTY", "Skye Vale") end
+        _G.PlaySound, QL.Tracker.routeMap = oldSound, oldMap
+        flush(Timers)
+        assert(camera == TerrainRoute[1] and camera.label == "Mailbox" and camera.flashAt and sounds == 1)
+        assert(QL.Tracker.CanMoveDestination(camera) and #plan.Current() == 1)
+        relay:OnEvent("CHAT_MSG_ADDON", prefix, "M" .. header .. ":s52,0", "PARTY", "Skye Vale")
+        flush(Timers)
+        partyStop = TerrainRoute[1]
+        assert(partyStop.questID == peerID)
+    end
     SlashCmdList.QUESTLOOM("next")
     assert(not QuestLoomDB.skipped[peerID] and TerrainRoute[1] == partyStop)
     -- While the leader is locked, movement and log events must not

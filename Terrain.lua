@@ -132,8 +132,83 @@ function Terrain.CanRecord(player)
     return not map or not Enum or not Enum.UIMapType or map.mapType == Enum.UIMapType.Zone
 end
 
+local function CellKey(wx, wy)
+    return math.floor(wx / GRID) .. ":" .. math.floor(wy / GRID)
+end
+
 local function Cell(p)
-    return math.floor(p.worldX / GRID) .. ":" .. math.floor(p.worldY / GRID)
+    return CellKey(p.worldX, p.worldY)
+end
+
+local function IndexNode(graph, node, component, offset)
+    local x = math.floor(node.point.worldX / SNAP)
+    local column = graph.columns[x] or {}
+    graph.columns[x] = column
+    graph.count = graph.count + 1
+    node.order, node.component, node.offset = graph.count, component, offset
+    column[#column + 1] = node
+end
+
+local function NewNode(graph, key, mapID, x, y, wx, wy)
+    local point = {mapID=mapID, continentID=graph.continent, x=x, y=y, worldX=wx, worldY=wy}
+    local node = {key=key, point=point, degree=0}
+    graph.nodes[key] = node
+    return node
+end
+
+-- At capacity the oldest edge is often the start of a continuous walk.
+-- Remove a leaf only if the next record retains the other endpoint with
+-- identical coordinates. Otherwise rebuild from the remaining records.
+local function TrimStart(graph, zone)
+    local row = zone.records[zone.order[zone.head]]
+    local following = zone.records[zone.order[zone.head+1]]
+    if not row or not following then return end
+    for i=1,4 do if row[i+4] ~= following[i] then return end end
+    local from = CellKey(row[3], row[4])
+    local to = CellKey(row[7], row[8])
+    local node, neighbor = graph.nodes[from], graph.nodes[to]
+    if node.degree ~= 1 then return end
+    local x = math.floor(node.point.worldX / SNAP)
+    local column = graph.columns[x]
+    for i, other in ipairs(column) do
+        if other == node then table.remove(column, i) break end
+    end
+    if #column == 0 then graph.columns[x] = nil end
+    neighbor.degree = neighbor.degree - 1
+    if neighbor.via == node then neighbor.via = nil end
+    graph.nodes[from], graph.edges[from] = nil, nil
+    return true
+end
+
+-- Appending a leaf preserves all previous landmark distances. Its only
+-- path to that landmark passes through the existing endpoint. A join or
+-- shortcut between existing nodes requires a new component index.
+local function ExtendWalk(graph, zone, from, to, a, b, length)
+    if graph.nodes[from] and graph.nodes[to] then return end
+    if #zone.order >= MAX_EDGES then
+        -- Replacing an earlier slot can also change the representative of
+        -- a retained cell. Rebuild if the new sample would reposition it.
+        local node = graph.nodes[from] or graph.nodes[to]
+        local point = graph.nodes[from] and a or b
+        if node and (node.point.worldX ~= point.worldX or node.point.worldY ~= point.worldY
+            or node.point.x ~= point.x or node.point.y ~= point.y) then return end
+        if not TrimStart(graph, zone) then return end
+    end
+    local first, last = graph.nodes[from], graph.nodes[to]
+    local origin = first or last
+    first = first or NewNode(graph, from, a.mapID, a.x, a.y, a.worldX, a.worldY)
+    last = last or NewNode(graph, to, b.mapID, b.x, b.y, b.worldX, b.worldY)
+    length = math.max(length, Yards(first.point, last.point))
+    -- Unique component identity even if the old root cell was evicted.
+    if not origin then
+        origin = first
+        IndexNode(graph, first, {}, 0)
+    end
+    IndexNode(graph, origin == first and last or first, origin.component, origin.offset + length)
+    first.degree, last.degree = first.degree+1, last.degree+1
+    local edges = graph.edges[from] or {}
+    edges[to], graph.edges[from] = length, edges
+    return true
 end
 
 local function SaveEdge(a, b, length)
@@ -148,10 +223,12 @@ local function SaveEdge(a, b, length)
         end
         if not zone and count >= MAX_ZONES then zones[oldestMap], graphs[oldestMap] = nil, nil end
         zone = { continent = a.continentID, records = {}, order = {}, head = 1 }
-        zones[id] = zone
+        zones[id], graphs[id] = zone, nil
     end
-    local key = Cell(a) .. ">" .. Cell(b)
+    local from, to = Cell(a), Cell(b)
+    local key = from .. ">" .. to
     if zone.records[key] then return end
+    if graphs[id] and not ExtendWalk(graphs[id], zone, from, to, a, b, length) then graphs[id] = nil end
     if #zone.order >= MAX_EDGES then
         zone.records[zone.order[zone.head]] = nil
         zone.order[zone.head] = key
@@ -162,7 +239,6 @@ local function SaveEdge(a, b, length)
     saved.serial = saved.serial + 1
     zone.at = saved.serial
     zone.records[key] = { a.x, a.y, a.worldX, a.worldY, b.x, b.y, b.worldX, b.worldY, length }
-    graphs[id] = nil
     Terrain.BeginPass()
     return true
 end
@@ -229,15 +305,8 @@ local function IndexWalks(graph)
     end
     graph.roots = nil
     -- Preserve traversal order for equidistant connectors.
-    local order = 0
     for key, node in pairs(graph.nodes) do
-        local point = node.point
-        local x = math.floor(point.worldX / SNAP)
-        local column = graph.columns[x] or {}
-        graph.columns[x] = column
-        order = order + 1
-        node.order, node.component, node.offset = order, components[key], distances[key]
-        column[#column + 1] = node
+        IndexNode(graph, node, components[key], distances[key])
     end
 end
 
@@ -245,14 +314,15 @@ local function Graph(mapID)
     if graphs[mapID] then return graphs[mapID] end
     local zone = saved.zones[mapID]
     if not zone or not next(zone.records) then return end
-    local graph = { nodes = {}, edges = {}, continent = zone.continent, columns = {}, roots = {} }
+    local graph = { nodes = {}, edges = {}, continent = zone.continent, columns = {}, roots = {}, count = 0 }
     local function Node(x, y, wx, wy)
-        local p = { mapID = mapID, continentID = zone.continent, x = x, y = y, worldX = wx, worldY = wy }
-        local key = Cell(p)
-        if not graph.nodes[key] then
-            graph.nodes[key] = {key=key, point=p}
+        local key = CellKey(wx, wy)
+        local node = graph.nodes[key]
+        if not node then
+            node = NewNode(graph, key, mapID, x, y, wx, wy)
             graph.roots[#graph.roots + 1] = key
         end
+        node.degree = node.degree + 1
         return key
     end
     -- Keep one representative per cell. Each directed edge still came from a

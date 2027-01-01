@@ -1,4 +1,11 @@
 local addon, tasks, widgets = {}, {}, {}
+local held, grouped, sharedDungeon = {}, false, nil
+addon.PartyShare = {
+    DungeonQuests=function(key) return held[key] or {}, grouped and held[key] ~= nil end,
+    StartDungeon=function(key) sharedDungeon = key end,
+}
+addon.PartyProgress = {PlayerStatus=function(id) return id == 201 and "Ready to turn in" or "1/3" end}
+assert(loadfile("AuraAccess.lua"))("QuestLoom", addon)
 assert(loadfile("WindowMover.lua"))("QuestLoom", addon)
 local windowSettings = {}
 addon.WindowMover.Init(windowSettings)
@@ -55,6 +62,7 @@ function widget:SetText(text) self.text = text end
 function widget:GetText() return self.text or "" end
 function widget:SetSize(w, h) self.width, self.height = w, h end
 function widget:SetHeight(h) self.height = h end
+function widget:SetEnabled(enabled) self.enabled = enabled end
 function widget:SetWidth(w) self.width = w end
 function widget:GetWidth() return rawget(self, "width") or 1280 end
 function widget:GetHeight() return rawget(self, "height") or 350 end
@@ -458,7 +466,28 @@ do
     assert(map.pins[1]:IsShown(), "The native floor keeps the open enemy marked")
     find("-  Dungeon guard").parent.scripts.OnClick()
     assert(not map.pins[1]:IsShown())
+    do
+        local button = find("Your quests (0)").parent.share
+        assert(find("No quests for this dungeon") and button.shown and not button.enabled)
+        held.deadmines = {{id=201, title="Mine rescue"}, {id=202, title="Lost ore"}}
+        frame.scripts.OnEvent(frame, "QUEST_ACCEPTED", 201)
+        frame.scripts.OnEvent(frame, "QUEST_LOG_UPDATE")
+        drain()
+        assert(find("Your quests (2)") and find("Mine rescue  ·  Ready to turn in") and find("Lost ore  ·  1/3"))
+        assert(not button.enabled, "Your dungeon log is visible solo")
+        grouped = true
+        frame.scripts.OnEvent(frame, "GROUP_ROSTER_UPDATE")
+        drain()
+        assert(button.enabled and button.text == "Share")
+        button.scripts.OnClick()
+        assert(sharedDungeon == "deadmines")
+        table.remove(held.deadmines, 1)
+        frame.scripts.OnEvent(frame, "QUEST_TURNED_IN", 201)
+        drain()
+        assert(find("Your quests (1)") and not find("Mine rescue") and find("Lost ore"))
+    end
     controller:ShowDungeon("wailingcaverns", true)
+    assert(find("Your quests (0)") and not find("Lost ore") and not find("Your quests (0)").parent.share.enabled)
     assert(find("15–25") and not find("Dungeon guard"))
     assert(frame.width == 540 and frame.height == 500)
     assert(frame.anchor[2] == UIParent and not frame.scripts.OnUpdate, "A new guide keeps the dragged position")
@@ -467,6 +496,7 @@ do
     assert(frame.anchor[2] == owner and frame.anchor[4] == -4, "Reset docks the drawer to its tracker again")
     assert(frame.width == 342)
     frame.area.scripts.OnClick()
+    assert(not find("Your quests (") and not find("Share"), "Reused loot rows must drop the dungeon share button")
     drain()
     assert(find("Sample Fields") and not map.shown and frame.picker.shown)
     frame.picker.scripts.OnClick(frame.picker)
@@ -500,7 +530,45 @@ do
     Wheel(.145, .142, 1)
     assert(canvas.art.dungeon.instance == 48 and canvas.zoom == 1 and not canvas.entrance.shown)
     assert(canvas.interior.used > 0 and map.pins[1].shown and not map.pins[2])
+    do
+        local chest, boss, mob, seen = nil, nil, nil, {}
+        for _, pin in ipairs(canvas.sitePins) do
+            if pin.shown then
+                for _, site in ipairs(pin.point) do
+                    seen[site.unit.key] = true
+                    if site.unit.id == 75295 then chest = pin end
+                    if site.unit.id == 4829 then boss = pin end
+                    if not site.chest and not site.boss and #pin.point == 1 then mob = pin end
+                end
+            end
+        end
+        for _, site in ipairs(canvas.sites) do assert(seen[site.unit.key]) end
+        local function Inspect(pin, id)
+            pin.hover = true
+            map.scripts.OnMouseDown(map, "LeftButton")
+            map.scripts.OnClick(map, "LeftButton")
+            pin.hover = false
+            if #pin.point > 1 then
+                local pick
+                for label, action in pairs(rarityMenu) do
+                    if label:find("(#" .. id .. ")",1,true) then pick = action end
+                end
+                assert(pick)()
+            end
+            drain()
+            assert(find("Possible spawn ·") and canvas.zoom == 1 and not map.expanded)
+        end
+        assert(chest and #chest.point >= 2 and boss and mob)
+        Inspect(chest,75295)
+        assert(find("−  Chest · Sample chest") and find("No recorded loot available."))
+        Inspect(mob,mob.point[1].unit.id)
+        assert(find("−  Creature ·"))
+        Inspect(boss,4829)
+        find("−  Boss · Aku'mai").parent.scripts.OnClick()
+        assert(not find("Possible spawn ·"))
+    end
     Wheel(.5, .5, -1)
+    for _, pin in ipairs(canvas.sitePins) do assert(not pin.shown) end
     assert(canvas.art.id == 1440 and canvas.entrance.shown and canvas.interior.used == 0 and not map.pins[1].shown)
     assert(canvas.zoom == 16 and math.abs(canvas.panX-px) < .0001 and math.abs(canvas.panY-py) < .0001)
     Wheel(.145, .142, 1)
@@ -601,7 +669,21 @@ do
         end
         function widget:CreateMaskTexture() return self:CreateTexture() end
         local guide = addon.DungeonGuides.ragefirechasm
+        assert(loadfile("GuildPortrait.lua"))("QuestLoom", addon)
+        assert(loadfile("MinimapOverlay.lua"))("QuestLoom", addon)
+        local now = 10
+        _G.GetTime = function() return now end
+        local members = {{name="Runner", zone="Ragefire Chasm", online=true},
+            {name="Scout", zone="Ragefire Chasm", online=true}, {name="Away", zone="The Deadmines", online=true}}
+        addon.GuildFinder = {
+            GuildRoster=function() return "Guild", members end,
+            MapPosition=function(index)
+                if index == 1 then return {dungeon="ragefirechasm", dungeonX=.25, dungeonY=.6} end
+            end,
+        }
+        windowSettings.showGuildLocations = true
         map:Display("ragefirechasm", guide, 1454, 360, 240)
+        assert(canvas.guildPins[1].count.text=="2" and not canvas.guildPins[2].shown)
         assert(canvas.art.id == 1454 and canvas.entrance.shown and canvas.entranceGuide)
         Wheel(.526, .49, -1)
         assert(canvas.art.id == 1411 and canvas.mosaic)
@@ -623,9 +705,23 @@ do
         assert(canvas.art.id == 1454 and canvas.zoom == 16 and canvas.entrance.shown)
         Wheel(wx, wy, 1)
         assert(canvas.art.dungeon and not canvas.entrance.shown)
+        local previousInstance = _G.IsInInstance
+        _G.IsInInstance = function() return true, "party" end
         Wheel(.5, .5, -1)
+        assert(canvas.art.dungeon and canvas.zoom == 1, "Scrolling inside a dungeon stays on the floor")
+        _G.IsInInstance = previousInstance
+        local exact, groupedPin = canvas.guildPins[1], canvas.guildPins[2]
+        if exact.point.zone then exact, groupedPin = groupedPin, exact end
+        assert(exact.point.shared and exact.anchor[2]==canvas and exact.anchor[4]==canvas.width*.25)
+        assert(groupedPin.count.text=="1" and groupedPin.anchor[2]==map)
+        members[1].online, now = false, 13
+        Wheel(.5, .5, -1)
+        assert(canvas.guildPins[1].count.text=="1" and not canvas.guildPins[2].shown)
+        windowSettings.showGuildLocations = false
         assert(canvas.art.id == 1454 and canvas.zoom == 16)
         Wheel(.5, .5, -60)
+        assert(not canvas.guildPins[1].shown)
+        addon.GuildFinder, _G.GetTime = nil, nil
         CheckWorld()
         map.scripts.OnClick(map, "RightButton")
         assert(canvas.art.id == 1454 and canvas.zoom == 1 and not opened)

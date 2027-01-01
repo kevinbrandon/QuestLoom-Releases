@@ -351,9 +351,28 @@ assert(plan()[1] == objective)
 recipes.ResetSkip()
 assert(plan()[1].kind == "recipe")
 
+do
+    local guid, name = UnitGUID, UnitName
+    UnitGUID = function(unit) return unit == "npc" and "Creature-0-0-0-0-248197-ABC" or guid(unit) end
+    UnitName = function() return "Gor'mak" end
+    fire("MERCHANT_SHOW")
+    assert(not next(account.recipeMerchants), "Opening Gor'mak should not record recipe offers")
+    fire("MERCHANT_CLOSED")
+    UnitGUID, UnitName = guid, name
+end
 stock = 0
 fire("MERCHANT_SHOW")
 assert(plan()[1] == objective, "Observed sold-out stock supersedes the database")
+do
+    local _, visit = next(account.recipeMerchants)
+    local old = {}
+    for k, v in pairs(visit) do old[k] = v end
+    old.giver, old.name = "1:248197", "Gor'mak"
+    old.recipes = {{id=102, name=names[102], skill=185, stock=1, purchasable=true, price=120}}
+    account.recipeMerchants.old = old
+    assert(plan()[1] == objective and recipes.Nearby(player) == 0 and #recipes.MinimapSites(player, true) == 0)
+    assert(#recipes.KnownOffers("Red Tea") == 1, "Saved Gor'mak offers stay out of recipe sources")
+end
 stock, wallet = 1, 50
 fire("MERCHANT_UPDATE")
 assert(plan()[1] == objective, "Use the buyer's money for observed prices")
@@ -443,16 +462,17 @@ local faction = "Horde"
 function UnitFactionGroup() return faction end
 local officers = {213077,214070,214096,214098,214099,214101}
 local areas = {[213077]=1519,[214070]=1637,[214096]=1638,[214098]=1497,[214099]=1537,[214101]=1657,
-    [256384]=17,[248196]=17,[256729]=44}
+    [256384]=17,[248196]=17,[248197]=17,[256729]=44}
 local alliance = {[213077]=true,[214099]=true,[214101]=true,[256729]=true}
 local db = LibQuestieDB
 db.Support.Get = function() return {private={areaIdToUiMapId=
     "return {[1497]=1458,[1637]=1454,[1638]=1456,[1519]=1453,[1537]=1455,[1657]=1457,[17]=1413,[44]=1433}"}} end
 db.Enum = {npcFlags={VENDOR=128}}
 db.Npc = {
-    GetAllIds=function() return {213077,214070,214096,214098,214099,214101,256384,248196,256729} end,
+    GetAllIds=function() return {213077,214070,214096,214098,214099,214101,256384,248196,248197,256729} end,
     npcFlags=function() return 128 end,
     name=function(id)
+        if id == 248197 then return "Gor'mak" end
         return id == 248196 and "Apothecary Durelle" or id == 256729 and "Nina Surefire" or "Gishah"
     end,
     spawns=function(id) return {[areas[id]]={{65.6,38.4}}} end,
@@ -466,7 +486,7 @@ db.Item = {
     questRewards=function(id) if id == 300001 then return {51} end end,
     class=function() return 9 end, subClass=function() return 6 end,
     name=function() return "Recipe: Lesser Arcane Elixir" end,
-    vendors=function(id) if id ~= 300001 then return id == 217399 and officers or {248196,256729} end end,
+    vendors=function(id) if id ~= 300001 then return id == 217399 and officers or {248196,248197,256729} end end,
 }
 local cities = {[1458]=true,[1454]=true,[1456]=true,[1453]=true,[1455]=true,[1457]=true}
 local camps = {[1413]=true,[1433]=true}
@@ -481,7 +501,8 @@ for side, seller in pairs({Horde=248196, Alliance=256729}) do
 end
 faction = "Horde"
 local vendors = locations.GetTownService("VENDOR", camps)
-assert(#vendors == 2 and vendors[1].npcID == 256384 and vendors[2].npcID == 248196)
+assert(#vendors == 3 and vendors[1].npcID == 256384 and vendors[2].npcID == 248196 and vendors[3].npcID == 248197,
+    "Gor'mak remains available for ordinary vendor stops")
 print("Verified Forever camp merchants and Lesser Arcane Elixir sellers without obsolete city supply officers")
 
 db.Object = {name=function() return "Cache" end, spawns=function() return {[17]={{10,20}}} end}
@@ -491,5 +512,6 @@ assert(#books == 1 and books[1].id == 300001 and #books[1].sources == 3)
 local points = books[1].sources
 assert(points[1].point.npcID == 256384 and points[1].label:find("Recover the recipe"))
 assert(points[2].point.mapID == 1413 and points[3].point.x == .1)
-assert(#locations.RecipeSources(601,171,"Lesser Arcane Elixir") == 2)
+local elixirs = locations.RecipeSources(601,171,"Lesser Arcane Elixir")
+assert(#elixirs == 2 and #elixirs[2].sources == 1 and elixirs[2].sources[1].point.npcID == 248196)
 assert(#locations.RecipeSources(601,197,"Lesser Arcane Elixir") == 0)

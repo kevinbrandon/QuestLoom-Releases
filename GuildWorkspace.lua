@@ -2,7 +2,7 @@ local _, addon = ...
 local UI = {}
 addon.GuildWorkspace = UI
 
-local sections = { "Overview", "Characters", "Quests", "Crafting", "Materials", "Sharing" }
+local sections = { "Overview", "Characters", "Quests", "Crafting", "Materials", "Macros", "Sharing" }
 local views, states = {}, {}
 local window, options, active, scope, character, popup, queued, rendered
 local generation = 0
@@ -805,7 +805,8 @@ local function DrawPopup(layout)
     local modal = window.modal
     if not popup or popup.epoch ~= generation then modal:Hide() window.shield:Hide() return end
     local width = math.min(590, layout.width - 32)
-    local h = popup.copy and 116 or math.min(404, layout.height - 70)
+    local multiline = popup.copy and popup.copy:find("\n", 1, true) ~= nil
+    local h = popup.copy and (multiline and math.min(222, layout.height - 40) or 116) or math.min(404, layout.height - 70)
     if popup.group then
         width, h = math.min(904, layout.width - 16), math.min(552, layout.height - 16)
     end
@@ -813,8 +814,8 @@ local function DrawPopup(layout)
     modal.title:SetWidth(width - 52)
     modal.title:SetText(popup.title or "")
     modal.input:SetShown(popup.copy ~= nil or popup.choices ~= nil or popup.editable ~= nil)
-    modal.input:SetMultiLine(popup.editable ~= nil)
-    modal.input:SetHeight(popup.editable ~= nil and 100 or 23)
+    modal.input:SetMultiLine(popup.editable ~= nil or multiline == true)
+    modal.input:SetHeight(multiline and h - 56 or popup.editable ~= nil and 100 or 23)
     modal.input:SetMaxLetters((popup.copy or popup.editable) and 20000 or 1024)
     modal.input:SetWidth(width - 38)
     if modal.actor then modal.actor:SetShown(popup.actor == true) end
@@ -828,7 +829,8 @@ local function DrawPopup(layout)
     elseif popup.actor then
         modal.list.frame:Hide()
     elseif popup.copy then
-        modal.input:SetText(popup.copy)
+        -- A roster refresh must not clear the user's text selection.
+        if modal.input:GetText() ~= popup.copy then modal.input:SetText(popup.copy) end
         modal.list.frame:Hide()
     else
         local rows = popup.rows or popup.choices
@@ -900,11 +902,11 @@ local function Build()
     window.divider:SetHeight(1)
     local icons = { "INV_Misc_Book_09", "INV_Misc_Book_11", "INV_Scroll_03",
         "Trade_BlackSmithing", "INV_Fabric_Linen_01",
-        "INV_Letter_15" }
+        "INV_Misc_Note_01", "INV_Letter_15" }
     window.navigation = {}
     for index, id in ipairs(sections) do
         local nav = CreateFrame("Button", nil, window)
-        local gap = index >= 6 and 24 or index >= 4 and 12 or 0
+        local gap = index >= 7 and 24 or index >= 4 and 12 or 0
         nav:SetPoint("TOPLEFT", PAD, -78 - (index - 1) * 28 - gap)
         nav:SetSize(156, 27)
         nav.icon = nav:CreateTexture(nil, "ARTWORK")

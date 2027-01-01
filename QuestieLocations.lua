@@ -18,8 +18,12 @@ local CHAIN_REQUIREMENTS = { "preQuestSingle", "preQuestGroup", "exclusiveTo", "
 local PREREQUISITE_FIELDS = { "preQuestSingle", "preQuestGroup" }
 local prerequisiteCache = { {}, {} }
 local MAX_SUGGESTED_LEVEL_GAP = 4
--- The library milestone records omit the number of books already handed in.
-local LIVE_OFFER_ONLY = { [78150] = true, [79536] = true, [82208] = true, [84394] = true }
+local LIVE_OFFER_ONLY = {
+    -- The New Horde is a starter quest. Eitrigg's Orgrimmar spawn produces a false pickup.
+    [787] = true,
+    -- The library milestone records omit the number of books already handed in.
+    [78150] = true, [79536] = true, [82208] = true, [84394] = true,
+}
 -- Each capital has its own quest IDs for the same cloth donations.
 local SKIP_SUGGESTION = {
     ["a donation of wool"] = true, ["donation of wool"] = true,
@@ -138,10 +142,25 @@ end
 
 function Locations.CurrentDungeon()
     if not GetInstanceInfo then return end
-    local name, kind = GetInstanceInfo()
-    if Readable(kind) and kind == "party" and Readable(name) and type(name) == "string" and name ~= "" then
-        return dungeonNames[NameKey(name)] or "instance:" .. name
+    local name, kind, _, _, _, _, _, instance = GetInstanceInfo()
+    -- Instance info and the party flag can settle on different frames at a portal.
+    if not Readable(kind) or kind ~= "party" then
+        if not IsInInstance then return end
+        local inside, category = IsInInstance()
+        if not Readable(inside) or not inside or not Readable(category) or category ~= "party" then return end
     end
+    if Readable(instance) and addon.DungeonByInstance then
+        local key = addon.DungeonByInstance(instance)
+        if key then return key end
+    end
+    local key = dungeonNames[NameKey(name)]
+        or (_G.GetRealZoneText and dungeonNames[NameKey(_G.GetRealZoneText())])
+        or (_G.GetMinimapZoneText and dungeonNames[NameKey(_G.GetMinimapZoneText())])
+    if key then return key end
+    if Readable(name) and type(name) == "string" and name ~= "" then
+        return "instance:" .. name
+    end
+    if addon.DungeonRun then return addon.DungeonRun.CurrentKey() end
 end
 
 local function NameMatchesDungeon(name, key)
@@ -172,6 +191,11 @@ local function MapDungeon(mapID, focus)
         mapID = info.parentMapID
     end
     return fallback
+end
+
+Locations.DungeonForMap = MapDungeon
+function Locations.DungeonForName(name)
+    return dungeonNames[NameKey(name)]
 end
 
 -- Use only native dungeon maps. Provider area IDs and synthetic floors
@@ -469,9 +493,12 @@ end
 -- Keep only a working set of static sights, not the decoded database or live
 -- objective progress. Oversized sources can still be reused within one pass.
 local objectiveSources, sourceOrder, sourcePointCount = {}, {}, 0
-local function RememberObjectiveSource(key, points)
+local function RememberObjectiveSource(key, points, pass)
     if #points > 512 then return end
     while #sourceOrder >= 64 or sourcePointCount + #points > 2048 do
+        -- A long log can exceed the whole cache on each scan. Keep entries
+        -- already used in this pass and let the overflow stay pass-local.
+        if pass.sources and pass.sources[sourceOrder[1]] then return end
         local oldest = table.remove(sourceOrder, 1)
         sourcePointCount = sourcePointCount - #objectiveSources[oldest]
         objectiveSources[oldest] = nil
@@ -482,6 +509,8 @@ end
 
 local function EntityLocations(entities, supportCache, filterMap, objectivePass)
     local points = {}
+    local single = objectivePass and not filterMap and entities
+        and #(entities[1] or EMPTY) + #(entities[2] or EMPTY) == 1
     for kind = 1, 2 do
         local entity = kind == 1 and provider.Npc or provider.Object
         for _, id in ipairs(entities and entities[kind] or EMPTY) do
@@ -494,10 +523,13 @@ local function EntityLocations(entities, supportCache, filterMap, objectivePass)
                 end
                 if not locations then
                     locations = ReadEntityLocations(entity, kind, id, key, filterMap)
-                    if cacheKey then RememberObjectiveSource(cacheKey, locations) end
+                    if cacheKey then RememberObjectiveSource(cacheKey, locations, objectivePass) end
                 end
                 if supportCache then supportCache[key] = locations end
             end
+            -- Objective searches only read these lists. Avoid copying a
+            -- whole spawn table for each stage of a single-source search.
+            if single then return locations end
             for _, point in ipairs(locations) do
                 if not filterMap or point.mapID == filterMap then points[#points + 1] = point end
             end
@@ -557,19 +589,26 @@ end
 
 local function AreaSites(id, sites, pass)
     if not pass or not pass.areaMap or #sites == 0 or not CreateFrame then return sites end
-    local ok, filtered = pcall(ProbeQuestArea, id, pass.areaMap, sites, pass.anchor)
-    if ok and filtered then return filtered, true end
+    -- A local blob cannot exclude any remote sites.
+    for _, site in ipairs(sites) do
+        if site.mapID == pass.areaMap then
+            local ok, filtered = pcall(ProbeQuestArea, id, pass.areaMap, sites, pass.anchor)
+            if ok and filtered then return filtered, true end
+            break
+        end
+    end
     return sites
 end
 
 local objectiveZone, objectiveProjector, objectivePositions
 
-function Locations.NewObjectivePass(mapID, makePosition)
+function Locations.NewObjectivePass(mapID, makePosition, snapshot)
     if not objectivePositions or mapID ~= objectiveZone or makePosition ~= objectiveProjector then
         objectiveZone, objectiveProjector = mapID, makePosition
         objectivePositions = setmetatable({}, {__mode = "k"})
     end
-    return { areaMap = mapID, sources = {}, localSources = {}, maps = {}, positions = {}, sharedPositions = objectivePositions }
+    return { areaMap = mapID, sources = {}, localSources = {}, maps = {}, positions = {}, sharedPositions = objectivePositions,
+        rows = snapshot and {}, groups = snapshot and {} }
 end
 
 local function ObjectivePosition(point, makePosition, cache)
@@ -1972,16 +2011,44 @@ local function ObjectiveGroups(objectives)
     return groups
 end
 
+-- Only a synchronous route rebuild opts into sharing live log reads.
+-- Long-lived map passes must still see changes to progress immediately.
+local function ObjectiveRows(id, pass)
+    local rows = pass and pass.rows
+    if rows and rows[id] then return rows[id] end
+    local native = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
+    if not Readable(native) or type(native) ~= "table" or (_G.issecrettable and _G.issecrettable(native)) then return end
+    if rows then rows[id] = native end
+    return native
+end
+
+local function RecordedGroups(id, pass)
+    local groups = pass and pass.groups
+    if groups and groups[id] then return groups[id] end
+    -- The tracker carries only static descriptions used on the previous
+    -- draw. Match them against fresh progress and map data every time.
+    local previous = pass and pass.previousGroups
+    if groups and previous and previous[id] then
+        groups[id] = previous[id]
+        return groups[id]
+    end
+    local objectives = provider.Quest.objectives(id)
+    if not objectives then return end
+    local result = ObjectiveGroups(objectives)
+    if groups then groups[id] = result end
+    return result
+end
+
 -- A game pin may mark a camp rather than a particular dropper. Pick one
 -- representative near that pin for display only. Reuse the bounded spawn
 -- cache and avoid projecting an entire zone or running a new farming sweep.
-local portraitPass = {sources = EMPTY}
+local staticPass = {sources = EMPTY}
 local function NearbyDropper(sources, point)
     if not point.mapID or not point.x or not point.y then return end
     local faction = UnitFactionGroup and UnitFactionGroup("player")
     if not Readable(faction) then faction = nil end
     local best, distance
-    for _, site in ipairs(EntityLocations(sources, nil, point.mapID, portraitPass)) do
+    for _, site in ipairs(EntityLocations(sources, nil, point.mapID, staticPass)) do
         -- Zone maps are 3:2. Limit the search to 3% of the map width.
         local dx, dy = site.x - point.x, (site.y - point.y) * 2 / 3
         local d = dx * dx + dy * dy
@@ -2142,6 +2209,14 @@ local function ScanProviderIDs(getIDs, current, read, done, label)
 end
 
 local recipeVendors, recipeListeners, recipeItems
+-- Gor'mak remains a regular vendor. Catalog entries use NPC IDs and
+-- merchant visits use giver keys, including visits saved before this filter.
+local GORMAK = 248197
+local GORMAK_GIVER = "1:" .. GORMAK
+function Locations.ExcludedRecipeVendor(id)
+    return id == GORMAK or id == GORMAK_GIVER
+end
+
 -- Nyalah Brightfire's Brilliant Smallfish listing is absent from the Forever item-to-vendor index.
 -- https://questing.wiki/wow-forever/npcs/257006/?inventory=6325
 local extraRecipeSellers = { [6325] = 257006 }
@@ -2204,6 +2279,7 @@ function Locations.GetRecipeVendors(maps, onReady)
         local vendors, extra = item.vendors and item.vendors(id), extraRecipeSellers[id]
         if not vendors and not extra then return end
         local function AddSeller(npcID)
+            if Locations.ExcludedRecipeVendor(npcID) then return end
             local sites = sellers[npcID]
             if not sites then
                 sites = EntityLocations({ { npcID } })
@@ -2280,6 +2356,7 @@ function Locations.RecipeSources(spell, skill, name, onReady)
         Drops(2, item.objectDrops and item.objectDrops(id), provider.Object)
         local extra = extraRecipeSellers[id]
         local function Vendor(npcID)
+            if Locations.ExcludedRecipeVendor(npcID) then return end
             local npc = provider.Npc
             if npc and npc.name and npc.spawns and not legacySupplyOfficers[npcID] then
                 MapSource("Vendor · " .. (npc.name(npcID) or npcID), { { npcID } }, true)
@@ -2309,12 +2386,13 @@ local additionalBosses = {
     shapersterrace = { [261809]=true, [261974]=true, [262081]=true, [262297]=true, [272561]=true, [261993]=true },
 }
 
-local function ScanLootSpawns(entity, kind, areas, units, current, done, bosses)
+local function ScanLootSpawns(entity, kind, areas, units, current, done, bosses, filter)
     if not HasLootSpawns(entity) or not next(areas) then
         done()
         return
     end
     ScanProviderIDs(entity.GetAllIds, current, function(id)
+        if filter and not filter(entity, id) then return end
         local matched = (bosses and bosses[id]) or (entity.zoneID and areas[entity.zoneID(id)])
         if not matched and entity.inAreas then
             matched = entity.inAreas(id,areas)
@@ -2330,19 +2408,33 @@ local function ScanLootSpawns(entity, kind, areas, units, current, done, bosses)
     end, done)
 end
 
+local function IsChest(entity, id)
+    if addon.DungeonChestNames and addon.DungeonChestNames[id] then return true end
+    local name = entity.name and entity.name(id)
+    if not name then return false end
+    name = name:lower()
+    return name:match("chest$") or name:match("coffer$") or name:match("strongbox$") or name:match("cache$")
+end
+
 function Locations.ScanDungeonLootUnits(key, uiMapID, current, done)
     if not LoadProvider() or not HasLootSpawns(provider.Npc) then return false end
     local areas, units = {}, {}
     for area, dungeon in pairs(dungeonAreas) do
         if dungeon == key then areas[area] = true end
     end
-    if uiMapID and MapDungeon(uiMapID, key) then
-        if provider.bossItems then areas[-uiMapID] = true end
+    local floors = Locations.DungeonMaps(key)
+    if uiMapID and MapDungeon(uiMapID, key) then floors[#floors+1] = uiMapID end
+    for _, floor in ipairs(floors) do
+        if provider.bossItems then areas[-floor] = true end
         for area, mapID in pairs(areaMaps) do
-            if mapID == uiMapID then areas[area] = true end
+            if mapID == floor then areas[area] = true end
         end
     end
-    ScanLootSpawns(provider.Npc, 1, areas, units, current, function() done(SortLootUnits(units)) end, additionalBosses[key])
+    local function Finish() done(SortLootUnits(units)) end
+    ScanLootSpawns(provider.Npc, 1, areas, units, current, function()
+        if #floors == 0 then Finish() return end
+        ScanLootSpawns(provider.Object, 2, areas, units, current, Finish, nil, IsChest)
+    end, additionalBosses[key])
     return true
 end
 
@@ -2509,7 +2601,7 @@ function Locations.ChainReturns(id, inRegion, onReady, objective)
     local faction, db = UnitFactionGroup("player"), provider.Quest
     local sources = {}
     local function Local(entities)
-        for _, point in ipairs(EntityLocations(entities, sources)) do
+        for _, point in ipairs(EntityLocations(entities, sources, nil, staticPass)) do
             if GiverMatchesFaction(point, faction) and inRegion(point) then return true end
         end
     end
@@ -2555,11 +2647,9 @@ end
 -- the whole quest, or one per matched log row when resolving several.
 function Locations.FindObjectiveWaypoint(id, start, makePosition, cache, projected, rows)
     if not LoadProvider() or not provider.Quest.objectives then return end
-    local objectives = provider.Quest.objectives(id)
-    if not objectives then return end
-    local native = rows or not projected and C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
-    if not Readable(native) or type(native) ~= "table" then native = EMPTY end
-    local groups = ObjectiveGroups(objectives)
+    local groups = RecordedGroups(id, cache)
+    if not groups then return end
+    local native = rows or not projected and ObjectiveRows(id, cache) or EMPTY
     local single = #groups[1] + #groups[2] + #groups[3] == 1
     local area = QuestArea(id)
     local assignedMap = areaMaps[area]
@@ -2613,8 +2703,8 @@ end
 -- Several droppers or spawn sites can credit the same log objective.
 -- Only split rows the live log can distinguish, never one pin per spawn.
 function Locations.ObjectiveTargets(id, start, project, pass)
-    local rows = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
-    if not Readable(rows) or type(rows) ~= "table" or (_G.issecrettable and _G.issecrettable(rows)) or #rows < 2 then return end
+    local rows = ObjectiveRows(id, pass)
+    if not rows or #rows < 2 then return end
     local pending = {}
     for index, row in ipairs(rows) do
         if not Readable(row) or type(row) ~= "table" or (_G.issecrettable and _G.issecrettable(row)) then return end
@@ -2764,11 +2854,10 @@ DatabaseDestination = function(id, spawnCache)
         if not Readable(faction) then faction = nil end
         if provider.Quest.finishedBy and not Check(provider.Quest.finishedBy(id), faction) then return end
     elseif provider.Quest.objectives then
-        local objectives = provider.Quest.objectives(id)
-        if not objectives then return end
-        local native = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
-        if not Readable(native) or type(native) ~= "table" then native = EMPTY end
-        for kind, groups in ipairs(ObjectiveGroups(objectives)) do
+        local recorded = RecordedGroups(id, spawnCache)
+        if not recorded then return end
+        local native = ObjectiveRows(id) or EMPTY
+        for kind, groups in ipairs(recorded) do
             for _, group in ipairs(groups) do
                 if ObjectiveStatus(native, objectiveTypes[kind], group, #groups == 1) and not Check(group.sources) then
                     return
@@ -2916,10 +3005,10 @@ end
 -- at least two zones, and keep just the best source per zone.
 function Locations.ObjectiveZones(id, start, project, pass, player, band, ceiling, preferred, onlyRow)
     if not player.level or not LoadProvider() or not provider.Quest.objectives then return end
-    local objectives = provider.Quest.objectives(id)
-    if not objectives then return end
-    local native = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(id)
-    if not Readable(native) or type(native) ~= "table" then return end
+    local recorded = RecordedGroups(id, pass)
+    if not recorded then return end
+    local native = ObjectiveRows(id, pass)
+    if not native then return end
     local faction = UnitFactionGroup and UnitFactionGroup("player")
     if not Readable(faction) then faction = nil end
     local router, mobs, zones, names = QuestLoomRouter, {}, {}, {}
@@ -2985,7 +3074,7 @@ function Locations.ObjectiveZones(id, start, project, pass, player, band, ceilin
             end
         end
     end
-    for kind, groups in ipairs(ObjectiveGroups(objectives)) do
+    for kind, groups in ipairs(recorded) do
         for _, group in ipairs(groups) do
             local _, matched, row = ObjectiveStatus(native, objectiveTypes[kind], group, #groups == 1)
             if matched and (not onlyRow or row == onlyRow) and (kind ~= 1 or not GroupAction(kind, group, native[row])) then
@@ -3042,10 +3131,9 @@ end
 
 function Locations.GetObjectives(questID, mapID, wantSpawns, objectivePass)
     if not LoadProvider() then return EMPTY end
-    local objectives = provider.Quest.objectives(questID)
-    if not objectives then return EMPTY end
-    local native = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(questID) or EMPTY
-    if (issecretvalue and issecretvalue(native)) or type(native) ~= "table" then native = EMPTY end
+    local groups = RecordedGroups(questID, objectivePass)
+    if not groups then return EMPTY end
+    local native = ObjectiveRows(questID, objectivePass) or EMPTY
 
     local points, cache, mobs = {}, {}, {}
     if objectivePass then
@@ -3054,7 +3142,6 @@ function Locations.GetObjectives(questID, mapID, wantSpawns, objectivePass)
     end
     local faction = UnitFactionGroup("player")
     if issecretvalue and issecretvalue(faction) then faction = nil end
-    local groups = ObjectiveGroups(objectives)
     for kind, nativeType in ipairs(objectiveTypes) do
         for _, group in ipairs(groups[kind]) do
             local visible, routeEligible, row = ObjectiveStatus(native, nativeType, group, #groups[kind] == 1)

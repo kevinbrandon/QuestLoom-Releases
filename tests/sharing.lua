@@ -151,6 +151,38 @@ playerMap = 22
 share.ToggleFilter(21)
 assert(opts.partyShareFilters[21] and share.FilterLabel()=="West Vale")
 assert(share.StartAll()==101 and share.Count()==2, "Exclude a different zone, a dungeon and an unknown region")
+do
+    inventory[104] = {index=3, header="The Deadmines", title="Rescue"}
+    inventory[107] = {index=4, header="The Deadmines", title="The mine"}
+    shareable[107], missing[107] = true, true
+    local held, enabled = share.DungeonQuests("deadmines")
+    assert(enabled and #held==3 and held[1].title=="Rescue" and held[3].title=="Example 103")
+    assert(not share.StartDungeon(nil) and not share.StartDungeon("unknown") and share.Count()==2)
+    party = false
+    local solo, available = share.DungeonQuests("deadmines")
+    assert(#solo==3 and not available and not share.StartDungeon("deadmines"))
+    party, combat = true, true
+    assert(not share.StartDungeon("deadmines"))
+    combat = false
+    missing[103], missing[107] = false, false
+    assert(not share.StartDungeon("deadmines") and share.Count()==2, "An empty batch preserves the regular queue")
+    missing[103], missing[107] = true, true
+    assert(share.StartDungeon("deadmines")==107 and share.Count()==2 and share.FilterSelected(21))
+    local native = C_QuestLog.GetInfo
+    C_QuestLog.GetInfo = function(index) if index==4 then return {questID=107} end return native(index) end
+    onNativeClick(4)
+    table.remove(deferred,1)()
+    assert(QuestLogPopupDetailFrame.questID==103 and share.Count()==1)
+    onNativeClick(3)
+    assert(#deferred==0 and share.Count()==2, "Dungeon sharing never advances into unrelated zone quests")
+    assert(share.StartDungeon("deadmines")==107)
+    onNativeClick(4)
+    missing[103] = false
+    table.remove(deferred,1)()
+    assert(share.Count()==2 and opened[#opened]==107, "Recheck party needs before presenting the next quest")
+    inventory[104], inventory[107], missing[103] = {index=3}, nil, true
+    C_QuestLog.GetInfo = native
+end
 combat = true
 assert(not share.StartZone() and share.Count()==2)
 combat, playerMap = false, nil
@@ -218,12 +250,19 @@ assert(not share.FilterSelected("bad dungeon key") and share.OtherDungeons()[1]=
 LibQuestieDB = {
     RequireContract=function(n) return n==4 end, flavor={name="Forever"},
     Support={Get=function() return {private={areaIdToUiMapId="return { [701]=21 }"}} end},
-    Quest={zoneOrSort=function(id) return id==103 and 1581 or 701 end},
+    Quest={zoneOrSort=function(id) return id==103 and 1581 or id==108 and 2437 or 701 end},
 }
 local locations = addon.QuestieLocations
 assert(locations.QuestRegionMap(102, "East Vale")==21)
 assert(not locations.QuestRegionMap(103, "West Vale"))
 assert(locations.MatchesDungeon("deadmines",103,"West Vale"))
+addon.PartyProgress.ActiveQuests = function()
+    return {{id=103,header="The Deadmines"}, {id=108,header="Orgrimmar"}}
+end
+shareable[108], missing[108] = true, true
+local ragefire = share.DungeonQuests("ragefirechasm")
+assert(#ragefire==1 and ragefire[1].id==108 and share.StartDungeon("ragefirechasm")==108,
+    "Ragefire Chasm includes held quests classified by the database outside the dungeon")
 assert(locations.QuestListLocation(103, "Deadmines", 22) == 22,
     "Group a dungeon quest with an outdoor stop by its waypoint")
 assert(locations.QuestListLocation(105, "East Vale") == 21,

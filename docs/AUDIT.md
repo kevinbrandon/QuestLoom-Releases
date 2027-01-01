@@ -11,6 +11,12 @@ This is a source and package audit of QuestLoom, not a review of the WoW client,
 - The package is assembled from an explicit manifest plus the README and license. A test verifies exclusion of SavedVariables, account directories, environment files and Git metadata. The packager rejects symlinks and checks for common credential patterns without printing matched values.
 - QuestieDB is optional and installed separately. QuestLoom limits the two documented Lua-text data readers to table-returning chunks in an empty global environment and fails conservatively on missing or invalid text. This narrows accidental access to game globals, but it does not sandbox an installed addon or guarantee that arbitrary inputs cannot consume resources.
 
+## 0.59.0 Forever beta
+
+The party channel carries shared pins and live dungeon coordinates during paired routing. Strategy and farming destination requests from paired members require an unlocked route. The join waypoint stays local. Guild dungeon coordinates use the existing optional map sharing setting. Search uses local inventory and mail snapshots. Message history stores the last 100 opened or sent letters with text per character, including the correspondent and subject. These copies stay in local SavedVariables until cleared or displaced.
+
+Automated checks cover map modes, dungeon runs, party requests, combat restrictions, mail history, item search, quest pickups and bank withdrawals. In-game layout, multiplayer timing, mail events, audio playback and WowUp installation still need live verification.
+
 ## 0.58.2 Forever beta
 
 On quests with several objectives, a party joke can play when the selected speaker finishes one objective. The addon sends the objective number with the existing completion message. Listeners check the speaker, ticket, timestamp and objective range before playing a local recording. The change adds no saved settings.

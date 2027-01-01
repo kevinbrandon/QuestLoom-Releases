@@ -216,9 +216,42 @@ do
     finished = false
     local changedMap = db.NewObjectivePass(102, project)
     assert(db.FindObjectiveWaypoint(1, start, project, changedMap) and projections == 6 and spawnReads == 1)
+    local liveReads, dbReads = 0, 0
+    local live, recorded = C_QuestLog.GetQuestObjectives, LibQuestieDB.Quest.objectives
+    C_QuestLog.GetQuestObjectives = function(id) liveReads = liveReads + 1 return live(id) end
+    LibQuestieDB.Quest.objectives = function(id) dbReads = dbReads + 1 return recorded(id) end
+    local pass = db.NewObjectivePass(101, project, true)
+    db.ObjectiveTargets(1, start, project, pass)
+    db.GetObjectives(1, 101, true, pass)
+    assert(db.FindObjectiveWaypoint(1, start, project, pass).mapID == 101)
+    assert(liveReads == 1 and dbReads == 1, "The route shares one set of rows and source groups")
+    finished = true
+    assert(not db.FindObjectiveWaypoint(1, start, project, db.NewObjectivePass(101, project, true)))
+    assert(liveReads == 2 and dbReads == 2, "The next rebuild immediately sees a completed objective")
     C_QuestLog.GetQuestObjectives = priorObjectives
 end
 print("Verified bounded static objective sources, successful projection reuse, retries and live quest progress")
+
+do
+    local priorFrame, priorRows = CreateFrame, C_QuestLog.GetQuestObjectives
+    local db, reads, probes = locations(), 0, 0
+    LibQuestieDB = provider()
+    LibQuestieDB.Quest.objectives = function(id) return {{{id}}} end
+    local sites = {}
+    for i = 1, 512 do sites[i] = {i / 10, 50} end
+    LibQuestieDB.Npc.spawns = function() reads = reads + 1 return {[8]=sites} end
+    CreateFrame = function() probes = probes + 1 end
+    C_QuestLog.GetQuestObjectives = function() return {{type="monster", finished=false}} end
+    for _ = 1, 2 do
+        local pass = db.NewObjectivePass(101, point, true)
+        for id = 1, 5 do
+            assert(db.FindObjectiveWaypoint(id, start, point, pass).mapID == 102)
+        end
+    end
+    assert(reads == 6, "The fifth source overflows without evicting the four reused sources")
+    assert(probes == 0, "Remote-only sightings need no local area probe")
+    CreateFrame, C_QuestLog.GetQuestObjectives = priorFrame, priorRows
+end
 
 do
     -- A quest received in one zone can have a remote objective without a
@@ -256,12 +289,16 @@ do
         mapReads = mapReads + 1
         if available then return {mapType=3, name=id == 101 and "Origin City" or "Remote Valley"} end
     end
-    local cache = {sources={}}
+    local groupReads, recorded = 0, questDB.Quest.objectives
+    questDB.Quest.objectives = function(id) groupReads = groupReads + 1 return recorded(id) end
+    local cache = {sources={}, groups={}}
     for i = 1, 40 do assert(db.QuestListLocation(i, "Origin City", nil, nil, cache) == 102) end
     assert(mapReads == 2 and spawnReads == 1, "Classify the map once regardless of spawn and quest counts")
     available = false
-    cache = {previous=cache.sources, sources={}}
+    cache = {previous=cache.sources, sources={}, previousGroups=cache.groups, groups={}}
     assert(not db.QuestListLocation(1, "Origin City", nil, nil, cache))
+    assert(groupReads == 40 and cache.groups[1] and not cache.groups[2],
+        "The tracker keeps only static objective groups still in use")
     available = true
     cache = {previous=cache.sources, sources={}}
     assert(db.QuestListLocation(1, "Origin City", nil, nil, cache) == 102 and spawnReads == 1,
@@ -510,6 +547,8 @@ do
     add(35, 209)                                      -- grey dungeon alone
     add(18, 8, {questLevel=30})
     add(19, 8, {questLevel=30})
+    add(787, 8, {questLevel=1, startedBy={{3144}}})
+    add(90001, 8, {questLevel=1, startedBy={{3144}}})
     rows[18].name, rows[19].name = "A Donation of Wool", "A Donation of Silk"
     active[29], finished[50] = true, true
 
@@ -582,6 +621,8 @@ do
     assert(not found[2] and not found[5] and not found[9])
     found = scan(true, "grey")
     assert(found[1] and not found[8] and not found[12], "The cap includes an ordinary grey offer with known difficulty")
+    assert(not found[787] and found[90001], "The New Horde needs a live offer without excluding Eitrigg's other quests")
+    assert(lib.RouteQuestReason(787, "grey", nil, true), "Accepted quests still respect the selected difficulty")
     found = scan(true, "green")
     assert(found[1] and found[8] and not found[12])
     print("Verified grey starts require a non-grey unlock, direct class quest or upgrade")

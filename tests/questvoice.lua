@@ -367,7 +367,7 @@ assert(#progress == 2 and voice.Tracked()[451].announced, "Delayed readiness can
 addon.PartyJokes = nil
 local solo = 0
 addon.SocialReactions.VoicePack = function()
-    return {PlayCompletionJoke = function(id) assert(id == 451) solo=solo+1 end}
+    return {PlayCompletionJoke = function(id) assert(id == 451) solo=solo+1 return true end}
 end
 ready[451] = false
 objectives = {{finished=false}, {finished=false}, {finished=false}}
@@ -376,7 +376,107 @@ Flush()
 objectives[1].finished, objectives[2].finished = true, true
 Update()
 assert(solo == 1, "Simultaneous completions share one private line")
+voice.ToggleSound()
+local priorCues = #sounds
 objectives[3].finished, ready[451] = true, true
 Update()
-assert(solo == 2, "Ready and final objective in the same frame play once")
+assert(solo == 1, "The final objective cannot repeat the earlier quest script")
+assert(#sounds == priorCues+1, "Suppressing the repeat must preserve the quest completion cue")
+voice.ToggleSound()
+
+local roads, lines = {}, {}
+C_QuestLog.GetQuestObjectives = function(id) if id == 95981 then return roads end end
+addon.SocialReactions.VoicePack = function()
+    return {PlayCompletionJoke = function(key)
+        lines[#lines+1] = key
+        return true
+    end}
+end
+active[95981] = {title="Watching the Roads"}
+local function Roads(first, second, delayed, missing)
+    lines, ready[95981] = {}, false
+    roads = {{text=first, finished=false}, {text=second, finished=false}}
+    Fire("QUEST_ACCEPTED", 95981)
+    Flush()
+    roads[1].finished = true
+    Update()
+    Update()
+    assert(#lines == 1)
+    roads[2].finished = true
+    if missing then roads = nil end
+    if delayed then Update() end
+    ready[95981] = true
+    Update()
+    Fire("QUEST_TURNED_IN", 95981)
+    Flush()
+    assert(#lines == 2)
+end
+local wizard, watcher = "Dalaran Wizards slain", "Dalaran Watcher slain"
+Roads(wizard, watcher, true)
+assert(lines[1] == "95981_o1" and lines[2] == 95981)
+Roads(watcher, wizard)
+assert(lines[1] == 95981 and lines[2] == "95981_o1")
+Roads(watcher, wizard, false, true)
+assert(lines[1] == 95981 and lines[2] == "95981_o1")
+Roads(restricted, nil)
+assert(lines[1] == "95981_o1" and lines[2] == 95981)
+
+-- A bank pickup can finish one stack, the last stack, or a whole quest
+-- without intermediate objective data. Never send the joke to the party.
+local bankStatus, offered = "closed", 0
+addon.BankWindow = {Status=function() return bankStatus end}
+addon.PartyJokes = {
+    Accept=function() end, Update=function() end,
+    Complete=function() offered = offered + 1 end,
+}
+local function StartPickup()
+    lines, ready[451] = {}, false
+    objectives = {{type="item", finished=false}, {type="item", finished=false}}
+    C_QuestLog.GetQuestObjectives = function(id) if id == 451 then return objectives end end
+    Fire("QUEST_ACCEPTED", 451)
+    Flush()
+    bankStatus = "ready"
+end
+StartPickup()
+objectives[1].finished = true
+Fire("QUEST_LOG_UPDATE")
+bankStatus = "closed"
+Flush()
+Update()
+assert(voice.Tracked()[451].objectives[1] and offered == 0 and #lines == 0)
+objectives[2].finished, ready[451] = true, true
+Update()
+assert(offered == 1 and lines[1] == 451, "A later field completion still gets its joke")
+
+StartPickup()
+objectives[1].finished, objectives[2].finished = true, true
+Update()
+bankStatus, ready[451] = "closed", true
+Update()
+assert(offered == 1 and #lines == 0, "Delayed readiness cannot replay a bank pickup")
+
+inside = false
+voice.ToggleSound()
+voice.SetMode("standard")
+StartPickup()
+local cuesBeforePickup, promptsBeforePickup = #sounds, voice.PendingCount()
+objectives, ready[451], bankStatus = nil, true, "closed"
+Fire("BANKFRAME_CLOSED")
+Update()
+Fire("QUEST_TURNED_IN", 451)
+Flush()
+assert(offered == 1 and #lines == 0, "Closing the bank before the log refresh must stay quiet")
+assert(#sounds == cuesBeforePickup+1 and voice.PendingCount() == promptsBeforePickup+1,
+    "Keep the normal completion cue and Say prompt")
+StartPickup()
+objectives, ready[451] = {{type="item", finished=true}}, true
+Update()
+assert(offered == 1 and #lines == 0 and voice.Tracked()[451].announced,
+    "Single-objective bank completions keep announcements without jokes")
+StartPickup()
+objectives = {{type="item", numFulfilled=6, numRequired=6}}
+Update()
+bankStatus, ready[451] = "closed", true
+Update()
+assert(offered == 1 and #lines == 0, "A single stack can also precede readiness")
 print("Verified Standard Say, retired picker migration, private jokes and completion cues")

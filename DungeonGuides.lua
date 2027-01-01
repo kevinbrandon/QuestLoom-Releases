@@ -128,6 +128,52 @@ guides.shapersterrace = Guide("58–60", "Un'Goro Crater", 1449, 48, 6,
     "Collect crystals by color. Finish each station's encounter before activating another and regroup for Nanaya after all four.",
     {Drop(280029, "Cinderedge Crescent", "Cinder or Vitrix"), Drop(280023, "Nanaya's Control Spire", "Nanaya")})
 
+local function Number(n)
+    return (not issecretvalue or not issecretvalue(n)) and type(n) == "number" and math.abs(n) < math.huge
+end
+
+function addon.DungeonByInstance(instance)
+    if instance and addon.DungeonTiles then
+        for key, zone in pairs(addon.DungeonTiles) do
+            if zone.instance == instance then return key, zone end
+        end
+    end
+end
+
+-- A native UI map can have a different origin and scale than our floor.
+-- Only accept it after conversion back to the matching instance's yards.
+local function NativePosition(unit)
+    local id = C_Map.GetBestMapForUnit(unit)
+    if not Number(id) or id <= 0 then return end
+    local point = C_Map.GetPlayerMapPosition(id, unit)
+    if (issecretvalue and issecretvalue(point)) or not point then return end
+    local x, y = point:GetXY()
+    if not Number(x) or not Number(y) or (x == 0 and y == 0) then return end
+    local instance, world = C_Map.GetWorldPosFromMapPos(id, point)
+    if not Number(instance) or (issecretvalue and issecretvalue(world)) or not world then return end
+    local north, west = world:GetXY()
+    return north, west, nil, instance
+end
+
+function addon.DungeonPosition(unit, zone)
+    local ok, north, west, height, instance
+    if UnitPosition then ok, north, west, height, instance = pcall(UnitPosition, unit) end
+    if not ok or not Number(instance) or not Number(north) or not Number(west) or (north == 0 and west == 0) then
+        if not (C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition and C_Map.GetWorldPosFromMapPos)
+            or (not zone and not (addon.QuestieLocations.CurrentDungeon and addon.QuestieLocations.CurrentDungeon())) then return end
+        ok, north, west, height, instance = pcall(NativePosition, unit)
+    end
+    if not ok or not Number(instance) or not Number(north) or not Number(west)
+        or (north == 0 and west == 0) then return end
+    local key
+    if not zone then key, zone = addon.DungeonByInstance(instance) end
+    if not zone or instance ~= zone.instance then return end
+    local x, y = (zone.west-west)/zone.width, (zone.north-north)/zone.height
+    if x >= 0 and x <= 1 and y >= 0 and y <= 1 then
+        return x, y, Number(height) and math.floor(height) or nil, key
+    end
+end
+
 -- Use the client's own art and crop partial tiles at the right/bottom.
 -- The same small texture pool serves every page, even while loot arrives.
 function addon.MapArt(id)
@@ -169,7 +215,9 @@ end
 local function CreatureSites(art, key, unit)
     local points, zone = {}, art.dungeon
     if zone then
-        local db = addon.DungeonSpawns and addon.DungeonSpawns[zone.instance]
+        local source = addon.DungeonSpawns
+        if unit.kind == 2 then source = addon.DungeonChests end
+        local db = source and source[zone.instance]
         local pairsText = db and db[unit.id]
         if pairsText then
             for n, w in pairsText:gmatch("(-?%d+),(-?%d+)") do
@@ -178,31 +226,186 @@ local function CreatureSites(art, key, unit)
             end
         end
     else
-        for _, point in ipairs(addon.QuestieLocations.GearSpawns(1, unit.id, nil, key)) do
+        for _, point in ipairs(addon.QuestieLocations.GearSpawns(unit.kind or 1, unit.id, nil, key)) do
             if point.mapID == art.id then points[#points+1] = point end
         end
     end
     return points
 end
 
-function addon.CreateDungeonMap(parent)
+addon.DungeonCreatureSites = CreatureSites
+
+-- Both maps use the same boss classification and coordinate conversion.
+-- Keep object and NPC IDs distinct, even when their numbers coincide.
+function addon.DungeonMapSites(art, key, provider, units)
+    local zone = art.dungeon or addon.DungeonTiles and addon.DungeonTiles[key]
+    local instance = zone and zone.instance
+    local bosses = provider and provider.dungeonEncounters and provider.dungeonEncounters[instance]
+    local encounter, sites = {}, {}
+    for _, boss in ipairs(bosses or {}) do
+        for _, id in ipairs(boss.n or {}) do encounter[id] = true end
+    end
+    local function Add(kind, id, unit)
+        local chest = kind == 2
+        local entity = provider and (chest and provider.Object or not chest and provider.Npc)
+        local names = chest and addon.DungeonChestNames or addon.DungeonCreatureNames
+        local name = entity and entity.name and entity.name(id) or names and names[id]
+        local boss = not chest and (encounter[id] or addon.DungeonBosses and addon.DungeonBosses[id]
+            or provider and provider.bossItems and provider.bossItems[id] or entity and entity.rank and entity.rank(id)==3)
+        unit = unit or {kind=kind, id=id, key=(chest and "object:" or "npc:")..id,
+            name=name or (chest and "Chest " or "Creature ")..id, searchLoot=true, questItems={}}
+        for _, point in ipairs(CreatureSites(art, key, unit)) do
+            sites[#sites+1] = {x=point.x, y=point.y, unit=unit, label=unit.name, chest=chest,
+                npcID=not chest and id or nil, boss=not not boss}
+        end
+    end
+    if art.dungeon then
+        local function Collect(kind, sources)
+            local ids = {}
+            for id in pairs(sources and sources[instance] or {}) do ids[#ids+1] = id end
+            table.sort(ids)
+            for _, id in ipairs(ids) do Add(kind, id) end
+        end
+        Collect(1, addon.DungeonSpawns)
+        Collect(2, addon.DungeonChests)
+    else
+        for _, unit in ipairs(units or {}) do Add(unit.kind, unit.id, unit) end
+    end
+    return sites
+end
+
+local function SiteLabel(site)
+    return (site.boss and "Boss" or site.chest and "Chest" or "Creature") .. " · " .. site.label
+end
+
+-- Keep one hit target per small patch of screen. Preserve all distinct
+-- sources in the picker, including alternate spawns at exactly the same spot.
+local function GuideGroups(sites, w, h)
+    local grid, groups = {}, {}
+    local stride = math.ceil(w/13)+3
+    for pass=1,3 do
+        for _, site in ipairs(sites) do
+            if (site.boss and 1 or site.chest and 2 or 3) == pass then
+                local x, y = site.x*w, site.y*h
+                local cell = math.floor(y/13)*stride + math.floor(x/13)
+                local group
+                for row=cell-stride,cell+stride,stride do
+                    for column=row-1,row+1 do
+                        local near = grid[column]
+                        if near and math.abs(x-near.x)<13 and math.abs(y-near.y)<13 then group = near break end
+                    end
+                    if group then break end
+                end
+                if not group then
+                    group = {x=x, y=y, seen={}}
+                    grid[cell], groups[#groups+1] = group, group
+                end
+                if not group.seen[site.unit.key] then
+                    group[#group+1], group.seen[site.unit.key] = site, true
+                end
+            end
+        end
+    end
+    return groups
+end
+
+local function GuidePin(map)
+    local pin = CreateFrame("Frame", nil, map)
+    pin:SetFrameLevel(map:GetFrameLevel()+2)
+    pin:SetSize(13,13)
+    pin:EnableMouse(false)
+    if pin.EnableMouseMotion then pin:EnableMouseMotion(true) end
+    pin.icon = pin:CreateTexture(nil,"ARTWORK")
+    pin.icon:SetPoint("CENTER")
+    pin:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self,"ANCHOR_LEFT")
+        GameTooltip:SetText(SiteLabel(self.point[1]))
+        for i=2,#self.point do GameTooltip:AddLine(SiteLabel(self.point[i]), .9,.9,.9) end
+        GameTooltip:AddLine("Possible spawn · Click for details", .6,.9,1)
+        GameTooltip:Show()
+    end)
+    local function Leave(self)
+        if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+    end
+    pin:SetScript("OnLeave", Leave)
+    pin:SetScript("OnHide", Leave)
+    return pin
+end
+
+local function DrawGuideSites(map, key, entrance)
+    local art, w, h = map.art, map:GetWidth(), map:GetHeight()
+    local pins, used = map.sitePins, 0
+    if entrance then
+        for _, pin in ipairs(pins) do pin:Hide() end
+        return
+    end
+    local provider = addon.QuestieLocations.Provider()
+    if map.siteArt ~= art or map.siteProvider ~= provider or map.siteUnits ~= map.viewport.units then
+        map.siteArt, map.siteProvider, map.siteUnits = art, provider, map.viewport.units
+        map.sites = addon.DungeonMapSites(art, key, provider, map.siteUnits)
+        map.groups = nil
+    end
+    if not map.groups or map.siteWidth ~= w or map.siteHeight ~= h then
+        map.groups = GuideGroups(map.sites, w, h)
+        map.siteWidth, map.siteHeight = w, h
+    end
+    local left, top, width, height = addon.TrackerViewportBounds(map)
+    for _, group in ipairs(map.groups) do
+        if group.x >= left and group.x <= left+width and group.y >= top and group.y <= top+height then
+            used = used+1
+            local pin = pins[used] or GuidePin(map)
+            pins[used] = pin
+            if pin.point ~= group then
+                if GameTooltip:IsOwned(pin) then GameTooltip:Hide() end
+                pin.point = group
+                local site, icon = group[1], pin.icon
+                local size = site.boss and 16 or site.chest and 13 or 7
+                icon:SetSize(size,size)
+                icon:SetTexture(site.boss and "Interface\\TargetingFrame\\UI-RaidTargetingIcon_8"
+                    or site.chest and "Interface\\Icons\\INV_Box_01" or "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask")
+                if site.boss or site.chest then icon:SetVertexColor(1,1,1)
+                else icon:SetVertexColor(1,.24,.18) end
+                pin:SetPoint("CENTER", map, "TOPLEFT", group.x, -group.y)
+            end
+            pin:Show()
+        end
+    end
+    for i=used+1,#pins do pins[i]:Hide() end
+end
+
+function addon.CreateDungeonMap(parent, options)
     local pages, page, selected, currentMap, key = {}, 1
     local entrance = {}
     local held, hovered, cache, pins = nil, nil, {}, {}
+    local function DrawGuild(map)
+        local enabled = options and options.showGuildLocations == true
+        if not enabled and not map.showGuild then return end
+        if map.guildDungeon ~= key or map.guildPage ~= map.homeArt or enabled ~= map.showGuild then
+            map.guildRefresh, map.guildDungeon, map.guildPage = nil, key, map.homeArt
+            map.guildEntrance = map.homeArt.id == entrance.mapID
+        end
+        map.showGuild = enabled
+        map.unitOccupancy = map.unitOccupancy or {}
+        map.unitOccupancy.count = 0
+        addon.DrawGuildPins(map, map.unitOccupancy)
+    end
     local function Sites(art, unit)
         if not unit or art.id == selected.mapID then return end
         cache[art] = cache[art] or {}
-        if not cache[art][unit.id] then cache[art][unit.id] = CreatureSites(art, key, unit) end
-        return cache[art][unit.id]
+        local id = unit.key or unit.id
+        if not cache[art][id] then cache[art][id] = CreatureSites(art, key, unit) end
+        return cache[art][id]
     end
     local function Draw(map)
         local art, w, h = map.art, map:GetWidth(), map:GetHeight()
+        DrawGuild(map)
         if art.dungeon then
             addon.DrawDungeonRooms(map, art.dungeon)
         elseif map.interior.zone then
             for i = 1, map.interior.used do map.interior[i]:Hide() end
             map.interior.zone, map.interior.used = nil, 0
         end
+        DrawGuideSites(map, key, map.homeArt.id == entrance.mapID)
         local pin = map.entrance
         if map.homeArt.id == entrance.mapID then
             local x, y = map:Project(entrance)
@@ -246,6 +449,12 @@ function addon.CreateDungeonMap(parent)
     end
     local map = addon.CreateRouteMap(parent, Draw, nil, entrance)
     local view = map.viewport
+    -- Keep the guide live without replacing the zoom and drag update scripts.
+    local clock, elapsed = CreateFrame("Frame", nil, view), 0
+    clock:SetScript("OnUpdate", function(_, dt)
+        elapsed = elapsed + dt
+        if elapsed >= 1 and map.art then elapsed = 0 DrawGuild(map) end
+    end)
     -- Keep the entrance above the fading detail layer at every zoom.
     map.entrance = CreateFrame("Frame", nil, map)
     map.entrance:SetFrameLevel(map:GetFrameLevel() + 2)
@@ -257,7 +466,20 @@ function addon.CreateDungeonMap(parent)
     local bg = view:CreateTexture(nil, "BACKGROUND")
     bg:SetAllPoints()
     bg:SetColorTexture(.02, .025, .025, 1)
-    view.canvas, view.pins = map, pins
+    view.canvas, view.pins, map.sitePins = map, pins, {}
+    function map.pickSite(group)
+        local floor = map.art
+        local function Pick(site)
+            if view:IsShown() and map.art == floor then view.inspect(site) end
+        end
+        if #group == 1 then Pick(group[1]) return end
+        MenuUtil.CreateContextMenu(view, function(_, menu)
+            menu:CreateTitle("Possible spawns")
+            for _, site in ipairs(group) do
+                menu:CreateButton(SiteLabel(site) .. " (#" .. site.unit.id .. ")", function() Pick(site) end)
+            end
+        end)
+    end
 
     local function Caption()
         local art, unit = pages[page], hovered or held
@@ -289,7 +511,9 @@ function addon.CreateDungeonMap(parent)
             returnFocus = nil
         end
     end
-    function view:Display(id, guide, playerMap, width, height)
+    function view:Display(id, guide, playerMap, width, height, units)
+        local refreshed = self.units ~= units
+        self.units = units
         local changed = selected ~= guide or playerMap ~= currentMap
         local resized = width ~= self.maxWidth or height ~= self.maxHeight
         self.maxWidth, self.maxHeight = width, height
@@ -320,7 +544,8 @@ function addon.CreateDungeonMap(parent)
         if changed or not self:IsShown() then
             page, returnFocus = 1, nil
             ShowPage({zoom=1, x=.5, y=.5})
-        elseif resized then ShowPage() end
+        elseif resized then ShowPage()
+        elseif refreshed then Draw(map) end
         self:Show()
         return self:GetHeight(), #pages > 1
     end

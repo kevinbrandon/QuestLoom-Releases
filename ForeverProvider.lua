@@ -316,7 +316,9 @@ function Provider.Build(old, maps, dungeons)
     local bosses, quests, instances = {}, {}, {}
     for area in pairs(dungeons or empty) do instances[area] = dungeons[area] end
     for area in pairs(db.dng or empty) do instances[area] = instances[area] or {} end
-    for _, data in pairs(db.inst or empty) do
+    result.dungeonEncounters = {}
+    for instance, data in pairs(db.inst or empty) do
+        result.dungeonEncounters[instance] = data.b
         local areas = data.a or empty
         for _, id in ipairs(data.q or empty) do quests[id] = areas[1] end
         for _, id in ipairs(data.r or empty) do bosses[id] = areas end
@@ -328,6 +330,7 @@ function Provider.Build(old, maps, dungeons)
             end
         end
     end
+    result.encounterNames = db.enc
     result.Quest = Quests(db, old.Quest or empty, quests)
     function result.neededChance(npcID,itemID)
         local samples = db.seenq and db.seenq["c"..npcID]

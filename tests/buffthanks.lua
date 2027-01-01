@@ -1,4 +1,5 @@
 local addon, options, emotes = {}, {}, {}
+assert(loadfile("AuraAccess.lua"))("QuestLoom", addon)
 local now, combat, chatLock, inRange, known, current = 10, false, false, true, true, "Player-2"
 local events, button, active
 local nameplate = "Player-2"
@@ -66,6 +67,18 @@ assert(events.UNIT_AURA == "player")
 local function buff(source, duration, full)
     local aura = {isHelpful=true, duration=duration or 1800, sourceUnit=source}
     events:OnEvent("UNIT_AURA", "player", {addedAuras={aura}, isFullUpdate=full})
+end
+do
+    local api, reads = _G.C_UnitAuras, 0
+    _G.C_UnitAuras = {GetAuraDataByIndex=function() reads = reads + 1 end}
+    _G.C_Secrets = {ShouldAurasBeSecret=function() return true end}
+    thanks.SettingsChanged()
+    events:OnEvent("PLAYER_ENTERING_WORLD")
+    events:OnEvent("PLAYER_REGEN_ENABLED")
+    buff("target", 1800, true)
+    buff("target")
+    assert(reads == 0 and #emotes == 0 and not button, "Skip secret aura reads and return buff offers")
+    _G.C_Secrets, _G.C_UnitAuras = nil, api
 end
 buff("target", 1800, true)
 buff("player")

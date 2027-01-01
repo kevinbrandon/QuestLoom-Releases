@@ -217,7 +217,7 @@ do
     before()
     send(to.text,title.text,body.text)
     fire("MAIL_FAILED")
-    assert(#mail.CraftRequests()==2 and not work)
+    assert(#mail.CraftRequests()==2 and not work and not alt.mailHistory)
     before()
     send("Other Maker",title.text,body.text)
     fire("MAIL_SEND_SUCCESS")
@@ -227,7 +227,9 @@ do
     body.text="Could you craft Bronze Boots? Thank you!"
     before()
     send(to.text,title.text,body.text)
+    assert(#alt.mailHistory==1 and alt.mailHistory[1].name=="Other Maker")
     fire("MAIL_SEND_SUCCESS")
+    assert(alt.mailHistory[1].sent and alt.mailHistory[1].body==body.text and alt.mailHistory[1].name=="Fern Leaf")
     reset()
     flush()
     assert(#mail.CraftRequests()==1 and to.text=="Test One" and body.text:find("Copper Belt"))
@@ -236,4 +238,53 @@ do
     fire("MAIL_SEND_SUCCESS")
     assert(#mail.CraftRequests()==0 and not work)
     print("Verified editable craft requests, draft isolation, safe retries and one manual send per item")
+end
+
+do
+    fire("MAIL_CLOSED")
+    local show, refreshLetter, visible, text
+    _G.OpenMailFrame={
+        IsShown=function() return visible end, Update=function() end,
+        HookScript=function(_,kind,fn) assert(kind=="OnShow" and not show) show=fn end,
+    }
+    hooksecurefunc=function(target,method,fn)
+        assert(target==_G.OpenMailFrame and method=="Update" and not refreshLetter)
+        refreshLetter=fn
+    end
+    _G.InboxFrame={openMailID=1}
+    local received = now
+    _G.OpenMailBodyText={GetText=function() return text end}
+    _G.GetInboxHeaderInfo=function(i)
+        return nil,nil,"Sample Sender","Request "..i,0,0,30-(now-received)/86400
+    end
+    inbox,total={{},{}},2
+    fire("MAIL_SHOW")
+    update()
+    text="Please make me some pants.\nThanks!"
+    refreshLetter()
+    assert(#alt.mailHistory==3)
+    visible=true
+    show()
+    now=now+900
+    refreshLetter()
+    assert(#alt.mailHistory==4 and alt.mailHistory[1].body==text and not alt.mailHistory[1].sent)
+    _G.InboxFrame.openMailID=2
+    text=secret
+    refreshLetter()
+    assert(#alt.mailHistory==4)
+    text="And boots!"
+    refreshLetter()
+    inbox,total={},0
+    update()
+    assert(#alt.mail.messages==0 and #alt.mailHistory==5 and alt.mailHistory[1].subject=="Request 2")
+    fire("MAIL_CLOSED")
+    fire("MAIL_SHOW")
+    for _=1,101 do
+        send("Outside","Hello","Same message")
+        fire("MAIL_SEND_SUCCESS")
+    end
+    assert(#alt.mailHistory==100 and alt.mailHistory[100].name=="Outside" and not other.mailHistory)
+    mail.ClearHistory(alt)
+    assert(not alt.mailHistory and alt.mail)
+    print("Verified local message history, visible letters, rereads, successful sends, retention and clearing")
 end

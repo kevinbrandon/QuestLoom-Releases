@@ -63,6 +63,7 @@ Settings = {
     OpenToCategory = function(id) assert(id == registered) canvas:Show() end,
 }
 assert(loadfile("Profiler.lua"))("QuestLoom", addon)
+assert(loadfile("AuraAccess.lua"))("QuestLoom", addon)
 assert(loadfile("WindowMover.lua"))("QuestLoom", addon)
 assert(loadfile("GuildWire.lua"))("QuestLoom", addon)
 assert(loadfile("ProfilerShare.lua"))("QuestLoom", addon)
@@ -154,6 +155,15 @@ assert(guildLauncher.parent == Minimap and guildLauncher:IsShown() and addon.Set
 assert(guildLauncher.point[4] ~= launcher.point[4], "Leave space between the default launchers")
 local lootLauncher, bank = tracker.lootButton.launcher, tracker.bankButton.launcher
 assert(lootLauncher:IsShown() and bank:IsShown() and lootLauncher.parent == Minimap and bank.parent == Minimap)
+do
+    local mover = addon.WindowMover
+    addon.WindowMover = {MinimapEmbedded=function() return true end}
+    addon.SettingsPanel.RefreshLaunchers()
+    assert(not launcher:IsShown() and not lootLauncher:IsShown() and not guildLauncher:IsShown() and not bank:IsShown())
+    addon.WindowMover = mover
+    addon.SettingsPanel.RefreshLaunchers()
+    assert(launcher:IsShown() and lootLauncher:IsShown() and guildLauncher:IsShown() and bank:IsShown())
+end
 assert(lootLauncher.point[4] ~= guildLauncher.point[4] and lootLauncher.point[4] ~= bank.point[4] and bank.count.text == "3")
 lootLauncher.scripts.OnClick(lootLauncher, "LeftButton")
 bank.scripts.OnClick(bank, "RightButton")
